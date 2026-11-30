@@ -17,6 +17,7 @@
 #include "glDispatchAuto.h"
 #include "pluginService.h"
 #include "recordingLayerAuto.h"
+#include "renderTargetsDumpLayer.h"
 #include "replayCustomizationLayer.h"
 #include "screenshotsLayer.h"
 #include "stateTrackingLayer.h"
@@ -93,6 +94,15 @@ void PlayerLayerManager::LoadLayers() {
     m_PreLayers.push_back(screenshotsLayer.get());
     m_PostLayers.push_back(screenshotsLayer.get());
     m_LayersOwner.push_back(std::move(screenshotsLayer));
+  }
+
+  const auto& renderTargets = Configurator::Get().opengl.player.renderTargetsDump;
+  if (renderTargets.enabled) {
+    auto dumpLayer =
+        std::make_unique<RenderTargetsDumpLayer>(renderTargets.frames, renderTargets.draws);
+    m_PreLayers.push_back(dumpLayer.get());
+    m_PostLayers.push_back(dumpLayer.get());
+    m_LayersOwner.push_back(std::move(dumpLayer));
   }
 
   if (analyzerLayer) {

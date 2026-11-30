@@ -107,6 +107,7 @@ nav:
         - 'documentation/Vulkan/ResourceDumping.md'
       - OpenGL:
         - 'documentation/OpenGL/Plugins.md'
+        - 'documentation/OpenGL/ResourceDumping.md'
   - Development:
     - 'development/project.md'
     - 'development/codebase-map.md'

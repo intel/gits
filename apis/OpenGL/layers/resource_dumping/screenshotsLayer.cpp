@@ -9,7 +9,7 @@
 #include "screenshotsLayer.h"
 
 #include "configurator.h"
-#include "defaultFramebufferImage.h"
+#include "framebufferImage.h"
 #include "glxDrawableService.h"
 #include "hdcVirtualizationService.h"
 #include "log.h"

@@ -1011,6 +1011,24 @@ Configuration:
   - Name: OpenGL
     Type: Group
     Options:
+      - Name: Player
+        Type: Group
+        Options:
+          - Name: RenderTargetsDump
+            Type: Group
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description: Write PNG images of selected draws' color targets.
+              - Name: frames
+                Type: BitRange
+                Default: "-"
+                Description: 1-based replay frame range. For example '3-6'.
+              - Name: draws
+                Type: BitRange
+                Default: "-"
+                Description: 1-based draw range within each selected frame. For example '1-100:5'.
       - Name: Recorder
         Type: Group
         Options:

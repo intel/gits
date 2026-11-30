@@ -10,7 +10,7 @@
 
 #include "captureManager.h"
 #include "configurator.h"
-#include "defaultFramebufferImage.h"
+#include "framebufferImage.h"
 #include "log.h"
 #include "glDispatchAuto.h"
 #include "systemApi.h"

@@ -7,8 +7,10 @@
 # ===================== end_copyright_notice ==============================
 
 add_library(OpenGL_resource_dumping STATIC
-  defaultFramebufferImage.h
-  defaultFramebufferImage.cpp
+  framebufferImage.h
+  framebufferImage.cpp
+  renderTargetsDumpLayer.h
+  renderTargetsDumpLayer.cpp
   screenshotsLayer.h
   screenshotsLayer.cpp
 )
@@ -19,6 +21,6 @@ target_include_directories(OpenGL_resource_dumping
 )
 target_link_libraries(OpenGL_resource_dumping
   PUBLIC OpenGL_layer_interface OpenGL_utils
-  PRIVATE stb_implementation log common_interface OpenGL_platform
+  PRIVATE stb_implementation log common_interface OpenGL_platform OpenGL_services
 )
 set_target_properties(OpenGL_resource_dumping PROPERTIES FOLDER OpenGL)

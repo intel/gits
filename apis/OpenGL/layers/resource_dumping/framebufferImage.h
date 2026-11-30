@@ -13,12 +13,14 @@
 #include "glEnumsAuto.h"
 #include "glTypes.h"
 #include "glVersionString.h"
+#include "enumsAuto.h"
 
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace gits::opengl {
@@ -45,12 +47,52 @@ FunctionT Real(const std::atomic<FunctionT>& function) {
 
 } // namespace screenshot_detail
 
+template <typename DispatchTableT, typename BindPackBufferT>
+void ReadFramebufferPixels(DispatchTableT& table,
+                           std::pair<int, int> version,
+                           bool packBuffers,
+                           BindPackBufferT bindPackBuffer,
+                           GLsizei width,
+                           GLsizei height,
+                           uint8_t* pixels) {
+  using screenshot_detail::PACK_PARAMETERS;
+  using screenshot_detail::Real;
+  GLint packBuffer = 0;
+  if (packBuffers) {
+    Real(table.glGetIntegerv)(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+    if (packBuffer != 0) {
+      bindPackBuffer(0);
+    }
+  }
+  GLint packValues[std::size(PACK_PARAMETERS)]{};
+  for (size_t i = 0; i < std::size(PACK_PARAMETERS); ++i) {
+    const auto& parameter = PACK_PARAMETERS[i];
+    packValues[i] = parameter.Default;
+    if (GlVersionAtLeast(version, parameter.Major, parameter.Minor)) {
+      Real(table.glGetIntegerv)(parameter.Name, &packValues[i]);
+      if (packValues[i] != parameter.Default) {
+        Real(table.glPixelStorei)(parameter.Name, parameter.Default);
+      }
+    }
+  }
+
+  Real(table.glReadPixels)(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+  for (size_t i = 0; i < std::size(PACK_PARAMETERS); ++i) {
+    if (packValues[i] != PACK_PARAMETERS[i].Default) {
+      Real(table.glPixelStorei)(PACK_PARAMETERS[i].Name, packValues[i]);
+    }
+  }
+  if (packBuffer != 0) {
+    bindPackBuffer(static_cast<GLuint>(packBuffer));
+  }
+}
+
 // Reads the color buffer a swap presents from the current context's default framebuffer, and
 // leaves the state it changes as it was. Only state the version or its extensions have is
 // queried, so no GL error is raised.
 template <typename DispatchTableT>
 std::vector<uint8_t> ReadDefaultFramebuffer(DispatchTableT& table, GLsizei width, GLsizei height) {
-  using screenshot_detail::PACK_PARAMETERS;
   using screenshot_detail::Real;
   const auto getInteger = [&](GLenum pname) {
     GLint value = 0;
@@ -96,6 +138,7 @@ std::vector<uint8_t> ReadDefaultFramebuffer(DispatchTableT& table, GLsizei width
   const GLint readFramebuffer =
       framebuffers && separateRead ? getInteger(GL_READ_FRAMEBUFFER_BINDING) : drawFramebuffer;
   const bool framebufferBound = drawFramebuffer != 0 || readFramebuffer != 0;
+  std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
   if (framebufferBound) {
     bindFramebuffer(GL_FRAMEBUFFER, 0);
   }
@@ -111,21 +154,6 @@ std::vector<uint8_t> ReadDefaultFramebuffer(DispatchTableT& table, GLsizei width
       Real(table.glBindBufferARB)(GL_PIXEL_PACK_BUFFER, buffer);
     }
   };
-  const GLint packBuffer = packBuffers ? getInteger(GL_PIXEL_PACK_BUFFER_BINDING) : 0;
-  if (packBuffer != 0) {
-    bindPackBuffer(0);
-  }
-  GLint packValues[std::size(PACK_PARAMETERS)]{};
-  for (size_t i = 0; i < std::size(PACK_PARAMETERS); ++i) {
-    const auto& parameter = PACK_PARAMETERS[i];
-    packValues[i] = parameter.Default;
-    if (atLeast(parameter.Major, parameter.Minor)) {
-      packValues[i] = getInteger(parameter.Name);
-      if (packValues[i] != parameter.Default) {
-        Real(table.glPixelStorei)(parameter.Name, parameter.Default);
-      }
-    }
-  }
   const GLint readBuffer = getInteger(GL_READ_BUFFER);
   GLboolean doubleBuffered = GL_FALSE;
   Real(table.glGetBooleanv)(GL_DOUBLEBUFFER, &doubleBuffered);
@@ -134,19 +162,10 @@ std::vector<uint8_t> ReadDefaultFramebuffer(DispatchTableT& table, GLsizei width
     Real(table.glReadBuffer)(presented);
   }
 
-  std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
-  Real(table.glReadPixels)(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+  ReadFramebufferPixels(table, version, packBuffers, bindPackBuffer, width, height, pixels.data());
 
   if (static_cast<GLenum>(readBuffer) != presented) {
     Real(table.glReadBuffer)(static_cast<GLenum>(readBuffer));
-  }
-  for (size_t i = 0; i < std::size(PACK_PARAMETERS); ++i) {
-    if (packValues[i] != PACK_PARAMETERS[i].Default) {
-      Real(table.glPixelStorei)(PACK_PARAMETERS[i].Name, packValues[i]);
-    }
-  }
-  if (packBuffer != 0) {
-    bindPackBuffer(static_cast<GLuint>(packBuffer));
   }
   if (framebufferBound && separateRead) {
     bindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFramebuffer));
@@ -156,6 +175,14 @@ std::vector<uint8_t> ReadDefaultFramebuffer(DispatchTableT& table, GLsizei width
   }
   return pixels;
 }
+
+// Writes tightly packed RGBA8 pixels, flipping the rows in place from GL to image order.
+// The writer appends the image format's extension to path.
+bool WriteFramebufferImage(const std::filesystem::path& path,
+                           ImageFormat format,
+                           int width,
+                           int height,
+                           std::vector<uint8_t>& pixels);
 
 // Writes `pixels` read by ReadDefaultFramebuffer as frame `frame` in `directory`, in the
 // configured image format.

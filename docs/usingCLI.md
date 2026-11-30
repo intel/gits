@@ -48,6 +48,11 @@ For information on how to adjust parameters please see the [configuration sectio
 
 For information on how to adjust parameters please see the [configuration section](#configuration).
 
+For backend-specific resource dumping options, see
+[DirectX 12](documentation/DirectX/ResourceDumping.md),
+[Vulkan](documentation/Vulkan/ResourceDumping.md), and
+[OpenGL](documentation/OpenGL/ResourceDumping.md).
+
 # Configuration
 
 Aside from various binaries there's also the pre-configured `gits_config.yml` inside the folder containing all default values. This file is used by both `gitsRecorder` as well as `gitsPlayer` and exposes all the dials and knobs the respective application offers. As YAML files are hierarchically structured finding the values/settings you need to customize should not be too dificult.
