@@ -27,7 +27,6 @@ enum class CommandId {
   // gits::stream::ApiId::ID_OPENGL * 0x10000 = 0xF0000
   ID_META_BEGIN = 0xF0000,
   ID_META_UNSUPPORTED_COMMAND = 0xF0001,
-  // See docs/development/opengl-buffer-map-tracking-plan.md's Decision 6.
   ID_META_MAPPED_DATA = 0xF0002,
   // Real Win32 window geometry captured at record time - see WindowGeometryMetaCommand's own
   // header comment (common/layer_interface/windowGeometryMetaTypes.h) for the full rationale and

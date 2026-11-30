@@ -18,21 +18,8 @@
 
 namespace gits::opengl {
 
-// Recorded by MapTrackingService::UnmapBufferAndCapture (see recorder/mapTrackingService.cpp)
-// instead of a generated command for glMapBufferRange/glUnmapBuffer themselves - see
-// docs/development/opengl-buffer-map-tracking-plan.md's Decision 3 for why those two functions
-// bypass the generated per-command path entirely, and Decision 6 for this command's own wire
-// format. Carries the snapshot taken "update on unmap only" (Decision 2): the buffer's identity
-// (by GITSKey - m_Buffer.Value is never serialized, exactly like every other HandleArgument<T> -
-// so replay resolves to whichever buffer the player itself created, not the recorder's raw
-// GLuint), the mapped range's offset/length within that buffer, the application's map access
-// bits, and the captured bytes. Replayed
-// by MappedDataMetaRunner (player/include/mappedDataMetaRunner.h), registered by
-// OpenGLCommandFactory for CommandId::ID_META_MAPPED_DATA - mirrors UnsupportedCommand/
-// UnsupportedCommandRunner's structural precedent (a hand-written meta-command with a
-// hand-written factory registration, no generated counterpart) and Vulkan's own
-// MappedDataMetaCommand naming (apis/Vulkan/common/layer_interface/commandsCustom.h). One command
-// covers one range of one buffer; publications of GPU-written persistent maps fill it sparsely.
+// One update to a buffer-relative range, optionally sparse (containing multiple ranges of one
+// buffer). The stream stores the buffer key, not the driver's buffer name or mapped pointer.
 class MappedDataMetaCommand : public Command {
 public:
   MappedDataMetaCommand(uint32_t threadId) : Command(CommandId::ID_META_MAPPED_DATA, threadId) {}

@@ -717,9 +717,8 @@ void AddRecorderWrappers${part_index}(std::unordered_map<std::string_view, void*
 % if part_index == 0:
 
 void* GetGeneratedRecorderWrapper(const char* name) {
-  // Checked first so glMapBufferRange/glUnmapBuffer never reach their own generated entries
-  // below - see docs/development/opengl-buffer-map-tracking-plan.md's Decision 3. Maps are tracked
-  // only while recording.
+  // While recording, custom wrappers override generated ones so buffer maps can record byte updates
+  // without serializing process-local pointers.
   if (RecordingEnabled()) {
     if (void* custom = GetCustomRecorderWrapper(name)) {
       return custom;

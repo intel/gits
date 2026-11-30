@@ -619,25 +619,8 @@ class EndToEndEnabledGateTests(unittest.TestCase):
                 self.assertTrue(self._get_command(Api.GL, name).enabled)
 
     def test_glmapbufferarb_stays_disabled_pending_its_alias_target(self) -> None:
-        # glMapBufferARB's alias, glMapBuffer, is itself deliberately NOT enabled at this
-        # (Python, pointer_metadata.py-driven) layer - its return value is a live mapped
-        # pointer, which pointer_metadata.py's PointerParamOverride/LengthSourceKind vocabulary
-        # has no way to express for a *return* value at all (only for parameters - see
-        # OPAQUE_BIT_PATTERN's own scoping). The alias fallback only ever inherits an override
-        # that already exists for the alias target - it cannot make a command whose own alias
-        # is disabled newly enabled, so this one correctly stays disabled=False here.
-        #
-        # This does NOT mean glMapBuffer/glMapBufferARB have no capture support at all: both
-        # gained real, hand-written support via CustomWrapper_glMapBuffer/glMapBufferARB
-        # (apis/OpenGL/recorder/mapTrackingWrappers.cpp), which bypasses this enabled flag entirely
-        # by intercepting the recorder's per-name wrapper dispatch directly - see
-        # docs/development/opengl-buffer-map-tracking-plan.md's Decision 3 (this is exactly
-        # the same mechanism glMapBufferRange itself already uses - also enabled=False here for
-        # the identical "return value is a live pointer" reason - and the same reason
-        # glUnmapBuffer's own generated wrapper, despite being enabled=True here, is unused
-        # dead code in practice: Decision 3's dispatch-level override intercepts its name too).
-        # This test only asserts what this Python layer alone would produce; it says nothing
-        # about whether the command is actually captured end-to-end.
+        # A process-local pointer return disables generated capture for both names.
+        # The recorder handles them separately through custom wrappers.
         self.assertFalse(self._get_command(Api.GL, 'glMapBuffer').enabled)
         self.assertFalse(self._get_command(Api.GL, 'glMapBufferARB').enabled)
 

@@ -29,9 +29,7 @@ public:
     size_t Length;
   };
 
-  // Whether the shadow tracks the pages written to it, for DirtyRange().
-  // TODO: Track writes on Linux once dirty-page capture is prototyped there, see
-  // docs/development/opengl-buffer-map-tracking-plan.md.
+  // Linux shadows support exact-range copies but do not track dirty pages.
 #if defined(_WIN32)
   static constexpr bool kTracksWrites = true;
 #else

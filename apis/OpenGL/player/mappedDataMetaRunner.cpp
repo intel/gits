@@ -42,10 +42,7 @@ void ReplayMappedData(MappedDataMetaCommand& command) {
               "MappedDataMeta payload size does not match its mapped length or spans; streams "
               "recorded before spans were stored must be recorded again");
 
-  // Temporarily bind the resolved buffer to GL_COPY_WRITE_BUFFER (no rendering-pipeline
-  // meaning of its own) rather than whichever target originally recorded this map, so this
-  // update never perturbs a binding point a later replayed command might depend on - see
-  // Decision 6's Consequences. Save/restore whatever was previously bound there.
+  // Use GL_COPY_WRITE_BUFFER to avoid disturbing bindings used by the rendering pipeline.
   GLint previousBinding = 0;
   auto realGetIntegerv = g_DispatchTable.glGetIntegerv.load(std::memory_order_acquire);
   realGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &previousBinding);
