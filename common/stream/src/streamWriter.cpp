@@ -14,6 +14,8 @@
 #include "diskSpaceCheck.h"
 #include "streamFile.h"
 
+#include <algorithm>
+
 namespace gits {
 namespace stream {
 
@@ -295,7 +297,13 @@ void StreamWriter::WriteCompressedBlocks() {
     if (blockIndex == NUMBER_OF_BLOCKS) {
       blockIndex = 0;
       if (!readyBlocks) {
-        m_CompressionDoneCondition.wait(lock);
+        // A block behind the current one can become full while the mutex is released during
+        // the pass, so its notification may already be gone; check the state before waiting.
+        m_CompressionDoneCondition.wait(lock, [this] {
+          return (m_StopThreads && m_WrittenBlockId == m_RecordedBlockId) ||
+                 std::ranges::any_of(m_CompressedBlocks,
+                                     [](const CompressedBlock& other) { return other.Full; });
+        });
       }
       readyBlocks = 0;
     }
