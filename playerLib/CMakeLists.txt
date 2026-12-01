@@ -67,7 +67,7 @@ if(WITH_DIRECTX)
   )
   set_target_properties(gits_player_lib PROPERTIES 
     LINK_FLAGS 
-    "/DELAYLOAD:d3d12.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:DirectML.dll /DELAYLOAD:dstorage.dll /DELAYLOAD:dstoragecore.dll"
+    "/DELAYLOAD:d3d12.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:DirectML.dll /DELAYLOAD:dstorage.dll /DELAYLOAD:dstoragecore.dll /DELAYLOAD:dxcompiler.dll"
   )
 endif()
 
