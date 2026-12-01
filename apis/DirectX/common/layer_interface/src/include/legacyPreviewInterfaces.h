@@ -34,5 +34,33 @@ public:
       D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO* pDesc) = 0;
 };
 
+// ID3D12GraphicsCommandListPreview as declared by Agility SDK 1.720 and 1.721 preview. It has the
+// IID of ID3D12GraphicsCommandListPreview in the Agility SDK GITS is built with, but derives from
+// ID3D12GraphicsCommandList11 instead of ID3D12GraphicsCommandList12. The IID alone does not tell
+// the layouts apart, see IsGraphicsCommandListPreviewSdk720.
+
+struct DECLSPEC_UUID("447e915c-c6f9-47e8-84d9-dc4f4495d230")
+    DECLSPEC_NOVTABLE ID3D12GraphicsCommandListPreviewSdk720 : public ID3D12GraphicsCommandList11 {
+public:
+  virtual void STDMETHODCALLTYPE SetWorkGraphMaximumGPUInputRecords(UINT MaxRecords,
+                                                                    UINT MaxNodeInputs) = 0;
+
+  virtual void STDMETHODCALLTYPE ConvertLinearAlgebraMatrix(
+      const D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO* pDesc, UINT DescCount) = 0;
+};
+
+// Return true if commandList, which implements ID3D12GraphicsCommandListPreview, has the Agility SDK
+// 1.720 and 1.721 preview layout. Those SDKs do not declare ID3D12GraphicsCommandList12, the later
+// layout derives from it. The runtime that owns the command list decides, a process may load
+// several Agility SDK runtimes through ID3D12DeviceFactory.
+inline bool IsGraphicsCommandListPreviewSdk720(IUnknown* commandList) {
+  ID3D12GraphicsCommandList12* commandList12{};
+  if (FAILED(commandList->QueryInterface(IID_PPV_ARGS(&commandList12)))) {
+    return true;
+  }
+  commandList12->Release();
+  return false;
+}
+
 } // namespace DirectX
 } // namespace gits

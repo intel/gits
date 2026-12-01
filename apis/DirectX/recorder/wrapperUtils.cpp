@@ -21,14 +21,12 @@ namespace DirectX {
 bool wrapObject(REFIID riid, void** object) {
 
   if (object && *object) {
+    if (WrapLegacyPreview(riid, object)) {
+      return true;
+    }
     auto it = g_wrapperCreatorsDispatchTable.find(riid);
     if (it != g_wrapperCreatorsDispatchTable.end()) {
       it->second(riid, object);
-      return true;
-    }
-    auto itLegacy = g_legacyPreviewWrapperCreatorsDispatchTable.find(riid);
-    if (itLegacy != g_legacyPreviewWrapperCreatorsDispatchTable.end()) {
-      itLegacy->second(riid, object);
       return true;
     }
     LOG_ERROR << "wrapObject failed: no wrapper creator for " << toStr(riid);
@@ -40,14 +38,12 @@ bool wrapObject(REFIID riid, void** object) {
 bool wrapObjectNoStore(REFIID riid, void** object) {
 
   if (object && *object) {
+    if (WrapLegacyPreviewNoStore(riid, object)) {
+      return true;
+    }
     auto it = g_wrapperCreatorsNoStoreDispatchTable.find(riid);
     if (it != g_wrapperCreatorsNoStoreDispatchTable.end()) {
       it->second(riid, object);
-      return true;
-    }
-    auto itLegacy = g_legacyPreviewWrapperCreatorsNoStoreDispatchTable.find(riid);
-    if (itLegacy != g_legacyPreviewWrapperCreatorsNoStoreDispatchTable.end()) {
-      itLegacy->second(riid, object);
       return true;
     }
   }

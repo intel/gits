@@ -714,7 +714,8 @@ void NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationRunner::Run() {
 
 // Streams recorded from applications built against Agility SDK 1.717 preview use that SDK's
 // preview IIDs, whose vtable layouts differ from the current ones. Calls go through whichever
-// interface the replayed object implements.
+// interface the replayed object implements. Agility SDK 1.720 and 1.721 preview runtimes implement
+// ID3D12GraphicsCommandListPreview with the current IID but a different vtable layout.
 
 void ID3D12DevicePreviewGetLinearAlgebraMatrixConversionDestinationInfoRunner::Run() {
   auto& manager = PlayerManager::Get();
@@ -756,8 +757,14 @@ void ID3D12GraphicsCommandListPreviewSetWorkGraphMaximumGPUInputRecordsRunner::R
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandListPreview> commandList;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandListPreviewSdk717> commandListSdk717;
     if (SUCCEEDED(command.m_Object.Value->QueryInterface(IID_PPV_ARGS(&commandList)))) {
-      commandList->SetWorkGraphMaximumGPUInputRecords(command.m_MaxRecords.Value,
-                                                      command.m_MaxNodeInputs.Value);
+      if (IsGraphicsCommandListPreviewSdk720(commandList.Get())) {
+        reinterpret_cast<ID3D12GraphicsCommandListPreviewSdk720*>(commandList.Get())
+            ->SetWorkGraphMaximumGPUInputRecords(command.m_MaxRecords.Value,
+                                                 command.m_MaxNodeInputs.Value);
+      } else {
+        commandList->SetWorkGraphMaximumGPUInputRecords(command.m_MaxRecords.Value,
+                                                        command.m_MaxNodeInputs.Value);
+      }
     } else if (SUCCEEDED(
                    command.m_Object.Value->QueryInterface(IID_PPV_ARGS(&commandListSdk717)))) {
       commandListSdk717->SetWorkGraphMaximumGPUInputRecords(command.m_MaxRecords.Value,
@@ -786,7 +793,12 @@ void ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixRunner::Run() {
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandListPreview> commandList;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandListPreviewSdk717> commandListSdk717;
     if (SUCCEEDED(command.m_Object.Value->QueryInterface(IID_PPV_ARGS(&commandList)))) {
-      commandList->ConvertLinearAlgebraMatrix(command.m_pDesc.Value, command.m_DescCount.Value);
+      if (IsGraphicsCommandListPreviewSdk720(commandList.Get())) {
+        reinterpret_cast<ID3D12GraphicsCommandListPreviewSdk720*>(commandList.Get())
+            ->ConvertLinearAlgebraMatrix(command.m_pDesc.Value, command.m_DescCount.Value);
+      } else {
+        commandList->ConvertLinearAlgebraMatrix(command.m_pDesc.Value, command.m_DescCount.Value);
+      }
     } else if (SUCCEEDED(
                    command.m_Object.Value->QueryInterface(IID_PPV_ARGS(&commandListSdk717)))) {
       commandListSdk717->ConvertLinearAlgebraMatrix(command.m_pDesc.Value,

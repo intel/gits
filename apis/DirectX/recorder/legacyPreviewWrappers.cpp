@@ -19,8 +19,9 @@
 namespace gits {
 namespace DirectX {
 
-void ID3D12GraphicsCommandListPreviewSdk717Wrapper::SetWorkGraphMaximumGPUInputRecords(
-    UINT MaxRecords, UINT MaxNodeInputs) {
+template <typename InterfaceT, typename BaseWrapperT>
+void LegacyGraphicsCommandListPreviewWrapper<InterfaceT, BaseWrapperT>::
+    SetWorkGraphMaximumGPUInputRecords(UINT MaxRecords, UINT MaxNodeInputs) {
 
   auto& manager = CaptureManager::Get();
   if (auto atTopOfStack = AtTopOfStackLocal()) {
@@ -37,7 +38,7 @@ void ID3D12GraphicsCommandListPreviewSdk717Wrapper::SetWorkGraphMaximumGPUInputR
 
     command.Key = manager.CreateCommandKey();
     if (!command.Skip) {
-      reinterpret_cast<ID3D12GraphicsCommandListPreviewSdk717*>(command.m_Object.Value)
+      reinterpret_cast<InterfaceT*>(command.m_Object.Value)
           ->SetWorkGraphMaximumGPUInputRecords(command.m_MaxRecords.Value,
                                                command.m_MaxNodeInputs.Value);
     }
@@ -46,12 +47,13 @@ void ID3D12GraphicsCommandListPreviewSdk717Wrapper::SetWorkGraphMaximumGPUInputR
       layer->Post(command);
     }
   } else {
-    GetWrappedObject<ID3D12GraphicsCommandListPreviewSdk717>()->SetWorkGraphMaximumGPUInputRecords(
+    this->template GetWrappedObject<InterfaceT>()->SetWorkGraphMaximumGPUInputRecords(
         MaxRecords, MaxNodeInputs);
   }
 }
 
-void ID3D12GraphicsCommandListPreviewSdk717Wrapper::ConvertLinearAlgebraMatrix(
+template <typename InterfaceT, typename BaseWrapperT>
+void LegacyGraphicsCommandListPreviewWrapper<InterfaceT, BaseWrapperT>::ConvertLinearAlgebraMatrix(
     const D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO* pDesc, UINT DescCount) {
 
   auto& manager = CaptureManager::Get();
@@ -69,7 +71,7 @@ void ID3D12GraphicsCommandListPreviewSdk717Wrapper::ConvertLinearAlgebraMatrix(
 
     command.Key = manager.CreateCommandKey();
     if (!command.Skip) {
-      reinterpret_cast<ID3D12GraphicsCommandListPreviewSdk717*>(command.m_Object.Value)
+      reinterpret_cast<InterfaceT*>(command.m_Object.Value)
           ->ConvertLinearAlgebraMatrix(command.m_pDesc.Value, command.m_DescCount.Value);
     }
 
@@ -77,10 +79,14 @@ void ID3D12GraphicsCommandListPreviewSdk717Wrapper::ConvertLinearAlgebraMatrix(
       layer->Post(command);
     }
   } else {
-    GetWrappedObject<ID3D12GraphicsCommandListPreviewSdk717>()->ConvertLinearAlgebraMatrix(
-        pDesc, DescCount);
+    this->template GetWrappedObject<InterfaceT>()->ConvertLinearAlgebraMatrix(pDesc, DescCount);
   }
 }
+
+template class LegacyGraphicsCommandListPreviewWrapper<ID3D12GraphicsCommandListPreviewSdk717,
+                                                       ID3D12GraphicsCommandList10Wrapper>;
+template class LegacyGraphicsCommandListPreviewWrapper<ID3D12GraphicsCommandListPreviewSdk720,
+                                                       ID3D12GraphicsCommandList11Wrapper>;
 
 void ID3D12DevicePreviewSdk717Wrapper::GetLinearAlgebraMatrixConversionDestinationInfo(
     D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO* pDesc) {
@@ -112,8 +118,10 @@ void ID3D12DevicePreviewSdk717Wrapper::GetLinearAlgebraMatrixConversionDestinati
   }
 }
 
+namespace {
+
 template <typename WrapperT>
-void wrapLegacyPreview(REFIID riid, void** object) {
+void WrapLegacyPreviewT(REFIID riid, void** object) {
   IUnknownWrapper* wrapper =
       CaptureManager::Get().FindWrapper(*reinterpret_cast<IUnknown**>(object));
   if (!wrapper) {
@@ -121,30 +129,49 @@ void wrapLegacyPreview(REFIID riid, void** object) {
     CaptureManager::Get().AddWrapper(wrapper);
   }
   GITS_ASSERT(dynamic_cast<WrapperT*>(wrapper),
-              "Object already has a wrapper that does not implement the requested Agility SDK "
-              "1.717 preview interface");
+              "Object already has a wrapper that does not implement the requested legacy Agility "
+              "SDK preview interface");
   *object = wrapper;
 }
 
 template <typename WrapperT>
-void wrapLegacyPreviewNoStore(REFIID riid, void** object) {
+void WrapLegacyPreviewNoStoreT(REFIID riid, void** object) {
   *object = new WrapperT(riid, *reinterpret_cast<IUnknown**>(object));
 }
 
-const std::unordered_map<IID, std::function<void(REFIID, void**)>, IIDHash>
-    g_legacyPreviewWrapperCreatorsDispatchTable{
-        {__uuidof(ID3D12GraphicsCommandListPreviewSdk717),
-         wrapLegacyPreview<ID3D12GraphicsCommandListPreviewSdk717Wrapper>},
-        {__uuidof(ID3D12DevicePreviewSdk717), wrapLegacyPreview<ID3D12DevicePreviewSdk717Wrapper>},
-    };
+} // namespace
 
-const std::unordered_map<IID, std::function<void(REFIID, void**)>, IIDHash>
-    g_legacyPreviewWrapperCreatorsNoStoreDispatchTable{
-        {__uuidof(ID3D12GraphicsCommandListPreviewSdk717),
-         wrapLegacyPreviewNoStore<ID3D12GraphicsCommandListPreviewSdk717Wrapper>},
-        {__uuidof(ID3D12DevicePreviewSdk717),
-         wrapLegacyPreviewNoStore<ID3D12DevicePreviewSdk717Wrapper>},
-    };
+bool WrapLegacyPreview(REFIID riid, void** object) {
+  if (riid == __uuidof(ID3D12GraphicsCommandListPreviewSdk720)) {
+    if (!IsGraphicsCommandListPreviewSdk720(static_cast<IUnknown*>(*object))) {
+      return false;
+    }
+    WrapLegacyPreviewT<ID3D12GraphicsCommandListPreviewSdk720Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12GraphicsCommandListPreviewSdk717)) {
+    WrapLegacyPreviewT<ID3D12GraphicsCommandListPreviewSdk717Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12DevicePreviewSdk717)) {
+    WrapLegacyPreviewT<ID3D12DevicePreviewSdk717Wrapper>(riid, object);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool WrapLegacyPreviewNoStore(REFIID riid, void** object) {
+  if (riid == __uuidof(ID3D12GraphicsCommandListPreviewSdk720)) {
+    if (!IsGraphicsCommandListPreviewSdk720(static_cast<IUnknown*>(*object))) {
+      return false;
+    }
+    WrapLegacyPreviewNoStoreT<ID3D12GraphicsCommandListPreviewSdk720Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12GraphicsCommandListPreviewSdk717)) {
+    WrapLegacyPreviewNoStoreT<ID3D12GraphicsCommandListPreviewSdk717Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12DevicePreviewSdk717)) {
+    WrapLegacyPreviewNoStoreT<ID3D12DevicePreviewSdk717Wrapper>(riid, object);
+  } else {
+    return false;
+  }
+  return true;
+}
 
 } // namespace DirectX
 } // namespace gits
