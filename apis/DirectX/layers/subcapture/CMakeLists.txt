@@ -66,8 +66,6 @@ set(STATE_TRACKING_SRC
   ${SRC_DIR}/raytracingBuildInputsHash.cpp
   ${SRC_DIR}/residencyService.h
   ${SRC_DIR}/residencyService.cpp
-  ${SRC_DIR}/resourceUsageTrackingService.h
-  ${SRC_DIR}/resourceUsageTrackingService.cpp
   ${SRC_DIR}/resourceForCBVRestoreService.h
   ${SRC_DIR}/resourceForCBVRestoreService.cpp
   ${SRC_DIR}/metaCommandsService.h

@@ -28,6 +28,7 @@ from generator_player import generate_player_files
 from generator_subcapture import generate_subcapture_files
 from generator_execution_serialization import generate_execution_serialization_files
 from generator_command_list_split import generate_command_list_split_files
+from generator_frame_loop import generate_frame_loop_files
 from generator_resource_dumping import generate_resource_dumping_files
 from generator_skip_calls import generate_skip_calls_files
 from generator_ccode import generate_ccode_files
@@ -129,6 +130,7 @@ def main():
     generate_subcapture_files(context, os.path.join(outpath, 'layers/subcapture'))
     generate_execution_serialization_files(context, os.path.join(outpath, 'layers/execution_serialization'))
     generate_command_list_split_files(context, os.path.join(outpath, 'layers/command_list_split'))
+    generate_frame_loop_files(context, os.path.join(outpath, 'layers/frame_loop'))
     generate_resource_dumping_files(context, os.path.join(outpath, 'layers/resource_dumping'))
     generate_skip_calls_files(context, os.path.join(outpath, 'layers/skip_calls'))
     generate_ccode_files(context, os.path.join(outpath, 'layers/ccode'))

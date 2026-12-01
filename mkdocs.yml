@@ -95,6 +95,7 @@ nav:
       - DirectX: 
         - 'documentation/DirectX/Overview.md'
         - 'documentation/DirectX/Subcapture.md'
+        - 'documentation/DirectX/FrameLoop.md'
         - 'documentation/DirectX/Plugins.md'
         - 'documentation/DirectX/DirectStorage.md'
         - 'documentation/DirectX/Portability.md'

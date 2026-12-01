@@ -40,6 +40,10 @@ enum TopicId {
   TOPIC_STATISTICS_WRITTEN,
   // The player replayed a frame end of the stream, see FrameEndMessage
   TOPIC_FRAME_END,
+  // Published by the player around a frame range played in a loop, with FrameLoopMessage
+  TOPIC_FRAME_LOOP_BEGIN,
+  TOPIC_FRAME_LOOP_REWIND,
+  TOPIC_FRAME_LOOP_END,
   TOPIC_COUNT
 };
 struct Topic {
@@ -238,6 +242,25 @@ public:
 
 private:
   unsigned frameNumber_{};
+};
+
+class FrameLoopMessage : public Message {
+public:
+  FrameLoopMessage(unsigned startFrame, unsigned endFrame, unsigned iteration)
+      : StartFrame(startFrame), EndFrame(endFrame), Iteration(iteration) {}
+  const unsigned StartFrame{};
+  const unsigned EndFrame{};
+  // Iteration about to start (BEGIN, REWIND) or the last one played (END), from 1
+  const unsigned Iteration{};
+
+  // A command as it is serialized in the stream.
+  struct Command {
+    unsigned Id{};
+    std::vector<char> Data;
+  };
+  // REWIND: commands the subscribers add, which the player runs after the message is delivered
+  // and before the iteration, as if they were read from the stream.
+  std::vector<Command> CommandsToRun;
 };
 
 } // namespace gits

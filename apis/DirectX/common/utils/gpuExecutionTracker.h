@@ -70,6 +70,13 @@ public:
   bool IsCommandQueueWaiting(ObjectKey commandQueueKey);
   void Execute(CommandKey callKey, ObjectKey commandQueueKey, Executable* executable);
   std::optional<UINT64> GetFenceValue(ObjectKey fenceKey) const;
+  // The last value signaled to every fence, to put back when the fences are set back to them.
+  const std::unordered_map<ObjectKey, UINT64>& GetFenceValues() const {
+    return m_SignaledFences;
+  }
+  void SetFenceValues(const std::unordered_map<ObjectKey, UINT64>& fenceValues) {
+    m_SignaledFences = fenceValues;
+  }
   std::vector<Executable*>& GetReadyExecutables() {
     return m_ReadyExecutables;
   }

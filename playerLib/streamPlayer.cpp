@@ -13,6 +13,8 @@
 #include "messageBus.h"
 #include "streamReader.h"
 #include "streamLegacyReader.h"
+#include "streamLoopingReader.h"
+#include "frameLoop.h"
 #include "streamHeader.h"
 #include "removedApis.h"
 #include "commandFactory.h"
@@ -378,10 +380,29 @@ void PlayStream(const std::filesystem::path& streamPath) {
   }
   commonCommandFactory.Initialize(nullptr, &stateRestoreTimer, &playbackTimer);
 
+  // With the frame loop enabled, the first run for a stream plays it normally while the API layers
+  // analyze it. Later runs find the analysis file and loop.
+  const bool frameLoop = Configurator::Get().common.player.loop.enabled;
+  stream::FrameLoopRange frameLoopRange{};
+  const unsigned frameLoopIterations = stream::GetFrameLoopIterations();
+  if (frameLoop) {
+    if (header.GetApi() != stream::StreamHeader::Api::API_DIRECTX || header.IsLegacyStream()) {
+      LOG_ERROR << "Frame loop: only DirectX 12 streams can be looped";
+      exit(EXIT_FAILURE);
+    }
+    frameLoopRange = stream::GetFrameLoopRange();
+    if (frameLoopIterations == 1 && stream::FrameLoopAnalysisExists()) {
+      LOG_INFO << "Frame loop: Common.Player.Loop.Iterations is 1, the stream is played normally";
+    }
+  }
+
   std::unique_ptr<stream::BaseStreamReader> streamReader;
 #if defined GITS_PLATFORM_WINDOWS_X64
   if (stream::StreamHeader::Get().IsLegacyStream()) {
     streamReader.reset(new stream::StreamLegacyReader(commandFactories, stream));
+  } else if (frameLoop && frameLoopIterations != 1 && stream::FrameLoopAnalysisExists()) {
+    streamReader.reset(new stream::StreamLoopingReader(commandFactories, stream, frameLoopRange,
+                                                       frameLoopIterations));
   } else {
     streamReader.reset(new stream::StreamReader(commandFactories, stream));
   }

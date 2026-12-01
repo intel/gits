@@ -180,6 +180,29 @@ Configuration:
               GITS plugins are shared libraries that are loaded by GITS Player at runtime.
               This option is shared by all backends (DirectX12 and Vulkan).
             LegacyPaths: ["DirectX.Player.Plugins", "DirectX.Playback.Plugins"]
+          - Name: Loop
+            Type: Group
+            Description:
+              Frame loop settings. Replays a range of frames repeatedly, restoring the GPU state
+              the range changes before every repetition. Only supported by the DirectX backend.
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description:
+                  Whether frame looping is enabled. The first run for a stream analyzes it and
+                  writes frameLoopAnalysis.txt next to it; later runs loop.
+              - Name: frames
+                Type: std::string
+                Default: ""
+                Description:
+                  Range to loop, 'S' or 'S-E', frames numbered from 1.
+              - Name: iterations
+                Type: uint32_t
+                Default: 1
+                Description:
+                  Number of times the range is played. Playback then continues after the range.
+                  0 repeats the range until playback stops (ExitFrame or closing the window).
           - Name: Subcapture
             Type: Group
             Description:

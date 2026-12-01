@@ -26,6 +26,7 @@ class PlayerManager;
 class ReplayCustomizationLayer : public Layer {
 public:
   ReplayCustomizationLayer(PlayerManager& manager);
+  ~ReplayCustomizationLayer() override;
   void Pre(IUnknownReleaseCommand& command) override;
   void Post(IUnknownReleaseCommand& command) override;
   void Pre(xessD3D12ExecuteCommand& command) override;
@@ -293,6 +294,9 @@ private:
   std::unordered_map<ObjectKey, HWND> m_SwapChainCapturedWindows;
   std::unordered_set<ObjectKey> m_ExclusiveFullscreenSwapChains;
   GpuExecutionTracker m_GpuExecutionTracker;
+  // Tracked fence values when a frame loop starts, put back when the loop rewinds the fences.
+  std::unordered_map<ObjectKey, UINT64> m_LoopStartFenceValues;
+  std::vector<unsigned> m_FrameLoopSubscriptions;
   std::vector<DXGI_FORMAT> m_CastableFormats;
   std::vector<UINT> m_CapturedLayoutIndexes;
 };

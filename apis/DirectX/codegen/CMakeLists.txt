@@ -32,6 +32,7 @@ set(SCRIPTS_SRC
   generator_subcapture.py
   generator_execution_serialization.py
   generator_command_list_split.py
+  generator_frame_loop.py
   generator_resource_dumping.py
   generator_skip_calls.py
   generator_ccode.py

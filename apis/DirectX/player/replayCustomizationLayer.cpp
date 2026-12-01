@@ -13,6 +13,7 @@
 #include "interfaceArgumentUpdaters.h"
 #include "keyUtils.h"
 #include "to_string/toStr.h"
+#include "messageBus.h"
 #include "log.h"
 
 #include <d3dx12.h>
@@ -50,6 +51,22 @@ ReplayCustomizationLayer::ReplayCustomizationLayer(PlayerManager& manager)
   m_UseAddressPinning =
       Configurator::Get().directx.player.addressPinning == AddressPinningMode::USE;
   m_NonIncrementalFenceWait = Configurator::Get().directx.player.nonIncrementalFenceWait;
+  if (m_NonIncrementalFenceWait) {
+    m_FrameLoopSubscriptions.push_back(MessageBus::get().subscribe(
+        {PUBLISHER_PLAYER, TOPIC_FRAME_LOOP_BEGIN}, [this](Topic, const MessagePtr&) {
+          m_LoopStartFenceValues = m_GpuExecutionTracker.GetFenceValues();
+        }));
+    m_FrameLoopSubscriptions.push_back(MessageBus::get().subscribe(
+        {PUBLISHER_PLAYER, TOPIC_FRAME_LOOP_REWIND}, [this](Topic, const MessagePtr&) {
+          m_GpuExecutionTracker.SetFenceValues(m_LoopStartFenceValues);
+        }));
+  }
+}
+
+ReplayCustomizationLayer::~ReplayCustomizationLayer() {
+  for (unsigned subscription : m_FrameLoopSubscriptions) {
+    MessageBus::get().unsubscribe(subscription);
+  }
 }
 
 void ReplayCustomizationLayer::Pre(IUnknownReleaseCommand& c) {

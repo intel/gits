@@ -53,6 +53,7 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   m_SkipCallsLayerGroup.LoadLayers();
   m_PortabilityLayerGroup.LoadLayers(registerResourceCallback);
   m_AddressPinningLayerGroup.LoadLayers();
+  m_FrameLoopLayerGroup.LoadLayers();
 
   // Get layers from LayerGroups
   Layer* skipCallsOnConfigLayer = m_SkipCallsLayerGroup.GetLayer("SkipCallsOnConfig");
@@ -76,6 +77,10 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   Layer* accelerationStructuresDumpLayer =
       m_ResourceDumpingLayerGroup.GetLayer("AccelerationStructuresDump");
   Layer* rootSignatureDumpLayer = m_ResourceDumpingLayerGroup.GetLayer("RootSignatureDump");
+  Layer* frameLoopLayer = m_FrameLoopLayerGroup.GetLayer("FrameLoop");
+  Layer* commandListRecordingLayer = m_FrameLoopLayerGroup.GetLayer("CommandListRecording");
+  Layer* objectCreationLayer = m_FrameLoopLayerGroup.GetLayer("ObjectCreation");
+  Layer* frameLoopAnalysisLayer = m_FrameLoopLayerGroup.GetLayer("FrameLoopAnalysis");
   Layer* addressPinningLayer = nullptr;
   if (Configurator::Get().common.player.execute) {
     addressPinningLayer = m_AddressPinningLayerGroup.GetLayer("AddressPinningUse");
@@ -139,6 +144,10 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
       m_PreLayers.push_back(layer);
     }
   };
+  // First, so that it keeps the commands as they are in the stream.
+  enablePreLayer(commandListRecordingLayer);
+  // Before the others, so that the releases it skips are skipped for them.
+  enablePreLayer(frameLoopLayer);
   enablePreLayer(skipCallsOnConfigLayer);
   enablePreLayer(skipCallsOnResultLayer);
   enablePreLayer(multithreadedShaderCompilationResolveLayer.get());
@@ -164,6 +173,7 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   enablePreLayer(accelerationStructuresDumpLayer);
   enablePreLayer(imGuiHUDLayer.get());
   enablePreLayer(ccodeLayer.get());
+  enablePreLayer(frameLoopAnalysisLayer);
 
   // Enable Post layers
   // Insertion order determines execution order
@@ -198,6 +208,9 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   enablePostLayer(commandListSplitLayer);
   enablePostLayer(imGuiHUDLayer.get());
   enablePostLayer(ccodeLayer.get());
+  enablePostLayer(frameLoopAnalysisLayer);
+  enablePostLayer(objectCreationLayer);
+  enablePostLayer(frameLoopLayer);
 
   // Enable plugin layers
   for (const auto& plugin : pluginService.GetPlugins()) {
@@ -240,6 +253,7 @@ void PlayerLayerManager::Reset() {
   m_SkipCallsLayerGroup.ResetLayers();
   m_PortabilityLayerGroup.ResetLayers();
   m_AddressPinningLayerGroup.ResetLayers();
+  m_FrameLoopLayerGroup.ResetLayers();
 
   m_LayersOwner.clear();
 }

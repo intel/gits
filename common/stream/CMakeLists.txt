@@ -27,6 +27,8 @@ set(STREAM_SRC_HEADERS
   ${STREAM_HEADER_DIR}/streamHeader.h
   ${STREAM_HEADER_DIR}/streamReader.h
   ${STREAM_HEADER_DIR}/streamLegacyReader.h
+  ${STREAM_HEADER_DIR}/streamLoopingReader.h
+  ${STREAM_HEADER_DIR}/frameLoop.h
   ${STREAM_HEADER_DIR}/commandRunner.h
   ${STREAM_HEADER_DIR}/commandFactory.h
   ${STREAM_HEADER_DIR}/commandSerializer.h
@@ -44,6 +46,8 @@ set(STREAM_SRC_SOURCES
   ${STREAM_SOURCE_DIR}/streamHeader.cpp
   ${STREAM_SOURCE_DIR}/streamReader.cpp
   ${STREAM_SOURCE_DIR}/streamLegacyReader.cpp
+  ${STREAM_SOURCE_DIR}/streamLoopingReader.cpp
+  ${STREAM_SOURCE_DIR}/frameLoop.cpp
   ${STREAM_SOURCE_DIR}/streamWriter.cpp
   ${STREAM_SOURCE_DIR}/streamCompressor.cpp
   ${STREAM_SOURCE_DIR}/diskSpaceCheck.cpp

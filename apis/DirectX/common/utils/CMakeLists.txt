@@ -16,6 +16,8 @@ set(UTILS_FILES
   ${SRC_DIR}/resourceDump.cpp
   ${SRC_DIR}/gpuExecutionTracker.h
   ${SRC_DIR}/gpuExecutionTracker.cpp
+  ${SRC_DIR}/resourceUsageTrackingService.h
+  ${SRC_DIR}/resourceUsageTrackingService.cpp
   ${SRC_DIR}/gpuExecutionFlusher.h
   ${SRC_DIR}/gpuExecutionFlusher.cpp
   ${SRC_DIR}/keyUtils.h
