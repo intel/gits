@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 #include <mutex>
+#include <wrl/client.h>
 
 namespace gits {
 namespace DirectX {
@@ -24,6 +25,7 @@ public:
 
   void Post(IDXGISwapChainGetBufferCommand& command) override;
   void Pre(IUnknownReleaseCommand& command) override;
+  void Post(IUnknownReleaseCommand& command) override;
   void Pre(IDXGISwapChainResizeBuffersCommand& command) override;
   void Post(IDXGISwapChainResizeBuffersCommand& command) override;
   void Pre(IDXGISwapChain3ResizeBuffers1Command& command) override;
@@ -35,10 +37,14 @@ public:
 
 private:
   void RemoveSwapChainBufferWrappersOnResize(ObjectKey swapChainKey);
+  void HoldDxgiParents(IUnknown* object);
+  void ReleaseDxgiParents();
 
   std::unordered_map<ObjectKey, ObjectKey> m_SwapChainByBufferKey;
   std::unordered_map<ObjectKey, std::unordered_set<IUnknown*>> m_BuffersBySwapChainKey;
   std::mutex m_Mutex;
+  static thread_local std::vector<Microsoft::WRL::ComPtr<IDXGIObject>> m_DxgiParents;
+  std::mutex m_DxgiParentsMutex;
 };
 
 } // namespace DirectX

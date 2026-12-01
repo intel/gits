@@ -18,6 +18,9 @@
 namespace gits {
 namespace DirectX {
 
+thread_local std::vector<Microsoft::WRL::ComPtr<IDXGIObject>>
+    InterceptorCustomizationLayer::m_DxgiParents;
+
 void InterceptorCustomizationLayer::Post(IDXGISwapChainGetBufferCommand& c) {
   if (c.m_Result.Value == S_OK) {
     std::lock_guard<std::mutex> lock(m_Mutex);
@@ -35,6 +38,8 @@ void InterceptorCustomizationLayer::Pre(IUnknownReleaseCommand& c) {
   if (result != 1) {
     return;
   }
+
+  HoldDxgiParents(c.m_Object.Value);
 
   std::lock_guard<std::mutex> lock(m_Mutex);
   auto itSwapChain = m_SwapChainByBufferKey.find(c.m_Object.Key);
@@ -58,6 +63,40 @@ void InterceptorCustomizationLayer::Pre(IUnknownReleaseCommand& c) {
   }
   m_SwapChainByBufferKey.erase(itSwapChain);
   m_BuffersBySwapChainKey.erase(itBuffers);
+}
+
+void InterceptorCustomizationLayer::Post(IUnknownReleaseCommand& c) {
+  if (!m_DxgiParents.empty()) {
+    ReleaseDxgiParents();
+  }
+}
+
+void InterceptorCustomizationLayer::HoldDxgiParents(IUnknown* object) {
+  Microsoft::WRL::ComPtr<IDXGIObject> child;
+  if (FAILED(object->QueryInterface(IID_PPV_ARGS(&child)))) {
+    return;
+  }
+  Microsoft::WRL::ComPtr<IDXGIObject> parent;
+  while (SUCCEEDED(child->GetParent(IID_PPV_ARGS(&parent)))) {
+    m_DxgiParents.push_back(parent);
+    child = std::move(parent);
+  }
+}
+
+void InterceptorCustomizationLayer::ReleaseDxgiParents() {
+  std::lock_guard<std::mutex> lock(m_DxgiParentsMutex);
+  for (Microsoft::WRL::ComPtr<IDXGIObject>& parent : m_DxgiParents) {
+    parent->AddRef();
+    if (parent->Release() == 1) {
+      IUnknownWrapper* wrapper = CaptureManager::Get().FindWrapper(parent.Get());
+      if (wrapper) {
+        CaptureManager::Get().RemoveWrapper(wrapper);
+        delete wrapper;
+      }
+    }
+    parent.Reset();
+  }
+  m_DxgiParents.clear();
 }
 
 void InterceptorCustomizationLayer::RemoveSwapChainBufferWrappersOnResize(ObjectKey swapChainKey) {
