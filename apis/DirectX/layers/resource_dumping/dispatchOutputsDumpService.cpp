@@ -203,6 +203,7 @@ bool DispatchOutputsDumpService::IsUav(BarrierState resourceState) const {
            resourceState.State == D3D12_RESOURCE_STATE_COMMON;
   } else {
     return resourceState.Layout == D3D12_BARRIER_LAYOUT_COMMON ||
+           resourceState.Layout == D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS ||
            resourceState.Layout == D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS ||
            resourceState.Layout == D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS;
   }
