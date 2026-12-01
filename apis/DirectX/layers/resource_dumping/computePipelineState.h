@@ -13,6 +13,7 @@
 #include "pipelineBindingState.h"
 #include "descriptorHeapTracker.h"
 #include "descriptorRootSignatureService.h"
+#include "shaderReflection.h"
 
 #include <filesystem>
 #include <fstream>
@@ -28,10 +29,19 @@ public:
   void SetStateDesc(const D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument* stateDesc) {
     m_StateDesc = stateDesc;
     m_StateStreamDesc = nullptr;
+    m_ShaderBindingsValid = false;
   }
   void SetStateDesc(const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* stateDesc) {
     m_StateStreamDesc = stateDesc;
     m_StateDesc = nullptr;
+    m_ShaderBindingsValid = false;
+  }
+  void ClearStateDesc() {
+    m_StateDesc = nullptr;
+    m_StateStreamDesc = nullptr;
+    m_ShaderBindings.Reset();
+    m_ShaderBindingsValid = false;
+    m_ShaderBindingsFailed = false;
   }
   void DumpState(const std::wstring& dumpDir, ID3D12GraphicsCommandListDispatchCommand& c);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
@@ -50,9 +60,13 @@ public:
 private:
   void DumpState(std::ofstream& stream);
   void DumpStateDesc(std::ofstream& stream);
+  const PipelineShaderBindings* GetShaderBindings();
 
 private:
   PipelineBindingState m_BindingState;
+  PipelineShaderBindings m_ShaderBindings;
+  bool m_ShaderBindingsValid{};
+  bool m_ShaderBindingsFailed{};
   DescriptorHeapTracker& m_DescriptorService;
   const D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument* m_StateDesc{};
   const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* m_StateStreamDesc{};

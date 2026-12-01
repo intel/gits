@@ -72,13 +72,79 @@ void PipelineBindingState::SetShaderResourceView(unsigned parameterIndex,
   binding.Descriptor.ResourceOffset = resourceOffset;
 }
 
-void PipelineBindingState::DumpState(std::ofstream& stream) {
-  stream << "Bindings\n";
+void PipelineBindingState::DumpState(std::ofstream& stream,
+                                     const PipelineShaderBindings* usedBindings) {
+  const std::string unreflectedStages =
+      usedBindings ? usedBindings->GetUnreflectedStages() : std::string{};
+  stream << "Bindings";
+  if (usedBindings) {
+    stream << (unreflectedStages.empty()
+                   ? " (used by shaders only)"
+                   : " (used by shaders only - shader reflection incomplete)");
+  }
+  stream << "\n";
+  if (usedBindings) {
+    if (!unreflectedStages.empty()) {
+      stream << "\tShader reflection failed for " << unreflectedStages
+             << " - all bindings visible to these stages are dumped\n";
+    }
+    if (usedBindings->UsesDirectHeapIndexing(false)) {
+      stream << "\tShaders access ResourceDescriptorHeap directly - used descriptors unknown\n";
+    }
+    if (usedBindings->UsesDirectHeapIndexing(true)) {
+      stream << "\tShaders access SamplerDescriptorHeap directly - used descriptors unknown\n";
+    }
+  }
+  if (!m_RootSignatureDesc) {
+    return;
+  }
   for (unsigned parameterIndex = 0; parameterIndex < m_RootSignatureDesc->NumParameters;
        ++parameterIndex) {
     auto it = m_Bindings.find(parameterIndex);
     if (it != m_Bindings.end()) {
       const D3D12_ROOT_PARAMETER1& rootParameter = m_RootSignatureDesc->pParameters[parameterIndex];
+      const D3D12_SHADER_VISIBILITY visibility = rootParameter.ShaderVisibility;
+
+      if (usedBindings) {
+        bool used = false;
+        switch (rootParameter.ParameterType) {
+        case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE:
+          for (unsigned r = 0; r < rootParameter.DescriptorTable.NumDescriptorRanges && !used;
+               ++r) {
+            const D3D12_DESCRIPTOR_RANGE1& range =
+                rootParameter.DescriptorTable.pDescriptorRanges[r];
+            used = usedBindings->IsRangeUsed(visibility, range.RangeType, range.RegisterSpace,
+                                             range.BaseShaderRegister, range.NumDescriptors, true);
+          }
+          break;
+        case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+          used = usedBindings->IsUsed(visibility, D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
+                                      rootParameter.Constants.RegisterSpace,
+                                      rootParameter.Constants.ShaderRegister, false);
+          break;
+        case D3D12_ROOT_PARAMETER_TYPE_CBV:
+          used = usedBindings->IsUsed(visibility, D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
+                                      rootParameter.Descriptor.RegisterSpace,
+                                      rootParameter.Descriptor.ShaderRegister, false);
+          break;
+        case D3D12_ROOT_PARAMETER_TYPE_SRV:
+          used = usedBindings->IsUsed(visibility, D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                                      rootParameter.Descriptor.RegisterSpace,
+                                      rootParameter.Descriptor.ShaderRegister, false);
+          break;
+        case D3D12_ROOT_PARAMETER_TYPE_UAV:
+          used = usedBindings->IsUsed(visibility, D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                                      rootParameter.Descriptor.RegisterSpace,
+                                      rootParameter.Descriptor.ShaderRegister, false);
+          break;
+        default:
+          used = true;
+        }
+        if (!used) {
+          continue;
+        }
+      }
+
       stream << "\tBinding[" << parameterIndex << "] " << toStr(rootParameter.ParameterType);
 
       Binding& binding = it->second;
@@ -91,6 +157,18 @@ void PipelineBindingState::DumpState(std::ofstream& stream) {
              rangeIndex < rootParameter.DescriptorTable.NumDescriptorRanges; ++rangeIndex) {
           const D3D12_DESCRIPTOR_RANGE1& range =
               rootParameter.DescriptorTable.pDescriptorRanges[rangeIndex];
+          if (usedBindings &&
+              !usedBindings->IsRangeUsed(visibility, range.RangeType, range.RegisterSpace,
+                                         range.BaseShaderRegister, range.NumDescriptors, true)) {
+            if (range.NumDescriptors != UINT_MAX) {
+              if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
+                index = range.OffsetInDescriptorsFromTableStart +
+                        binding.DescriptorTable.DescriptorHeapIndex;
+              }
+              index += range.NumDescriptors;
+            }
+            continue;
+          }
           stream << "\t\tRange[" << rangeIndex << "] " << toStr(range.RangeType);
           if (range.NumDescriptors == UINT_MAX) {
             stream << " UNBOUNDED\n";
@@ -101,6 +179,12 @@ void PipelineBindingState::DumpState(std::ofstream& stream) {
                       binding.DescriptorTable.DescriptorHeapIndex;
             }
             for (unsigned i = 0; i < range.NumDescriptors; ++i) {
+              if (usedBindings &&
+                  !usedBindings->IsUsed(visibility, range.RangeType, range.RegisterSpace,
+                                        range.BaseShaderRegister + i, true)) {
+                ++index;
+                continue;
+              }
               DescriptorHeapTracker::Descriptor* descriptor = m_DescriptorService.GetDescriptor(
                   binding.DescriptorTable.DescriptorHeapKey, index);
               if (range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) {

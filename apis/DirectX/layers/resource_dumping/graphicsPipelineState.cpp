@@ -12,6 +12,7 @@
 #include "shaderDump.h"
 #include "to_string/toStr.h"
 #include "to_string/enumToStrAuto.h"
+#include "configurationLib.h"
 
 namespace gits {
 namespace DirectX {
@@ -19,6 +20,9 @@ namespace DirectX {
 void GraphicsPipelineState::Reset() {
   m_StateDesc = nullptr;
   m_StateStreamDesc = nullptr;
+  m_ShaderBindings.Reset();
+  m_ShaderBindingsValid = false;
+  m_ShaderBindingsFailed = false;
   m_RootSignatureKey = ObjectKey{};
   m_RootSignatureDesc = nullptr;
   m_BindingState.Reset();
@@ -111,6 +115,24 @@ void GraphicsPipelineState::RSSetViewports(ID3D12GraphicsCommandListRSSetViewpor
 }
 
 void GraphicsPipelineState::SOSetTargets(ID3D12GraphicsCommandListSOSetTargetsCommand& c) {}
+
+const PipelineShaderBindings* GraphicsPipelineState::GetShaderBindings() {
+  if (!Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings) {
+    return nullptr;
+  }
+  if (!m_ShaderBindingsValid) {
+    m_ShaderBindingsFailed = false;
+    if (m_StateDesc && m_StateDesc->Value) {
+      m_ShaderBindings.SetGraphicsPipeline(*m_StateDesc->Value);
+    } else if (m_StateStreamDesc && m_StateStreamDesc->Value) {
+      m_ShaderBindingsFailed = !m_ShaderBindings.SetPipelineStream(*m_StateStreamDesc->Value);
+    } else {
+      return nullptr;
+    }
+    m_ShaderBindingsValid = true;
+  }
+  return m_ShaderBindingsFailed ? nullptr : &m_ShaderBindings;
+}
 
 void GraphicsPipelineState::SetGraphicsRoot32BitConstant(
     ID3D12GraphicsCommandListSetGraphicsRoot32BitConstantCommand& c) {
@@ -206,7 +228,7 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   }
 
   stream << "\n";
-  m_BindingState.DumpState(stream);
+  m_BindingState.DumpState(stream, GetShaderBindings());
 
   stream << "\n";
   stream << "RootSignature O" << m_RootSignatureKey;

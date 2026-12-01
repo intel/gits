@@ -308,6 +308,11 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateComma
         if (it != m_PipelineStateDescs.end()) {
           computeState->SetStateDesc(it->second.get());
           graphicsState->SetStateDesc(it->second.get());
+        } else {
+          // Untracked pipeline state (e.g. loaded from a pipeline library): drop the previous
+          // descriptors and reflection so the dump falls back to all bindings.
+          graphicsState->ClearStateDesc();
+          computeState->ClearStateDesc();
         }
       }
     }

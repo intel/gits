@@ -942,6 +942,10 @@ Configuration:
                 Type: bool
                 Default: false
                 Description: Whether dump disassembled shaders
+              - Name: dumpOnlyUsedBindings
+                Type: bool
+                Default: true
+                Description: Dump only bindings referenced by pipeline shaders (based on shader reflection)
           - Name: RaytracingDump
             Type: Group
             Options:

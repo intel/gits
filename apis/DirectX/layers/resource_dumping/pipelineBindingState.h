@@ -10,6 +10,7 @@
 #include "arguments.h"
 
 #include "descriptorHeapTracker.h"
+#include "shaderReflection.h"
 
 #include <d3d12.h>
 #include <fstream>
@@ -39,7 +40,8 @@ public:
   void SetShaderResourceView(unsigned parameterIndex,
                              ObjectKey resourceKey,
                              unsigned resourceOffset);
-  void DumpState(std::ofstream& stream);
+  // usedBindings - if set only bindings referenced by shaders are dumped
+  void DumpState(std::ofstream& stream, const PipelineShaderBindings* usedBindings = nullptr);
 
 private:
   void DumpShaderResourceView(std::ofstream& stream, const D3D12_SHADER_RESOURCE_VIEW_DESC& desc);

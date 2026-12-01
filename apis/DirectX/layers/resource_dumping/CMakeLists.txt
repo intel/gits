@@ -81,6 +81,8 @@ set(PIPELINE_STATE_DUMP_SRC
   ${SRC_DIR}/pipelineStateStreamDescDump.cpp
   ${SRC_DIR}/shaderDisassembler.h
   ${SRC_DIR}/shaderDisassembler.cpp
+  ${SRC_DIR}/shaderReflection.h
+  ${SRC_DIR}/shaderReflection.cpp
   ${SRC_DIR}/shaderDump.h
   ${SRC_DIR}/shaderDump.cpp
 )

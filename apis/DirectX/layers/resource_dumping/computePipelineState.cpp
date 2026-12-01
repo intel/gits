@@ -11,6 +11,7 @@
 #include "pipelineStateStreamDescDump.h"
 #include "shaderDump.h"
 #include "to_string/toStr.h"
+#include "configurationLib.h"
 
 #include <fstream>
 
@@ -20,6 +21,9 @@ namespace DirectX {
 void ComputePipelineState::Reset() {
   m_StateDesc = nullptr;
   m_StateStreamDesc = nullptr;
+  m_ShaderBindings.Reset();
+  m_ShaderBindingsValid = false;
+  m_ShaderBindingsFailed = false;
   m_RootSignatureKey = ObjectKey{};
   m_RootSignatureDesc = nullptr;
   m_BindingState.Reset();
@@ -72,6 +76,24 @@ void ComputePipelineState::SetComputeRootDescriptorTable(
                                     c.m_BaseDescriptor.Index);
 }
 
+const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
+  if (!Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings) {
+    return nullptr;
+  }
+  if (!m_ShaderBindingsValid) {
+    m_ShaderBindingsFailed = false;
+    if (m_StateDesc && m_StateDesc->Value) {
+      m_ShaderBindings.SetComputePipeline(*m_StateDesc->Value);
+    } else if (m_StateStreamDesc && m_StateStreamDesc->Value) {
+      m_ShaderBindingsFailed = !m_ShaderBindings.SetPipelineStream(*m_StateStreamDesc->Value);
+    } else {
+      return nullptr;
+    }
+    m_ShaderBindingsValid = true;
+  }
+  return m_ShaderBindingsFailed ? nullptr : &m_ShaderBindings;
+}
+
 void ComputePipelineState::DumpState(const std::wstring& dumpDir,
                                      ID3D12GraphicsCommandListDispatchCommand& c) {
   std::wstring dumpName = dumpDir + L"/dispatch_" + keyToWStr(c.Key) + L".txt";
@@ -83,7 +105,7 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir,
 
 void ComputePipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
-  m_BindingState.DumpState(stream);
+  m_BindingState.DumpState(stream, GetShaderBindings());
 
   stream << "\n";
   stream << "RootSignature O" << m_RootSignatureKey;
