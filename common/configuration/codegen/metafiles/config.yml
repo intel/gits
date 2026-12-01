@@ -938,6 +938,10 @@ Configuration:
                 Type: std::string
                 Default: ""
                 Description: Comma separated list of command keys of draws and dispatches
+              - Name: disassembleShaders
+                Type: bool
+                Default: false
+                Description: Whether dump disassembled shaders
           - Name: RaytracingDump
             Type: Group
             Options:

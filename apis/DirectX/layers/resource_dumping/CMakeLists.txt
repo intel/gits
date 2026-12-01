@@ -79,6 +79,10 @@ set(PIPELINE_STATE_DUMP_SRC
   ${SRC_DIR}/pipelineBindingState.cpp
   ${SRC_DIR}/pipelineStateStreamDescDump.h
   ${SRC_DIR}/pipelineStateStreamDescDump.cpp
+  ${SRC_DIR}/shaderDisassembler.h
+  ${SRC_DIR}/shaderDisassembler.cpp
+  ${SRC_DIR}/shaderDump.h
+  ${SRC_DIR}/shaderDump.cpp
 )
 source_group("pipeline_state_dump" FILES ${PIPELINE_STATE_DUMP_SRC})
 
@@ -106,6 +110,11 @@ target_include_directories(DirectX_resource_dumping PRIVATE
 target_link_libraries(DirectX_resource_dumping PRIVATE
   DirectX_layer_interface
   DirectX_utils
+  dxcompiler.lib
+  d3dcompiler.lib
 )
+
+target_link_libraries(DirectX_resource_dumping INTERFACE delayimp.lib)
+target_link_options(DirectX_resource_dumping INTERFACE "/DELAYLOAD:dxcompiler.dll")
 
 set_target_properties(DirectX_resource_dumping PROPERTIES FOLDER DirectX/DirectX_layers)

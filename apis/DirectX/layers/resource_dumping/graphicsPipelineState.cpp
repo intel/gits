@@ -9,6 +9,7 @@
 #include "graphicsPipelineState.h"
 #include "arguments.h"
 #include "pipelineStateStreamDescDump.h"
+#include "shaderDump.h"
 #include "to_string/toStr.h"
 #include "to_string/enumToStrAuto.h"
 
@@ -258,11 +259,11 @@ void GraphicsPipelineState::DumpStateDesc(std::ofstream& stream) {
   stream << "D3D12_GRAPHICS_PIPELINE_STATE_DESC\n";
   stream << "\tRootSignature O" << m_StateDesc->RootSignatureKey << "\n";
 
-  stream << "\tVS BytecodeLength " << desc.VS.BytecodeLength << "\n";
-  stream << "\tPS BytecodeLength " << desc.PS.BytecodeLength << "\n";
-  stream << "\tDS BytecodeLength " << desc.DS.BytecodeLength << "\n";
-  stream << "\tHS BytecodeLength " << desc.HS.BytecodeLength << "\n";
-  stream << "\tGS BytecodeLength " << desc.GS.BytecodeLength << "\n";
+  DumpShader(stream, "VS", desc.VS);
+  DumpShader(stream, "PS", desc.PS);
+  DumpShader(stream, "DS", desc.DS);
+  DumpShader(stream, "HS", desc.HS);
+  DumpShader(stream, "GS", desc.GS);
 
   stream << "\tStreamOutput\n";
   for (unsigned i = 0; i < desc.StreamOutput.NumEntries; ++i) {

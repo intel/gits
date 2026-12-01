@@ -9,6 +9,7 @@
 #include "computePipelineState.h"
 #include "arguments.h"
 #include "pipelineStateStreamDescDump.h"
+#include "shaderDump.h"
 #include "to_string/toStr.h"
 
 #include <fstream>
@@ -108,7 +109,7 @@ void ComputePipelineState::DumpStateDesc(std::ofstream& stream) {
   stream << "D3D12_COMPUTE_PIPELINE_STATE_DESC\n";
   stream << "\tRootSignature O" << m_StateDesc->RootSignatureKey << "\n";
 
-  stream << "\tCS BytecodeLength " << desc.CS.BytecodeLength << "\n";
+  DumpShader(stream, "CS", desc.CS);
 
   stream << "\tNodeMask 0x" << std::hex << desc.NodeMask << std::dec << "\n";
   stream << "\tCachedPSO.CachedBlobSizeInBytes " << desc.CachedPSO.CachedBlobSizeInBytes << "\n";

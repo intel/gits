@@ -9,6 +9,7 @@
 #pragma once
 
 #include "pipelineStateStreamDescDump.h"
+#include "shaderDump.h"
 #include "to_string/toStr.h"
 #include "to_string/enumToStrAuto.h"
 
@@ -35,42 +36,42 @@ void DumpPipelineStateStreamDesc(const D3D12_PIPELINE_STATE_STREAM_DESC_Argument
       break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_VS*>(data);
-      stream << "\tVS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "VS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_VS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_PS*>(data);
-      stream << "\tPS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "PS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_PS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_DS*>(data);
-      stream << "\tDS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "DS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_DS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_HS*>(data);
-      stream << "\tHS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "HS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_HS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_GS*>(data);
-      stream << "\tGS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "GS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_GS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_CS*>(data);
-      stream << "\tCS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "CS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_CS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_AS*>(data);
-      stream << "\tAS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "AS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_AS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS: {
       D3D12_SHADER_BYTECODE& desc = *static_cast<CD3DX12_PIPELINE_STATE_STREAM_MS*>(data);
-      stream << "\tMS BytecodeLength " << desc.BytecodeLength << "\n";
+      DumpShader(stream, "MS", desc);
       offset += sizeof(CD3DX12_PIPELINE_STATE_STREAM_MS);
     } break;
     case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: {
