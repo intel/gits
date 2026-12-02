@@ -134,7 +134,8 @@ void CaptureCustomizationLayer::Pre(vkGetDeviceImageSparseMemoryRequirementsKHRC
 }
 
 void CaptureCustomizationLayer::Post(vkCreateBufferCommand& command) {
-  if (!command.m_pCreateInfo.Value) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pBuffer.Value || (command.m_pBuffer.Value == VK_NULL_HANDLE)) {
     return;
   }
 
@@ -144,7 +145,7 @@ void CaptureCustomizationLayer::Post(vkCreateBufferCommand& command) {
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
-  if (!command.m_pCreateInfo.Value) {
+  if (!command.m_pCreateInfo.Value || !command.m_pImage.Value) {
     return;
   }
 
@@ -154,7 +155,7 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateImageViewCommand& command) {
-  if (!command.m_pCreateInfo.Value) {
+  if (!command.m_pCreateInfo.Value || !command.m_pView.Value) {
     return;
   }
 
@@ -237,6 +238,7 @@ void CaptureCustomizationLayer::Post(vkCreateImageCommand& command) {
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateDeviceCommand& command) {
+  s_DeviceCreateInfo = {};
   if (!command.m_pCreateInfo.Value || !command.m_pDevice.Value) {
     return;
   }
@@ -245,7 +247,6 @@ void CaptureCustomizationLayer::Pre(vkCreateDeviceCommand& command) {
   m_DescriptorBufferService.OnPreCreateDevice(command);
   m_DescriptorHeapService.OnPreCreateDevice(command);
 
-  s_DeviceCreateInfo = {};
 #ifdef GITS_PLATFORM_WINDOWS
   // Write watch tracking of mapped memory imports GITS-allocated host memory into allocations.
   VkDeviceCreateInfo* createInfo = command.m_pCreateInfo.Value;
@@ -282,8 +283,8 @@ void CaptureCustomizationLayer::Post(vkCreateDeviceCommand& command) {
       s_DeviceCreateInfo.HostPointerImportAlignment;
   s_DeviceCreateInfo = {};
 
-  if (!command.m_pDevice.Value || (*command.m_pDevice.Value == VK_NULL_HANDLE) ||
-      !command.m_pCreateInfo.Value || (command.m_Return.Value != VK_SUCCESS)) {
+  if (command.m_Return.Value != VK_SUCCESS || !command.m_pDevice.Value ||
+      (*command.m_pDevice.Value == VK_NULL_HANDLE) || !command.m_pCreateInfo.Value) {
     return;
   }
 
@@ -300,22 +301,31 @@ void CaptureCustomizationLayer::Post(vkCreateDeviceCommand& command) {
 }
 
 void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) {
+  if (!command.m_pMemoryProperties.Value) {
+    return;
+  }
   m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
       command.m_physicalDevice.Key, *command.m_pMemoryProperties.Value);
 }
 
 void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryProperties2Command& command) {
+  if (!command.m_pMemoryProperties.Value) {
+    return;
+  }
   m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
       command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
 }
 
 void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) {
+  if (!command.m_pMemoryProperties.Value) {
+    return;
+  }
   m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
       command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
 }
 
 void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
-  if (!command.m_pAllocateInfo.Value) {
+  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
     return;
   }
 
@@ -338,7 +348,7 @@ void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
 }
 
 void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
-  if (!command.m_pAllocateInfo.Value) {
+  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
     return;
   }
 
@@ -349,16 +359,17 @@ void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
                                           s_AllocateInfo.HostPointerInfo,
                                           s_AllocateInfo.AllocateInfoPtr->allocationSize);
 
+  if (command.m_Return.Value != VK_SUCCESS) {
+    mapTrackingService.ReleaseExternalMemory(s_AllocateInfo.ExternalMemory);
+    return;
+  }
+
   m_RayTracingService.OnPostAllocateMemory(command);
   m_DescriptorBufferService.OnPostAllocateMemory(command);
   m_DescriptorHeapService.OnPostAllocateMemory(command);
 
   if (!mapTrackingService.IsMemoryMappable(command.m_device.Key,
                                            s_AllocateInfo.AllocateInfoModified.memoryTypeIndex)) {
-    return;
-  }
-  if (command.m_Return.Value != VK_SUCCESS) {
-    mapTrackingService.ReleaseExternalMemory(s_AllocateInfo.ExternalMemory);
     return;
   }
 
@@ -382,7 +393,8 @@ void CaptureCustomizationLayer::Post(vkDestroySemaphoreCommand& command) {
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
 void CaptureCustomizationLayer::Post(vkGetMemoryWin32HandleKHRCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pHandle.Value ||
+      !command.m_pGetWin32HandleInfo.Value || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
   stream::ExternalHandleService::Get().AddRecordedExport(
@@ -391,7 +403,8 @@ void CaptureCustomizationLayer::Post(vkGetMemoryWin32HandleKHRCommand& command) 
 }
 
 void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pHandle.Value ||
+      !command.m_pGetWin32HandleInfo.Value || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
   stream::ExternalHandleService::Get().AddRecordedExport(
@@ -401,17 +414,31 @@ void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& comman
 #endif
 
 void CaptureCustomizationLayer::Post(vkMapMemoryCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_ppData.Value ||
+      !*command.m_ppData.Value) {
+    return;
+  }
   m_Manager.GetMapTrackingService().StoreData(command.m_memory.Key, command.m_offset.Value,
                                               command.m_size.Value, command.m_ppData.Value);
 }
 
 void CaptureCustomizationLayer::Post(vkMapMemory2Command& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pMemoryMapInfo.Value ||
+      command.m_pMemoryMapInfo.HandleKeys.empty() || !command.m_ppData.Value ||
+      !*command.m_ppData.Value) {
+    return;
+  }
   m_Manager.GetMapTrackingService().StoreData(
       command.m_pMemoryMapInfo.HandleKeys[0], command.m_pMemoryMapInfo.Value->offset,
       command.m_pMemoryMapInfo.Value->size, command.m_ppData.Value);
 }
 
 void CaptureCustomizationLayer::Post(vkMapMemory2KHRCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pMemoryMapInfo.Value ||
+      command.m_pMemoryMapInfo.HandleKeys.empty() || !command.m_ppData.Value ||
+      !*command.m_ppData.Value) {
+    return;
+  }
   m_Manager.GetMapTrackingService().StoreData(
       command.m_pMemoryMapInfo.HandleKeys[0], command.m_pMemoryMapInfo.Value->offset,
       command.m_pMemoryMapInfo.Value->size, command.m_ppData.Value);
@@ -422,10 +449,16 @@ void CaptureCustomizationLayer::Pre(vkUnmapMemoryCommand& command) {
 }
 
 void CaptureCustomizationLayer::Pre(vkUnmapMemory2Command& command) {
+  if (!command.m_pMemoryUnmapInfo.Value || command.m_pMemoryUnmapInfo.HandleKeys.empty()) {
+    return;
+  }
   m_Manager.GetMapTrackingService().RemoveData(command.m_pMemoryUnmapInfo.HandleKeys[0]);
 }
 
 void CaptureCustomizationLayer::Pre(vkUnmapMemory2KHRCommand& command) {
+  if (!command.m_pMemoryUnmapInfo.Value || command.m_pMemoryUnmapInfo.HandleKeys.empty()) {
+    return;
+  }
   m_Manager.GetMapTrackingService().RemoveData(command.m_pMemoryUnmapInfo.HandleKeys[0]);
 }
 
@@ -450,7 +483,7 @@ void CaptureCustomizationLayer::Pre(vkFlushMappedMemoryRangesCommand& command) {
 }
 
 void CaptureCustomizationLayer::Post(vkInvalidateMappedMemoryRangesCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pMemoryRanges.Value) {
     return;
   }
   const size_t count =
@@ -517,7 +550,8 @@ void CaptureCustomizationLayer::Post(vkGetEventStatusCommand& command) {
 }
 
 void CaptureCustomizationLayer::Post(vkCreateAccelerationStructureKHRCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pAccelerationStructure.Value ||
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pAccelerationStructure.Value ||
       (*command.m_pAccelerationStructure.Value == VK_NULL_HANDLE)) {
     return;
   }
@@ -527,7 +561,8 @@ void CaptureCustomizationLayer::Post(vkCreateAccelerationStructureKHRCommand& co
 }
 
 void CaptureCustomizationLayer::Post(vkCreateAccelerationStructure2KHRCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pAccelerationStructure.Value ||
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pAccelerationStructure.Value ||
       (*command.m_pAccelerationStructure.Value == VK_NULL_HANDLE)) {
     return;
   }
@@ -559,7 +594,7 @@ void CaptureCustomizationLayer::Pre(vkCreateRayTracingPipelinesKHRCommand& comma
 
 void CaptureCustomizationLayer::Post(vkCreateRayTracingPipelinesKHRCommand& command) {
   if ((command.m_Return.Value != VK_SUCCESS) || !command.m_createInfoCount.Value ||
-      !command.m_pCreateInfos.Value) {
+      !command.m_pCreateInfos.Value || !command.m_pPipelines.Value) {
     return;
   }
 

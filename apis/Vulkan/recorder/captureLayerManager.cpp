@@ -20,14 +20,29 @@ namespace vulkan {
 void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
                                      stream::OrderingRecorder& recorder,
                                      PluginService& pluginService) {
-  auto& cfg = Configurator::Get();
+  const auto& cfg = Configurator::Get();
+  const auto& traceCfg = cfg.common.shared.trace;
+  const auto& screenshotsCfg = cfg.common.shared.screenshots;
 
-  std::unique_ptr<Layer> logVkErrorLayer = std::make_unique<LogVkErrorLayer>();
-  std::unique_ptr<Layer> encoderLayer;
-  std::unique_ptr<Layer> hudLayer;
+  auto enablePreLayer = [this](std::unique_ptr<Layer>& layer) {
+    if (layer) {
+      m_PreLayers.push_back(layer.get());
+    }
+  };
 
-  const auto& traceCfg = Configurator::Get().common.shared.trace;
-  const auto& screenshotsCfg = Configurator::Get().common.shared.screenshots;
+  auto enablePostLayer = [this](std::unique_ptr<Layer>& layer) {
+    if (layer) {
+      m_PostLayers.push_back(layer.get());
+    }
+  };
+
+  auto retainLayer = [this](std::unique_ptr<Layer>&& layer) {
+    if (layer) {
+      m_LayersOwner.push_back(std::move(layer));
+    }
+  };
+
+  // The order in which layers are used matters. Do not change it!
 
   std::unique_ptr<Layer> traceLayer;
   if (traceCfg.enabled) {
@@ -43,17 +58,12 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
     screenshotLayer = m_ResourceDumpingLayerGroup->getScreenshotLayer();
   }
 
+  std::unique_ptr<Layer> encoderLayer;
   if (cfg.common.recorder.enabled) {
     m_CaptureCustomizationLayerGroup =
         std::make_unique<CaptureCustomizationLayerGroup>(captureManager, recorder);
     encoderLayer = std::make_unique<EncoderLayer>(recorder);
   }
-
-  auto enablePreLayer = [this](std::unique_ptr<Layer>& layer) {
-    if (layer) {
-      m_PreLayers.push_back(layer.get());
-    }
-  };
 
   if (m_CaptureCustomizationLayerGroup) {
     const auto& layers = m_CaptureCustomizationLayerGroup->GetPreLayers();
@@ -66,21 +76,14 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
     m_PreLayers.push_back(screenshotLayer);
   }
 
+  std::unique_ptr<Layer> hudLayer;
   if (Configurator::IsHudEnabledForApi(gits::ApiBool::VK)) {
     hudLayer = std::make_unique<HudLayer>(captureManager.GetDispatchTablesHolder());
     enablePreLayer(hudLayer);
-  }
-
-  auto enablePostLayer = [this](std::unique_ptr<Layer>& layer) {
-    if (layer) {
-      m_PostLayers.push_back(layer.get());
-    }
-  };
-
-  if (Configurator::IsHudEnabledForApi(gits::ApiBool::VK)) {
     enablePostLayer(hudLayer);
   }
 
+  std::unique_ptr<Layer> logVkErrorLayer = std::make_unique<LogVkErrorLayer>();
   enablePostLayer(logVkErrorLayer);
   if (m_CaptureCustomizationLayerGroup) {
     const auto& layers = m_CaptureCustomizationLayerGroup->GetPostLayers();
@@ -94,21 +97,12 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   }
 
   // The encoder must run before post-encoder capture layers.
+  // i.e. VirtualSwapchainCaptureLayer needs to be placed after the encoder layer.
   enablePostLayer(encoderLayer);
-
-  auto retainLayer = [this](std::unique_ptr<Layer>&& layer) {
-    if (layer) {
-      m_LayersOwner.push_back(std::move(layer));
-    }
-  };
 
   retainLayer(std::move(logVkErrorLayer));
   retainLayer(std::move(traceLayer));
-
-  if (Configurator::IsHudEnabledForApi(gits::ApiBool::VK)) {
-    retainLayer(std::move(hudLayer));
-  }
-
+  retainLayer(std::move(hudLayer));
   retainLayer(std::move(encoderLayer));
 
   for (const auto& plugin : pluginService.GetPlugins()) {

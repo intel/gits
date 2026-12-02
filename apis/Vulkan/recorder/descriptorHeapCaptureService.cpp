@@ -297,9 +297,7 @@ void DescriptorHeapCaptureService::OnPreAllocateMemory(vkAllocateMemoryCommand& 
 }
 
 void DescriptorHeapCaptureService::OnPostAllocateMemory(vkAllocateMemoryCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pMemory.Value ||
-      !command.m_pAllocateInfo.Value ||
-      !GetCapabilities(command.m_device.Key).DescriptorHeapCaptureReplay) {
+  if (!GetCapabilities(command.m_device.Key).DescriptorHeapCaptureReplay) {
     return;
   }
 

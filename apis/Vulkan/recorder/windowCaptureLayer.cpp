@@ -16,15 +16,21 @@ namespace gits {
 namespace vulkan {
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
+
 void WindowCaptureLayer::Pre(vkCreateWin32SurfaceKHRCommand& command) {
-  RECT clientRect;
-  BOOL ret = GetClientRect(command.m_pCreateInfo.Value->hwnd, &clientRect);
-  GITS_ASSERT(ret);
+  if (!command.m_pCreateInfo.Value || !command.m_pSurface.Value) {
+    return;
+  }
+  RECT clientRect{};
+  if (!GetClientRect(command.m_pCreateInfo.Value->hwnd, &clientRect)) {
+    return;
+  }
   int32_t width = clientRect.right - clientRect.left;
   int32_t height = clientRect.bottom - clientRect.top;
-  RECT windowRect;
-  ret = GetWindowRect(command.m_pCreateInfo.Value->hwnd, &windowRect);
-  GITS_ASSERT(ret);
+  RECT windowRect{};
+  if (!GetWindowRect(command.m_pCreateInfo.Value->hwnd, &windowRect)) {
+    return;
+  }
   int32_t x = windowRect.left + clientRect.left;
   int32_t y = windowRect.top + clientRect.top;
   bool isVisible = IsWindowVisible(command.m_pCreateInfo.Value->hwnd) == TRUE;
@@ -47,30 +53,40 @@ void WindowCaptureLayer::Pre(vkCreateWin32SurfaceKHRCommand& command) {
 }
 
 void WindowCaptureLayer::Post(vkCreateWin32SurfaceKHRCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS && command.m_pSurface.Value) {
-    HWND hwnd = command.m_pCreateInfo.Value->hwnd;
-    RECT clientRect;
-    BOOL ret = GetClientRect(hwnd, &clientRect);
-    GITS_ASSERT(ret);
-    int32_t width = clientRect.right - clientRect.left;
-    int32_t height = clientRect.bottom - clientRect.top;
-    RECT windowRect;
-    ret = GetWindowRect(hwnd, &windowRect);
-    GITS_ASSERT(ret);
-    int32_t x = windowRect.left;
-    int32_t y = windowRect.top;
-    bool visible = IsWindowVisible(hwnd) == TRUE;
-    m_WindowTrackingService.StoreSurface(
-        *command.m_pSurface.Value, CreateWindowMetaCommand::DisplayProtocol::WIN,
-        reinterpret_cast<uint64_t>(hwnd),
-        reinterpret_cast<uint64_t>(command.m_pCreateInfo.Value->hinstance), x, y, width, height,
-        visible);
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pSurface.Value) {
+    return;
   }
+  HWND hwnd = command.m_pCreateInfo.Value->hwnd;
+  RECT clientRect{};
+  if (!GetClientRect(hwnd, &clientRect)) {
+    return;
+  }
+  int32_t width = clientRect.right - clientRect.left;
+  int32_t height = clientRect.bottom - clientRect.top;
+  RECT windowRect{};
+  if (!GetWindowRect(hwnd, &windowRect)) {
+    return;
+  }
+  int32_t x = windowRect.left;
+  int32_t y = windowRect.top;
+  bool visible = IsWindowVisible(hwnd) == TRUE;
+  m_WindowTrackingService.StoreSurface(
+      *command.m_pSurface.Value, CreateWindowMetaCommand::DisplayProtocol::WIN,
+      reinterpret_cast<uint64_t>(hwnd),
+      reinterpret_cast<uint64_t>(command.m_pCreateInfo.Value->hinstance), x, y, width, height,
+      visible);
 }
-#endif
+
+#endif // VK_USE_PLATFORM_WIN32_KHR
 
 #ifdef VK_USE_PLATFORM_XLIB_KHR
+
 void WindowCaptureLayer::Pre(vkCreateXlibSurfaceKHRCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pCreateInfo.Value ||
+      !command.m_pCreateInfo.Value->dpy) {
+    return;
+  }
   Display* display = command.m_pCreateInfo.Value->dpy;
   Window window = command.m_pCreateInfo.Value->window;
 
@@ -113,7 +129,8 @@ void WindowCaptureLayer::Pre(vkCreateXlibSurfaceKHRCommand& command) {
 }
 
 void WindowCaptureLayer::Post(vkCreateXlibSurfaceKHRCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pSurface.Value) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pSurface.Value ||
+      !command.m_pCreateInfo.Value || !command.m_pCreateInfo.Value->dpy) {
     return;
   }
   Display* display = command.m_pCreateInfo.Value->dpy;
@@ -147,10 +164,16 @@ void WindowCaptureLayer::Post(vkCreateXlibSurfaceKHRCommand& command) {
       reinterpret_cast<uint64_t>(display), reinterpret_cast<uint64_t>(window), x, y, width, height,
       visible);
 }
-#endif
+
+#endif // VK_USE_PLATFORM_XLIB_KHR
 
 #ifdef VK_USE_PLATFORM_XCB_KHR
+
 void WindowCaptureLayer::Pre(vkCreateXcbSurfaceKHRCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pCreateInfo.Value ||
+      !command.m_pCreateInfo.Value->connection) {
+    return;
+  }
   xcb_connection_t* connection = command.m_pCreateInfo.Value->connection;
   xcb_window_t window = command.m_pCreateInfo.Value->window;
 
@@ -210,7 +233,8 @@ void WindowCaptureLayer::Pre(vkCreateXcbSurfaceKHRCommand& command) {
 }
 
 void WindowCaptureLayer::Post(vkCreateXcbSurfaceKHRCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pSurface.Value) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pSurface.Value ||
+      !command.m_pCreateInfo.Value || !command.m_pCreateInfo.Value->connection) {
     return;
   }
   xcb_connection_t* connection = command.m_pCreateInfo.Value->connection;
@@ -261,10 +285,15 @@ void WindowCaptureLayer::Post(vkCreateXcbSurfaceKHRCommand& command) {
                                        reinterpret_cast<uint64_t>(connection),
                                        static_cast<uint64_t>(window), x, y, width, height, visible);
 }
-#endif
+#endif // VK_USE_PLATFORM_XCB_KHR
 
 #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+
 void WindowCaptureLayer::Pre(vkCreateWaylandSurfaceKHRCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pCreateInfo.Value->display ||
+      !command.m_pCreateInfo.Value->surface || !command.m_pSurface.Value) {
+    return;
+  }
   CreateWindowMetaCommand createWindowMetaCommand(command.m_ThreadId);
   createWindowMetaCommand.m_Key = m_Manager.CreateCommandKey();
   createWindowMetaCommand.m_DisplayProtocol.Value =
@@ -284,7 +313,9 @@ void WindowCaptureLayer::Pre(vkCreateWaylandSurfaceKHRCommand& command) {
 }
 
 void WindowCaptureLayer::Post(vkCreateWaylandSurfaceKHRCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pSurface.Value) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pCreateInfo.Value->display || !command.m_pCreateInfo.Value->surface ||
+      !command.m_pSurface.Value) {
     return;
   }
   m_WindowTrackingService.StoreSurface(
@@ -292,11 +323,12 @@ void WindowCaptureLayer::Post(vkCreateWaylandSurfaceKHRCommand& command) {
       reinterpret_cast<uint64_t>(command.m_pCreateInfo.Value->display),
       reinterpret_cast<uint64_t>(command.m_pCreateInfo.Value->surface), 0, 0, 0, 0, true);
 }
-#endif
+
+#endif // VK_USE_PLATFORM_WAYLAND_KHR
 
 void WindowCaptureLayer::Post(vkCreateSwapchainKHRCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pCreateInfo.Value ||
-      !command.m_pSwapchain.Value) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pSwapchain.Value || (*command.m_pSwapchain.Value == VK_NULL_HANDLE)) {
     return;
   }
   m_WindowTrackingService.StoreSwapchain(
@@ -315,7 +347,7 @@ void WindowCaptureLayer::Post(vkDestroySurfaceKHRCommand& command) {
 
 void WindowCaptureLayer::Pre(vkQueuePresentKHRCommand& command) {
   const VkPresentInfoKHR* presentInfo = command.m_pPresentInfo.Value;
-  if (!presentInfo) {
+  if (!presentInfo || (presentInfo->swapchainCount && !presentInfo->pSwapchains)) {
     return;
   }
   m_WindowTrackingService.UpdateWindowsForPresent(command.m_ThreadId, *presentInfo);

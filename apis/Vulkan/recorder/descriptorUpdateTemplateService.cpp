@@ -17,7 +17,8 @@ namespace vulkan {
 
 void DescriptorUpdateTemplateService::StoreTemplate(
     VkDescriptorUpdateTemplate tmpl, const VkDescriptorUpdateTemplateCreateInfo* pCreateInfo) {
-  if (!pCreateInfo || tmpl == VK_NULL_HANDLE) {
+  if ((tmpl == VK_NULL_HANDLE) || !pCreateInfo || !pCreateInfo->descriptorUpdateEntryCount ||
+      !pCreateInfo->pDescriptorUpdateEntries) {
     return;
   }
   TemplateInfo info;
@@ -56,7 +57,7 @@ void StoreKey(std::vector<char>& data, size_t byteOffset) {
 void DescriptorUpdateTemplateService::SerializeData(VkDescriptorUpdateTemplate tmpl,
                                                     const void* pData,
                                                     DescriptorTemplateDataArgument& arg) {
-  if (!pData || tmpl == VK_NULL_HANDLE) {
+  if ((tmpl == VK_NULL_HANDLE) || !pData) {
     return;
   }
   std::lock_guard<std::mutex> lock(m_Mutex);

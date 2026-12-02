@@ -12,18 +12,18 @@ namespace gits {
 namespace vulkan {
 
 void DescriptorUpdateTemplateCaptureLayer::Post(vkCreateDescriptorUpdateTemplateCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS && command.m_pDescriptorUpdateTemplate.Value) {
-    m_Service.StoreTemplate(*command.m_pDescriptorUpdateTemplate.Value,
-                            command.m_pCreateInfo.Value);
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pDescriptorUpdateTemplate.Value) {
+    return;
   }
+  m_Service.StoreTemplate(*command.m_pDescriptorUpdateTemplate.Value, command.m_pCreateInfo.Value);
 }
 
 void DescriptorUpdateTemplateCaptureLayer::Post(
     vkCreateDescriptorUpdateTemplateKHRCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS && command.m_pDescriptorUpdateTemplate.Value) {
-    m_Service.StoreTemplate(*command.m_pDescriptorUpdateTemplate.Value,
-                            command.m_pCreateInfo.Value);
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pDescriptorUpdateTemplate.Value) {
+    return;
   }
+  m_Service.StoreTemplate(*command.m_pDescriptorUpdateTemplate.Value, command.m_pCreateInfo.Value);
 }
 
 void DescriptorUpdateTemplateCaptureLayer::Pre(vkDestroyDescriptorUpdateTemplateCommand& command) {

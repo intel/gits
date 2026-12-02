@@ -586,10 +586,6 @@ void DescriptorBufferCaptureService::OnPreAllocateMemory(vkAllocateMemoryCommand
 }
 
 void DescriptorBufferCaptureService::OnPostAllocateMemory(vkAllocateMemoryCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pMemory.Value ||
-      !command.m_pAllocateInfo.Value) {
-    return;
-  }
   if (!GetCapabilities(command.m_device.Key).DescriptorBufferCaptureReplay) {
     return;
   }
