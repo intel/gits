@@ -15,6 +15,7 @@
 #include <bit>
 #include <iterator>
 #include <limits>
+#include <vector>
 
 namespace gits {
 namespace vulkan {
@@ -98,6 +99,46 @@ inline bool HasMultipleInstances(const VkMemoryAllocateInfo& allocateInfo,
   }
   return deviceGroupSize > 1;
 }
+
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+// A byte range of a mapping, relative to the mapping start.
+struct MappedRange {
+  uint64_t Offset;
+  uint64_t Size;
+};
+
+// Committed ranges of a mapping that can be read, or written if write is set. An externally owned
+// heap can be mapped in allocation sized slots with only the pages of the resource bound to it
+// committed, so the tail of such a mapping stays reserved for as long as it is mapped.
+inline std::vector<MappedRange> AccessibleRanges(const void* base, uint64_t size, bool write) {
+  constexpr DWORD writable =
+      PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+  constexpr DWORD readable = writable | PAGE_READONLY | PAGE_EXECUTE_READ;
+  std::vector<MappedRange> ranges;
+  const auto* start = static_cast<const char*>(base);
+  uint64_t offset = 0;
+  while (offset < size) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQuery(start + offset, &info, sizeof(info)) == 0) {
+      break;
+    }
+    const auto* regionEnd = static_cast<const char*>(info.BaseAddress) + info.RegionSize;
+    const uint64_t chunk =
+        (std::min)(size - offset, static_cast<uint64_t>(regionEnd - (start + offset)));
+    const bool accessible = info.State == MEM_COMMIT && !(info.Protect & PAGE_GUARD) &&
+                            (info.Protect & (write ? writable : readable));
+    if (accessible) {
+      if (!ranges.empty() && ranges.back().Offset + ranges.back().Size == offset) {
+        ranges.back().Size += chunk;
+      } else {
+        ranges.push_back({offset, chunk});
+      }
+    }
+    offset += chunk;
+  }
+  return ranges;
+}
+#endif // VK_USE_PLATFORM_WIN32_KHR
 
 inline bool isBitSet(VkFlags64 flags, VkFlags64 bit) {
   return (flags & bit) == bit;

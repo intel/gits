@@ -19,11 +19,29 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <unordered_set>
 
 namespace gits {
 namespace vulkan {
 
 class CaptureManager;
+
+// How writes to a mapped allocation are detected.
+enum class MemoryTracking {
+  // Imported host memory where the allocation allows it, a shadow copy of the mapping otherwise.
+  Default,
+  // The driver keeps both its allocation and its mapping, and the application is handed a GITS
+  // owned MEM_WRITE_WATCH buffer instead. Dirty pages are copied forward into the real mapping at
+  // each flush. Required when something outside Vulkan owns the allocation (e.g. another API),
+  // so neither replacing the backing store (device removed) nor write-protecting the mapping (the
+  // driver hangs on its first GPU wait) is an option.
+  ShadowWriteWatch,
+  // Records the whole mapped range on every flush: correct, very slow, never silently lossy.
+  FullRange,
+  // Registered but never read back. Replays with stale contents - only useful for isolating the
+  // tracking itself when a title misbehaves.
+  Off,
+};
 
 class MapTrackingService {
 public:
@@ -57,7 +75,8 @@ public:
                            GITSKey deviceMemoryKey,
                            VkDeviceMemory memory,
                            const VkMemoryAllocateInfo& allocateInfo,
-                           void* externalPtr);
+                           void* externalPtr,
+                           MemoryTracking tracking);
   // Zeroes an allocation not backed by external memory. Only the mapped pages the application
   // writes are recorded, and the player clears host-visible memory at allocation, so pages read
   // before being written must be zero in the recording as well.
@@ -91,6 +110,7 @@ private:
   void RecordMappedDataMetaCommand(GITSKey deviceKey,
                                    GITSKey memoryKey,
                                    const std::vector<MemoryRegions::Region>& regions);
+  VkMemoryPropertyFlags MemoryTypePropertyFlags(GITSKey deviceKey, uint32_t memoryTypeIndex) const;
 
   // On Windows, writes are tracked by the write watch and Read pages are PAGE_READWRITE.
   enum class PageState : uint8_t {
@@ -105,6 +125,7 @@ private:
     VkDeviceSize AllocationSize;
     uint32_t MemoryTypeIndex;
     void* ExternalMemory{nullptr};
+    MemoryTracking Tracking{MemoryTracking::Default};
     bool IsExported{false};
     bool IsCoherent{true};
     bool IsMapped;
@@ -113,6 +134,10 @@ private:
     void* MappedData{nullptr};
     void* ShadowMemory{nullptr};
 #ifdef GITS_PLATFORM_WINDOWS
+    // A ShadowWriteWatch shadow outlives an unmap, so its size cannot be taken from MapSize.
+    VkDeviceSize ShadowSize{0};
+    // Allocation offset of the range a ShadowWriteWatch shadow mirrors.
+    VkDeviceSize ShadowOffset{0};
     // The VirtualAlloc base of ShadowMemory, which is offset so that it keeps the residue of
     // MappedData modulo the allocation granularity, and with it minMemoryMapAlignment.
     void* ShadowAllocation{nullptr};
@@ -133,6 +158,14 @@ private:
   void InvalidateShadowMemory(AllocationInfo& allocationInfo, VkDeviceSize begin, VkDeviceSize end);
   void RefreshShadowPage(AllocationInfo& allocationInfo, size_t pageIndex);
   bool CommitPastEnd(void* address);
+  void ScheduleShadowWriteWatchUpdate(GITSKey deviceMemoryKey, AllocationInfo& allocationInfo);
+  void ScheduleFullRangeUpdate(GITSKey deviceMemoryKey, AllocationInfo& allocationInfo);
+  // Dirty pages of a MEM_WRITE_WATCH buffer, as raw page addresses.
+  std::unordered_set<uintptr_t> CollectWrittenPages(void* buffer, uint64_t size);
+  // Merge page addresses into the largest contiguous regions that fit inside the mapped range.
+  std::vector<MemoryRegions::Region> CoalescePages(const std::unordered_set<uintptr_t>& pages,
+                                                   char* baseAddress,
+                                                   uint64_t mapSize) const;
   uint32_t m_AllocationGranularity;
   // Allocations backed by imported host memory, by its address.
   std::map<uintptr_t, AllocationInfo*> m_ExternalAllocations;

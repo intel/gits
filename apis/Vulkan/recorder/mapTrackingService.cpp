@@ -9,11 +9,13 @@
 #include "mapTrackingService.h"
 #include "captureManager.h"
 #include "commandSerializersCustom.h"
+#include "helper.h"
 #include "vulkanHelpers.h"
 
 #include <algorithm>
 #include <cstring>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #ifdef GITS_PLATFORM_LINUX
@@ -136,12 +138,14 @@ namespace {
 // Cleared on teardown, after which every access violation goes to the next handler.
 std::atomic<bool> g_MapTrackingActive{false};
 PVOID g_ExceptionHandler = nullptr;
+// Set while GuardedMemcpy runs under m_Mutex, so its faults reach its own __except.
+thread_local bool g_InGuardedMemcpy = false;
 
 LONG CALLBACK MapTrackingExceptionHandler(EXCEPTION_POINTERS* exceptionInfo) {
   const EXCEPTION_RECORD& record = *exceptionInfo->ExceptionRecord;
   // Stale shadow pages are PAGE_NOACCESS, so tracked accesses always raise an access violation.
   if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < 2 ||
-      !g_MapTrackingActive.load(std::memory_order_acquire)) {
+      g_InGuardedMemcpy || !g_MapTrackingActive.load(std::memory_order_acquire)) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
   void* address = reinterpret_cast<void*>(record.ExceptionInformation[1]);
@@ -211,6 +215,23 @@ void CommitReservedPages(void* allocationBase) {
       GITS_ASSERT(committed != nullptr);
     }
     address = static_cast<const char*>(region.BaseAddress) + region.RegionSize;
+  }
+}
+
+// Isolated from StoreData because a function containing a __try block cannot also contain C++
+// objects that require unwinding (StoreData holds a std::lock_guard). Returns false instead of
+// crashing when the driver's mapped pointer is not actually readable yet - observed on
+// externally owned memory, where vkMapMemory can return a pointer whose backing isn't resident the
+// instant the call returns.
+bool GuardedMemcpy(void* dst, const void* src, size_t size) {
+  g_InGuardedMemcpy = true;
+  __try {
+    memcpy(dst, src, size);
+    g_InGuardedMemcpy = false;
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_InGuardedMemcpy = false;
+    return false;
   }
 }
 } // namespace
@@ -387,6 +408,20 @@ bool MapTrackingService::IsMemoryMappable(GITSKey deviceKey, uint32_t memoryType
           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
 }
 
+// Caller holds m_Mutex.
+VkMemoryPropertyFlags MapTrackingService::MemoryTypePropertyFlags(GITSKey deviceKey,
+                                                                  uint32_t memoryTypeIndex) const {
+  auto deviceIt = m_Devices.find(deviceKey);
+  if (deviceIt == m_Devices.end()) {
+    return 0;
+  }
+  auto it = m_PhysicalDeviceMemoryProperties.find(deviceIt->second.PhysicalDeviceKey);
+  if (it == m_PhysicalDeviceMemoryProperties.end()) {
+    return 0;
+  }
+  return it->second.memoryTypes[memoryTypeIndex].propertyFlags;
+}
+
 void* MapTrackingService::EnableExternalMemory(
     GITSKey deviceKey,
     VkDevice device,
@@ -478,7 +513,8 @@ void MapTrackingService::StoreAllocationInfo(GITSKey deviceKey,
                                              GITSKey deviceMemoryKey,
                                              VkDeviceMemory memory,
                                              const VkMemoryAllocateInfo& allocateInfo,
-                                             void* externalPtr) {
+                                             void* externalPtr,
+                                             MemoryTracking tracking) {
   std::lock_guard<std::mutex> lock(m_Mutex);
   AllocationInfo allocationInfo{};
   allocationInfo.DeviceKey = deviceKey;
@@ -486,6 +522,7 @@ void MapTrackingService::StoreAllocationInfo(GITSKey deviceKey,
   allocationInfo.AllocationSize = allocateInfo.allocationSize;
   allocationInfo.MemoryTypeIndex = allocateInfo.memoryTypeIndex;
   allocationInfo.ExternalMemory = externalPtr;
+  allocationInfo.Tracking = tracking;
   allocationInfo.IsExported = IsMemoryExport(allocateInfo.pNext);
   auto deviceIt = m_Devices.find(deviceKey);
   if (deviceIt != m_Devices.end()) {
@@ -510,6 +547,7 @@ void MapTrackingService::ClearMemory(VkDevice device,
                                      const VkMemoryAllocateInfo& allocateInfo) {
   VkDeviceMemory memory{};
   VkMemoryPropertyFlags propertyFlags{};
+  [[maybe_unused]] MemoryTracking tracking{};
   {
     std::lock_guard<std::mutex> lock(m_Mutex);
     auto it = m_Allocations.find(deviceMemoryKey);
@@ -527,6 +565,7 @@ void MapTrackingService::ClearMemory(VkDevice device,
     }
     memory = allocationInfo.Memory;
     propertyFlags = memoryProperties.memoryTypes[allocationInfo.MemoryTypeIndex].propertyFlags;
+    tracking = allocationInfo.Tracking;
   }
 
   VkDeviceLevelDispatchTable& dispatchTable = m_Manager.GetDeviceDispatchTable(device);
@@ -547,7 +586,18 @@ void MapTrackingService::ClearMemory(VkDevice device,
     return;
   }
   const VkDeviceSize size = allocateInfo.allocationSize;
+#ifdef GITS_PLATFORM_WINDOWS
+  if (tracking != MemoryTracking::Default) {
+    // An externally owned heap commits only the pages of its resource, the tail stays reserved.
+    for (const auto& range : AccessibleRanges(data, size, true)) {
+      std::memset(static_cast<char*>(data) + range.Offset, 0, static_cast<size_t>(range.Size));
+    }
+  } else {
+    std::memset(data, 0, static_cast<size_t>(size));
+  }
+#else
   std::memset(data, 0, static_cast<size_t>(size));
+#endif
   if (!(propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory, 0,
                               VK_WHOLE_SIZE};
@@ -597,6 +647,86 @@ void MapTrackingService::StoreData(GITSKey deviceMemoryKey,
   allocationInfo.MappedData = *ppData;
 #ifdef GITS_PLATFORM_WINDOWS
   const SIZE_T mapSize = static_cast<SIZE_T>(allocationInfo.MapSize);
+  if (allocationInfo.Tracking == MemoryTracking::ShadowWriteWatch) {
+    // A shadow kept by the previous unmap is reused when the range matches, so the application gets
+    // the same pointer back - as it would from the driver.
+    if (allocationInfo.ShadowMemory != nullptr && allocationInfo.ShadowSize != mapSize) {
+      VirtualFree(allocationInfo.ShadowMemory, 0, MEM_RELEASE);
+      allocationInfo.ShadowMemory = nullptr;
+      allocationInfo.ShadowSize = 0;
+    }
+    const bool shadowReused = allocationInfo.ShadowMemory != nullptr;
+    if (!shadowReused) {
+      allocationInfo.ShadowMemory = VirtualAlloc(
+          nullptr, mapSize, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+      if (allocationInfo.ShadowMemory == nullptr) {
+        LOG_WARNING << "VirtualAlloc of a " << allocationInfo.MapSize
+                    << " byte shadow failed - recording the whole range on every flush instead";
+        allocationInfo.Tracking = MemoryTracking::FullRange;
+        return;
+      }
+      allocationInfo.ShadowSize = mapSize;
+    }
+    // A reused shadow matches the driver's memory as of the last unmap flush. An external owner can
+    // map a whole heap for every small write, and reading uncached device memory costs ~35 ms per
+    // MiB. Only cached memory, where the GPU writes what the CPU reads back, is read again.
+    const VkMemoryPropertyFlags propertyFlags =
+        MemoryTypePropertyFlags(allocationInfo.DeviceKey, allocationInfo.MemoryTypeIndex);
+    if (shadowReused && allocationInfo.ShadowOffset == allocationInfo.MapOffset &&
+        !(propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
+      ResetWriteWatch(allocationInfo.ShadowMemory, mapSize);
+      *ppData = allocationInfo.ShadowMemory;
+      return;
+    }
+    // The one slow read of the driver's mapping. It is write-combined, so reading it is an order of
+    // magnitude slower than writing, and doing it per flush is what made FullRange unusable.
+    // Needed once because a page is copied back whole, including bytes the application never wrote.
+    // Uncommitted pages of the mapping stay zero in the shadow. A reused shadow still holds the
+    // previous contents there, so its gaps are cleared explicitly.
+    char* shadow = static_cast<char*>(allocationInfo.ShadowMemory);
+    uint64_t committedSize = 0;
+    uint64_t snapshotEnd = 0;
+    bool snapshotted = true;
+    for (const auto& range :
+         AccessibleRanges(allocationInfo.MappedData, allocationInfo.MapSize, false)) {
+      if (shadowReused && range.Offset > snapshotEnd) {
+        std::memset(shadow + snapshotEnd, 0, static_cast<size_t>(range.Offset - snapshotEnd));
+      }
+      snapshotted =
+          snapshotted &&
+          GuardedMemcpy(shadow + range.Offset,
+                        static_cast<const char*>(allocationInfo.MappedData) + range.Offset,
+                        static_cast<size_t>(range.Size));
+      committedSize += range.Size;
+      snapshotEnd = range.Offset + range.Size;
+    }
+    if (shadowReused && snapshotEnd < mapSize) {
+      std::memset(shadow + snapshotEnd, 0, static_cast<size_t>(mapSize - snapshotEnd));
+    }
+    if (!snapshotted) {
+      LOG_ERROR << "Initial shadow snapshot faulted reading the driver's mapping key="
+                << deviceMemoryKey << " memoryType=" << allocationInfo.MemoryTypeIndex
+                << " ptr=" << allocationInfo.MappedData << " size=" << mapSize
+                << " - driver mapping not readable yet. Falling back to FullRange tracking.";
+      VirtualFree(allocationInfo.ShadowMemory, 0, MEM_RELEASE);
+      allocationInfo.ShadowMemory = nullptr;
+      allocationInfo.ShadowSize = 0;
+      allocationInfo.Tracking = MemoryTracking::FullRange;
+      return;
+    }
+    allocationInfo.ShadowOffset = allocationInfo.MapOffset;
+    ResetWriteWatch(allocationInfo.ShadowMemory, mapSize);
+    *ppData = allocationInfo.ShadowMemory;
+    LOG_INFO << "Shadowing memory key=" << deviceMemoryKey
+             << " memoryType=" << allocationInfo.MemoryTypeIndex << " propertyFlags=0x" << std::hex
+             << propertyFlags << std::dec << " size=" << allocationInfo.MapSize
+             << " committed=" << committedSize;
+    return;
+  }
+  if (allocationInfo.Tracking == MemoryTracking::FullRange ||
+      allocationInfo.Tracking == MemoryTracking::Off) {
+    return;
+  }
   if (allocationInfo.ExternalMemory) {
     ResetWriteWatch(allocationInfo.MappedData, mapSize);
     return;
@@ -653,7 +783,19 @@ void MapTrackingService::RemoveData(GITSKey deviceMemoryKey) {
       m_MappedExportedCount.fetch_sub(1, std::memory_order_release);
     }
   }
+#ifdef GITS_PLATFORM_WINDOWS
+  // A ShadowWriteWatch shadow is not freed here: a driver extension library can read the driver's
+  // reply through the pointer returned by Map after Unmap, relying on it staying valid as long as
+  // the resource lives. The shadow is reused on the next map or released in RemoveAllocationInfo.
+  // Writes after the flush above are not carried into the driver's mapping, which is gone.
+  if (it->second.Tracking == MemoryTracking::ShadowWriteWatch && it->second.ShadowMemory) {
+    ResetWriteWatch(it->second.ShadowMemory, static_cast<SIZE_T>(it->second.ShadowSize));
+  } else {
+    ReleaseShadowMemory(it->second);
+  }
+#else
   ReleaseShadowMemory(it->second);
+#endif
   it->second.IsMapped = false;
   it->second.MapOffset = 0;
   it->second.MapSize = 0;
@@ -667,6 +809,11 @@ void MapTrackingService::ReleaseShadowMemory(AllocationInfo& allocationInfo) {
     VirtualFree(allocationInfo.ShadowAllocation, 0, MEM_RELEASE);
     allocationInfo.ShadowAllocation = nullptr;
     allocationInfo.ShadowMemory = nullptr;
+  } else if (allocationInfo.ShadowMemory) {
+    // A ShadowWriteWatch shadow, which is not in m_ShadowAllocations.
+    VirtualFree(allocationInfo.ShadowMemory, 0, MEM_RELEASE);
+    allocationInfo.ShadowMemory = nullptr;
+    allocationInfo.ShadowSize = 0;
   }
   allocationInfo.RefreshedWrittenPages.clear();
   allocationInfo.PageStates = {};
@@ -718,7 +865,7 @@ void MapTrackingService::RefreshMapped(GITSKey deviceMemoryKey,
 #ifdef GITS_PLATFORM_WINDOWS
   std::lock_guard<std::mutex> lock(m_Mutex);
   auto it = m_Allocations.find(deviceMemoryKey);
-  if (it == m_Allocations.end() || !it->second.ShadowMemory) {
+  if (it == m_Allocations.end() || !it->second.ShadowAllocation) {
     return;
   }
   AllocationInfo& allocationInfo = it->second;
@@ -913,6 +1060,18 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
   AllocationInfo& allocationInfo = it->second;
 
 #ifdef GITS_PLATFORM_WINDOWS
+  switch (allocationInfo.Tracking) {
+  case MemoryTracking::ShadowWriteWatch:
+    ScheduleShadowWriteWatchUpdate(deviceMemoryKey, allocationInfo);
+    return;
+  case MemoryTracking::FullRange:
+    ScheduleFullRangeUpdate(deviceMemoryKey, allocationInfo);
+    return;
+  case MemoryTracking::Off:
+    return;
+  default:
+    break;
+  }
   // Logged here as the exception handler must not allocate.
   if (m_PastEndAccessed && !m_PastEndAccessLogged) {
     LOG_WARNING << "MapTrackingService: the application accessed memory past the end of mapped "
@@ -1038,6 +1197,130 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
   allocationInfo.AccessedEnd = 0;
 #endif
 }
+
+#ifdef GITS_PLATFORM_WINDOWS
+std::unordered_set<uintptr_t> MapTrackingService::CollectWrittenPages(void* buffer, uint64_t size) {
+  std::unordered_set<uintptr_t> pages;
+  if (buffer == nullptr || size == 0) {
+    return pages;
+  }
+  ULONG_PTR pageCount = size / m_PageSize + ((size % m_PageSize) ? 1 : 0);
+  std::vector<void*> addresses(pageCount);
+  DWORD granularity{};
+  if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, buffer, static_cast<SIZE_T>(size), addresses.data(),
+                    &pageCount, &granularity) != 0) {
+    static bool logged = false;
+    if (!logged) {
+      LOG_ERROR << "GetWriteWatch failed on a shadow buffer";
+      logged = true;
+    }
+    return pages;
+  }
+  for (ULONG_PTR i = 0; i < pageCount; ++i) {
+    pages.insert(reinterpret_cast<uintptr_t>(addresses[i]));
+  }
+  return pages;
+}
+
+// Pages arrive unordered from a hash set, so sort once and merge runs of adjacent pages. Regions
+// are clamped to the mapped range because a partial first or last page reaches outside it.
+std::vector<MemoryRegions::Region> MapTrackingService::CoalescePages(
+    const std::unordered_set<uintptr_t>& pages, char* baseAddress, uint64_t mapSize) const {
+  std::vector<MemoryRegions::Region> regions;
+  if (pages.empty()) {
+    return regions;
+  }
+
+  std::vector<uintptr_t> sortedPages(pages.begin(), pages.end());
+  std::sort(sortedPages.begin(), sortedPages.end());
+
+  const uintptr_t mapStart = reinterpret_cast<uintptr_t>(baseAddress);
+  const uintptr_t mapEnd = mapStart + mapSize;
+
+  auto flushRegion = [&](uintptr_t start, uintptr_t end) {
+    if (start < mapStart) {
+      start = mapStart;
+    }
+    if (end > mapEnd) {
+      end = mapEnd;
+    }
+    if (end > start) {
+      regions.push_back({start - mapStart, end - start, reinterpret_cast<char*>(start)});
+    }
+  };
+
+  uintptr_t regionStart = sortedPages[0];
+  uintptr_t regionEnd = regionStart + m_PageSize;
+  for (size_t i = 1; i < sortedPages.size(); ++i) {
+    if (sortedPages[i] == regionEnd) {
+      regionEnd += m_PageSize;
+    } else {
+      flushRegion(regionStart, regionEnd);
+      regionStart = sortedPages[i];
+      regionEnd = regionStart + m_PageSize;
+    }
+  }
+  flushRegion(regionStart, regionEnd);
+  return regions;
+}
+
+// The application wrote into the shadow, so the dirty pages have to reach the driver's mapping as
+// well as the stream. Copying forward is cheap - it is a write to write-combined memory, which is
+// exactly what that memory is optimised for - while the serializer reads from the shadow, which is
+// ordinary cached memory.
+void MapTrackingService::ScheduleShadowWriteWatchUpdate(GITSKey deviceMemoryKey,
+                                                        AllocationInfo& allocationInfo) {
+  std::unordered_set<uintptr_t> touchedPages =
+      CollectWrittenPages(allocationInfo.ShadowMemory, allocationInfo.MapSize);
+  if (touchedPages.empty()) {
+    return;
+  }
+
+  // Dirty pages over an uncommitted part of the driver's mapping are neither copied nor recorded -
+  // the driver has no memory behind them.
+  std::vector<MemoryRegions::Region> regions;
+  for (const auto& dirty : CoalescePages(
+           touchedPages, static_cast<char*>(allocationInfo.ShadowMemory), allocationInfo.MapSize)) {
+    char* mapped = static_cast<char*>(allocationInfo.MappedData) + dirty.Offset;
+    for (const auto& range : AccessibleRanges(mapped, dirty.Size, true)) {
+      std::memcpy(mapped + range.Offset, dirty.Data + range.Offset,
+                  static_cast<size_t>(range.Size));
+      regions.push_back({dirty.Offset + range.Offset, range.Size, dirty.Data + range.Offset});
+    }
+  }
+  if (!regions.empty()) {
+    RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
+  }
+}
+
+void MapTrackingService::ScheduleFullRangeUpdate(GITSKey deviceMemoryKey,
+                                                 AllocationInfo& allocationInfo) {
+  if (allocationInfo.MapSize == 0) {
+    return;
+  }
+  // FullRange never redirects the app to a shadow buffer (see StoreData), so MappedData is still
+  // the driver's own pointer here - same residency race as the initial shadow snapshot, just hit
+  // at unmap time instead of map time. Copy through a safe buffer before handing it to Encode,
+  // which has no SEH guard of its own. Only committed parts of the mapping are recorded.
+  std::vector<char> safeCopy(static_cast<size_t>(allocationInfo.MapSize));
+  std::vector<MemoryRegions::Region> regions;
+  for (const auto& range :
+       AccessibleRanges(allocationInfo.MappedData, allocationInfo.MapSize, false)) {
+    char* copy = safeCopy.data() + range.Offset;
+    if (!GuardedMemcpy(copy, static_cast<const char*>(allocationInfo.MappedData) + range.Offset,
+                       static_cast<size_t>(range.Size))) {
+      LOG_ERROR << "ScheduleFullRangeUpdate: driver mapping key=" << deviceMemoryKey
+                << " ptr=" << allocationInfo.MappedData << " offset=" << range.Offset
+                << " size=" << range.Size << " not readable yet - skipping this range";
+      continue;
+    }
+    regions.push_back({range.Offset, range.Size, copy});
+  }
+  if (!regions.empty()) {
+    RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
+  }
+}
+#endif
 
 void MapTrackingService::RecordMappedDataMetaCommand(
     GITSKey deviceKey, GITSKey memoryKey, const std::vector<MemoryRegions::Region>& regions) {

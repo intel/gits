@@ -273,7 +273,16 @@ def is_constant(value):
     return bool(re.fullmatch(r'[A-Z0-9_]+', value))
 
 def is_expression(value):
-    return bool(re.search(r'[+\-*/()]', value))
+    # Subscripts count too, so a self-describing length such as "pCode[1]" is prefixed rather than
+    # treated as a bare member name.
+    return bool(re.search(r'[+\-*/()\[\]]', value))
+
+def get_self_describing_length(member):
+    """Element count a blob stores inside itself, e.g. a shader's own length token.
+
+    Set only via the internal registry metadata and deliberately kept off member.length, which the
+    trace printer also reads - it would dump the whole blob into the tracefile."""
+    return getattr(member, 'coder_length', '')
 
 def get_length_expression(length, var_name):
     if not is_expression(length):
@@ -312,6 +321,11 @@ def get_size_lines(structure, structures_list, unions_list, var_name):
             # will be allocated from HandleKeys by ResolveHandleKeys on the player side.
             # No extra blob space or encoding/decoding needed.
             pass
+        elif get_self_describing_length(member):
+            length_expr = get_length_expression(get_self_describing_length(member), var_name)
+            lines.append(f'if ({var_name}->{member.name}) {{')
+            lines.append(f'  blobSize += sizeof({member.base_type}) * {length_expr};')
+            lines.append('}')
         elif member.is_pointer and member.is_null_terminated:
             lines.append(f'blobSize += GetStringSize({var_name}->{member.name});')
         elif member.is_pointer_to_pointer and member.is_null_terminated:
@@ -424,6 +438,15 @@ def get_encode_lines(structure, structures_list, unions_list, var_name_src, var_
             # All handle members are handled via HandleKeys vector.
             # No blob encoding needed - ResolveHandleKeys allocates and sets pointers.
             pass
+        elif get_self_describing_length(member):
+            # Gated on the pointer alone, like the matching decode - the length can only be read
+            # back after the pointer has been relocated, so null-ness is the only shared signal.
+            length_expr = get_length_expression(get_self_describing_length(member), var_name_src)
+            lines.append(f'if ({var_name_src}->{member.name}) {{')
+            lines.append(f'  {var_name_dst}->{member.name} = reinterpret_cast<{member.base_type}*>(static_cast<uintptr_t>(offset));')
+            lines.append(f'  std::memcpy(dst + offset, {var_name_src}->{member.name}, sizeof({member.base_type}) * {length_expr});')
+            lines.append(f'  offset += sizeof({member.base_type}) * {length_expr};')
+            lines.append('}')
         elif member.is_pointer and member.is_null_terminated:
             lines.append(f'if ({var_name_src}->{member.name}) {{')
             lines.append(
@@ -618,6 +641,13 @@ def get_decode_lines(structure, structures_list, unions_list, var_name):
             # All handle members are handled via HandleKeys vector.
             # No blob decoding needed - ResolveHandleKeys allocates and sets pointers.
             pass
+        elif get_self_describing_length(member):
+            # The length lives in the payload, so relocate before measuring.
+            length_expr = get_length_expression(get_self_describing_length(member), var_name)
+            lines.append(f'if ({var_name}->{member.name}) {{')
+            lines.append(f'  {var_name}->{member.name} = AddPtrs({var_name}->{member.name}, src);')
+            lines.append(f'  offset += sizeof({member.base_type}) * {length_expr};')
+            lines.append('}')
         elif member.is_pointer and member.is_null_terminated:
             field_out = f'&{var_name}->{member.name}'
             if member.base_type == 'char' and not member.is_const:

@@ -14,7 +14,7 @@
 #include "rayTracingCaptureService.h"
 #include "descriptorBufferCaptureService.h"
 #include "descriptorHeapCaptureService.h"
-
+#include "mapTrackingService.h"
 #include <optional>
 #include <vector>
 
@@ -114,6 +114,8 @@ private:
     void* ExternalMemory{nullptr};
     // Owned per-thread to avoid shared state race between concurrent vkAllocateMemory calls
     std::optional<VkImportMemoryHostPointerInfoEXT> HostPointerInfo;
+    // Decided in Pre and reused in Post so both halves agree on how this allocation is tracked
+    MemoryTracking Tracking{MemoryTracking::Default};
 
     AllocateInfo() = default;
     AllocateInfo(VkMemoryAllocateInfo* p) {

@@ -375,7 +375,7 @@ void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
 
   mapTrackingService.StoreAllocationInfo(
       command.m_device.Key, command.m_pMemory.Key, *command.m_pMemory.Value,
-      s_AllocateInfo.AllocateInfoModified, s_AllocateInfo.ExternalMemory);
+      s_AllocateInfo.AllocateInfoModified, s_AllocateInfo.ExternalMemory, s_AllocateInfo.Tracking);
   if (!IsMemoryImport(command.m_pAllocateInfo.Value->pNext)) {
     mapTrackingService.ClearMemory(command.m_device.Value, command.m_pMemory.Key,
                                    *command.m_pAllocateInfo.Value);
