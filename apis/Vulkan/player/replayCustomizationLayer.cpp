@@ -18,8 +18,10 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <initializer_list>
 #include <mutex>
 #include <sstream>

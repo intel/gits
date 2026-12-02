@@ -14,6 +14,7 @@
 #include "messageBus.h"
 #include "subcaptureSession.h"
 
+#include <filesystem>
 #include <memory>
 
 namespace gits {

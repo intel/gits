@@ -33,6 +33,8 @@ PUBLIC
   configuration
   common
   Vulkan_layer_interface
+PRIVATE
+  yamlcpp
 )
 
 add_dependencies(Vulkan_utils config_codegen Vulkan_codegen)

@@ -486,9 +486,14 @@ void RayTracingReplayService::OnPostCreateRayTracingPipelines(
       continue;
     }
 
-    auto totalGroupCount = GetTotalGroupCount(command.m_pCreateInfos.Value[ci], groupCounts);
-    groupCounts[pipeline] = totalGroupCount;
+    auto* pCreateInfo = &command.m_pCreateInfos.Value[ci];
+    auto totalGroupCount = GetTotalGroupCount(*pCreateInfo, groupCounts);
 
+    bool handlesFromQueries = false;
+    std::vector<GITSKey> libraryKeys;
+
+    m_PipelineKeys[pipeline] = command.m_pPipelines.Keys[ci];
+    groupCounts[pipeline] = totalGroupCount;
     auto totalSize = s_ShaderGroupHandleSize * totalGroupCount;
     m_PipelinesData[command.m_pPipelines.Keys[ci]] = {
         totalGroupCount,                    // uint32_t m_TotalGroupCount;
@@ -502,7 +507,11 @@ void RayTracingReplayService::OnPostCreateRayTracingPipelines(
             VK_NULL_HANDLE, // VkBuffer m_Buffer;
             0,              // VkDeviceSize m_Size;
             0               // VkDeviceAddress m_DeviceAddress;
-        }};
+        },
+        0,                     // uint32_t m_PatchEntryCount;
+        handlesFromQueries,    // bool m_HandlesFromQueries;
+        std::move(libraryKeys) // std::vector<GITSKey> m_LibraryKeys;
+    };
   }
 }
 
@@ -512,6 +521,7 @@ void RayTracingReplayService::OnPostDestroyPipeline(vkDestroyPipelineCommand& co
   auto& dt = m_Manager.GetDeviceDispatchTable(device);
 
   m_DevicesData[device].m_GroupCounts.erase(pipeline.Value);
+  m_PipelineKeys.erase(pipeline.Value);
 
   auto& bufferData = m_PipelinesData[pipeline.Key].m_Buffer;
   if (bufferData.m_Buffer != VK_NULL_HANDLE) {
@@ -538,6 +548,16 @@ void RayTracingReplayService::OnPreGetShaderGroupHandles(
       return;
     }
     state = &it->second;
+  }
+
+  if (state->m_HandlesFromQueries) {
+    const uint32_t groupCount = command.m_firstGroup.Value + command.m_groupCount.Value;
+    if (groupCount > state->m_TotalGroupCount) {
+      state->m_TotalGroupCount = groupCount;
+      state->m_OriginalHandles.resize(groupCount * s_ShaderGroupHandleSize);
+      state->m_ReplayHandles.resize(groupCount * s_ShaderGroupHandleSize);
+      state->m_LoadedGroups.resize(groupCount);
+    }
   }
 
   CopyHandles(command, state->m_TotalGroupCount,
@@ -580,6 +600,9 @@ void RayTracingReplayService::OnPostGetShaderGroupHandles(
        i < command.m_firstGroup.Value + command.m_groupCount.Value; ++i) {
     pipelineData->m_LoadedGroups[i] = true;
   }
+  if (pipelineData->m_HandlesFromQueries) {
+    return;
+  }
 
   for (auto groupLoaded : pipelineData->m_LoadedGroups) {
     if (!groupLoaded) {
@@ -597,17 +620,26 @@ void RayTracingReplayService::OnPostGetShaderGroupHandles(
     return;
   }
 
-  pipelineData->m_PatchingRequired = true;
+  CreatePatchBuffer(command.m_device.Value, *pipelineData, pipelineData->m_OriginalHandles,
+                    pipelineData->m_ReplayHandles);
+}
 
-  auto device = command.m_device.Value;
-  auto size = pipelineData->m_OriginalHandles.size();
+void RayTracingReplayService::CreatePatchBuffer(VkDevice device,
+                                                PipelineData& pipelineData,
+                                                const std::vector<uint8_t>& originalHandles,
+                                                const std::vector<uint8_t>& replayHandles) {
+  pipelineData.m_PatchingRequired = true;
+  pipelineData.m_PatchEntryCount =
+      static_cast<uint32_t>(originalHandles.size() / s_ShaderGroupHandleSize);
+
+  auto size = originalHandles.size();
   auto& deviceData = m_DevicesData[device];
-  pipelineData->m_Buffer = CreateBuffer(device, deviceData.m_PhysicalDevice, size * 2);
+  pipelineData.m_Buffer = CreateBuffer(device, deviceData.m_PhysicalDevice, size * 2);
   const auto& dt = m_Manager.GetDeviceDispatchTable(device);
 
   uint8_t* mappedMemoryPtr = nullptr;
   {
-    VkResult result = dt.vkMapMemory(device, pipelineData->m_Buffer.m_Memory, 0, VK_WHOLE_SIZE, 0,
+    VkResult result = dt.vkMapMemory(device, pipelineData.m_Buffer.m_Memory, 0, VK_WHOLE_SIZE, 0,
                                      (void**)&mappedMemoryPtr);
     if ((result != VK_SUCCESS) || !mappedMemoryPtr) {
       throw std::runtime_error("Could not map a memory for shader group handles!");
@@ -617,21 +649,68 @@ void RayTracingReplayService::OnPostGetShaderGroupHandles(
   // Buffer used to patch shader group handles contains original and current handles
 
   // Copy original shader group handles passed from a recorder
-  memcpy(mappedMemoryPtr, pipelineData->m_OriginalHandles.data(),
-         pipelineData->m_OriginalHandles.size());
+  memcpy(mappedMemoryPtr, originalHandles.data(), originalHandles.size());
   // Copy current shader group handles acquired from a driver
-  memcpy(mappedMemoryPtr + pipelineData->m_OriginalHandles.size(),
-         pipelineData->m_ReplayHandles.data(), pipelineData->m_ReplayHandles.size());
+  memcpy(mappedMemoryPtr + originalHandles.size(), replayHandles.data(), replayHandles.size());
 
   VkMappedMemoryRange range = {
       VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, // VkStructureType sType;
       nullptr,                               // const void* pNext;
-      pipelineData->m_Buffer.m_Memory,       // VkDeviceMemory memory;
+      pipelineData.m_Buffer.m_Memory,        // VkDeviceMemory memory;
       0,                                     // VkDeviceSize offset;
       VK_WHOLE_SIZE                          // VkDeviceSize size;
   };
   dt.vkFlushMappedMemoryRanges(device, 1, &range);
-  dt.vkUnmapMemory(device, pipelineData->m_Buffer.m_Memory);
+  dt.vkUnmapMemory(device, pipelineData.m_Buffer.m_Memory);
+}
+
+void RayTracingReplayService::PrepareQueriedHandlesPatching(VkDevice device,
+                                                            PipelineData& pipelineData) {
+  pipelineData.m_AlreadyProcessed = true;
+
+  std::vector<uint8_t> originalHandles;
+  std::vector<uint8_t> replayHandles;
+  std::unordered_set<GITSKey> visited;
+  std::vector<const PipelineData*> pending{&pipelineData};
+  while (!pending.empty()) {
+    const auto* data = pending.back();
+    pending.pop_back();
+    originalHandles.insert(originalHandles.end(), data->m_OriginalHandles.begin(),
+                           data->m_OriginalHandles.end());
+    replayHandles.insert(replayHandles.end(), data->m_ReplayHandles.begin(),
+                         data->m_ReplayHandles.end());
+    for (auto libraryKey : data->m_LibraryKeys) {
+      if (!visited.insert(libraryKey).second) {
+        continue;
+      }
+      auto it = m_PipelinesData.find(libraryKey);
+      if (it == m_PipelinesData.end()) {
+        LOG_WARNING << "Pipeline library O" << libraryKey
+                    << " was destroyed before its shader group handles were patched";
+        continue;
+      }
+      pending.push_back(&it->second);
+    }
+  }
+
+  if (originalHandles == replayHandles) {
+    return;
+  }
+  CreatePatchBuffer(device, pipelineData, originalHandles, replayHandles);
+}
+
+const RayTracingReplayService::PipelineData* RayTracingReplayService::GetPatchingData(
+    VkCommandBuffer cmdBuf) {
+  const auto& cmdBufData = m_CommandBuffersData[cmdBuf];
+  auto it = m_PipelinesData.find(cmdBufData.m_RayTracingPipelineKey);
+  if (it == m_PipelinesData.end()) {
+    return nullptr;
+  }
+  auto& pipelineData = it->second;
+  if (pipelineData.m_HandlesFromQueries && !pipelineData.m_AlreadyProcessed) {
+    PrepareQueriedHandlesPatching(cmdBufData.m_Device, pipelineData);
+  }
+  return pipelineData.m_PatchingRequired ? &pipelineData : nullptr;
 }
 
 void RayTracingReplayService::OnPreTraceRays(vkCmdTraceRaysKHRCommand& command) {
@@ -640,9 +719,8 @@ void RayTracingReplayService::OnPreTraceRays(vkCmdTraceRaysKHRCommand& command) 
   }
 
   const auto cmdBuf = command.m_commandBuffer.Value;
-  const auto& cmdBufData = m_CommandBuffersData[cmdBuf];
-  auto it = m_PipelinesData.find(cmdBufData.m_RayTracingPipelineKey);
-  if ((it == m_PipelinesData.end()) || !it->second.m_PatchingRequired) {
+  const auto* patchingData = GetPatchingData(cmdBuf);
+  if (!patchingData) {
     return;
   }
 
@@ -651,12 +729,13 @@ void RayTracingReplayService::OnPreTraceRays(vkCmdTraceRaysKHRCommand& command) 
   const VkStridedDeviceAddressRegionKHR* pHitSBT = command.m_pHitShaderBindingTable.Value;
   const VkStridedDeviceAddressRegionKHR* pCallableSBT = command.m_pCallableShaderBindingTable.Value;
 
-  const auto& pipelineData = it->second;
+  const auto& pipelineData = *patchingData;
   const auto originalHandlesAddress = pipelineData.m_Buffer.m_DeviceAddress;
-  const auto newHandlesAddress = originalHandlesAddress + pipelineData.m_OriginalHandles.size();
+  const auto newHandlesAddress =
+      originalHandlesAddress + pipelineData.m_PatchEntryCount * s_ShaderGroupHandleSize;
 
   PatchSBT(cmdBuf, pRaygenSBT, pMissSBT, pHitSBT, pCallableSBT, originalHandlesAddress,
-           newHandlesAddress, pipelineData.m_TotalGroupCount);
+           newHandlesAddress, pipelineData.m_PatchEntryCount);
 }
 
 void RayTracingReplayService::OnPostTraceRays(vkCmdTraceRaysKHRCommand& command) {
@@ -665,9 +744,8 @@ void RayTracingReplayService::OnPostTraceRays(vkCmdTraceRaysKHRCommand& command)
   }
 
   const auto cmdBuf = command.m_commandBuffer.Value;
-  const auto& cmdBufData = m_CommandBuffersData[cmdBuf];
-  auto it = m_PipelinesData.find(cmdBufData.m_RayTracingPipelineKey);
-  if ((it == m_PipelinesData.end()) || !it->second.m_PatchingRequired) {
+  const auto* patchingData = GetPatchingData(cmdBuf);
+  if (!patchingData) {
     return;
   }
 
@@ -676,12 +754,13 @@ void RayTracingReplayService::OnPostTraceRays(vkCmdTraceRaysKHRCommand& command)
   const VkStridedDeviceAddressRegionKHR* pHitSBT = command.m_pHitShaderBindingTable.Value;
   const VkStridedDeviceAddressRegionKHR* pCallableSBT = command.m_pCallableShaderBindingTable.Value;
 
-  const auto& pipelineData = it->second;
+  const auto& pipelineData = *patchingData;
   const auto originalHandlesAddress = pipelineData.m_Buffer.m_DeviceAddress;
-  const auto newHandlesAddress = originalHandlesAddress + pipelineData.m_OriginalHandles.size();
+  const auto newHandlesAddress =
+      originalHandlesAddress + pipelineData.m_PatchEntryCount * s_ShaderGroupHandleSize;
 
   PatchSBT(cmdBuf, pRaygenSBT, pMissSBT, pHitSBT, pCallableSBT, newHandlesAddress,
-           originalHandlesAddress, pipelineData.m_TotalGroupCount);
+           originalHandlesAddress, pipelineData.m_PatchEntryCount);
 }
 
 void RayTracingReplayService::OnPreTraceRaysIndirect(vkCmdTraceRaysIndirectKHRCommand& command) {
@@ -690,9 +769,8 @@ void RayTracingReplayService::OnPreTraceRaysIndirect(vkCmdTraceRaysIndirectKHRCo
   }
 
   const auto cmdBuf = command.m_commandBuffer.Value;
-  const auto& cmdBufData = m_CommandBuffersData[cmdBuf];
-  auto it = m_PipelinesData.find(cmdBufData.m_RayTracingPipelineKey);
-  if ((it == m_PipelinesData.end()) || !it->second.m_PatchingRequired) {
+  const auto* patchingData = GetPatchingData(cmdBuf);
+  if (!patchingData) {
     return;
   }
 
@@ -701,12 +779,13 @@ void RayTracingReplayService::OnPreTraceRaysIndirect(vkCmdTraceRaysIndirectKHRCo
   const VkStridedDeviceAddressRegionKHR* pHitSBT = command.m_pHitShaderBindingTable.Value;
   const VkStridedDeviceAddressRegionKHR* pCallableSBT = command.m_pCallableShaderBindingTable.Value;
 
-  const auto& pipelineData = it->second;
+  const auto& pipelineData = *patchingData;
   const auto originalHandlesAddress = pipelineData.m_Buffer.m_DeviceAddress;
-  const auto newHandlesAddress = originalHandlesAddress + pipelineData.m_OriginalHandles.size();
+  const auto newHandlesAddress =
+      originalHandlesAddress + pipelineData.m_PatchEntryCount * s_ShaderGroupHandleSize;
 
   PatchSBT(cmdBuf, pRaygenSBT, pMissSBT, pHitSBT, pCallableSBT, originalHandlesAddress,
-           newHandlesAddress, pipelineData.m_TotalGroupCount);
+           newHandlesAddress, pipelineData.m_PatchEntryCount);
 }
 
 void RayTracingReplayService::OnPostTraceRaysIndirect(vkCmdTraceRaysIndirectKHRCommand& command) {
@@ -715,9 +794,8 @@ void RayTracingReplayService::OnPostTraceRaysIndirect(vkCmdTraceRaysIndirectKHRC
   }
 
   const auto cmdBuf = command.m_commandBuffer.Value;
-  const auto& cmdBufData = m_CommandBuffersData[cmdBuf];
-  auto it = m_PipelinesData.find(cmdBufData.m_RayTracingPipelineKey);
-  if ((it == m_PipelinesData.end()) || !it->second.m_PatchingRequired) {
+  const auto* patchingData = GetPatchingData(cmdBuf);
+  if (!patchingData) {
     return;
   }
 
@@ -726,12 +804,13 @@ void RayTracingReplayService::OnPostTraceRaysIndirect(vkCmdTraceRaysIndirectKHRC
   const VkStridedDeviceAddressRegionKHR* pHitSBT = command.m_pHitShaderBindingTable.Value;
   const VkStridedDeviceAddressRegionKHR* pCallableSBT = command.m_pCallableShaderBindingTable.Value;
 
-  const auto& pipelineData = it->second;
+  const auto& pipelineData = *patchingData;
   const auto originalHandlesAddress = pipelineData.m_Buffer.m_DeviceAddress;
-  const auto newHandlesAddress = originalHandlesAddress + pipelineData.m_OriginalHandles.size();
+  const auto newHandlesAddress =
+      originalHandlesAddress + pipelineData.m_PatchEntryCount * s_ShaderGroupHandleSize;
 
   PatchSBT(cmdBuf, pRaygenSBT, pMissSBT, pHitSBT, pCallableSBT, newHandlesAddress,
-           originalHandlesAddress, pipelineData.m_TotalGroupCount);
+           originalHandlesAddress, pipelineData.m_PatchEntryCount);
 }
 
 VkPipelineLayout RayTracingReplayService::CreatePipelineLayout(VkDevice device) {

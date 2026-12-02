@@ -370,7 +370,6 @@ void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
   m_RayTracingService.OnPostAllocateMemory(command);
   m_DescriptorBufferService.OnPostAllocateMemory(command);
   m_DescriptorHeapService.OnPostAllocateMemory(command);
-
   if (!mapTrackingService.IsMemoryMappable(command.m_device.Key,
                                            s_AllocateInfo.AllocateInfoModified.memoryTypeIndex)) {
     return;

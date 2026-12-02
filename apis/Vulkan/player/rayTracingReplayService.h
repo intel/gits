@@ -88,6 +88,12 @@ private:
     bool m_PatchingRequired;
     bool m_AlreadyProcessed;
     BufferData m_Buffer;
+    // Entries in the handle maps of m_Buffer, original handles first, then the replay ones.
+    uint32_t m_PatchEntryCount;
+    // The groups are known only from the handle queries, and SBT records also hold the handles
+    // of the libraries, which are queried on the libraries themselves.
+    bool m_HandlesFromQueries;
+    std::vector<GITSKey> m_LibraryKeys;
   };
 
   struct DeviceData {
@@ -101,6 +107,7 @@ private:
   PlayerManager& m_Manager;
   std::unordered_map<VkDevice, DeviceData> m_DevicesData;
   std::unordered_map<GITSKey, PipelineData> m_PipelinesData;
+  std::unordered_map<VkPipeline, GITSKey> m_PipelineKeys;
   std::unordered_map<VkCommandBuffer, CommandBufferData> m_CommandBuffersData;
   static thread_local std::vector<uint8_t> tl_ShaderGroupHandles;
 
@@ -108,6 +115,14 @@ private:
   VkPipeline CreateComputePipeline(VkDevice device, VkPipelineLayout layout);
   BufferData CreateBuffer(VkDevice device, VkPhysicalDevice physicalDevice, VkDeviceSize size);
   void ResetCommandBufferState(VkCommandBuffer cmdBuf);
+  void CreatePatchBuffer(VkDevice device,
+                         PipelineData& pipelineData,
+                         const std::vector<uint8_t>& originalHandles,
+                         const std::vector<uint8_t>& replayHandles);
+  // Builds the handle maps of a pipeline whose handles come from queries, at its first trace rays.
+  void PrepareQueriedHandlesPatching(VkDevice device, PipelineData& pipelineData);
+  // Returns the patching data of the pipeline bound for trace rays, nullptr if no patching is needed.
+  const PipelineData* GetPatchingData(VkCommandBuffer cmdBuf);
   bool CopyHandles(vkGetRayTracingShaderGroupHandlesKHRCommand& command,
                    uint32_t totalGroupCount,
                    uint8_t* target);
