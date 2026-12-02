@@ -12,6 +12,7 @@
 #include "commandSerializersCustom.h"
 #include "configurator.h"
 #include "externalHandleService.h"
+#include "handleMapService.h"
 #include "log.h"
 #include "vulkanHelpers.h"
 
@@ -207,6 +208,8 @@ void CaptureCustomizationLayer::Pre(vkCreateAccelerationStructure2KHRCommand& co
   m_DescriptorBufferService.ModifyAccelerationStructureCreateInfo(
       command.m_device.Key, s_AccelerationStructureCreate2CommandInfo);
 }
+
+void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
 
 void CaptureCustomizationLayer::Post(vkCreateInstanceCommand& command) {
   if (command.m_Return.Value == VK_SUCCESS && command.m_pCreateInfo.Value) {

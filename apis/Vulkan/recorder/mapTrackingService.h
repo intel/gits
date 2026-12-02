@@ -87,6 +87,12 @@ public:
   void StoreData(GITSKey deviceMemoryKey, VkDeviceSize offset, VkDeviceSize size, void** ppData);
   void RemoveData(GITSKey deviceMemoryKey);
   void SnapshotAllMapped();
+  // Finds the mapped allocation whose application-visible range (shadow or driver mapping)
+  // contains address. offset is relative to the allocation start, not to the mapping.
+  bool FindMappedAddress(const void* address, GITSKey& deviceMemoryKey, VkDeviceSize& offset);
+  // Stops recording mapped data updates of an allocation whose contents are replayed from API
+  // calls. A shadowed allocation still gets its dirty pages copied into the driver's mapping.
+  void StopRecordingUpdates(GITSKey deviceMemoryKey);
   // Publishes host writes to mapped memory that other APIs may import, which they can read
   // without a Vulkan queue submission.
   void SnapshotExportedMapped();
@@ -129,6 +135,7 @@ private:
     bool IsExported{false};
     bool IsCoherent{true};
     bool IsMapped;
+    bool RecordUpdates{true};
     VkDeviceSize MapOffset;
     VkDeviceSize MapSize;
     void* MappedData{nullptr};

@@ -839,6 +839,35 @@ void MapTrackingService::SnapshotAllMapped() {
   }
 }
 
+bool MapTrackingService::FindMappedAddress(const void* address,
+                                           GITSKey& deviceMemoryKey,
+                                           VkDeviceSize& offset) {
+  const auto target = reinterpret_cast<uintptr_t>(address);
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  for (const auto& [key, allocationInfo] : m_Allocations) {
+    if (!allocationInfo.IsMapped) {
+      continue;
+    }
+    const void* appData =
+        allocationInfo.ShadowMemory ? allocationInfo.ShadowMemory : allocationInfo.MappedData;
+    const auto begin = reinterpret_cast<uintptr_t>(appData);
+    if (target >= begin && target < begin + allocationInfo.MapSize) {
+      deviceMemoryKey = key;
+      offset = allocationInfo.MapOffset + (target - begin);
+      return true;
+    }
+  }
+  return false;
+}
+
+void MapTrackingService::StopRecordingUpdates(GITSKey deviceMemoryKey) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  auto it = m_Allocations.find(deviceMemoryKey);
+  if (it != m_Allocations.end()) {
+    it->second.RecordUpdates = false;
+  }
+}
+
 void MapTrackingService::SnapshotExportedMapped() {
   if (m_MappedExportedCount.load(std::memory_order_acquire) == 0) {
     return;
@@ -1060,6 +1089,10 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
   AllocationInfo& allocationInfo = it->second;
 
 #ifdef GITS_PLATFORM_WINDOWS
+  // Only a shadow has to keep running - the driver reads the pages copied out of it.
+  if (!allocationInfo.RecordUpdates && !allocationInfo.ShadowMemory) {
+    return;
+  }
   switch (allocationInfo.Tracking) {
   case MemoryTracking::ShadowWriteWatch:
     ScheduleShadowWriteWatchUpdate(deviceMemoryKey, allocationInfo);
@@ -1139,7 +1172,9 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
                   region.Size);
     }
   }
-  RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
+  if (allocationInfo.RecordUpdates) {
+    RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
+  }
 #else
   const size_t accessedBegin = allocationInfo.AccessedBegin;
   const size_t accessedEnd = allocationInfo.AccessedEnd;
@@ -1183,7 +1218,7 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
     regions.push_back({offset, size, shadow + offset});
   });
 
-  if (!regions.empty()) {
+  if (!regions.empty() && allocationInfo.RecordUpdates) {
     RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
   }
 
@@ -1288,7 +1323,7 @@ void MapTrackingService::ScheduleShadowWriteWatchUpdate(GITSKey deviceMemoryKey,
       regions.push_back({dirty.Offset + range.Offset, range.Size, dirty.Data + range.Offset});
     }
   }
-  if (!regions.empty()) {
+  if (!regions.empty() && allocationInfo.RecordUpdates) {
     RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
   }
 }

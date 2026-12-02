@@ -66,6 +66,8 @@ public:
   void Post(vkGetMemoryWin32HandleKHRCommand& command) override;
   void Post(vkGetSemaphoreWin32HandleKHRCommand& command) override;
 #endif
+  void Pre(vkFreeMemoryCommand& command) override;
+  void Post(vkBindBufferMemoryCommand& command) override;
   void Post(vkMapMemoryCommand& command) override;
   void Post(vkMapMemory2Command& command) override;
   void Post(vkMapMemory2KHRCommand& command) override;
@@ -227,6 +229,7 @@ private:
   void ApplySubmittedCommandBufferEventStates(const VkSubmitInfo2* pSubmits, uint32_t submitCount);
   static thread_local VkResult tl_recorderReturnValue;
   static thread_local uint64_t tl_recorderSemaphoreCounterValue;
+  static thread_local VkDeviceAddress tl_recorderDeviceAddress;
   // Backing storage for the filtered ppEnabled{Layer,Extension}Names arrays
   // produced by the Common.Vulkan.Shared.Suppress{Layers,Extensions} handling.
   // Must outlive the create call, hence stored on the layer rather than a local.

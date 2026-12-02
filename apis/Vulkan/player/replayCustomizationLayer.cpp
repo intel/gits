@@ -65,6 +65,7 @@ std::string GetSkippedHostAddressMessage(const char* commandName) {
 
 thread_local VkResult ReplayCustomizationLayer::tl_recorderReturnValue{VK_SUCCESS};
 thread_local uint64_t ReplayCustomizationLayer::tl_recorderSemaphoreCounterValue{0};
+thread_local VkDeviceAddress ReplayCustomizationLayer::tl_recorderDeviceAddress{0};
 thread_local std::vector<const char*> ReplayCustomizationLayer::tl_instanceLayerNames;
 thread_local std::vector<const char*> ReplayCustomizationLayer::tl_instanceExtensionNames;
 thread_local std::vector<const char*> ReplayCustomizationLayer::tl_deviceExtensionNames;
@@ -663,6 +664,9 @@ void ReplayCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& command
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 #endif
+void ReplayCustomizationLayer::Pre(vkFreeMemoryCommand& command) {}
+
+void ReplayCustomizationLayer::Post(vkBindBufferMemoryCommand& command) {}
 
 void ReplayCustomizationLayer::Post(vkMapMemoryCommand& command) {
   m_Manager.GetMapTrackingService().StoreData(command.m_device.Key, command.m_memory.Key,
