@@ -9,7 +9,6 @@
 #pragma once
 
 #include "layerAuto.h"
-#include "orderingRecorder.h"
 #include "pNextChainCopy.h"
 #include "vulkanHeader2.h"
 #include "rayTracingCaptureService.h"
@@ -24,41 +23,18 @@ class CaptureManager;
 
 class CaptureCustomizationLayer : public Layer {
 public:
-  CaptureCustomizationLayer(CaptureManager& manager, stream::OrderingRecorder& recorder)
+  CaptureCustomizationLayer(CaptureManager& manager)
       : Layer("CaptureCustomization"),
         m_Manager(manager),
-        m_Recorder(recorder),
         m_RayTracingService(manager),
         m_DescriptorBufferService(manager),
         m_DescriptorHeapService(manager) {}
-
-#ifdef VK_USE_PLATFORM_WIN32_KHR
-  void Pre(vkCreateWin32SurfaceKHRCommand& command) override;
-  void Post(vkCreateWin32SurfaceKHRCommand& command) override;
-#endif
-#ifdef VK_USE_PLATFORM_XLIB_KHR
-  void Pre(vkCreateXlibSurfaceKHRCommand& command) override;
-  void Post(vkCreateXlibSurfaceKHRCommand& command) override;
-#endif
-#ifdef VK_USE_PLATFORM_XCB_KHR
-  void Pre(vkCreateXcbSurfaceKHRCommand& command) override;
-  void Post(vkCreateXcbSurfaceKHRCommand& command) override;
-#endif
-#ifdef VK_USE_PLATFORM_WAYLAND_KHR
-  void Pre(vkCreateWaylandSurfaceKHRCommand& command) override;
-  void Post(vkCreateWaylandSurfaceKHRCommand& command) override;
-#endif
-  void Pre(vkQueuePresentKHRCommand& command) override;
 
   void Post(vkCreateInstanceCommand& command) override;
   void Post(vkEnumeratePhysicalDevicesCommand& command) override;
 
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;
-
-  void Post(vkCreateSwapchainKHRCommand& command) override;
-  void Post(vkDestroySwapchainKHRCommand& command) override;
-  void Post(vkDestroySurfaceKHRCommand& command) override;
 
   void Pre(vkCreateBufferCommand& command) override;
   void Post(vkCreateBufferCommand& command) override;
@@ -188,7 +164,6 @@ private:
       s_AccelerationStructureCreate2CommandInfo;
 
   CaptureManager& m_Manager;
-  stream::OrderingRecorder& m_Recorder;
   RayTracingCaptureService m_RayTracingService;
   DescriptorBufferCaptureService m_DescriptorBufferService;
   DescriptorHeapCaptureService m_DescriptorHeapService;

@@ -231,7 +231,7 @@ void WindowTrackingService::RecordUpdateIfChanged(uint32_t threadId,
 void WindowTrackingService::UpdateWindowsForPresent(uint32_t threadId,
                                                     const VkPresentInfoKHR& presentInfo) {
   // Poll the live window state on every present and record an UpdateWindowMetaCommand
-  // whenever it changed. Called from CaptureCustomizationLayer::Pre(vkQueuePresentKHRCommand&)
+  // whenever it changed. Called from WindowCaptureLayer::Pre(vkQueuePresentKHRCommand&)
   // so the meta command is ordered before the present in the stream.
   std::lock_guard<std::mutex> lock(m_Mutex);
   for (uint32_t i = 0; i < presentInfo.swapchainCount; ++i) {

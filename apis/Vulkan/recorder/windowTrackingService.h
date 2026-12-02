@@ -22,7 +22,7 @@ class CaptureManager;
 
 // Tracks the surface/swapchain/window relationships needed to record the
 // application's live window timeline (visibility/size) during capture. Owned by
-// CaptureManager and emits UpdateWindowMetaCommand itself, mirroring
+// WindowCaptureLayer and emits UpdateWindowMetaCommand itself, mirroring
 // MapTrackingService.
 class WindowTrackingService {
 public:

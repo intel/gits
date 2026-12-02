@@ -37,7 +37,7 @@ CaptureManager::CaptureManager() {
   stream::OrderingRecorder& recorder = stream::RecordingSession::Get().GetOrderingRecorder();
 
   stream::RecordingSession::Get().SetHostWritePublisher(
-      [this] { m_MapTrackingService.SnapshotExportedMapped(); });
+      [service = m_MapTrackingService.get()] { service->SnapshotExportedMapped(); });
 
   m_DispatchTablesHolder = std::make_unique<DispatchTablesHolder>(
       m_InstanceDispatchTable, m_DeviceDispatchTable, m_DispatchTablesMutex);

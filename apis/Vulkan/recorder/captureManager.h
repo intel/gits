@@ -17,7 +17,6 @@
 #include "dispatchTableAuto.h"
 #include "dispatchTablesHolder.h"
 #include "mapTrackingService.h"
-#include "windowTrackingService.h"
 #include "recordingSession.h"
 
 #include <atomic>
@@ -130,10 +129,6 @@ public:
     return m_MapTrackingService;
   }
 
-  WindowTrackingService& GetWindowTrackingService() {
-    return m_WindowTrackingService;
-  }
-
 private:
   CaptureManager();
   ~CaptureManager();
@@ -153,10 +148,7 @@ private:
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;
   PluginService m_PluginService;
 
-  MapTrackingService m_MapTrackingService{*this,
-                                          stream::RecordingSession::Get().GetOrderingRecorder()};
-  WindowTrackingService m_WindowTrackingService{
-      *this, stream::RecordingSession::Get().GetOrderingRecorder()};
+  std::unique_ptr<MapTrackingService> m_MapTrackingService;
 };
 
 class RecursionGuard : public gits::noncopyable {
