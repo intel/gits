@@ -35,6 +35,8 @@ set(CAPTURE_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/descriptorUpdateTemplateCaptureLayer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/memoryRequirementsCaptureLayer.h
   ${CMAKE_CURRENT_SOURCE_DIR}/memoryRequirementsCaptureLayer.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/rayTracingCaptureLayer.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/rayTracingCaptureLayer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/handleArgumentUpdaters.h
   ${CMAKE_CURRENT_SOURCE_DIR}/handleArgumentUpdatersAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/handleArgumentUpdatersAuto.cpp

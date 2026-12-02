@@ -11,6 +11,7 @@
 #include "captureCustomizationLayer.h"
 #include "descriptorUpdateTemplateCaptureLayer.h"
 #include "memoryRequirementsCaptureLayer.h"
+#include "rayTracingCaptureLayer.h"
 #include "configurator.h"
 
 namespace gits {
@@ -26,6 +27,10 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
+
+  auto rayTracingLayer = std::make_unique<RayTracingCaptureLayer>();
+  m_PostLayers.push_back(rayTracingLayer.get());
+  addLayer(std::move(rayTracingLayer));
 
   auto descriptorUpdateTemplateLayer = std::make_unique<DescriptorUpdateTemplateCaptureLayer>();
   m_PreLayers.push_back(descriptorUpdateTemplateLayer.get());

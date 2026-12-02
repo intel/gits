@@ -1,0 +1,49 @@
+#include "rayTracingCaptureLayer.h"
+#include "log.h"
+#include "tools_lite.h"
+
+#include <string>
+
+namespace gits {
+namespace vulkan {
+
+namespace {
+// These commands read their inputs through a VkDeviceOrHostAddress host pointer. A mapped-memory
+// update can restore the bytes - it is addressed by memory key and offset - but nothing relocates
+// the pointer, so the command is unusable on replay however the inputs were stored. Say so while
+// the application is still running rather than on the user's first replay attempt.
+std::string GetUnreplayableHostInputMessage(const char* commandName) {
+  return "The application called " + std::string(commandName) +
+         ", a host-side build or deserialization. It reads its inputs through a "
+         "VkDeviceOrHostAddress host pointer, a capture-process address that nothing relocates "
+         "for replay, so the player has to skip the command even where the stream carries the "
+         "input bytes. Use the device-side vkCmd* variant if the application can be configured to.";
+}
+} // namespace
+
+void RayTracingCaptureLayer::Post(vkBuildAccelerationStructuresKHRCommand& command) {
+  CALL_ONCE[] {
+    LOG_ERROR << GetUnreplayableHostInputMessage("vkBuildAccelerationStructuresKHR");
+  };
+}
+
+void RayTracingCaptureLayer::Post(vkBuildMicromapsEXTCommand& command) {
+  CALL_ONCE[] {
+    LOG_ERROR << GetUnreplayableHostInputMessage("vkBuildMicromapsEXT");
+  };
+}
+
+void RayTracingCaptureLayer::Post(vkCopyMemoryToAccelerationStructureKHRCommand& command) {
+  CALL_ONCE[] {
+    LOG_ERROR << GetUnreplayableHostInputMessage("vkCopyMemoryToAccelerationStructureKHR");
+  };
+}
+
+void RayTracingCaptureLayer::Post(vkCopyMemoryToMicromapEXTCommand& command) {
+  CALL_ONCE[] {
+    LOG_ERROR << GetUnreplayableHostInputMessage("vkCopyMemoryToMicromapEXT");
+  };
+}
+
+} // namespace vulkan
+} // namespace gits
