@@ -120,16 +120,6 @@ public:
   void Post(vkGetSemaphoreCounterValueKHRCommand& command) override;
   void Post(vkGetEventStatusCommand& command) override;
 
-  void Post(vkCreateDescriptorUpdateTemplateCommand& command) override;
-  void Post(vkCreateDescriptorUpdateTemplateKHRCommand& command) override;
-  void Pre(vkDestroyDescriptorUpdateTemplateCommand& command) override;
-  void Pre(vkDestroyDescriptorUpdateTemplateKHRCommand& command) override;
-
-  void Pre(vkUpdateDescriptorSetWithTemplateCommand& command) override;
-  void Pre(vkUpdateDescriptorSetWithTemplateKHRCommand& command) override;
-  void Pre(vkCmdPushDescriptorSetWithTemplateCommand& command) override;
-  void Pre(vkCmdPushDescriptorSetWithTemplateKHRCommand& command) override;
-
   void Post(vkCreateAccelerationStructureKHRCommand& command) override;
   void Post(vkCreateAccelerationStructure2KHRCommand& command) override;
   void Post(vkRegisterCustomBorderColorEXTCommand& command) override;

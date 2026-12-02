@@ -18,7 +18,6 @@
 #include "dispatchTablesHolder.h"
 #include "mapTrackingService.h"
 #include "windowTrackingService.h"
-#include "descriptorUpdateTemplateService.h"
 #include "recordingSession.h"
 
 #include <atomic>
@@ -135,10 +134,6 @@ public:
     return *m_WindowTrackingService;
   }
 
-  DescriptorUpdateTemplateService& GetDescriptorUpdateTemplateService() {
-    return m_DescriptorUpdateTemplateService;
-  }
-
 private:
   CaptureManager();
   ~CaptureManager();
@@ -160,7 +155,6 @@ private:
 
   std::unique_ptr<MapTrackingService> m_MapTrackingService;
   std::unique_ptr<WindowTrackingService> m_WindowTrackingService;
-  DescriptorUpdateTemplateService m_DescriptorUpdateTemplateService;
 };
 
 class RecursionGuard : public gits::noncopyable {

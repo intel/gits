@@ -9,6 +9,7 @@
 #include "captureCustomizationLayerGroup.h"
 #include "capabilitySuppressionLayer.h"
 #include "captureCustomizationLayer.h"
+#include "descriptorUpdateTemplateCaptureLayer.h"
 #include "memoryRequirementsCaptureLayer.h"
 #include "configurator.h"
 
@@ -25,6 +26,11 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
+
+  auto descriptorUpdateTemplateLayer = std::make_unique<DescriptorUpdateTemplateCaptureLayer>();
+  m_PreLayers.push_back(descriptorUpdateTemplateLayer.get());
+  m_PostLayers.push_back(descriptorUpdateTemplateLayer.get());
+  addLayer(std::move(descriptorUpdateTemplateLayer));
 
   const auto& config = Configurator::Get().vulkan.recorder;
   const auto& sizeIncrease = config.portability.imageMemoryRequirementIncrease.size;
