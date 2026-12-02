@@ -336,8 +336,11 @@ void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
   command.m_pAllocateInfo.Value = &s_AllocateInfo.AllocateInfoModified;
 
   m_RayTracingService.OnPreAllocateMemory(command);
-  m_DescriptorBufferService.OnPreAllocateMemory(command);
-  m_DescriptorHeapService.OnPreAllocateMemory(command);
+
+  {
+    m_DescriptorBufferService.OnPreAllocateMemory(command);
+    m_DescriptorHeapService.OnPreAllocateMemory(command);
+  }
 
   auto& mapTrackingService = m_Manager.GetMapTrackingService();
   if (!mapTrackingService.IsMemoryMappable(command.m_device.Key,
