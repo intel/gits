@@ -127,11 +127,11 @@ public:
   PFN_vkVoidFunction GetFunctionWrapper(const char* name);
 
   MapTrackingService& GetMapTrackingService() {
-    return *m_MapTrackingService;
+    return m_MapTrackingService;
   }
 
   WindowTrackingService& GetWindowTrackingService() {
-    return *m_WindowTrackingService;
+    return m_WindowTrackingService;
   }
 
 private:
@@ -153,8 +153,10 @@ private:
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;
   PluginService m_PluginService;
 
-  std::unique_ptr<MapTrackingService> m_MapTrackingService;
-  std::unique_ptr<WindowTrackingService> m_WindowTrackingService;
+  MapTrackingService m_MapTrackingService{*this,
+                                          stream::RecordingSession::Get().GetOrderingRecorder()};
+  WindowTrackingService m_WindowTrackingService{
+      *this, stream::RecordingSession::Get().GetOrderingRecorder()};
 };
 
 class RecursionGuard : public gits::noncopyable {
