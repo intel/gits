@@ -508,9 +508,10 @@ void RayTracingReplayService::OnPostCreateRayTracingPipelines(
             0,              // VkDeviceSize m_Size;
             0               // VkDeviceAddress m_DeviceAddress;
         },
-        0,                     // uint32_t m_PatchEntryCount;
-        handlesFromQueries,    // bool m_HandlesFromQueries;
-        std::move(libraryKeys) // std::vector<GITSKey> m_LibraryKeys;
+        0,                      // uint32_t m_PatchEntryCount;
+        handlesFromQueries,     // bool m_HandlesFromQueries;
+        std::move(libraryKeys), // std::vector<GITSKey> m_LibraryKeys;
+        {}                      // std::vector<BufferData> m_RetiredBuffers;
     };
   }
 }
@@ -518,19 +519,29 @@ void RayTracingReplayService::OnPostCreateRayTracingPipelines(
 void RayTracingReplayService::OnPostDestroyPipeline(vkDestroyPipelineCommand& command) {
   auto device = command.m_device.Value;
   auto& pipeline = command.m_pipeline;
-  auto& dt = m_Manager.GetDeviceDispatchTable(device);
 
   m_DevicesData[device].m_GroupCounts.erase(pipeline.Value);
   m_PipelineKeys.erase(pipeline.Value);
 
-  auto& bufferData = m_PipelinesData[pipeline.Key].m_Buffer;
-  if (bufferData.m_Buffer != VK_NULL_HANDLE) {
-    dt.vkDestroyBuffer(device, bufferData.m_Buffer, nullptr);
+  auto it = m_PipelinesData.find(pipeline.Key);
+  if (it == m_PipelinesData.end()) {
+    return;
   }
-  if (bufferData.m_Memory != VK_NULL_HANDLE) {
-    dt.vkFreeMemory(device, bufferData.m_Memory, nullptr);
+  DestroyBuffer(device, it->second.m_Buffer);
+  for (const auto& buffer : it->second.m_RetiredBuffers) {
+    DestroyBuffer(device, buffer);
   }
-  m_PipelinesData.erase(pipeline.Key);
+  m_PipelinesData.erase(it);
+}
+
+void RayTracingReplayService::DestroyBuffer(VkDevice device, const BufferData& buffer) {
+  auto& dt = m_Manager.GetDeviceDispatchTable(device);
+  if (buffer.m_Buffer != VK_NULL_HANDLE) {
+    dt.vkDestroyBuffer(device, buffer.m_Buffer, nullptr);
+  }
+  if (buffer.m_Memory != VK_NULL_HANDLE) {
+    dt.vkFreeMemory(device, buffer.m_Memory, nullptr);
+  }
 }
 
 void RayTracingReplayService::OnPreGetShaderGroupHandles(
@@ -544,7 +555,8 @@ void RayTracingReplayService::OnPreGetShaderGroupHandles(
   PipelineData* state;
   {
     auto it = m_PipelinesData.find(command.m_pipeline.Key);
-    if ((it == m_PipelinesData.end()) || it->second.m_AlreadyProcessed) {
+    if ((it == m_PipelinesData.end()) ||
+        (it->second.m_AlreadyProcessed && !it->second.m_HandlesFromQueries)) {
       return;
     }
     state = &it->second;
@@ -584,7 +596,8 @@ void RayTracingReplayService::OnPostGetShaderGroupHandles(
   PipelineData* pipelineData;
   {
     auto it = m_PipelinesData.find(command.m_pipeline.Key);
-    if ((it == m_PipelinesData.end()) || it->second.m_AlreadyProcessed) {
+    if ((it == m_PipelinesData.end()) ||
+        (it->second.m_AlreadyProcessed && !it->second.m_HandlesFromQueries)) {
       return;
     }
     pipelineData = &it->second;
@@ -596,11 +609,16 @@ void RayTracingReplayService::OnPostGetShaderGroupHandles(
     return;
   }
 
+  bool newGroups = false;
   for (uint32_t i = command.m_firstGroup.Value;
        i < command.m_firstGroup.Value + command.m_groupCount.Value; ++i) {
+    newGroups |= !pipelineData->m_LoadedGroups[i];
     pipelineData->m_LoadedGroups[i] = true;
   }
   if (pipelineData->m_HandlesFromQueries) {
+    if (newGroups) {
+      InvalidateQueriedHandlesPatching(command.m_pipeline.Key);
+    }
     return;
   }
 
@@ -697,6 +715,44 @@ void RayTracingReplayService::PrepareQueriedHandlesPatching(VkDevice device,
     return;
   }
   CreatePatchBuffer(device, pipelineData, originalHandles, replayHandles);
+}
+
+void RayTracingReplayService::InvalidateQueriedHandlesPatching(GITSKey pipelineKey) {
+  for (auto& [key, data] : m_PipelinesData) {
+    if (!data.m_HandlesFromQueries || !data.m_AlreadyProcessed ||
+        !LinksPipeline(key, pipelineKey)) {
+      continue;
+    }
+    data.m_AlreadyProcessed = false;
+    data.m_PatchingRequired = false;
+    data.m_PatchEntryCount = 0;
+    if (data.m_Buffer.m_Buffer != VK_NULL_HANDLE) {
+      data.m_RetiredBuffers.push_back(data.m_Buffer);
+      data.m_Buffer = {};
+    }
+  }
+}
+
+bool RayTracingReplayService::LinksPipeline(GITSKey pipelineKey, GITSKey linkedKey) const {
+  std::unordered_set<GITSKey> visited{pipelineKey};
+  std::vector<GITSKey> pending{pipelineKey};
+  while (!pending.empty()) {
+    const GITSKey key = pending.back();
+    pending.pop_back();
+    if (key == linkedKey) {
+      return true;
+    }
+    auto it = m_PipelinesData.find(key);
+    if (it == m_PipelinesData.end()) {
+      continue;
+    }
+    for (auto libraryKey : it->second.m_LibraryKeys) {
+      if (visited.insert(libraryKey).second) {
+        pending.push_back(libraryKey);
+      }
+    }
+  }
+  return false;
 }
 
 const RayTracingReplayService::PipelineData* RayTracingReplayService::GetPatchingData(

@@ -670,9 +670,14 @@ void ReplayCustomizationLayer::Pre(vkFreeMemoryCommand& command) {}
 
 void ReplayCustomizationLayer::Post(vkBindBufferMemoryCommand& command) {}
 
+void ReplayCustomizationLayer::Post(vkBindBufferMemory2Command& command) {}
+
+void ReplayCustomizationLayer::Post(vkBindBufferMemory2KHRCommand& command) {}
+
 void ReplayCustomizationLayer::Post(vkMapMemoryCommand& command) {
   m_Manager.GetMapTrackingService().StoreData(command.m_device.Key, command.m_memory.Key,
-                                              command.m_ppData.Data, command.m_size.Value);
+                                              command.m_ppData.Data, command.m_offset.Value,
+                                              command.m_size.Value);
 }
 
 void ReplayCustomizationLayer::Pre(vkUnmapMemoryCommand& command) {
@@ -682,13 +687,13 @@ void ReplayCustomizationLayer::Pre(vkUnmapMemoryCommand& command) {
 void ReplayCustomizationLayer::Post(vkMapMemory2Command& command) {
   m_Manager.GetMapTrackingService().StoreData(
       command.m_device.Key, command.m_pMemoryMapInfo.HandleKeys[0], command.m_ppData.Data,
-      command.m_pMemoryMapInfo.Value->size);
+      command.m_pMemoryMapInfo.Value->offset, command.m_pMemoryMapInfo.Value->size);
 }
 
 void ReplayCustomizationLayer::Post(vkMapMemory2KHRCommand& command) {
   m_Manager.GetMapTrackingService().StoreData(
       command.m_device.Key, command.m_pMemoryMapInfo.HandleKeys[0], command.m_ppData.Data,
-      command.m_pMemoryMapInfo.Value->size);
+      command.m_pMemoryMapInfo.Value->offset, command.m_pMemoryMapInfo.Value->size);
 }
 
 void ReplayCustomizationLayer::Pre(vkUnmapMemory2Command& command) {

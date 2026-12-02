@@ -22,6 +22,7 @@ public:
 
   struct MappedEntry {
     void* Ptr{};
+    uint64_t Offset{};
     uint64_t Size{};
   };
 
@@ -29,7 +30,8 @@ public:
                            GITSKey deviceMemoryKey,
                            VkDeviceSize allocationSize,
                            uint32_t memoryTypeIndex);
-  void StoreData(GITSKey deviceKey, GITSKey deviceMemoryKey, void* data, uint64_t size);
+  void StoreData(
+      GITSKey deviceKey, GITSKey deviceMemoryKey, void* data, uint64_t offset, uint64_t size);
   MappedEntry* GetData(GITSKey deviceKey, GITSKey deviceMemoryKey);
   void RemoveData(GITSKey deviceKey, GITSKey deviceMemoryKey);
 

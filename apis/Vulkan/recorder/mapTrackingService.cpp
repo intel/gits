@@ -661,12 +661,10 @@ void MapTrackingService::StoreData(GITSKey deviceMemoryKey,
     if (!shadowReused) {
       allocationInfo.ShadowMemory = VirtualAlloc(
           nullptr, mapSize, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
-      if (allocationInfo.ShadowMemory == nullptr) {
-        LOG_WARNING << "VirtualAlloc of a " << allocationInfo.MapSize
-                    << " byte shadow failed - recording the whole range on every flush instead";
-        allocationInfo.Tracking = MemoryTracking::FullRange;
-        return;
-      }
+      GITS_ASSERT(allocationInfo.ShadowMemory != nullptr,
+                  "Allocating a " + std::to_string(allocationInfo.MapSize) +
+                      " byte shadow for memory key=" + std::to_string(deviceMemoryKey) +
+                      " failed. Record on a system with more memory.");
       allocationInfo.ShadowSize = mapSize;
     }
     // A reused shadow matches the driver's memory as of the last unmap flush. An external owner can
@@ -706,15 +704,11 @@ void MapTrackingService::StoreData(GITSKey deviceMemoryKey,
       std::memset(shadow + snapshotEnd, 0, static_cast<size_t>(mapSize - snapshotEnd));
     }
     if (!snapshotted) {
-      LOG_ERROR << "Initial shadow snapshot faulted reading the driver's mapping key="
-                << deviceMemoryKey << " memoryType=" << allocationInfo.MemoryTypeIndex
-                << " ptr=" << allocationInfo.MappedData << " size=" << mapSize
-                << " - driver mapping not readable yet. Falling back to FullRange tracking.";
-      VirtualFree(allocationInfo.ShadowMemory, 0, MEM_RELEASE);
-      allocationInfo.ShadowMemory = nullptr;
-      allocationInfo.ShadowSize = 0;
-      allocationInfo.Tracking = MemoryTracking::FullRange;
-      return;
+      std::ostringstream message;
+      message << "Initial shadow snapshot faulted reading the driver's mapping key="
+              << deviceMemoryKey << " memoryType=" << allocationInfo.MemoryTypeIndex
+              << " ptr=" << allocationInfo.MappedData << " size=" << mapSize;
+      GITS_ASSERT(snapshotted, message.str());
     }
     allocationInfo.ShadowOffset = allocationInfo.MapOffset;
     ResetWriteWatch(allocationInfo.ShadowMemory, mapSize);

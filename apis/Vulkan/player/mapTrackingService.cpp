@@ -20,14 +20,14 @@ void MapTrackingService::StoreAllocationInfo(GITSKey deviceKey,
   info.MemoryTypeIndex = memoryTypeIndex;
 }
 
-void MapTrackingService::StoreData(GITSKey deviceKey,
-                                   GITSKey deviceMemoryKey,
-                                   void* data,
-                                   uint64_t size) {
+void MapTrackingService::StoreData(
+    GITSKey deviceKey, GITSKey deviceMemoryKey, void* data, uint64_t offset, uint64_t size) {
   MappedEntry& entry = m_Entries[deviceKey][deviceMemoryKey];
   entry.Ptr = data;
-  entry.Size =
-      (size != VK_WHOLE_SIZE) ? size : m_Allocations[deviceKey][deviceMemoryKey].AllocationSize;
+  entry.Offset = offset;
+  entry.Size = (size != VK_WHOLE_SIZE)
+                   ? size
+                   : m_Allocations[deviceKey][deviceMemoryKey].AllocationSize - offset;
 }
 
 MapTrackingService::MappedEntry* MapTrackingService::GetData(GITSKey deviceKey,

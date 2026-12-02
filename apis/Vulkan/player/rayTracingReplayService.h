@@ -94,6 +94,8 @@ private:
     // of the libraries, which are queried on the libraries themselves.
     bool m_HandlesFromQueries;
     std::vector<GITSKey> m_LibraryKeys;
+    // Replaced patch buffers, kept alive for the command buffers that still reference them.
+    std::vector<BufferData> m_RetiredBuffers;
   };
 
   struct DeviceData {
@@ -121,6 +123,10 @@ private:
                          const std::vector<uint8_t>& replayHandles);
   // Builds the handle maps of a pipeline whose handles come from queries, at its first trace rays.
   void PrepareQueriedHandlesPatching(VkDevice device, PipelineData& pipelineData);
+  // Makes the pipelines whose patch maps include the given pipeline's handles rebuild them.
+  void InvalidateQueriedHandlesPatching(GITSKey pipelineKey);
+  bool LinksPipeline(GITSKey pipelineKey, GITSKey linkedKey) const;
+  void DestroyBuffer(VkDevice device, const BufferData& buffer);
   // Returns the patching data of the pipeline bound for trace rays, nullptr if no patching is needed.
   const PipelineData* GetPatchingData(VkCommandBuffer cmdBuf);
   bool CopyHandles(vkGetRayTracingShaderGroupHandlesKHRCommand& command,

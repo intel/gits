@@ -68,6 +68,8 @@ public:
 #endif
   void Pre(vkFreeMemoryCommand& command) override;
   void Post(vkBindBufferMemoryCommand& command) override;
+  void Post(vkBindBufferMemory2Command& command) override;
+  void Post(vkBindBufferMemory2KHRCommand& command) override;
   void Post(vkMapMemoryCommand& command) override;
   void Post(vkMapMemory2Command& command) override;
   void Post(vkMapMemory2KHRCommand& command) override;
