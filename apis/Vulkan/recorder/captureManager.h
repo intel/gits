@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <shared_mutex>
+#include <unordered_set>
 
 namespace gits {
 namespace vulkan {
@@ -98,6 +99,43 @@ public:
     return it->second;
   }
 
+  // An instance/device created inside another Vulkan call belongs to the driver (e.g. one behind
+  // its present path). Its children share its dispatch key, so later calls on any of
+  // them pass through unrecorded instead of asserting on a never-registered handle.
+  template <typename Handle>
+  void MarkDriverInternal(Handle handle) {
+    void* dispatchKey = *reinterpret_cast<void**>(handle);
+    std::unique_lock lock(m_DispatchTablesMutex);
+    if (m_DriverInternalDispatchKeys.insert(dispatchKey).second) {
+      m_DriverInternalCount.fetch_add(1, std::memory_order_release);
+      LOG_INFO << "Vulkan handle 0x" << std::hex << reinterpret_cast<uint64_t>(handle) << std::dec
+               << " was created inside another Vulkan call - treating it as driver-internal, "
+                  "its calls are not recorded";
+    }
+  }
+
+  template <typename Handle>
+  void UnmarkDriverInternal(Handle handle) {
+    if (m_DriverInternalCount.load(std::memory_order_acquire) == 0 || handle == VK_NULL_HANDLE) {
+      return;
+    }
+    void* dispatchKey = *reinterpret_cast<void**>(handle);
+    std::unique_lock lock(m_DispatchTablesMutex);
+    if (m_DriverInternalDispatchKeys.erase(dispatchKey) != 0) {
+      m_DriverInternalCount.fetch_sub(1, std::memory_order_release);
+    }
+  }
+
+  template <typename Handle>
+  bool IsDriverInternal(Handle handle) {
+    if (m_DriverInternalCount.load(std::memory_order_acquire) == 0 || handle == VK_NULL_HANDLE) {
+      return false;
+    }
+    void* dispatchKey = *reinterpret_cast<void**>(handle);
+    std::shared_lock lock(m_DispatchTablesMutex);
+    return m_DriverInternalDispatchKeys.count(dispatchKey) != 0;
+  }
+
   DispatchTablesHolder& GetDispatchTablesHolder() {
     return *m_DispatchTablesHolder;
   }
@@ -145,6 +183,8 @@ private:
   std::shared_mutex m_DispatchTablesMutex;
   std::unordered_map<void*, VkInstanceLevelDispatchTable> m_InstanceDispatchTable{};
   std::unordered_map<void*, VkDeviceLevelDispatchTable> m_DeviceDispatchTable{};
+  std::unordered_set<void*> m_DriverInternalDispatchKeys{};
+  std::atomic<uint32_t> m_DriverInternalCount{0};
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;
   PluginService m_PluginService;
 

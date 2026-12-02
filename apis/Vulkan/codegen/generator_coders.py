@@ -284,12 +284,17 @@ def get_self_describing_length(member):
     trace printer also reads - it would dump the whole blob into the tracefile."""
     return getattr(member, 'coder_length', '')
 
+def get_element_size(member):
+    # A blob behind a void pointer is measured in bytes.
+    return '1' if member.base_type == 'void' else f'sizeof({member.base_type})'
+
 def get_length_expression(length, var_name):
     if not is_expression(length):
         if is_constant(length) or length.isdigit():
             return length
         return f'{var_name}->{length}'
-    expression = '(' + re.sub(r'[a-zA-Z_]\w*', lambda m: m.group() if is_constant(m.group()) else f'{var_name}->{m.group()}', length) + ')'
+    # Identifiers followed by '(' are helper functions, not members.
+    expression = '(' + re.sub(r'[a-zA-Z_]\w*(?!\w|\s*\()', lambda m: m.group() if is_constant(m.group()) else f'{var_name}->{m.group()}', length) + ')'
     return expression
 
 def is_fixed_void_pointer_array(member):
@@ -324,7 +329,7 @@ def get_size_lines(structure, structures_list, unions_list, var_name):
         elif get_self_describing_length(member):
             length_expr = get_length_expression(get_self_describing_length(member), var_name)
             lines.append(f'if ({var_name}->{member.name}) {{')
-            lines.append(f'  blobSize += sizeof({member.base_type}) * {length_expr};')
+            lines.append(f'  blobSize += {get_element_size(member)} * {length_expr};')
             lines.append('}')
         elif member.is_pointer and member.is_null_terminated:
             lines.append(f'blobSize += GetStringSize({var_name}->{member.name});')
@@ -444,8 +449,8 @@ def get_encode_lines(structure, structures_list, unions_list, var_name_src, var_
             length_expr = get_length_expression(get_self_describing_length(member), var_name_src)
             lines.append(f'if ({var_name_src}->{member.name}) {{')
             lines.append(f'  {var_name_dst}->{member.name} = reinterpret_cast<{member.base_type}*>(static_cast<uintptr_t>(offset));')
-            lines.append(f'  std::memcpy(dst + offset, {var_name_src}->{member.name}, sizeof({member.base_type}) * {length_expr});')
-            lines.append(f'  offset += sizeof({member.base_type}) * {length_expr};')
+            lines.append(f'  std::memcpy(dst + offset, {var_name_src}->{member.name}, {get_element_size(member)} * {length_expr});')
+            lines.append(f'  offset += {get_element_size(member)} * {length_expr};')
             lines.append('}')
         elif member.is_pointer and member.is_null_terminated:
             lines.append(f'if ({var_name_src}->{member.name}) {{')
@@ -646,7 +651,7 @@ def get_decode_lines(structure, structures_list, unions_list, var_name):
             length_expr = get_length_expression(get_self_describing_length(member), var_name)
             lines.append(f'if ({var_name}->{member.name}) {{')
             lines.append(f'  {var_name}->{member.name} = AddPtrs({var_name}->{member.name}, src);')
-            lines.append(f'  offset += sizeof({member.base_type}) * {length_expr};')
+            lines.append(f'  offset += {get_element_size(member)} * {length_expr};')
             lines.append('}')
         elif member.is_pointer and member.is_null_terminated:
             field_out = f'&{var_name}->{member.name}'

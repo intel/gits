@@ -60,7 +60,12 @@ ${command.return_type} ${command.name}Wrapper(
   % endif
 
   auto& manager = CaptureManager::Get();
+  % if dispatch_table != 'GetGlobalDispatchTable':
+  if (auto recursionDepth = RecursionGuard();
+      recursionDepth && !manager.IsDriverInternal(${command.params[0].name})) {
+  % else:
   if (auto recursionDepth = RecursionGuard()) {
+  % endif
     ${command.name}Command command(
 	  GITS_GET_THREAD_ID(),
 	  % for param in command.params:
@@ -180,11 +185,19 @@ ${command.return_type} ${command.name}Wrapper(
 	% endif
     
   } else {
+    % if command.name in ('vkDestroyInstance', 'vkDestroyDevice'):
+    manager.UnmarkDriverInternal(${command.params[0].name});
+    % endif
     ${'result = ' if command.return_type != 'void' else ''}manager.${dispatch_table}(${f'{command.params[0].name}' if dispatch_table != 'GetGlobalDispatchTable' else ''}).${command.name}(
 		% for param in command.params:
 		${param.name}${',' if not loop.last else ''}
 		% endfor
 		); 
+    % if command.name in ('vkCreateInstance', 'vkCreateDevice'):
+    if (result == VK_SUCCESS) {
+      manager.MarkDriverInternal(*${command.params[-1].name});
+    }
+    % endif
   }
   % if command.return_type != 'void':
   return result;
