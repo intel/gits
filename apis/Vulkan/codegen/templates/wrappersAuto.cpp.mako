@@ -43,6 +43,10 @@ define = get_define(command.platform)
 # for every other handle parameter (device, parent pool, ...).
 is_destroy_or_free = command.name.startswith('vkDestroy') or command.name.startswith('vkFree')
 is_create_or_allocate = command.name.startswith('vkCreate') or command.name.startswith('vkAllocate')
+# Shader compilation can take seconds, so these drop g_Mutex around the driver call. A destroy
+# keeps it until its handle is unmapped, so a recycled handle is still mapped after that.
+compiles_shaders = (command.name.startswith('vkCreate') and 'Pipelines' in command.name) or \
+	command.name == 'vkCreateShadersEXT'
 destroy_target_name = None
 if is_destroy_or_free:
 	for p in reversed(command.params):
@@ -73,7 +77,9 @@ ${command.return_type} ${command.name}Wrapper(
 	  % endfor
 	  );
 
-	% if is_create_or_allocate or is_destroy_or_free:
+	% if compiles_shaders:
+	std::unique_lock<std::mutex> lock(g_Mutex);
+	% elif is_create_or_allocate or is_destroy_or_free:
 	std::lock_guard<std::mutex> lock(g_Mutex);
 	% endif
 
@@ -102,7 +108,11 @@ ${command.return_type} ${command.name}Wrapper(
 	  layer->Pre(command);
 	}
 
+	% if compiles_shaders:
+	lock.unlock();
+	% else:
 	command.m_Key = manager.CreateCommandKey();
+	% endif
 	if (!command.m_Skip) {
 	  ${'result = ' if command.return_type != 'void' else ''}manager.${dispatch_table}(${f'command.m_{command.params[0].name}.Value' if dispatch_table != 'GetGlobalDispatchTable' else ''}).${command.name}(
 		% for arg in args:
@@ -110,6 +120,11 @@ ${command.return_type} ${command.name}Wrapper(
 		% endfor
       );
     }
+	% if compiles_shaders:
+	lock.lock();
+	// Taken after the call so a long compile does not hold back every later command's recording.
+	command.m_Key = manager.CreateCommandKey();
+	% endif
 
 	% for param in command.params:
 	% if param.is_handle_output:

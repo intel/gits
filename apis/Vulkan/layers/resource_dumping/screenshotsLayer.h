@@ -37,6 +37,7 @@ public:
   void Post(vkCreateDeviceCommand& command) override;
   void Post(vkGetDeviceQueueCommand& command) override;
   void Post(vkGetDeviceQueue2Command& command) override;
+  void Pre(vkDestroyDeviceCommand& command) override;
   void Pre(vkCreateSwapchainKHRCommand& command) override;
   void Post(vkCreateSwapchainKHRCommand& command) override;
   void Pre(vkDestroySwapchainKHRCommand& command) override;
@@ -62,6 +63,9 @@ private:
   std::unordered_map<VkDevice, VkPhysicalDevice> m_DeviceToPhysicalDevice;
   std::map<VkSwapchainKHR, SwapchainInfo> m_SwapchainInfos;
   std::unordered_map<VkQueue, uint32_t> m_QueueToFamily;
+  std::unordered_map<VkQueue, VkDevice> m_QueueToDevice;
+  // Dumpers of frames presented outside Vulkan, one per device.
+  std::unordered_map<VkDevice, SwapchainInfo> m_VirtualSwapchainInfos;
   BitRange m_ScreenshotRange;
   std::filesystem::path m_DumpPath;
   std::atomic<unsigned> m_CurrentFrame{};

@@ -50,7 +50,7 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
     traceLayer = m_TraceLayerGroup->GetTraceLayer();
   }
 
-  Layer* screenshotLayer = nullptr;
+  ScreenshotsLayer* screenshotLayer = nullptr;
   if (screenshotsCfg.enabled) {
     m_ResourceDumpingLayerGroup =
         std::make_unique<ResourceDumpingLayerGroup>(captureManager.GetDispatchTablesHolder());
@@ -61,7 +61,7 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   std::unique_ptr<Layer> encoderLayer;
   if (cfg.common.recorder.enabled) {
     m_CaptureCustomizationLayerGroup =
-        std::make_unique<CaptureCustomizationLayerGroup>(captureManager, recorder);
+        std::make_unique<CaptureCustomizationLayerGroup>(captureManager, recorder, screenshotLayer);
     encoderLayer = std::make_unique<EncoderLayer>(recorder);
   }
 

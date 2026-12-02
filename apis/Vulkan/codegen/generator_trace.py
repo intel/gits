@@ -169,7 +169,7 @@ def print_inline_struct(writer, access, nested_members):
             writer.add_text(', ')
     writer.add_text('}')
 
-def print_members(name, members, bitmasks):
+def print_members(name, members, bitmasks, is_union=False):
     global bitmasks_dict
     if not bitmasks_dict:
         bitmasks_dict = {b.flag_name: b for b in bitmasks}
@@ -184,6 +184,10 @@ def print_members(name, members, bitmasks):
 
         if accessName == 'pNext' and member.is_void and member.is_pointer:
             writer.add_statement('PrintPNext(stream, value.pNext)')
+        elif is_union and (member.is_pointer or member.is_pointer_to_pointer
+                           or member.is_triple_pointer):
+            # The active member is unknown, dereferencing an inactive pointer would read garbage.
+            writer.add_statement(f'PrintValue(stream, {memberVal})')
         elif member.is_inline_struct:
             access = memberVal if accessName else 'value'
             print_inline_struct(writer, access, member.nested_members)
@@ -236,7 +240,7 @@ def print_struct_members(struct, bitmasks):
     return print_members(struct.name, struct.members, bitmasks)
 
 def print_union_members(union, bitmasks):
-    return print_members(union.name, union.members, bitmasks)
+    return print_members(union.name, union.members, bitmasks, is_union=True)
 
 def generate_trace_files(context, out_path):
     generic_print_types.update(

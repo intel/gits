@@ -70,6 +70,11 @@ void ScreenshotsLayer::Close() {
       info.Dumper->Flush();
     }
   }
+  for (auto& [device, info] : m_VirtualSwapchainInfos) {
+    if (info.Dumper) {
+      info.Dumper->Flush();
+    }
+  }
 }
 
 void ScreenshotsLayer::Post(vkCreateDeviceCommand& command) {
@@ -86,6 +91,7 @@ void ScreenshotsLayer::Post(vkGetDeviceQueueCommand& command) {
   }
   std::lock_guard<std::mutex> lock(m_Mutex);
   m_QueueToFamily[*command.m_pQueue.Value] = command.m_queueFamilyIndex.Value;
+  m_QueueToDevice[*command.m_pQueue.Value] = command.m_device.Value;
 }
 
 void ScreenshotsLayer::Post(vkGetDeviceQueue2Command& command) {
@@ -94,6 +100,29 @@ void ScreenshotsLayer::Post(vkGetDeviceQueue2Command& command) {
   }
   std::lock_guard<std::mutex> lock(m_Mutex);
   m_QueueToFamily[*command.m_pQueue.Value] = command.m_pQueueInfo.Value->queueFamilyIndex;
+  m_QueueToDevice[*command.m_pQueue.Value] = command.m_device.Value;
+}
+
+// Dumpers must release their device objects before the device goes away. Some streams never
+// destroy their swapchain.
+void ScreenshotsLayer::Pre(vkDestroyDeviceCommand& command) {
+  std::vector<std::unique_ptr<SwapchainImagesDumper>> dumpers;
+  {
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    for (auto it = m_SwapchainInfos.begin(); it != m_SwapchainInfos.end();) {
+      if (it->second.Device == command.m_device.Value) {
+        dumpers.push_back(std::move(it->second.Dumper));
+        it = m_SwapchainInfos.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    auto virtualIt = m_VirtualSwapchainInfos.find(command.m_device.Value);
+    if (virtualIt != m_VirtualSwapchainInfos.end()) {
+      dumpers.push_back(std::move(virtualIt->second.Dumper));
+      m_VirtualSwapchainInfos.erase(virtualIt);
+    }
+  }
 }
 
 void ScreenshotsLayer::Pre(vkCreateSwapchainKHRCommand& command) {

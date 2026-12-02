@@ -24,11 +24,15 @@ class OrderingRecorder;
 namespace vulkan {
 
 class CaptureManager;
+class ScreenshotsLayer;
 
 class CaptureCustomizationLayerGroup : public LayerGroup {
 public:
-  CaptureCustomizationLayerGroup(CaptureManager& manager, stream::OrderingRecorder& recorder)
-      : m_Manager(manager), m_Recorder(recorder) {
+  // screenshotsLayer is null when screenshots are disabled.
+  CaptureCustomizationLayerGroup(CaptureManager& manager,
+                                 stream::OrderingRecorder& recorder,
+                                 ScreenshotsLayer* screenshotsLayer)
+      : m_Manager(manager), m_Recorder(recorder), m_ScreenshotsLayer(screenshotsLayer) {
     loadLayers();
   }
 
@@ -45,6 +49,7 @@ private:
 
   CaptureManager& m_Manager;
   stream::OrderingRecorder& m_Recorder;
+  ScreenshotsLayer* m_ScreenshotsLayer{};
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
 };
