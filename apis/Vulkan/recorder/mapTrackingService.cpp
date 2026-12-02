@@ -13,6 +13,7 @@
 #include "vulkanHelpers.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -528,9 +529,10 @@ void MapTrackingService::StoreAllocationInfo(GITSKey deviceKey,
   if (deviceIt != m_Devices.end()) {
     auto propertiesIt = m_PhysicalDeviceMemoryProperties.find(deviceIt->second.PhysicalDeviceKey);
     if (propertiesIt != m_PhysicalDeviceMemoryProperties.end()) {
-      allocationInfo.IsCoherent =
-          isBitSet(propertiesIt->second.memoryTypes[allocateInfo.memoryTypeIndex].propertyFlags,
-                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+      const VkMemoryPropertyFlags propertyFlags =
+          propertiesIt->second.memoryTypes[allocateInfo.memoryTypeIndex].propertyFlags;
+      allocationInfo.IsCoherent = isBitSet(propertyFlags, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+      allocationInfo.IsCached = isBitSet(propertyFlags, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     }
   }
   m_Allocations[deviceMemoryKey] = std::move(allocationInfo);
@@ -894,19 +896,151 @@ void MapTrackingService::RefreshMapped(GITSKey deviceMemoryKey,
 #ifdef GITS_PLATFORM_WINDOWS
   std::lock_guard<std::mutex> lock(m_Mutex);
   auto it = m_Allocations.find(deviceMemoryKey);
-  if (it == m_Allocations.end() || !it->second.ShadowAllocation) {
+  if (it == m_Allocations.end()) {
     return;
   }
   AllocationInfo& allocationInfo = it->second;
+  const bool shadowWriteWatch = allocationInfo.Tracking == MemoryTracking::ShadowWriteWatch &&
+                                allocationInfo.IsMapped && allocationInfo.ShadowMemory &&
+                                allocationInfo.IsCached;
+  if (!shadowWriteWatch && !allocationInfo.ShadowAllocation) {
+    return;
+  }
   const VkDeviceSize mapEnd = allocationInfo.MapOffset + allocationInfo.MapSize;
   const VkDeviceSize begin = std::max(offset, allocationInfo.MapOffset);
   const VkDeviceSize end = (size == VK_WHOLE_SIZE) ? mapEnd : std::min(offset + size, mapEnd);
-  if (begin < end) {
+  if (begin >= end) {
+    return;
+  }
+  if (shadowWriteWatch) {
+    RefreshShadowWriteWatchRange(allocationInfo, begin - allocationInfo.MapOffset,
+                                 end - allocationInfo.MapOffset);
+    LogShadowWriteWatchRefresh();
+  } else {
     InvalidateShadowMemory(allocationInfo, begin - allocationInfo.MapOffset,
                            end - allocationInfo.MapOffset);
   }
 #endif
 }
+
+#ifdef GITS_PLATFORM_WINDOWS
+void MapTrackingService::RefreshShadowWriteWatchMapped() {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  bool refreshed = false;
+  for (auto& [key, allocationInfo] : m_Allocations) {
+    if (allocationInfo.Tracking == MemoryTracking::ShadowWriteWatch && allocationInfo.IsMapped &&
+        allocationInfo.ShadowMemory && allocationInfo.IsCached) {
+      RefreshShadowWriteWatchRange(allocationInfo, 0, allocationInfo.MapSize);
+      refreshed = true;
+    }
+  }
+  if (refreshed) {
+    LogShadowWriteWatchRefresh();
+  }
+}
+
+// Pages are read eagerly because host-cached memory reads fast, so no page faults are needed. A
+// page written since the last update keeps its content. Each value is replaced only if it still
+// matches the snapshot taken before the dirty query, so concurrent application writes win.
+void MapTrackingService::RefreshShadowWriteWatchRange(AllocationInfo& allocationInfo,
+                                                      VkDeviceSize begin,
+                                                      VkDeviceSize end) {
+  const auto start = std::chrono::steady_clock::now();
+  constexpr size_t chunkPages = 256;
+  const size_t chunkSize = chunkPages * m_PageSize;
+  if (m_RefreshSnapshot.size() < chunkSize) {
+    m_RefreshSnapshot.resize(chunkSize);
+    m_RefreshDeviceData.resize(chunkSize);
+  }
+  char* const shadow = static_cast<char*>(allocationInfo.ShadowMemory);
+  const char* const mapped = static_cast<const char*>(allocationInfo.MappedData);
+  const VkDeviceSize rangeBegin = begin - begin % m_PageSize;
+  const std::vector<MappedRange> accessible =
+      AccessibleRanges(mapped + rangeBegin, end - rangeBegin, false);
+
+  for (VkDeviceSize chunk = rangeBegin; chunk < end; chunk += chunkSize) {
+    const size_t size = static_cast<size_t>(std::min<VkDeviceSize>(chunkSize, end - chunk));
+    char* const snapshot = m_RefreshSnapshot.data();
+    char* const device = m_RefreshDeviceData.data();
+    std::memcpy(snapshot, shadow + chunk, size);
+    std::memcpy(device, snapshot, size);
+    bool readDevice = false;
+    for (const auto& range : accessible) {
+      const VkDeviceSize first = std::max(rangeBegin + range.Offset, chunk);
+      const VkDeviceSize last = std::min(rangeBegin + range.Offset + range.Size, chunk + size);
+      if (first >= last) {
+        continue;
+      }
+      if (!GuardedMemcpy(device + (first - chunk), mapped + first,
+                         static_cast<size_t>(last - first))) {
+        static bool logged = false;
+        if (!logged) {
+          LOG_ERROR << "Shadow refresh faulted reading the driver's mapping ptr=" << mapped
+                    << " offset=" << first << " size=" << (last - first);
+          logged = true;
+        }
+        return;
+      }
+      m_ShadowRefreshStats.ReadBytes += last - first;
+      readDevice = true;
+    }
+    if (!readDevice) {
+      continue;
+    }
+
+    const size_t pageCount = (size + m_PageSize - 1) / m_PageSize;
+    std::vector<void*> written(pageCount);
+    ULONG_PTR writtenCount = pageCount;
+    DWORD granularity{};
+    if (GetWriteWatch(0, shadow + chunk, size, written.data(), &writtenCount, &granularity) != 0) {
+      static bool logged = false;
+      if (!logged) {
+        LOG_ERROR << "GetWriteWatch failed on a shadow buffer";
+        logged = true;
+      }
+      return;
+    }
+    ULONG_PTR nextWritten = 0;
+    for (size_t page = 0; page < pageCount; ++page) {
+      char* const address = shadow + chunk + page * m_PageSize;
+      if (nextWritten < writtenCount && written[nextWritten] == address) {
+        ++nextWritten;
+        continue;
+      }
+      if (allocationInfo.RefreshedWrittenPages.count(address) != 0) {
+        continue;
+      }
+      const size_t pageOffset = page * m_PageSize;
+      const size_t pageSize = std::min<size_t>(m_PageSize, size - pageOffset);
+      if (std::memcmp(snapshot + pageOffset, device + pageOffset, pageSize) == 0) {
+        continue;
+      }
+      ReplaceUnwrittenRange(address, address + pageSize, snapshot + pageOffset,
+                            device + pageOffset);
+      // The replacement set the write watch, which must keep reporting only application writes.
+      // A page that differs afterwards was written by the application meanwhile.
+      ResetWriteWatch(address, m_PageSize);
+      if (std::memcmp(address, device + pageOffset, pageSize) != 0) {
+        allocationInfo.RefreshedWrittenPages.insert(address);
+      }
+      m_ShadowRefreshStats.UpdatedBytes += pageSize;
+    }
+  }
+  m_ShadowRefreshStats.Milliseconds +=
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+void MapTrackingService::LogShadowWriteWatchRefresh() {
+  ShadowRefreshStats& stats = m_ShadowRefreshStats;
+  ++stats.Refreshes;
+  if (stats.Refreshes == 1 || stats.Refreshes % 1000 == 0) {
+    constexpr double mib = 1024.0 * 1024.0;
+    LOG_INFO << "Host-cached shadow refresh: " << stats.Refreshes << " refreshes, "
+             << stats.ReadBytes / mib << " MiB read, " << stats.UpdatedBytes / mib
+             << " MiB updated, " << stats.Milliseconds << " ms";
+  }
+}
+#endif
 
 void MapTrackingService::RefreshCoherentMapped() {
 #ifdef GITS_PLATFORM_WINDOWS
@@ -1307,6 +1441,10 @@ void MapTrackingService::ScheduleShadowWriteWatchUpdate(GITSKey deviceMemoryKey,
                                                         AllocationInfo& allocationInfo) {
   std::unordered_set<uintptr_t> touchedPages =
       CollectWrittenPages(allocationInfo.ShadowMemory, allocationInfo.MapSize);
+  for (void* page : allocationInfo.RefreshedWrittenPages) {
+    touchedPages.insert(reinterpret_cast<uintptr_t>(page));
+  }
+  allocationInfo.RefreshedWrittenPages.clear();
   if (touchedPages.empty()) {
     return;
   }

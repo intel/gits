@@ -102,6 +102,11 @@ public:
   // Shadow pages the application has not written are refreshed on their next access.
   void RefreshMapped(GITSKey deviceMemoryKey, VkDeviceSize offset, VkDeviceSize size);
   void RefreshCoherentMapped();
+#ifdef GITS_PLATFORM_WINDOWS
+  // Copies device writes into the mapped ShadowWriteWatch shadows of host-cached memory. Call
+  // when the application can observe that the device finished.
+  void RefreshShadowWriteWatchMapped();
+#endif
 
 #ifdef GITS_PLATFORM_LINUX
   bool HandleAddress(void* address, bool isWrite);
@@ -134,6 +139,7 @@ private:
     MemoryTracking Tracking{MemoryTracking::Default};
     bool IsExported{false};
     bool IsCoherent{true};
+    bool IsCached{false};
     bool IsMapped;
     bool RecordUpdates{true};
     VkDeviceSize MapOffset;
@@ -166,6 +172,12 @@ private:
   void RefreshShadowPage(AllocationInfo& allocationInfo, size_t pageIndex);
   bool CommitPastEnd(void* address);
   void ScheduleShadowWriteWatchUpdate(GITSKey deviceMemoryKey, AllocationInfo& allocationInfo);
+  // Copies [begin, end) of the mapping, relative to the map offset, into the shadow, except pages
+  // written since the last update.
+  void RefreshShadowWriteWatchRange(AllocationInfo& allocationInfo,
+                                    VkDeviceSize begin,
+                                    VkDeviceSize end);
+  void LogShadowWriteWatchRefresh();
   void ScheduleFullRangeUpdate(GITSKey deviceMemoryKey, AllocationInfo& allocationInfo);
   // Dirty pages of a MEM_WRITE_WATCH buffer, as raw page addresses.
   std::unordered_set<uintptr_t> CollectWrittenPages(void* buffer, uint64_t size);
@@ -181,6 +193,16 @@ private:
   // Page-sized buffers used by RefreshShadowPage under m_Mutex.
   std::vector<char> m_PageSnapshot;
   std::vector<char> m_PageDeviceData;
+  // Chunk buffers used by RefreshShadowWriteWatchRange under m_Mutex.
+  std::vector<char> m_RefreshSnapshot;
+  std::vector<char> m_RefreshDeviceData;
+  struct ShadowRefreshStats {
+    uint64_t Refreshes{};
+    uint64_t ReadBytes{};
+    uint64_t UpdatedBytes{};
+    double Milliseconds{};
+  };
+  ShadowRefreshStats m_ShadowRefreshStats;
 #endif
 
   uint32_t m_PageSize;
