@@ -9,6 +9,7 @@
 #pragma once
 
 #include "layerAuto.h"
+#include "orderingRecorder.h"
 #include "pNextChainCopy.h"
 #include "vulkanHeader2.h"
 #include "rayTracingCaptureService.h"
@@ -25,9 +26,10 @@ class CaptureManager;
 
 class CaptureCustomizationLayer : public Layer {
 public:
-  CaptureCustomizationLayer(CaptureManager& manager)
+  CaptureCustomizationLayer(CaptureManager& manager, stream::OrderingRecorder& recorder)
       : Layer("CaptureCustomization"),
         m_Manager(manager),
+        m_Recorder(recorder),
         m_RayTracingService(manager),
         m_DescriptorBufferService(manager),
         m_DescriptorHeapService(manager) {}
@@ -160,6 +162,7 @@ private:
       s_AccelerationStructureCreate2CommandInfo;
 
   CaptureManager& m_Manager;
+  stream::OrderingRecorder& m_Recorder;
   RayTracingCaptureService m_RayTracingService;
   DescriptorBufferCaptureService m_DescriptorBufferService;
   DescriptorHeapCaptureService m_DescriptorHeapService;

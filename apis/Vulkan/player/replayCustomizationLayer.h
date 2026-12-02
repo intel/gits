@@ -222,7 +222,9 @@ private:
                                             const char* commandName);
 
   // Serializes the playback thread behind the GPU after every queue submission
-  void WaitAfterQueueSubmit(HandleArgument<VkQueue>& queue, VkResult submitResult);
+  void WaitAfterQueueSubmit(HandleArgument<VkQueue>& queue,
+                            VkResult submitResult,
+                            bool tracksProgress = true);
   // Feeds each submitted command buffer's buffered vkCmdSetEvent/vkCmdResetEvent
   // net effects (see EventPendingSignalService) into the pending-event set.
   void ApplySubmittedCommandBufferEventStates(const VkSubmitInfo* pSubmits, uint32_t submitCount);

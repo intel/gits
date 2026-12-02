@@ -10,6 +10,7 @@
 #include "argumentCodersAuto.h"
 #include "layerAuto.h"
 #include "playerManager.h"
+#include "handleArgumentUpdaters.h"
 
 #include "log.h"
 

@@ -1348,7 +1348,8 @@ void ReplayCustomizationLayer::Post(vkQueueBindSparseCommand& command) {
   if (command.m_Return.Value == VK_SUCCESS) {
     m_Manager.GetFencePendingSignalService().MarkPending(command.m_fence.Value);
   }
-  WaitAfterQueueSubmit(command.m_queue, command.m_Return.Value);
+  // A sparse binding cannot signal the queue timeline, so later submits cannot wait for it.
+  WaitAfterQueueSubmit(command.m_queue, command.m_Return.Value, false);
 }
 
 void ReplayCustomizationLayer::Post(vkAcquireNextImageKHRCommand& command) {
@@ -1383,13 +1384,20 @@ void ReplayCustomizationLayer::Post(vkDestroyFenceCommand& command) {
 }
 
 void ReplayCustomizationLayer::WaitAfterQueueSubmit(HandleArgument<VkQueue>& queue,
-                                                    VkResult submitResult) {
-  if (!Configurator::Get().vulkan.player.waitAfterQueueSubmitWA) {
+                                                    VkResult submitResult,
+                                                    [[maybe_unused]] bool tracksProgress) {
+  const bool noRecordedWaits = false;
+  if (!Configurator::Get().vulkan.player.waitAfterQueueSubmitWA && !noRecordedWaits) {
     return;
   }
-  CALL_ONCE[] {
-    LOG_INFO << "Vulkan.Player.WaitAfterQueueSubmitWA is enabled - waiting for the queue to go "
-                "idle after every submission. Expect a large slowdown.";
+  CALL_ONCE[noRecordedWaits] {
+    if (noRecordedWaits) {
+      LOG_INFO << "Stream records no CPU waits - waiting for the queue to go idle after every "
+                  "submission.";
+    } else {
+      LOG_INFO << "Vulkan.Player.WaitAfterQueueSubmitWA is enabled - waiting for the queue to go "
+                  "idle after every submission. Expect a large slowdown.";
+    }
   };
   if ((submitResult != VK_SUCCESS) || !queue.Value) {
     return;

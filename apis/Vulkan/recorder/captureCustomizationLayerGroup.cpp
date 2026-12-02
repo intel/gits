@@ -24,7 +24,7 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(capabilitySuppressionLayer.get());
   addLayer(std::move(capabilitySuppressionLayer));
 
-  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(m_Manager);
+  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(m_Manager, m_Recorder);
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));

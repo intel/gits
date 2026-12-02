@@ -64,6 +64,9 @@ public:
     return *m_DispatchTablesHolder;
   }
 
+  PFN_vkGetInstanceProcAddr GetInstanceProcAddr() const {
+    return m_GetInstanceProcAddr;
+  }
   VkGlobalLevelDispatchTable& GetGlobalDispatchTable() {
     return m_GlobalDispatchTable;
   }

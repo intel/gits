@@ -64,6 +64,7 @@ public:
   void Pre(RestoreContentDataCommand& command) override;
   void Post(RestoreContentDataCommand& command) override;
 
+
 protected:
   CommandPrinterState statePre_;
   CommandPrinterState statePost_;
