@@ -9,12 +9,12 @@
 #include "captureCustomizationLayerGroup.h"
 #include "capabilitySuppressionLayer.h"
 #include "captureCustomizationLayer.h"
+#include "captureManager.h"
 #include "descriptorUpdateTemplateCaptureLayer.h"
 #include "memoryRequirementsCaptureLayer.h"
 #include "rayTracingCaptureLayer.h"
 #include "windowCaptureLayer.h"
 #include "configurator.h"
-
 namespace gits {
 namespace vulkan {
 

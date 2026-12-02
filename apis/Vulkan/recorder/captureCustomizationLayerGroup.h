@@ -9,11 +9,18 @@
 #pragma once
 
 #include "layerGroup.h"
-#include "orderingRecorder.h"
 
+#include <memory>
 #include <vector>
 
 namespace gits {
+
+namespace stream {
+
+class OrderingRecorder;
+
+} // namespace stream
+
 namespace vulkan {
 
 class CaptureManager;

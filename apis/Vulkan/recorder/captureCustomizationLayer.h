@@ -14,7 +14,9 @@
 #include "rayTracingCaptureService.h"
 #include "descriptorBufferCaptureService.h"
 #include "descriptorHeapCaptureService.h"
+
 #include <optional>
+#include <vector>
 
 namespace gits {
 namespace vulkan {
@@ -46,15 +48,6 @@ public:
   void Post(vkCreateSamplerCommand& command) override;
   void Pre(vkCreateAccelerationStructureKHRCommand& command) override;
   void Pre(vkCreateAccelerationStructure2KHRCommand& command) override;
-
-  void Post(vkAllocateCommandBuffersCommand& command) override;
-
-  void Post(vkCmdPipelineBarrierCommand& command) override;
-  void Post(vkCmdPipelineBarrier2Command& command) override;
-  void Post(vkCmdPipelineBarrier2KHRCommand& command) override;
-
-  void Post(vkGetDeviceQueueCommand& command) override;
-  void Post(vkGetDeviceQueue2Command& command) override;
 
   void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;
   void Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) override;

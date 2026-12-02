@@ -93,7 +93,7 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
     m_PostLayers.push_back(screenshotLayer);
   }
 
-  // The encoder must run last
+  // The encoder must run before post-encoder capture layers.
   enablePostLayer(encoderLayer);
 
   auto retainLayer = [this](std::unique_ptr<Layer>&& layer) {

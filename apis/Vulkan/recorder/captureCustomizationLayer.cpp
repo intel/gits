@@ -299,22 +299,6 @@ void CaptureCustomizationLayer::Post(vkCreateDeviceCommand& command) {
   m_DescriptorHeapService.OnPostCreateDevice(command);
 }
 
-void CaptureCustomizationLayer::Post(vkAllocateCommandBuffersCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS) {
-    return;
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkCmdPipelineBarrierCommand& command) {}
-
-void CaptureCustomizationLayer::Post(vkCmdPipelineBarrier2Command& command) {}
-
-void CaptureCustomizationLayer::Post(vkCmdPipelineBarrier2KHRCommand& command) {}
-
-void CaptureCustomizationLayer::Post(vkGetDeviceQueueCommand& command) {}
-
-void CaptureCustomizationLayer::Post(vkGetDeviceQueue2Command& command) {}
-
 void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) {
   m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
       command.m_physicalDevice.Key, *command.m_pMemoryProperties.Value);

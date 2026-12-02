@@ -148,7 +148,8 @@ private:
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;
   PluginService m_PluginService;
 
-  std::unique_ptr<MapTrackingService> m_MapTrackingService;
+  MapTrackingService m_MapTrackingService{*this,
+                                          stream::RecordingSession::Get().GetOrderingRecorder()};
 };
 
 class RecursionGuard : public gits::noncopyable {
