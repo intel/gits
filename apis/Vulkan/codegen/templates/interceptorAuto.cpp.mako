@@ -98,10 +98,14 @@ VK_INTERCEPTOR_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDe
   return result;
 }
 
+// vkGetInstanceProcAddr is not a device-level command, and forwarding the query could hand out
+// a lookup that bypasses GITS.
 VK_INTERCEPTOR_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice device, const char* pName) {
   Initialize();
   if (strcmp(pName, "vkGetDeviceProcAddr") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
+  } else if (strcmp(pName, "vkGetInstanceProcAddr") == 0) {
+    return nullptr;
   }
   // Only expose entry points that the underlying driver actually provides for
   // this device.  Otherwise GITS would hand out a wrapper that dispatches to a
@@ -129,6 +133,8 @@ vkGetInstanceProcAddr(VkInstance instance, const char* pName) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkCreateDevice);
   } else if (strcmp(pName, "vkGetDeviceProcAddr") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
+  } else if (strcmp(pName, "vkGetInstanceProcAddr") == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddr);
   }
 
   // Only expose entry points that the underlying loader/driver actually provides

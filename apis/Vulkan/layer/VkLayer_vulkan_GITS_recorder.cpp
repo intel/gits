@@ -105,10 +105,14 @@ vkCreateDeviceGITSLayer(VkPhysicalDevice physicalDevice,
   return result;
 }
 
+// vkGetInstanceProcAddr is not a device-level command, and forwarding the query could hand out
+// a lookup that bypasses GITS.
 VK_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 vkGetDeviceProcAddrGITSLayer(VkDevice device, const char* pName) {
   if (strcmp(pName, "vkGetDeviceProcAddr") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddrGITSLayer);
+  } else if (strcmp(pName, "vkGetInstanceProcAddr") == 0) {
+    return nullptr;
   }
   // Only expose entry points that the rest of the chain actually provides.
   if (g_NextGetDeviceProcAddr != nullptr) {
@@ -137,6 +141,8 @@ vkGetInstanceProcAddrGITSLayer(VkInstance instance, const char* pName) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkCreateDeviceGITSLayer);
   } else if (strcmp(pName, "vkGetDeviceProcAddr") == 0) {
     return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddrGITSLayer);
+  } else if (strcmp(pName, "vkGetInstanceProcAddr") == 0) {
+    return reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddrGITSLayer);
   }
 
   // Only expose entry points that the rest of the chain actually provides.
