@@ -890,8 +890,8 @@ bool GpuReadbackHelper::ReserveFreshBufferAddress(uint64_t deviceKey,
 
   dt.vkUnmapMemory(device, memory);
   // Kept alive so a subsequent reservation does not get the same address back.
-  // ReleaseReservedAddressesSince tears them down.
-  m_ReservedAddressBuffers.push_back({device, buffer, memory});
+  // ReleaseReservedAddressesSince or ReleaseReservedAddress tears them down.
+  m_ReservedAddressBuffers.push_back({device, buffer, memory, outDeviceAddress});
 
   return true;
 }
@@ -975,11 +975,33 @@ void GpuReadbackHelper::ReleaseReservedAddressesSince(size_t mark) {
   }
   for (size_t i = mark; i < m_ReservedAddressBuffers.size(); ++i) {
     const auto& r = m_ReservedAddressBuffers[i];
+    if (r.Buffer == VK_NULL_HANDLE) {
+      continue; // already released by ReleaseReservedAddress
+    }
     auto& dt = m_Player.GetDeviceDispatchTable(r.Device);
     dt.vkDestroyBuffer(r.Device, r.Buffer, nullptr);
     dt.vkFreeMemory(r.Device, r.Memory, nullptr);
   }
   m_ReservedAddressBuffers.resize(mark);
+}
+
+void GpuReadbackHelper::ReleaseReservedAddress(uint64_t deviceKey, VkDeviceAddress deviceAddress) {
+  auto device = reinterpret_cast<VkDevice>(HandleMapService::Get().TryGetHandle(deviceKey));
+  auto it = std::find_if(m_ReservedAddressBuffers.begin(), m_ReservedAddressBuffers.end(),
+                         [&](const ReservedBuffer& r) {
+                           return r.Device == device && r.DeviceAddress == deviceAddress;
+                         });
+  if (!device || deviceAddress == 0 || it == m_ReservedAddressBuffers.end()) {
+    LOG_WARNING << "GpuReadbackHelper: ReleaseReservedAddress: no reservation at address 0x"
+                << std::hex << deviceAddress << std::dec << " on device key=" << deviceKey
+                << ", it stays held until the enclosing mark is released";
+    return;
+  }
+  auto& dt = m_Player.GetDeviceDispatchTable(it->Device);
+  dt.vkDestroyBuffer(it->Device, it->Buffer, nullptr);
+  dt.vkFreeMemory(it->Device, it->Memory, nullptr);
+  // Leave a tombstone rather than erasing, so outstanding marks keep indexing the same entries.
+  *it = ReservedBuffer{};
 }
 
 // ---------------------------------------------------------------------------

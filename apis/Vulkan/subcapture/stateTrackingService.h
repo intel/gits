@@ -237,7 +237,7 @@ public:
 
   // Reserves a fresh, driver-chosen capture/replay address for a buffer of 'size' bytes the
   // caller emits later at the same opaque addresses, so outDeviceAddress can be hardcoded
-  // into replayed commands. Held until ReleaseReservedAddressesSince.
+  // into replayed commands. Held until ReleaseReservedAddress or ReleaseReservedAddressesSince.
   virtual bool ReserveFreshBufferAddress(uint64_t deviceKey,
                                          uint64_t physDevKey,
                                          VkDeviceSize size,
@@ -266,6 +266,10 @@ public:
   // Reservations taken before the mark back objects that outlive this scope, so releasing
   // them would let the driver hand their address to an object the stream still has live.
   virtual void ReleaseReservedAddressesSince(size_t mark) = 0;
+
+  // Destroys the single ReserveFreshBufferAddress buffer at deviceAddress, once the stream
+  // has destroyed the transient placed there. Outstanding marks stay valid.
+  virtual void ReleaseReservedAddress(uint64_t deviceKey, VkDeviceAddress deviceAddress) = 0;
 };
 
 // Owns and manages the per-object state tables populated by SubcaptureLayer.
@@ -638,12 +642,14 @@ private:
   // with VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS, since the driver routinely hands the
   // freed structure's address out again. Relocating is safe because the chain ops that
   // read an intermediate BLAS reference it by handle, not by address.
-  // Returns false if no address could be reserved (nothing emitted).
+  // Returns false if no address could be reserved (nothing emitted). outReservedAddress is
+  // the reservation to release once the stream destroys the relocated structure.
   bool EmitRelocatedAccelerationStructureCreate(uint64_t deviceKey,
                                                 uint64_t physDevKey,
                                                 const AccelerationStructureState& asState,
                                                 uint64_t bufKey,
-                                                uint64_t memKey);
+                                                uint64_t memKey,
+                                                VkDeviceAddress& outReservedAddress);
 
   // Insert bytes into the AS build-input content store and return their hash key. On a
   // hash collision the content is compared and probed to a fresh key, never aliased.

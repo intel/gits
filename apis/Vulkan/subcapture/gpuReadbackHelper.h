@@ -127,13 +127,16 @@ public:
 
   void ReleaseReservedAddressesSince(size_t mark) override;
 
+  void ReleaseReservedAddress(uint64_t deviceKey, VkDeviceAddress deviceAddress) override;
+
 private:
   // Kept alive so their reserved capture/replay addresses are not handed back to a
-  // later reservation. Freed by ReleaseReservedAddressesSince.
+  // later reservation. Freed by ReleaseReservedAddressesSince or ReleaseReservedAddress.
   struct ReservedBuffer {
     VkDevice Device;
     VkBuffer Buffer;
     VkDeviceMemory Memory;
+    VkDeviceAddress DeviceAddress{}; // 0 for ReserveCapturedBufferAddress
   };
   std::vector<ReservedBuffer> m_ReservedAddressBuffers;
 

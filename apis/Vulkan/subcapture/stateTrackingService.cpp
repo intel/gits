@@ -5011,7 +5011,8 @@ bool StateTrackingService::EmitRelocatedAccelerationStructureCreate(
     uint64_t physDevKey,
     const AccelerationStructureState& asState,
     uint64_t bufKey,
-    uint64_t memKey) {
+    uint64_t memKey,
+    VkDeviceAddress& outReservedAddress) {
   GITS_ASSERT(m_GpuReadbackHelper);
 
   if (asState.CreationCommandBuffer.empty() || asState.Size == 0 ||
@@ -5060,6 +5061,7 @@ bool StateTrackingService::EmitRelocatedAccelerationStructureCreate(
   cmd.m_Return.Value = VK_SUCCESS;
   cmd.m_Key = m_Recorder.CreateStateRestoreKey();
   m_Recorder.Record(vkCreateAccelerationStructureKHRSerializer(cmd));
+  outReservedAddress = freshDeviceAddress;
   return true;
 }
 
@@ -5072,8 +5074,7 @@ void StateTrackingService::RestoreBlasChain() {
     return;
   }
   GITS_ASSERT(m_GpuReadbackHelper);
-  // Held for the whole chain: a relocated structure stays live across the rebuilds that follow
-  // it, and each of those releases only what it reserved itself.
+  // Catches reservations the per-structure teardown did not release.
   const size_t chainReservationMark = m_GpuReadbackHelper->MarkReservedAddresses();
 
   // Per-device queue/pool/physDev context, resolved lazily and cached.
@@ -5197,13 +5198,21 @@ void StateTrackingService::RestoreBlasChain() {
   // already destroyed, to be released again after its last chain use.
   struct TransientAs {
     uint64_t DeviceKey{};
-    uint64_t BufferKey{}; // 0 when the storage buffer was already live
-    uint64_t MemoryKey{}; // 0 when the allocation was already live
+    uint64_t BufferKey{};
+    uint64_t MemoryKey{};
+    VkDeviceAddress ReservedAddress{};
+    VkDeviceSize Size{};
   };
   std::unordered_map<uint64_t, TransientAs> transientAs;
+  // Player-side reservation footprint of the re-created structures, reported after the chain.
+  struct {
+    uint64_t Count{};
+    VkDeviceSize TotalBytes{};
+    VkDeviceSize LiveBytes{};
+    VkDeviceSize PeakBytes{};
+  } transientStats;
 
-  // Destroy whichever of a transient acceleration structure's storage resources
-  // we created ourselves (either may be 0 when it was already live).
+  // Destroy the storage buffer and allocation created for a transient acceleration structure.
   auto releaseTransientStorage = [&](uint64_t deviceKey, uint64_t bufKey, uint64_t memKey) {
     if (bufKey) {
       vkDestroyBufferCommand destroyBuf;
@@ -5245,17 +5254,24 @@ void StateTrackingService::RestoreBlasChain() {
     const uint64_t bufKey = AllocateSyntheticKey();
     const uint64_t memKey = AllocateSyntheticKey();
     const DevCtx* dev = resolveDev(as->ParentKey);
+    VkDeviceAddress reservedAddress = 0;
     if (!dev || !EmitRelocatedAccelerationStructureCreate(as->ParentKey, dev->PhysDev, *as, bufKey,
-                                                          memKey)) {
+                                                          memKey, reservedAddress)) {
       LOG_WARNING << "Vulkan subcapture: failed to re-create destroyed acceleration structure key="
-                  << asKey
-                  << " needed by the BLAS chain; its content will be missing from the subcapture";
+                  << asKey << " (" << as->Size << " bytes, " << transientAs.size()
+                  << " other re-created structures live) needed by the BLAS chain";
       return false;
     }
     TransientAs transient{};
     transient.DeviceKey = as->ParentKey;
     transient.BufferKey = bufKey;
     transient.MemoryKey = memKey;
+    transient.ReservedAddress = reservedAddress;
+    transient.Size = as->Size;
+    ++transientStats.Count;
+    transientStats.TotalBytes += as->Size;
+    transientStats.LiveBytes += as->Size;
+    transientStats.PeakBytes = std::max(transientStats.PeakBytes, transientStats.LiveBytes);
     // EmitRelocatedAccelerationStructureCreate emitted the create directly rather
     // than going through RestoreOne, so register the handle as restored by hand.
     m_RestoredThisPass.insert(asKey);
@@ -5281,19 +5297,10 @@ void StateTrackingService::RestoreBlasChain() {
     m_Recorder.Record(vkDestroyAccelerationStructureKHRSerializer(destroyAs));
     m_RestoredThisPass.erase(asKey);
 
-    // The storage buffer / allocation can be shared with another transient
-    // acceleration structure that is still needed further down the chain.
-    auto stillUsed = [&](uint64_t resourceKey) {
-      for (const auto& [otherAs, other] : transientAs) {
-        if (other.BufferKey == resourceKey || other.MemoryKey == resourceKey) {
-          return true;
-        }
-      }
-      return false;
-    };
-    releaseTransientStorage(transient.DeviceKey,
-                            stillUsed(transient.BufferKey) ? 0 : transient.BufferKey,
-                            stillUsed(transient.MemoryKey) ? 0 : transient.MemoryKey);
+    releaseTransientStorage(transient.DeviceKey, transient.BufferKey, transient.MemoryKey);
+    // The stream destroyed the buffer at this address, so its reservation can go.
+    m_GpuReadbackHelper->ReleaseReservedAddress(transient.DeviceKey, transient.ReservedAddress);
+    transientStats.LiveBytes -= transient.Size;
   };
 
   // Replay the reduced chain in the analyzer's execution (Id) order. A multi-info build is
@@ -5374,6 +5381,12 @@ void StateTrackingService::RestoreBlasChain() {
 
   // Every relocated structure is torn down by now, so their addresses are free again.
   m_GpuReadbackHelper->ReleaseReservedAddressesSince(chainReservationMark);
+
+  if (transientStats.Count) {
+    LOG_INFO << "Vulkan subcapture: BLAS chain re-created " << transientStats.Count
+             << " destroyed acceleration structures (" << transientStats.TotalBytes
+             << " bytes total, " << transientStats.PeakBytes << " bytes peak live)";
+  }
 }
 
 // An acceleration structure's storage is opaque: the only spec-sanctioned way to populate it
