@@ -30,6 +30,9 @@ std::string stringFrom<BitRange>(const BitRange& value);
 template <>
 std::string stringFrom<std::vector<ApiBool>>(const std::vector<ApiBool>& value);
 template <>
+std::string stringFrom<std::vector<VulkanValidationSeverity>>(
+    const std::vector<VulkanValidationSeverity>& value);
+template <>
 std::string stringFrom<float>(const float& value);
 template <>
 std::string stringFrom<unsigned int>(const unsigned int& value);

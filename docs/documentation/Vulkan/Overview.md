@@ -125,6 +125,64 @@ Existing replay validation remains unchanged.
 
 Plugins can extend the **Vulkan** backend during capture and replay (Windows today). See [Plugins](../Plugins.md) for shared configuration and the [Vulkan plugin catalog](Plugins.md).
 
+# Validation layer
+
+The `Vulkan.Player.ValidationLayer` group enables `VK_LAYER_KHRONOS_validation` during replay:
+
+```yaml
+Vulkan:
+  Player:
+    ValidationLayer:
+      Enabled: true
+      Severity: [Warning, Error]
+      Synchronization: false
+      GpuAssisted: false
+      DuplicateMessageLimit: 10
+```
+
+```
+gitsPlayer.exe --Vulkan.Player.ValidationLayer.Enabled path\to\stream.gits
+gitsPlayer.exe --Vulkan.Player.ValidationLayer.Enabled --Vulkan.Player.ValidationLayer.Severity=Info,Warning,Error path\to\stream.gits
+```
+
+The layer must be registered on the machine, for example by installing the Vulkan SDK. Replay
+stops with an error if it is not. Messages of the severities listed in `Severity` (`Verbose`,
+`Info`, `Warning`, `Error`; warnings and errors by default) are written next to the stream to
+`vk_validation.txt`. If that file exists, a number is appended (`vk_validation1.txt`,
+`vk_validation2.txt`, ...). The stream directory must be writable.
+
+The remaining options configure the layer:
+
+| Option | Layer setting | Effect |
+|--------|---------------|--------|
+| `Synchronization` | `validate_sync` | Synchronization validation |
+| `GpuAssisted` | `gpuav_enable` | GPU-assisted validation (instruments shaders) |
+| `DuplicateMessageLimit` | `duplicate_message_limit` | Reports of the same message; 0 is unlimited |
+
+The defaults match the layer's own. Each line of the file starts with the severity, type and
+message ID, for example `[Error][Validation][VUID-vkCmdDraw-None-08600]`. `GpuAssisted` needs a
+stream that requests Vulkan 1.1 or later; otherwise the layer disables it and reports why in the
+file.
+
+GITS passes these options to the layer as `VK_KHRONOS_VALIDATION_<SETTING>` environment variables
+of the player process, which only the validation layer reads and which take precedence over
+vkconfig and the layer's settings file. GITS logs a warning when it overrides a different value
+already set in the environment. The layer reads `VK_LAYER_<SETTING>` before
+`VK_KHRONOS_VALIDATION_<SETTING>`; that name is not specific to the validation layer, so GITS only
+overrides it when it is already set. Settings not listed here are still configured with vkconfig or
+the layer's environment variables. The environment variables are set only while `vkCreateInstance`
+runs and are restored afterwards.
+
+```
+gitsPlayer.exe --Vulkan.Player.ValidationLayer.Enabled --Vulkan.Player.ValidationLayer.Synchronization path\to\stream.gits
+```
+
+GITS collects the messages through its own debug messenger, so they reach the file even when the
+stream creates debug messengers of its own; those keep forwarding messages to the GITS log.
+Validation slows replay down considerably, and the option has no effect when
+`Common.Player.Execute` is disabled. Sub-capture streams recorded with the option enabled do not
+depend on the validation layer.
+
 # Sub-capture
 
 Sub-capture trims a stream down to a frame range, producing a smaller,

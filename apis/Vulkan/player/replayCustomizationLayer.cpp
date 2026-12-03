@@ -106,12 +106,18 @@ void RestorePNextChain(VkInstanceCreateInfo* createInfo) {
 void ReplayCustomizationLayer::Post(vkCreateInstanceCommand& command) {
   if (command.m_pCreateInfo.Value) {
     RestorePNextChain(command.m_pCreateInfo.Value);
+    m_Manager.GetValidationLayerService().FinishInstanceCreate(command.m_pCreateInfo.Value);
   }
   // A failed create leaves pInstance untouched, so dereferencing it would fault.
   if (command.m_Return.Value != VK_SUCCESS || !command.m_pInstance.Value) {
     return;
   }
   m_Manager.LoadInstanceFunctions(*command.m_pInstance.Value);
+  m_Manager.GetValidationLayerService().TrackInstance(*command.m_pInstance.Value);
+}
+
+void ReplayCustomizationLayer::Pre(vkDestroyInstanceCommand& command) {
+  m_Manager.GetValidationLayerService().UntrackInstance(command.m_instance.Value);
 }
 
 void ReplayCustomizationLayer::Post(vkCreateDeviceCommand& command) {
@@ -1166,6 +1172,9 @@ void ReplayCustomizationLayer::Pre(vkCreateInstanceCommand& command) {
 #if !defined(VK_USE_PLATFORM_WIN32_KHR) && defined(VK_USE_PLATFORM_XLIB_KHR)
     ReplaceWin32SurfaceExtension(createInfo);
 #endif
+
+    // After layer suppression and SnapshotPNextChain, so the layer is kept and Post restores pNext.
+    m_Manager.GetValidationLayerService().PrepareInstanceCreate(createInfo);
   }
 }
 

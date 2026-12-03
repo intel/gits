@@ -129,3 +129,15 @@ Enums:
         Description: Zero-extended 48-bit form
       - Value: CANONICAL
         Description: Sign-extended canonical form
+  - Name: VulkanValidationSeverity
+    Description: Severity of a Vulkan validation layer message
+    Values:
+      - Value: VERBOSE
+        Description: Diagnostic messages from the loader, layers and drivers
+      - Value: INFO
+        Description: Informational messages
+      - Value: WARNING
+        Description: Use of the API that is valid but likely a mistake
+      - Value: ERR
+        Labels: [Error]
+        Description: Invalid use of the API

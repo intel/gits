@@ -45,6 +45,8 @@ set(SERVICES_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/descriptorUpdateTemplateService.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/deviceDiagnosticService.h
   ${CMAKE_CURRENT_SOURCE_DIR}/deviceDiagnosticService.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/validationLayerService.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/validationLayerService.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/swapchainImageSyncService.h
   ${CMAKE_CURRENT_SOURCE_DIR}/swapchainImageSyncService.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/fencePendingSignalService.h

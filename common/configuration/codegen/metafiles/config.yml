@@ -1159,6 +1159,39 @@ Configuration:
             Description:
               Enable VK_EXT_device_fault during replay and report device fault addresses and
               vendor diagnostics when the device is lost.
+          - Name: ValidationLayer
+            Type: Group
+            Description:
+              Enables VK_LAYER_KHRONOS_validation during replay. Its messages are written next to
+              the stream to vk_validation.txt, with a number appended if the file exists.
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description:
+                  Enable VK_LAYER_KHRONOS_validation during replay. The layer must be registered
+                  on the machine.
+              - Name: severity
+                Type: std::vector<VulkanValidationSeverity>
+                Default: [Warning, Error]
+                Description:
+                  Severities of the messages written to the file (Verbose, Info, Warning, Error).
+              - Name: synchronization
+                Type: bool
+                Default: false
+                Description: Enable synchronization validation (validate_sync).
+              - Name: gpuAssisted
+                Type: bool
+                Default: false
+                Description:
+                  Enable GPU-assisted validation (gpuav_enable), which instruments shaders to
+                  catch errors such as out-of-bounds accesses. Slows replay down considerably.
+              - Name: duplicateMessageLimit
+                Type: uint32_t
+                Default: 10
+                Description:
+                  Maximum number of times the same message is reported
+                  (duplicate_message_limit). 0 reports every occurrence.
           - Name: multithreadedShaderCompilation
             Type: bool
             Default: true

@@ -20,6 +20,7 @@
 #include "mapTrackingService.h"
 #include "playerLayerManager.h"
 #include "restoreContentService.h"
+#include "validationLayerService.h"
 #include "windowService.h"
 
 #include <memory>
@@ -156,6 +157,10 @@ public:
     return m_DeviceDiagnosticService;
   }
 
+  ValidationLayerService& GetValidationLayerService() {
+    return m_ValidationLayerService;
+  }
+
   MultithreadedObjectCreationService* GetMultithreadedObjectCreationService() const {
     return m_MultithreadedObjectCreationService.get();
   }
@@ -185,6 +190,7 @@ private:
   EventPendingSignalService m_EventPendingSignalService;
   RestoreContentService m_RestoreContentService{*this};
   DeviceDiagnosticService m_DeviceDiagnosticService{*this};
+  ValidationLayerService m_ValidationLayerService{*this};
 };
 
 } // namespace vulkan

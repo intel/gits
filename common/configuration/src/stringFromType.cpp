@@ -85,6 +85,18 @@ std::string stringFrom(const std::vector<ApiBool>& value) {
 }
 
 template <>
+std::string stringFrom(const std::vector<VulkanValidationSeverity>& value) {
+  std::ostringstream oss;
+  for (size_t i = 0; i < value.size(); ++i) {
+    if (i > 0) {
+      oss << ",";
+    }
+    oss << stringFrom<VulkanValidationSeverity>(value[i]);
+  }
+  return oss.str();
+}
+
+template <>
 std::string stringFrom<float>(const float& value) {
   std::ostringstream oss;
   oss << value;

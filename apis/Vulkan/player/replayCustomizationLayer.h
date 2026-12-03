@@ -27,6 +27,7 @@ public:
 
   void Pre(vkCreateInstanceCommand& command) override;
   void Post(vkCreateInstanceCommand& command) override;
+  void Pre(vkDestroyInstanceCommand& command) override;
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;
   void Pre(vkDestroyDeviceCommand& command) override;

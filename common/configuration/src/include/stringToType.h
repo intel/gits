@@ -109,6 +109,17 @@ inline std::istream& operator>>(std::istream& in, std::vector<gits::ApiBool>& rh
   return in;
 }
 
+inline std::istream& operator>>(std::istream& in,
+                                std::vector<gits::VulkanValidationSeverity>& rhs) {
+  auto elements = processSimpleArray(in, ',');
+  for (const auto& elem : elements) {
+    if (!elem.empty()) {
+      rhs.push_back(gits::stringTo<gits::VulkanValidationSeverity>(elem));
+    }
+  }
+  return in;
+}
+
 namespace {
 // Needed to jump namespaces for the above operators
 template <typename T>
