@@ -410,8 +410,14 @@ void Encode(char* dest, unsigned& offset, const ArrayArgument<D3D12_META_COMMAND
 unsigned GetSize(const DSTORAGE_QUEUE_DESC_Argument& arg);
 void Encode(char* dest, unsigned& offset, const DSTORAGE_QUEUE_DESC_Argument& arg);
 
+unsigned GetSize(const DSTORAGE_QUEUE_DESC1_Argument& arg);
+void Encode(char* dest, unsigned& offset, const DSTORAGE_QUEUE_DESC1_Argument& arg);
+
 unsigned GetSize(const DSTORAGE_REQUEST_Argument& arg);
 void Encode(char* dest, unsigned& offset, const DSTORAGE_REQUEST_Argument& arg);
+
+unsigned GetSize(const DSTORAGE_REQUESTs_Argument& arg);
+void Encode(char* dest, unsigned& offset, const DSTORAGE_REQUESTs_Argument& arg);
 
 unsigned GetSize(
     const PointerArgument<NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS>& arg);

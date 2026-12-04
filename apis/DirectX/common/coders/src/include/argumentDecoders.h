@@ -215,7 +215,9 @@ void Decode(char* src, unsigned& offset, PointerArgument<INTC_D3D12_RESOURCE_DES
 void Decode(char* src, unsigned& offset, xess_d3d12_init_params_t_Argument& arg);
 void Decode(char* src, unsigned& offset, xess_d3d12_execute_params_t_Argument& arg);
 void Decode(char* src, unsigned& offset, DSTORAGE_QUEUE_DESC_Argument& arg);
+void Decode(char* src, unsigned& offset, DSTORAGE_QUEUE_DESC1_Argument& arg);
 void Decode(char* src, unsigned& offset, DSTORAGE_REQUEST_Argument& arg);
+void Decode(char* src, unsigned& offset, DSTORAGE_REQUESTs_Argument& arg);
 void Decode(char* src,
             unsigned& offset,
             PointerArgument<NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS>& arg);

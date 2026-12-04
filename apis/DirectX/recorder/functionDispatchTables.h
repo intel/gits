@@ -41,6 +41,7 @@ struct DMLDispatchTable {
 struct DStorageDispatchTable {
   decltype(DStorageSetConfiguration)* DStorageSetConfiguration;
   decltype(DStorageSetConfiguration1)* DStorageSetConfiguration1;
+  decltype(DStorageSetConfiguration2)* DStorageSetConfiguration2;
   decltype(DStorageGetFactory)* DStorageGetFactory;
   decltype(DStorageCreateCompressionCodec)* DStorageCreateCompressionCodec;
 };

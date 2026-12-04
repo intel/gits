@@ -18,7 +18,7 @@ dependencies:
       folder_to_extract: null
     - name: DirectStorage
       package_url: https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DirectStorage/
-      version: 1.2.3
+      version: 1.4.0
       os: WINDOWS
       folder_to_extract: null
   GitRepositories:

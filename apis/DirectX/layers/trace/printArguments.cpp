@@ -1658,66 +1658,114 @@ FastOStream& operator<<(FastOStream& stream, DSTORAGE_QUEUE_DESC_Argument& arg) 
   return stream;
 }
 
-FastOStream& operator<<(FastOStream& stream, DSTORAGE_REQUEST_Argument& arg) {
+FastOStream& operator<<(FastOStream& stream, DSTORAGE_QUEUE_DESC1_Argument& arg) {
+  if (!arg.Value) {
+    return stream << "nullptr";
+  }
+  stream << "DSTORAGE_QUEUE_DESC1{";
+  stream << arg.Value->SourceType << ", ";
+  stream << arg.Value->Capacity << ", ";
+  stream << arg.Value->Priority << ", ";
+  if (arg.Value->Name) {
+    stream << "\"" << arg.Value->Name << "\", ";
+  } else {
+    stream << "nullptr, ";
+  }
+  PrintObjectKey(stream, arg.DeviceKey) << ", ";
+  stream << arg.Value->CompressionFormat << ", ";
+  stream << arg.Value->UsesGaclShuffleTransform;
+  stream << "}";
+  return stream;
+}
+
+static FastOStream& PrintDStorageRequest(FastOStream& stream,
+                                         const DSTORAGE_REQUEST& request,
+                                         ObjectKey fileKey,
+                                         ObjectKey resourceKey) {
   stream << "DSTORAGE_REQUEST{";
-  stream << arg.Value->Options << ", ";
-  switch (arg.Value->Options.SourceType) {
+  stream << request.Options << ", ";
+  switch (request.Options.SourceType) {
   case DSTORAGE_REQUEST_SOURCE_MEMORY:
-    stream << arg.Value->Source.Memory << ", ";
+    stream << request.Source.Memory << ", ";
     break;
   case DSTORAGE_REQUEST_SOURCE_FILE:
     stream << "DSTORAGE_SOURCE_FILE{";
-    PrintObjectKey(stream, arg.FileKey) << ", ";
-    stream << arg.Value->Source.File.Offset << ", ";
-    stream << arg.Value->Source.File.Size;
+    PrintObjectKey(stream, fileKey) << ", ";
+    stream << request.Source.File.Offset << ", ";
+    stream << request.Source.File.Size;
     stream << "}, ";
     break;
   default:
     stream << "unknown, ";
   }
-  switch (arg.Value->Options.DestinationType) {
+  switch (request.Options.DestinationType) {
   case DSTORAGE_REQUEST_DESTINATION_MEMORY:
-    stream << arg.Value->Destination.Memory << ", ";
+    stream << request.Destination.Memory << ", ";
     break;
   case DSTORAGE_REQUEST_DESTINATION_BUFFER:
     stream << "DSTORAGE_DESTINATION_BUFFER{";
-    PrintObjectKey(stream, arg.ResourceKey) << ", ";
-    stream << arg.Value->Destination.Buffer.Offset << ", ";
-    stream << arg.Value->Destination.Buffer.Size;
+    PrintObjectKey(stream, resourceKey) << ", ";
+    stream << request.Destination.Buffer.Offset << ", ";
+    stream << request.Destination.Buffer.Size;
     stream << "}, ";
     break;
   case DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION:
     stream << "DSTORAGE_DESTINATION_TEXTURE_REGION{";
-    PrintObjectKey(stream, arg.ResourceKey) << ", ";
-    stream << arg.Value->Destination.Texture.SubresourceIndex << ", ";
-    stream << arg.Value->Destination.Texture.Region;
+    PrintObjectKey(stream, resourceKey) << ", ";
+    stream << request.Destination.Texture.SubresourceIndex << ", ";
+    stream << request.Destination.Texture.Region;
     stream << "}, ";
     break;
   case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
     stream << "DSTORAGE_DESTINATION_MULTIPLE_SUBRESOURCES{";
-    PrintObjectKey(stream, arg.ResourceKey) << ", ";
-    stream << arg.Value->Destination.MultipleSubresources.FirstSubresource;
+    PrintObjectKey(stream, resourceKey) << ", ";
+    stream << request.Destination.MultipleSubresources.FirstSubresource;
+    stream << "}, ";
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE:
+    stream << "DSTORAGE_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE{";
+    PrintObjectKey(stream, resourceKey) << ", ";
+    stream << request.Destination.MultipleSubresourcesRange.FirstSubresource << ", ";
+    stream << request.Destination.MultipleSubresourcesRange.NumSubresources;
     stream << "}, ";
     break;
   case DSTORAGE_REQUEST_DESTINATION_TILES:
     stream << "DSTORAGE_DESTINATION_TEXTURE_TILES{";
-    PrintObjectKey(stream, arg.ResourceKey) << ", ";
-    stream << arg.Value->Destination.Tiles.TiledRegionStartCoordinate << ", ";
-    stream << arg.Value->Destination.Tiles.TileRegionSize;
+    PrintObjectKey(stream, resourceKey) << ", ";
+    stream << request.Destination.Tiles.TiledRegionStartCoordinate << ", ";
+    stream << request.Destination.Tiles.TileRegionSize;
     stream << "}, ";
     break;
   default:
     stream << "unknown, ";
   }
-  stream << arg.Value->UncompressedSize << ", ";
-  stream << arg.Value->CancellationTag << ", ";
-  if (arg.Value->Name) {
-    stream << arg.Value->Name;
+  stream << request.UncompressedSize << ", ";
+  stream << request.CancellationTag << ", ";
+  if (request.Name) {
+    stream << request.Name;
   } else {
     stream << "nullptr";
   }
   stream << "}";
   return stream;
+}
+
+FastOStream& operator<<(FastOStream& stream, DSTORAGE_REQUEST_Argument& arg) {
+  return PrintDStorageRequest(stream, *arg.Value, arg.FileKey, arg.ResourceKey);
+}
+
+FastOStream& operator<<(FastOStream& stream, DSTORAGE_REQUESTs_Argument& arg) {
+  if (!arg.Value) {
+    return stream << "nullptr";
+  }
+  stream << "DSTORAGE_REQUEST[";
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    if (i > 0) {
+      stream << ", ";
+    }
+    PrintDStorageRequest(stream, arg.Value[i], arg.FileKeys[i], arg.ResourceKeys[i]);
+  }
+  return stream << "]";
 }
 
 FastOStream& operator<<(

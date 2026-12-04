@@ -749,6 +749,18 @@ void CCodeLayer::preProcess(ccode::CommandPrinter& p, IDStorageQueue1EnqueueSetE
   p.skip();
 }
 
+void CCodeLayer::preProcess(ccode::CommandPrinter& p, IDStorageQueueRetrieveErrorRecordCommand& c) {
+  p.skip();
+}
+
+void CCodeLayer::preProcess(ccode::CommandPrinter& p, IDStorageQueueQueryCommand& c) {
+  p.skip();
+}
+
+void CCodeLayer::preProcess(ccode::CommandPrinter& p, IDStorageQueue4Query1Command& c) {
+  p.skip();
+}
+
 void CCodeLayer::preProcess(ccode::CommandPrinter& p,
                             IDStorageCustomDecompressionQueueSetRequestResultsCommand& c) {
   p.skip();
@@ -928,6 +940,25 @@ void CCodeLayer::postProcess(ccode::CommandPrinter& p, IDStorageQueueEnqueueRequ
   // Argument order: DSTORAGE_REQUEST is the first (and only) non-trivial parameter.
   ss << "directx::DirectStorageService::Get().PrepareEnqueueRequest(" << c.m_Object.Key << ", "
      << p.getArgumentValue(0) << ", " << c.m_request.NewOffset << ");" << std::endl;
+  p.setPreCommand(ss.str());
+}
+
+void CCodeLayer::postProcess(ccode::CommandPrinter& p, IDStorageQueue3EnqueueRequestsCommand& c) {
+  using namespace ccode;
+
+  // Unsupported requests are already removed from the batch by DirectStorageLayer
+  auto& requests = c.m_requests;
+  if (!requests.Value || requests.Size == 0) {
+    p.skip();
+    return;
+  }
+
+  const std::string& requestsName = p.getArgumentValue(0);
+  std::ostringstream ss;
+  for (unsigned i = 0; i < requests.Size; ++i) {
+    ss << "directx::DirectStorageService::Get().PrepareEnqueueRequest(" << c.m_Object.Key << ", &"
+       << requestsName << "[" << i << "], " << requests.NewOffsets[i] << ");" << std::endl;
+  }
   p.setPreCommand(ss.str());
 }
 

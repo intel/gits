@@ -257,6 +257,7 @@ public:
   void Post(DStorageGetFactoryCommand& c) override;
   void Post(IDStorageFactoryOpenFileCommand& c) override;
   void Post(IDStorageFactoryCreateQueueCommand& c) override;
+  void Post(IDStorageFactory1CreateQueue1Command& c) override;
   void Post(IDStorageFactoryCreateStatusArrayCommand& c) override;
   void Post(IDStorageQueueEnqueueStatusCommand& c) override;
   void Post(NvAPI_InitializeCommand& c) override;

@@ -665,6 +665,12 @@ void FrameLoopLayer::Post(IDStorageQueueEnqueueRequestCommand& c) {
   }
 }
 
+void FrameLoopLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (!c.Skip && c.m_Object.Value) {
+    m_DirectStorageQueues[c.m_Object.Key] = c.m_Object.Value;
+  }
+}
+
 void FrameLoopLayer::OnPresent(ObjectKey swapChainKey, IDXGISwapChain* swapChain, UINT flags) {
   if (!swapChain || (flags & DXGI_PRESENT_TEST)) {
     return;

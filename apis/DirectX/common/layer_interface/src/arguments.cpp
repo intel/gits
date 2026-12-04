@@ -2547,6 +2547,29 @@ DSTORAGE_QUEUE_DESC_Argument::~DSTORAGE_QUEUE_DESC_Argument() {
   }
 }
 
+DSTORAGE_QUEUE_DESC1_Argument::DSTORAGE_QUEUE_DESC1_Argument(
+    const DSTORAGE_QUEUE_DESC1_Argument& arg) {
+  if (!arg.Value) {
+    return;
+  }
+  Value = new DSTORAGE_QUEUE_DESC1();
+  *Value = *arg.Value;
+  if (Value->Name) {
+    unsigned len = strlen(Value->Name);
+    Value->Name = new char[len + 1];
+    memcpy(const_cast<char*>(Value->Name), arg.Value->Name, len + 1);
+  }
+  DeviceKey = arg.DeviceKey;
+  Copy = true;
+}
+
+DSTORAGE_QUEUE_DESC1_Argument::~DSTORAGE_QUEUE_DESC1_Argument() {
+  if (Copy) {
+    delete[] Value->Name;
+    delete Value;
+  }
+}
+
 DSTORAGE_REQUEST_Argument::DSTORAGE_REQUEST_Argument(const DSTORAGE_REQUEST_Argument& arg) {
   if (!arg.Value) {
     return;
@@ -2568,6 +2591,34 @@ DSTORAGE_REQUEST_Argument::~DSTORAGE_REQUEST_Argument() {
   if (Copy) {
     delete[] Value->Name;
     delete Value;
+  }
+}
+
+DSTORAGE_REQUESTs_Argument::DSTORAGE_REQUESTs_Argument(const DSTORAGE_REQUESTs_Argument& arg) {
+  Size = arg.Size;
+  if (arg.Value) {
+    Value = new DSTORAGE_REQUEST[Size];
+    memcpy(Value, arg.Value, Size * sizeof(DSTORAGE_REQUEST));
+    for (unsigned i = 0; i < Size; ++i) {
+      if (Value[i].Name) {
+        unsigned len = strlen(Value[i].Name);
+        Value[i].Name = new char[len + 1];
+        memcpy(const_cast<char*>(Value[i].Name), arg.Value[i].Name, len + 1);
+      }
+    }
+  }
+  FileKeys = arg.FileKeys;
+  ResourceKeys = arg.ResourceKeys;
+  NewOffsets = arg.NewOffsets;
+  Copy = true;
+}
+
+DSTORAGE_REQUESTs_Argument::~DSTORAGE_REQUESTs_Argument() {
+  if (Copy && Value) {
+    for (unsigned i = 0; i < Size; ++i) {
+      delete[] Value[i].Name;
+    }
+    delete[] Value;
   }
 }
 

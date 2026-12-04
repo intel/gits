@@ -26,6 +26,7 @@ public:
 
   void Pre(IDStorageFactoryOpenFileCommand& c) override;
   void Pre(IDStorageQueueEnqueueRequestCommand& c) override;
+  void Pre(IDStorageQueue3EnqueueRequestsCommand& c) override;
   void Pre(IDStorageQueueSubmitCommand& c) override;
   void Pre(IDStorageStatusArrayIsCompleteCommand& c) override;
   void Pre(IDStorageStatusArrayGetHResultCommand& c) override;
@@ -44,6 +45,8 @@ private:
     std::list<Buffer> Buffers;
   };
 
+  static bool IsRequestSupported(const DSTORAGE_REQUEST& request);
+  void PrepareRequest(ObjectKey queueKey, DSTORAGE_REQUEST& request, UINT64 newOffset);
   void ClearCompletedBatches(ObjectKey queueKey);
   void CompleteAllBatches();
   void WaitForStatusArray(IDStorageStatusArray* statusArray, UINT32 index);

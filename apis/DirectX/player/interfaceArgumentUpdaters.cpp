@@ -509,43 +509,60 @@ void UpdateInterface(PlayerManager& manager, DSTORAGE_QUEUE_DESC_Argument& arg) 
   }
 }
 
+void UpdateInterface(PlayerManager& manager, DSTORAGE_QUEUE_DESC1_Argument& arg) {
+  if (!arg.Value || !manager.ExecuteCommands()) {
+    return;
+  }
+
+  if (arg.Value->Device) {
+    arg.Value->Device = static_cast<ID3D12Device*>(manager.FindObject(arg.DeviceKey));
+  }
+}
+
+static void UpdateDStorageRequest(PlayerManager& manager,
+                                  DSTORAGE_REQUEST& request,
+                                  ObjectKey fileKey,
+                                  ObjectKey resourceKey) {
+  if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_FILE && request.Source.File.Source) {
+    request.Source.File.Source = static_cast<IDStorageFile*>(manager.FindObject(fileKey));
+  }
+
+  ID3D12Resource** resource{};
+  switch (request.Options.DestinationType) {
+  case DSTORAGE_REQUEST_DESTINATION_BUFFER:
+    resource = &request.Destination.Buffer.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION:
+    resource = &request.Destination.Texture.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
+    resource = &request.Destination.MultipleSubresources.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE:
+    resource = &request.Destination.MultipleSubresourcesRange.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_TILES:
+    resource = &request.Destination.Tiles.Resource;
+    break;
+  }
+  if (resource && *resource) {
+    *resource = static_cast<ID3D12Resource*>(manager.FindObject(resourceKey));
+  }
+}
+
 void UpdateInterface(PlayerManager& manager, DSTORAGE_REQUEST_Argument& arg) {
   if (!manager.ExecuteCommands()) {
     return;
   }
+  UpdateDStorageRequest(manager, *arg.Value, arg.FileKey, arg.ResourceKey);
+}
 
-  switch (arg.Value->Options.SourceType) {
-  case DSTORAGE_REQUEST_SOURCE_FILE:
-    if (arg.Value->Source.File.Source) {
-      arg.Value->Source.File.Source = static_cast<IDStorageFile*>(manager.FindObject(arg.FileKey));
-    }
-    break;
+void UpdateInterface(PlayerManager& manager, DSTORAGE_REQUESTs_Argument& arg) {
+  if (!arg.Value || !manager.ExecuteCommands()) {
+    return;
   }
-  switch (arg.Value->Options.DestinationType) {
-  case DSTORAGE_REQUEST_DESTINATION_BUFFER:
-    if (arg.Value->Destination.Buffer.Resource) {
-      arg.Value->Destination.Buffer.Resource =
-          static_cast<ID3D12Resource*>(manager.FindObject(arg.ResourceKey));
-    }
-    break;
-  case DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION:
-    if (arg.Value->Destination.Texture.Resource) {
-      arg.Value->Destination.Texture.Resource =
-          static_cast<ID3D12Resource*>(manager.FindObject(arg.ResourceKey));
-    }
-    break;
-  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
-    if (arg.Value->Destination.MultipleSubresources.Resource) {
-      arg.Value->Destination.MultipleSubresources.Resource =
-          static_cast<ID3D12Resource*>(manager.FindObject(arg.ResourceKey));
-    }
-    break;
-  case DSTORAGE_REQUEST_DESTINATION_TILES:
-    if (arg.Value->Destination.Tiles.Resource) {
-      arg.Value->Destination.Tiles.Resource =
-          static_cast<ID3D12Resource*>(manager.FindObject(arg.ResourceKey));
-    }
-    break;
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    UpdateDStorageRequest(manager, arg.Value[i], arg.FileKeys[i], arg.ResourceKeys[i]);
   }
 }
 

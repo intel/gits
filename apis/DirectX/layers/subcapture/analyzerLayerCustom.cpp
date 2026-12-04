@@ -1305,6 +1305,16 @@ void AnalyzerLayer::Post(IDStorageQueueEnqueueRequestCommand& c) {
   m_AnalyzerService.NotifyObject(c.m_request.ResourceKey);
 }
 
+void AnalyzerLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (m_AnalyzerService.AfterRange()) {
+    return;
+  }
+  m_AnalyzerService.NotifyObject(c.m_Object.Key);
+  m_AnalyzerService.NotifyObject(c.m_fence.Key);
+  m_AnalyzerService.NotifyObjects(c.m_requests.FileKeys);
+  m_AnalyzerService.NotifyObjects(c.m_requests.ResourceKeys);
+}
+
 void AnalyzerLayer::Post(INTC_D3D12_GetSupportedVersionsCommand& c) {
   if (m_AnalyzerService.AfterRange()) {
     return;
@@ -2124,6 +2134,17 @@ void AnalyzerLayer::Post(IDMLDeviceCreateBindingTableCommand& c) {
 }
 
 void AnalyzerLayer::Post(IDStorageFactoryCreateQueueCommand& c) {
+  if (m_AnalyzerService.AfterRange()) {
+    return;
+  }
+  m_AnalyzerService.NotifyObject(c.m_Object.Key);
+  m_AnalyzerService.NotifyObject(c.m_ppv.Key);
+  m_AnalyzerService.NotifyObject(c.m_desc.DeviceKey);
+  m_AnalyzerService.AddParent(c.m_ppv.Key, c.m_Object.Key);
+  m_AnalyzerService.AddParent(c.m_ppv.Key, c.m_desc.DeviceKey);
+}
+
+void AnalyzerLayer::Post(IDStorageFactory1CreateQueue1Command& c) {
   if (m_AnalyzerService.AfterRange()) {
     return;
   }

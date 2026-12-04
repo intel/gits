@@ -1252,6 +1252,18 @@ struct DSTORAGE_QUEUE_DESC_Argument {
   bool Copy{};
 };
 
+struct DSTORAGE_QUEUE_DESC1_Argument {
+  DSTORAGE_QUEUE_DESC1_Argument(const DSTORAGE_QUEUE_DESC1* value_)
+      : Value(const_cast<DSTORAGE_QUEUE_DESC1*>(value_)) {}
+  DSTORAGE_QUEUE_DESC1_Argument() {}
+  DSTORAGE_QUEUE_DESC1_Argument(const DSTORAGE_QUEUE_DESC1_Argument& arg);
+  DSTORAGE_QUEUE_DESC1_Argument& operator=(const DSTORAGE_QUEUE_DESC1_Argument&) = delete;
+  ~DSTORAGE_QUEUE_DESC1_Argument();
+  DSTORAGE_QUEUE_DESC1* Value{};
+  ObjectKey DeviceKey{};
+  bool Copy{};
+};
+
 struct DSTORAGE_REQUEST_Argument {
   DSTORAGE_REQUEST_Argument(const DSTORAGE_REQUEST* value_)
       : Value(const_cast<DSTORAGE_REQUEST*>(value_)) {}
@@ -1263,6 +1275,25 @@ struct DSTORAGE_REQUEST_Argument {
   ObjectKey FileKey{};
   ObjectKey ResourceKey{};
   UINT64 NewOffset{};
+  bool Copy{};
+};
+
+struct DSTORAGE_REQUESTs_Argument {
+  DSTORAGE_REQUESTs_Argument(const DSTORAGE_REQUEST* value_, unsigned size_)
+      : Value(const_cast<DSTORAGE_REQUEST*>(value_)), Size(size_) {
+    FileKeys.resize(size_);
+    ResourceKeys.resize(size_);
+    NewOffsets.resize(size_);
+  }
+  DSTORAGE_REQUESTs_Argument() {}
+  DSTORAGE_REQUESTs_Argument(const DSTORAGE_REQUESTs_Argument& arg);
+  DSTORAGE_REQUESTs_Argument& operator=(const DSTORAGE_REQUESTs_Argument&) = delete;
+  ~DSTORAGE_REQUESTs_Argument();
+  DSTORAGE_REQUEST* Value{};
+  size_t Size{};
+  std::vector<ObjectKey> FileKeys{};
+  std::vector<ObjectKey> ResourceKeys{};
+  std::vector<UINT64> NewOffsets{};
   bool Copy{};
 };
 

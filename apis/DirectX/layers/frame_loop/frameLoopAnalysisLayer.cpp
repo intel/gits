@@ -124,6 +124,17 @@ void FrameLoopAnalysisLayer::Post(IDStorageQueueEnqueueRequestCommand& c) {
   }
 }
 
+void FrameLoopAnalysisLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (c.Skip || m_Finished) {
+    return;
+  }
+  for (ObjectKey resourceKey : c.m_requests.ResourceKeys) {
+    if (resourceKey) {
+      CurrentFrame().Written.insert(resourceKey);
+    }
+  }
+}
+
 void FrameLoopAnalysisLayer::Post(ID3D12GraphicsCommandList7BarrierCommand& c) {
   if (!c.Skip) {
     m_CommandLists[c.m_Object.Key].Unsupported.insert(g_EnhancedBarriers);

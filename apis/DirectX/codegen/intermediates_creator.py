@@ -243,6 +243,7 @@ def postprocess(functions, interfaces, structures):
         'DML_BINDING_DESC',
         'DML_BINDING_TABLE_DESC',
         'DSTORAGE_QUEUE_DESC',
+        'DSTORAGE_QUEUE_DESC1',
         'DSTORAGE_REQUEST'
     }
 

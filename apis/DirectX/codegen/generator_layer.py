@@ -44,6 +44,7 @@ def generate_params_for_function(function):
         'D3D12_SHADER_RESOURCE_VIEW_DESC',
         'DSTORAGE_REQUEST',
         'DSTORAGE_QUEUE_DESC',
+        'DSTORAGE_QUEUE_DESC1',
         'xess_d3d12_init_params_t',
         'xess_d3d12_execute_params_t',
         'xell_frame_report_t',

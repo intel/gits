@@ -1914,6 +1914,25 @@ void Decode(char* src, unsigned& offset, DSTORAGE_QUEUE_DESC_Argument& arg) {
   }
 }
 
+void Decode(char* src, unsigned& offset, DSTORAGE_QUEUE_DESC1_Argument& arg) {
+  if (DecodeNullPtr(src, offset, arg)) {
+    return;
+  }
+
+  arg.Value = reinterpret_cast<DSTORAGE_QUEUE_DESC1*>(src + offset);
+  offset += sizeof(DSTORAGE_QUEUE_DESC1);
+
+  memcpy(&arg.DeviceKey, src + offset, sizeof(arg.DeviceKey));
+  offset += sizeof(arg.DeviceKey);
+
+  if (arg.Value->Name) {
+    unsigned* len = reinterpret_cast<unsigned*>(src + offset);
+    offset += sizeof(unsigned);
+    arg.Value->Name = reinterpret_cast<const char*>(src + offset);
+    offset += *len;
+  }
+}
+
 void Decode(char* src, unsigned& offset, DSTORAGE_REQUEST_Argument& arg) {
   if (DecodeNullPtr(src, offset, arg)) {
     return;
@@ -1936,6 +1955,39 @@ void Decode(char* src, unsigned& offset, DSTORAGE_REQUEST_Argument& arg) {
     offset += sizeof(unsigned);
     arg.Value->Name = reinterpret_cast<const char*>(src + offset);
     offset += *len;
+  }
+}
+
+void Decode(char* src, unsigned& offset, DSTORAGE_REQUESTs_Argument& arg) {
+  if (DecodeNullPtr(src, offset, arg)) {
+    return;
+  }
+
+  memcpy(&arg.Size, src + offset, sizeof(arg.Size));
+  offset += sizeof(arg.Size);
+
+  arg.Value = reinterpret_cast<DSTORAGE_REQUEST*>(src + offset);
+  offset += arg.Size * sizeof(DSTORAGE_REQUEST);
+
+  arg.FileKeys.resize(arg.Size);
+  memcpy(arg.FileKeys.data(), src + offset, arg.Size * sizeof(ObjectKey));
+  offset += arg.Size * sizeof(ObjectKey);
+
+  arg.ResourceKeys.resize(arg.Size);
+  memcpy(arg.ResourceKeys.data(), src + offset, arg.Size * sizeof(ObjectKey));
+  offset += arg.Size * sizeof(ObjectKey);
+
+  arg.NewOffsets.resize(arg.Size);
+  memcpy(arg.NewOffsets.data(), src + offset, arg.Size * sizeof(UINT64));
+  offset += arg.Size * sizeof(UINT64);
+
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    if (arg.Value[i].Name) {
+      unsigned* len = reinterpret_cast<unsigned*>(src + offset);
+      offset += sizeof(unsigned);
+      arg.Value[i].Name = reinterpret_cast<const char*>(src + offset);
+      offset += *len;
+    }
   }
 }
 

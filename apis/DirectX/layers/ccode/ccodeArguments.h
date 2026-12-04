@@ -295,7 +295,13 @@ void argumentToCpp(xefg_swapchain_d3d12_resource_data_t_Argument& arg,
 void argumentToCpp(DSTORAGE_QUEUE_DESC_Argument& arg,
                    CppParameterInfo& info,
                    CppParameterOutput& out);
+void argumentToCpp(DSTORAGE_QUEUE_DESC1_Argument& arg,
+                   CppParameterInfo& info,
+                   CppParameterOutput& out);
 void argumentToCpp(DSTORAGE_REQUEST_Argument& arg, CppParameterInfo& info, CppParameterOutput& out);
+void argumentToCpp(DSTORAGE_REQUESTs_Argument& arg,
+                   CppParameterInfo& info,
+                   CppParameterOutput& out);
 void argumentToCpp(PointerArgument<NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS>& arg,
                    CppParameterInfo& info,
                    CppParameterOutput& out);

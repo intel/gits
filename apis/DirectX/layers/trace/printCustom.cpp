@@ -925,6 +925,9 @@ FastOStream& operator<<(FastOStream& stream, const DSTORAGE_REQUEST& value) {
   case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
     stream << value.Destination.MultipleSubresources << ", ";
     break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE:
+    stream << value.Destination.MultipleSubresourcesRange << ", ";
+    break;
   case DSTORAGE_REQUEST_DESTINATION_TILES:
     stream << value.Destination.Tiles << ", ";
     break;

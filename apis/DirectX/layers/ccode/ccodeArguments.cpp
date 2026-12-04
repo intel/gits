@@ -2231,7 +2231,7 @@ void argumentToCpp(DSTORAGE_QUEUE_DESC_Argument& arg,
   out.decorator = "&";
 }
 
-void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
+void argumentToCpp(DSTORAGE_QUEUE_DESC1_Argument& arg,
                    CppParameterInfo& info,
                    CppParameterOutput& out) {
   if (!arg.Value) {
@@ -2240,18 +2240,46 @@ void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
     out.decorator = "";
     return;
   }
-
   const auto& value = *arg.Value;
-  std::string req = info.name;
-  std::ostringstream ss;
-  ss << info.type << " " << req << " = {};" << std::endl;
 
+  std::ostringstream ss;
+  ss << info.type << " " << info.name << " = {};" << std::endl;
+  ss << info.name << ".SourceType = " << toStr(value.SourceType) << ";" << std::endl;
+  ss << info.name << ".Capacity = " << value.Capacity << ";" << std::endl;
+  ss << info.name << ".Priority = " << toStr(value.Priority) << ";" << std::endl;
+  ss << info.name << ".Name = " << charPtrToCpp(value.Name) << ";" << std::endl;
+  if (arg.DeviceKey) {
+    ss << info.name << ".Device = static_cast<ID3D12Device*>(" << objKeyToPtrStr(arg.DeviceKey)
+       << ");" << std::endl;
+  }
+  ss << info.name << ".CompressionFormat = "
+     << enumFlagsToCpp(toStr(value.CompressionFormat), "DSTORAGE_COMPRESSION_FORMAT") << ";"
+     << std::endl;
+  ss << info.name
+     << ".UsesGaclShuffleTransform = " << (value.UsesGaclShuffleTransform ? "TRUE" : "FALSE") << ";"
+     << std::endl;
+
+  out.initialization = ss.str();
+  out.value = info.name;
+  out.decorator = "&";
+}
+
+static void dstorageRequestToCpp(const DSTORAGE_REQUEST& value,
+                                 const std::string& req,
+                                 ObjectKey fileKey,
+                                 ObjectKey resourceKey,
+                                 UINT64 newOffset,
+                                 std::ostringstream& ss) {
   ss << req << ".Options.SourceType = " << toStr(value.Options.SourceType) << ";" << std::endl;
   ss << req << ".Options.DestinationType = " << toStr(value.Options.DestinationType) << ";"
      << std::endl;
   ss << req << ".Options.CompressionFormat = "
      << enumFlagsToCpp(toStr(value.Options.CompressionFormat), "DSTORAGE_COMPRESSION_FORMAT") << ";"
      << std::endl;
+  if (value.Options.GaclTransformType != DSTORAGE_GACL_SHUFFLE_TRANSFORM_NONE) {
+    ss << req << ".Options.GaclTransformType = " << toStr(value.Options.GaclTransformType) << ";"
+       << std::endl;
+  }
 
   switch (value.Options.SourceType) {
   case DSTORAGE_REQUEST_SOURCE_MEMORY:
@@ -2261,11 +2289,11 @@ void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
     ss << req << ".Source.Memory.Size = " << value.Source.Memory.Size << ";" << std::endl;
     break;
   case DSTORAGE_REQUEST_SOURCE_FILE:
-    if (arg.FileKey) {
-      ss << req << ".Source.File.Source = static_cast<IDStorageFile*>("
-         << objKeyToPtrStr(arg.FileKey) << ");" << std::endl;
+    if (fileKey) {
+      ss << req << ".Source.File.Source = static_cast<IDStorageFile*>(" << objKeyToPtrStr(fileKey)
+         << ");" << std::endl;
     }
-    ss << req << ".Source.File.Offset = " << arg.NewOffset << "ULL;" << std::endl;
+    ss << req << ".Source.File.Offset = " << newOffset << "ULL;" << std::endl;
     ss << req << ".Source.File.Size = " << value.Source.File.Size << ";" << std::endl;
     break;
   default:
@@ -2279,18 +2307,18 @@ void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
     ss << req << ".Destination.Memory.Size = " << value.Destination.Memory.Size << ";" << std::endl;
     break;
   case DSTORAGE_REQUEST_DESTINATION_BUFFER:
-    if (arg.ResourceKey) {
+    if (resourceKey) {
       ss << req << ".Destination.Buffer.Resource = static_cast<ID3D12Resource*>("
-         << objKeyToPtrStr(arg.ResourceKey) << ");" << std::endl;
+         << objKeyToPtrStr(resourceKey) << ");" << std::endl;
     }
     ss << req << ".Destination.Buffer.Offset = " << value.Destination.Buffer.Offset << "ULL;"
        << std::endl;
     ss << req << ".Destination.Buffer.Size = " << value.Destination.Buffer.Size << ";" << std::endl;
     break;
   case DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION: {
-    if (arg.ResourceKey) {
+    if (resourceKey) {
       ss << req << ".Destination.Texture.Resource = static_cast<ID3D12Resource*>("
-         << objKeyToPtrStr(arg.ResourceKey) << ");" << std::endl;
+         << objKeyToPtrStr(resourceKey) << ");" << std::endl;
     }
     ss << req
        << ".Destination.Texture.SubresourceIndex = " << value.Destination.Texture.SubresourceIndex
@@ -2305,17 +2333,27 @@ void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
     break;
   }
   case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
-    if (arg.ResourceKey) {
+    if (resourceKey) {
       ss << req << ".Destination.MultipleSubresources.Resource = static_cast<ID3D12Resource*>("
-         << objKeyToPtrStr(arg.ResourceKey) << ");" << std::endl;
+         << objKeyToPtrStr(resourceKey) << ");" << std::endl;
     }
     ss << req << ".Destination.MultipleSubresources.FirstSubresource = "
        << value.Destination.MultipleSubresources.FirstSubresource << ";" << std::endl;
     break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE:
+    if (resourceKey) {
+      ss << req << ".Destination.MultipleSubresourcesRange.Resource = static_cast<ID3D12Resource*>("
+         << objKeyToPtrStr(resourceKey) << ");" << std::endl;
+    }
+    ss << req << ".Destination.MultipleSubresourcesRange.FirstSubresource = "
+       << value.Destination.MultipleSubresourcesRange.FirstSubresource << ";" << std::endl;
+    ss << req << ".Destination.MultipleSubresourcesRange.NumSubresources = "
+       << value.Destination.MultipleSubresourcesRange.NumSubresources << ";" << std::endl;
+    break;
   case DSTORAGE_REQUEST_DESTINATION_TILES: {
-    if (arg.ResourceKey) {
+    if (resourceKey) {
       ss << req << ".Destination.Tiles.Resource = static_cast<ID3D12Resource*>("
-         << objKeyToPtrStr(arg.ResourceKey) << ");" << std::endl;
+         << objKeyToPtrStr(resourceKey) << ");" << std::endl;
     }
     const auto& start = value.Destination.Tiles.TiledRegionStartCoordinate;
     ss << req << ".Destination.Tiles.TiledRegionStartCoordinate.X = " << start.X << ";"
@@ -2343,10 +2381,47 @@ void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
   ss << req << ".UncompressedSize = " << value.UncompressedSize << "ULL;" << std::endl;
   ss << req << ".CancellationTag = " << value.CancellationTag << "ULL;" << std::endl;
   ss << req << ".Name = " << charPtrToCpp(value.Name) << ";" << std::endl;
+}
+
+void argumentToCpp(DSTORAGE_REQUEST_Argument& arg,
+                   CppParameterInfo& info,
+                   CppParameterOutput& out) {
+  if (!arg.Value) {
+    out.initialization = "";
+    out.value = "nullptr";
+    out.decorator = "";
+    return;
+  }
+
+  std::ostringstream ss;
+  ss << info.type << " " << info.name << " = {};" << std::endl;
+  dstorageRequestToCpp(*arg.Value, info.name, arg.FileKey, arg.ResourceKey, arg.NewOffset, ss);
 
   out.initialization = ss.str();
-  out.value = std::move(req);
+  out.value = info.name;
   out.decorator = "&";
+}
+
+void argumentToCpp(DSTORAGE_REQUESTs_Argument& arg,
+                   CppParameterInfo& info,
+                   CppParameterOutput& out) {
+  out.decorator = "";
+  if (!arg.Value || arg.Size == 0) {
+    out.initialization = "";
+    out.value = "nullptr";
+    return;
+  }
+
+  std::ostringstream ss;
+  ss << "DSTORAGE_REQUEST " << info.name << "[" << arg.Size << "] = {};" << std::endl;
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    const std::string req = info.name + "[" + std::to_string(i) + "]";
+    dstorageRequestToCpp(arg.Value[i], req, arg.FileKeys[i], arg.ResourceKeys[i], arg.NewOffsets[i],
+                         ss);
+  }
+
+  out.initialization = ss.str();
+  out.value = info.name;
 }
 
 void argumentToCpp(PointerArgument<NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS>& arg,

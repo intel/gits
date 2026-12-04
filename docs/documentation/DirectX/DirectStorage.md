@@ -34,6 +34,8 @@ graph TB
 # Notes
 
 - Support for this feature is enabled by default and can be toggled in the config file by using the `DirectX.Recorder.CaptureDirectStorage` option.
+- **DirectStorage 1.4** is supported, including `IDStorageFactory1::CreateQueue1`, `IDStorageQueue3::EnqueueRequests`, `IDStorageQueue4::Query1` and `DStorageSetConfiguration2`.
 - Custom compression (`DSTORAGE_CUSTOM_COMPRESSION_0`) is not supported.
 - Memory source reads (`DSTORAGE_REQUEST_SOURCE_MEMORY`) are not supported.
+- Unsupported requests passed to `IDStorageQueue3::EnqueueRequests` are removed from the batch on **gitsPlayer.exe**. The remaining requests are replayed.
 - `IDStorageQueueSubmit` operations are synchronized (cause a Wait) on **gitsPlayer.exe**.

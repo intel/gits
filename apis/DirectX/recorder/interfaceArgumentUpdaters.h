@@ -343,12 +343,30 @@ private:
 };
 
 template <>
+class UpdateInterfaceT<DSTORAGE_QUEUE_DESC1_Argument, DSTORAGE_QUEUE_DESC1> {
+public:
+  UpdateInterfaceT(DSTORAGE_QUEUE_DESC1_Argument& arg, const DSTORAGE_QUEUE_DESC1* value);
+
+private:
+  DSTORAGE_QUEUE_DESC1 m_UnwrapStructure{};
+};
+
+template <>
 class UpdateInterfaceT<DSTORAGE_REQUEST_Argument, DSTORAGE_REQUEST> {
 public:
   UpdateInterfaceT(DSTORAGE_REQUEST_Argument& arg, const DSTORAGE_REQUEST* value);
 
 private:
   DSTORAGE_REQUEST m_UnwrapStructure{};
+};
+
+template <>
+class UpdateInterfaceT<DSTORAGE_REQUESTs_Argument, DSTORAGE_REQUEST> {
+public:
+  UpdateInterfaceT(DSTORAGE_REQUESTs_Argument& arg, const DSTORAGE_REQUEST* value);
+
+private:
+  std::vector<DSTORAGE_REQUEST> m_Unwrapped;
 };
 
 template <>

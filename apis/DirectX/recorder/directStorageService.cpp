@@ -41,15 +41,29 @@ void DirectStorageService::EnqueueRequest(IDStorageQueueEnqueueRequestCommand& c
     return;
   }
   GITS_ASSERT(c.m_request.Value);
-  DSTORAGE_REQUEST& request = *c.m_request.Value;
+  StoreRequestData(*c.m_request.Value, c.m_request.FileKey, c.m_request.NewOffset);
+}
+
+void DirectStorageService::EnqueueRequests(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (!m_CaptureDirectStorage || !c.m_requests.Value) {
+    return;
+  }
+  for (unsigned i = 0; i < c.m_requests.Size; ++i) {
+    StoreRequestData(c.m_requests.Value[i], c.m_requests.FileKeys[i], c.m_requests.NewOffsets[i]);
+  }
+}
+
+void DirectStorageService::StoreRequestData(const DSTORAGE_REQUEST& request,
+                                            ObjectKey fileKey,
+                                            UINT64& newOffsetOut) {
   if ((request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) ||
       (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY)) {
     return;
   }
-  GITS_ASSERT(c.m_request.FileKey != ObjectKey{});
+  GITS_ASSERT(fileKey != ObjectKey{});
 
   std::lock_guard<std::mutex> lock(m_MapMutex);
-  const std::filesystem::path& filePath = m_StorageFiles[c.m_request.FileKey];
+  const std::filesystem::path& filePath = m_StorageFiles[fileKey];
   std::unordered_map<uint64_t, DataBlock>& dataBlocks = m_FileBlockByPathByOffset[filePath];
 
   uint64_t newOffset = m_OutFile.tellp();
@@ -74,7 +88,7 @@ void DirectStorageService::EnqueueRequest(IDStorageQueueEnqueueRequestCommand& c
     inputFile.read(buffer.data(), itDataBlock->second.Size);
     m_OutFile.write(buffer.data(), itDataBlock->second.Size);
   }
-  c.m_request.NewOffset = itDataBlock->second.NewOffset;
+  newOffsetOut = itDataBlock->second.NewOffset;
 }
 
 } // namespace DirectX

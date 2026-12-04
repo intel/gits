@@ -1409,6 +1409,10 @@ void CaptureCustomizationLayer::Pre(IDStorageQueueEnqueueRequestCommand& c) {
   m_DirectStorageService.EnqueueRequest(c);
 }
 
+void CaptureCustomizationLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
+  m_DirectStorageService.EnqueueRequests(c);
+}
+
 void CaptureCustomizationLayer::Pre(xefgSwapChainD3D12InitFromSwapChainCommand& c) {
   LOG_INFO << "xefgSwapChainD3D12InitFromSwapChainCommand: pApplicaitonSwapChain: "
            << c.m_pInitParams.Value->pApplicationSwapChain;

@@ -3632,6 +3632,24 @@ void StateTrackingLayer::Post(IDStorageFactoryCreateQueueCommand& c) {
   SetAsChildInParent(state->ParentKey, state->Key);
 }
 
+void StateTrackingLayer::Post(IDStorageFactory1CreateQueue1Command& c) {
+  if (m_StateRestored) {
+    return;
+  }
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  ObjectState* state = new ObjectState();
+  state->ParentKey = c.m_Object.Key;
+  state->LinkedLifetimeKey = c.m_Object.Key;
+  state->Key = c.m_ppv.Key;
+  state->Object = static_cast<IUnknown*>(*c.m_ppv.Value);
+  state->CreationCommand.reset(new IDStorageFactory1CreateQueue1Command(c));
+  m_StateService.StoreState(state);
+
+  SetAsChildInParent(state->ParentKey, state->Key);
+}
+
 void StateTrackingLayer::Post(IDStorageFactoryCreateStatusArrayCommand& c) {
   if (m_StateRestored) {
     return;

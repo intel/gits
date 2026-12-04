@@ -67,7 +67,9 @@ void UpdateInterface(PlayerManager& manager, DML_GRAPH_DESC_Argument& arg);
 void UpdateInterface(PlayerManager& manager, xess_d3d12_init_params_t_Argument& arg);
 void UpdateInterface(PlayerManager& manager, xess_d3d12_execute_params_t_Argument& arg);
 void UpdateInterface(PlayerManager& manager, DSTORAGE_QUEUE_DESC_Argument& arg);
+void UpdateInterface(PlayerManager& manager, DSTORAGE_QUEUE_DESC1_Argument& arg);
 void UpdateInterface(PlayerManager& manager, DSTORAGE_REQUEST_Argument& arg);
+void UpdateInterface(PlayerManager& manager, DSTORAGE_REQUESTs_Argument& arg);
 void UpdateInterface(PlayerManager& manager, xefg_swapchain_d3d12_init_params_t_Argument& arg);
 void UpdateInterface(PlayerManager& manager, xefg_swapchain_d3d12_resource_data_t_Argument& arg);
 

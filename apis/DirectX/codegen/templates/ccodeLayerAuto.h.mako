@@ -112,6 +112,9 @@ private:
   void preProcess(ccode::CommandPrinter& p, xefgSwapChainSetLoggingCallbackCommand& c);
   void preProcess(ccode::CommandPrinter& p, IDStorageFactoryOpenFileCommand& c);
   void preProcess(ccode::CommandPrinter& p, IDStorageQueue1EnqueueSetEventCommand& c);
+  void preProcess(ccode::CommandPrinter& p, IDStorageQueueRetrieveErrorRecordCommand& c);
+  void preProcess(ccode::CommandPrinter& p, IDStorageQueueQueryCommand& c);
+  void preProcess(ccode::CommandPrinter& p, IDStorageQueue4Query1Command& c);
   void preProcess(ccode::CommandPrinter& p, IDStorageCustomDecompressionQueueSetRequestResultsCommand& c);
   void preProcess(ccode::CommandPrinter& p, IDStorageCompressionCodecCompressBufferCommand& c);
   void preProcess(ccode::CommandPrinter& p, IDStorageCompressionCodecDecompressBufferCommand& c);
@@ -190,6 +193,7 @@ private:
   void postProcess(ccode::CommandPrinter& p,
                    NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& c);
   void postProcess(ccode::CommandPrinter& p, IDStorageQueueEnqueueRequestCommand& c);
+  void postProcess(ccode::CommandPrinter& p, IDStorageQueue3EnqueueRequestsCommand& c);
   void postProcess(ccode::CommandPrinter& p, IDStorageQueueSubmitCommand& c);
   void postProcess(ccode::CommandPrinter& p, IDStorageFactoryOpenFileCommand& c);
 };

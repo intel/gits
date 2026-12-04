@@ -37,6 +37,7 @@ public:
   void Post(MappedDataMetaCommand& c) override;
   void Post(ID3D12ResourceWriteToSubresourceCommand& c) override;
   void Post(IDStorageQueueEnqueueRequestCommand& c) override;
+  void Post(IDStorageQueue3EnqueueRequestsCommand& c) override;
   void Post(ID3D12GraphicsCommandList7BarrierCommand& c) override;
   void Post(ID3D12GraphicsCommandList11WaitBarrierCommand& c) override;
   void Post(ID3D12GraphicsCommandList11SignalBarrierCommand& c) override;

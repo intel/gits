@@ -26,8 +26,11 @@ public:
 
   void OpenFile(IDStorageFactoryOpenFileCommand& c);
   void EnqueueRequest(IDStorageQueueEnqueueRequestCommand& c);
+  void EnqueueRequests(IDStorageQueue3EnqueueRequestsCommand& c);
 
 private:
+  void StoreRequestData(const DSTORAGE_REQUEST& request, ObjectKey fileKey, UINT64& newOffsetOut);
+
   struct DataBlock {
     uint64_t NewOffset{};
     uint64_t Size{};

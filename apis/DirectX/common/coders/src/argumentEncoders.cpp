@@ -2940,6 +2940,38 @@ void Encode(char* dest, unsigned& offset, const DSTORAGE_QUEUE_DESC_Argument& ar
   }
 }
 
+unsigned GetSize(const DSTORAGE_QUEUE_DESC1_Argument& arg) {
+  if (!arg.Value) {
+    return sizeof(void*);
+  }
+
+  unsigned size = sizeof(void*) + sizeof(DSTORAGE_QUEUE_DESC1) + sizeof(arg.DeviceKey);
+  if (arg.Value->Name) {
+    size += sizeof(unsigned) + strlen(arg.Value->Name) + 1;
+  }
+  return size;
+}
+
+void Encode(char* dest, unsigned& offset, const DSTORAGE_QUEUE_DESC1_Argument& arg) {
+  if (EncodeNullPtr(dest, offset, arg)) {
+    return;
+  }
+
+  memcpy(dest + offset, arg.Value, sizeof(DSTORAGE_QUEUE_DESC1));
+  offset += sizeof(DSTORAGE_QUEUE_DESC1);
+
+  memcpy(dest + offset, &arg.DeviceKey, sizeof(arg.DeviceKey));
+  offset += sizeof(arg.DeviceKey);
+
+  if (arg.Value->Name) {
+    unsigned len = strlen(arg.Value->Name) + 1;
+    memcpy(dest + offset, &len, sizeof(len));
+    offset += sizeof(unsigned);
+    memcpy(dest + offset, arg.Value->Name, len);
+    offset += len;
+  }
+}
+
 unsigned GetSize(const DSTORAGE_REQUEST_Argument& arg) {
   if (!arg.Value) {
     return sizeof(void*);
@@ -2976,6 +3008,52 @@ void Encode(char* dest, unsigned& offset, const DSTORAGE_REQUEST_Argument& arg) 
     offset += sizeof(unsigned);
     memcpy(dest + offset, arg.Value->Name, len);
     offset += len;
+  }
+}
+
+unsigned GetSize(const DSTORAGE_REQUESTs_Argument& arg) {
+  if (!arg.Value) {
+    return sizeof(void*);
+  }
+
+  unsigned size = sizeof(void*) + sizeof(arg.Size) + sizeof(DSTORAGE_REQUEST) * arg.Size +
+                  (sizeof(ObjectKey) * 2 + sizeof(UINT64)) * arg.Size;
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    if (arg.Value[i].Name) {
+      size += sizeof(unsigned) + strlen(arg.Value[i].Name) + 1;
+    }
+  }
+  return size;
+}
+
+void Encode(char* dest, unsigned& offset, const DSTORAGE_REQUESTs_Argument& arg) {
+  if (EncodeNullPtr(dest, offset, arg)) {
+    return;
+  }
+
+  memcpy(dest + offset, &arg.Size, sizeof(arg.Size));
+  offset += sizeof(arg.Size);
+
+  memcpy(dest + offset, arg.Value, sizeof(DSTORAGE_REQUEST) * arg.Size);
+  offset += sizeof(DSTORAGE_REQUEST) * arg.Size;
+
+  memcpy(dest + offset, arg.FileKeys.data(), sizeof(ObjectKey) * arg.Size);
+  offset += sizeof(ObjectKey) * arg.Size;
+
+  memcpy(dest + offset, arg.ResourceKeys.data(), sizeof(ObjectKey) * arg.Size);
+  offset += sizeof(ObjectKey) * arg.Size;
+
+  memcpy(dest + offset, arg.NewOffsets.data(), sizeof(UINT64) * arg.Size);
+  offset += sizeof(UINT64) * arg.Size;
+
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    if (arg.Value[i].Name) {
+      unsigned len = strlen(arg.Value[i].Name) + 1;
+      memcpy(dest + offset, &len, sizeof(len));
+      offset += sizeof(unsigned);
+      memcpy(dest + offset, arg.Value[i].Name, len);
+      offset += len;
+    }
   }
 }
 

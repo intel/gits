@@ -774,54 +774,76 @@ UpdateInterfaceT<DSTORAGE_QUEUE_DESC_Argument, DSTORAGE_QUEUE_DESC>::UpdateInter
   }
 }
 
+UpdateInterfaceT<DSTORAGE_QUEUE_DESC1_Argument, DSTORAGE_QUEUE_DESC1>::UpdateInterfaceT(
+    DSTORAGE_QUEUE_DESC1_Argument& arg, const DSTORAGE_QUEUE_DESC1* value) {
+  if (!value) {
+    return;
+  }
+  arg.Value = &m_UnwrapStructure;
+  *arg.Value = *value;
+  if (value->Device) {
+    IUnknownWrapper* wrapper{};
+    if (value->Device->QueryInterface(IID_IUnknownWrapper, reinterpret_cast<void**>(&wrapper)) ==
+        S_OK) {
+      arg.DeviceKey = wrapper->GetKey();
+      arg.Value->Device = wrapper->GetWrappedObject<ID3D12Device>();
+    } else {
+      LOG_ERROR << "Unknown device in IDStorageFactory1::CreateQueue1.";
+    }
+  }
+}
+
+static void UnwrapDStorageRequest(DSTORAGE_REQUEST& request,
+                                  ObjectKey& fileKey,
+                                  ObjectKey& resourceKey) {
+  if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_FILE && request.Source.File.Source) {
+    IUnknownWrapper* wrapper = reinterpret_cast<IUnknownWrapper*>(request.Source.File.Source);
+    fileKey = wrapper->GetKey();
+    request.Source.File.Source = wrapper->GetWrappedObject<IDStorageFile>();
+  }
+
+  ID3D12Resource** resource{};
+  switch (request.Options.DestinationType) {
+  case DSTORAGE_REQUEST_DESTINATION_BUFFER:
+    resource = &request.Destination.Buffer.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION:
+    resource = &request.Destination.Texture.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
+    resource = &request.Destination.MultipleSubresources.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE:
+    resource = &request.Destination.MultipleSubresourcesRange.Resource;
+    break;
+  case DSTORAGE_REQUEST_DESTINATION_TILES:
+    resource = &request.Destination.Tiles.Resource;
+    break;
+  }
+  if (resource && *resource) {
+    IUnknownWrapper* wrapper = reinterpret_cast<IUnknownWrapper*>(*resource);
+    resourceKey = wrapper->GetKey();
+    *resource = wrapper->GetWrappedObject<ID3D12Resource>();
+  }
+}
+
 UpdateInterfaceT<DSTORAGE_REQUEST_Argument, DSTORAGE_REQUEST>::UpdateInterfaceT(
     DSTORAGE_REQUEST_Argument& arg, const DSTORAGE_REQUEST* value) {
   arg.Value = &m_UnwrapStructure;
   *arg.Value = *value;
-  switch (value->Options.SourceType) {
-  case DSTORAGE_REQUEST_SOURCE_FILE:
-    if (value->Source.File.Source) {
-      IUnknownWrapper* wrapper = reinterpret_cast<IUnknownWrapper*>(value->Source.File.Source);
-      arg.FileKey = wrapper->GetKey();
-      arg.Value->Source.File.Source = wrapper->GetWrappedObject<IDStorageFile>();
-    }
-    break;
+  UnwrapDStorageRequest(*arg.Value, arg.FileKey, arg.ResourceKey);
+}
+
+UpdateInterfaceT<DSTORAGE_REQUESTs_Argument, DSTORAGE_REQUEST>::UpdateInterfaceT(
+    DSTORAGE_REQUESTs_Argument& arg, const DSTORAGE_REQUEST* value) {
+  if (!value) {
+    return;
   }
-  switch (value->Options.DestinationType) {
-  case DSTORAGE_REQUEST_DESTINATION_BUFFER:
-    if (value->Destination.Buffer.Resource) {
-      IUnknownWrapper* wrapper =
-          reinterpret_cast<IUnknownWrapper*>(value->Destination.Buffer.Resource);
-      arg.ResourceKey = wrapper->GetKey();
-      arg.Value->Destination.Buffer.Resource = wrapper->GetWrappedObject<ID3D12Resource>();
-    }
-    break;
-  case DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION:
-    if (value->Destination.Texture.Resource) {
-      IUnknownWrapper* wrapper =
-          reinterpret_cast<IUnknownWrapper*>(value->Destination.Texture.Resource);
-      arg.ResourceKey = wrapper->GetKey();
-      arg.Value->Destination.Texture.Resource = wrapper->GetWrappedObject<ID3D12Resource>();
-    }
-    break;
-  case DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES:
-    if (value->Destination.MultipleSubresources.Resource) {
-      IUnknownWrapper* wrapper =
-          reinterpret_cast<IUnknownWrapper*>(value->Destination.MultipleSubresources.Resource);
-      arg.ResourceKey = wrapper->GetKey();
-      arg.Value->Destination.MultipleSubresources.Resource =
-          wrapper->GetWrappedObject<ID3D12Resource>();
-    }
-    break;
-  case DSTORAGE_REQUEST_DESTINATION_TILES:
-    if (value->Destination.Tiles.Resource) {
-      IUnknownWrapper* wrapper =
-          reinterpret_cast<IUnknownWrapper*>(value->Destination.Tiles.Resource);
-      arg.ResourceKey = wrapper->GetKey();
-      arg.Value->Destination.Tiles.Resource = wrapper->GetWrappedObject<ID3D12Resource>();
-    }
-    break;
+  m_Unwrapped.assign(value, value + arg.Size);
+  for (unsigned i = 0; i < arg.Size; ++i) {
+    UnwrapDStorageRequest(m_Unwrapped[i], arg.FileKeys[i], arg.ResourceKeys[i]);
   }
+  arg.Value = m_Unwrapped.data();
 }
 
 UpdateInterfaceT<xefg_swapchain_d3d12_init_params_t_Argument, xefg_swapchain_d3d12_init_params_t>::

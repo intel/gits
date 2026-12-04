@@ -162,7 +162,9 @@ FastOStream& operator<<(FastOStream& stream, xess_d3d12_init_params_t_Argument& 
 FastOStream& operator<<(FastOStream& stream, xess_d3d12_execute_params_t_Argument& arg);
 FastOStream& operator<<(FastOStream& stream, DML_CheckFeatureSupport_BufferArgument& arg);
 FastOStream& operator<<(FastOStream& stream, DSTORAGE_QUEUE_DESC_Argument& arg);
+FastOStream& operator<<(FastOStream& stream, DSTORAGE_QUEUE_DESC1_Argument& arg);
 FastOStream& operator<<(FastOStream& stream, DSTORAGE_REQUEST_Argument& arg);
+FastOStream& operator<<(FastOStream& stream, DSTORAGE_REQUESTs_Argument& arg);
 FastOStream& operator<<(
     FastOStream& stream,
     PointerArgument<NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS>& arg);

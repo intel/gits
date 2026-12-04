@@ -130,6 +130,7 @@ public:
   void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
   void Post(IDStorageFactoryOpenFileCommand& c) override;
   void Pre(IDStorageQueueEnqueueRequestCommand& c) override;
+  void Pre(IDStorageQueue3EnqueueRequestsCommand& c) override;
   void Pre(xefgSwapChainD3D12InitFromSwapChainCommand& c) override;
   void Pre(xefgSwapChainD3D12InitFromSwapChainDescCommand& c) override;
   void Post(IDXGISwapChainPresentCommand& command) override;

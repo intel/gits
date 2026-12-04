@@ -93,26 +93,66 @@ void DirectStorageLayer::Pre(IDStorageFactoryOpenFileCommand& c) {
   c.m_path.Value = const_cast<LPWSTR>(m_ResourcesFilePath.c_str());
 }
 
-void DirectStorageLayer::Pre(IDStorageQueueEnqueueRequestCommand& c) {
-  GITS_ASSERT(c.m_request.Value);
-  auto& request = *c.m_request.Value;
+bool DirectStorageLayer::IsRequestSupported(const DSTORAGE_REQUEST& request) {
   // Custom compression is not supported
   // Memory source is not supported
-  if ((request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) ||
-      (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY)) {
-    c.Skip = true;
-    return;
-  }
+  return !(request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) &&
+         request.Options.SourceType != DSTORAGE_REQUEST_SOURCE_MEMORY;
+}
 
+void DirectStorageLayer::PrepareRequest(ObjectKey queueKey,
+                                        DSTORAGE_REQUEST& request,
+                                        UINT64 newOffset) {
   if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_FILE) {
     // Update the source file offset to the new offset
-    request.Source.File.Offset = c.m_request.NewOffset;
+    request.Source.File.Offset = newOffset;
   }
   if (request.Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY) {
-    auto queueKey = c.m_Object.Key;
     // Allocate a buffer for the request and set it as the destination buffer
     m_Buffers[queueKey].emplace_back(request.Destination.Memory.Size);
     request.Destination.Memory.Buffer = m_Buffers[queueKey].back().data();
+  }
+}
+
+void DirectStorageLayer::Pre(IDStorageQueueEnqueueRequestCommand& c) {
+  GITS_ASSERT(c.m_request.Value);
+  auto& request = *c.m_request.Value;
+  if (!IsRequestSupported(request)) {
+    c.Skip = true;
+    return;
+  }
+  PrepareRequest(c.m_Object.Key, request, c.m_request.NewOffset);
+}
+
+void DirectStorageLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
+  auto& requests = c.m_requests;
+  if (!requests.Value) {
+    return;
+  }
+
+  // Unsupported requests are removed from the batch, the remaining ones are compacted in place
+  unsigned count = 0;
+  for (unsigned i = 0; i < requests.Size; ++i) {
+    if (!IsRequestSupported(requests.Value[i])) {
+      continue;
+    }
+    if (count != i) {
+      requests.Value[count] = requests.Value[i];
+      requests.FileKeys[count] = requests.FileKeys[i];
+      requests.ResourceKeys[count] = requests.ResourceKeys[i];
+      requests.NewOffsets[count] = requests.NewOffsets[i];
+    }
+    PrepareRequest(c.m_Object.Key, requests.Value[count], requests.NewOffsets[count]);
+    ++count;
+  }
+
+  requests.Size = count;
+  requests.FileKeys.resize(count);
+  requests.ResourceKeys.resize(count);
+  requests.NewOffsets.resize(count);
+  c.m_numRequests.Value = count;
+  if (count == 0) {
+    c.Skip = true;
   }
 }
 

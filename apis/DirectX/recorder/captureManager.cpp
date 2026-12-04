@@ -176,6 +176,9 @@ void CaptureManager::InterceptDirectStorageFunctions() {
   m_DstorageDispatchTable.DStorageSetConfiguration1 =
       reinterpret_cast<decltype(DStorageSetConfiguration1)*>(
           GetProcAddress(m_DstorageDll, "DStorageSetConfiguration1"));
+  m_DstorageDispatchTable.DStorageSetConfiguration2 =
+      reinterpret_cast<decltype(DStorageSetConfiguration2)*>(
+          GetProcAddress(m_DstorageDll, "DStorageSetConfiguration2"));
   m_DstorageDispatchTable.DStorageGetFactory = reinterpret_cast<decltype(DStorageGetFactory)*>(
       GetProcAddress(m_DstorageDll, "DStorageGetFactory"));
   m_DstorageDispatchTable.DStorageCreateCompressionCodec =
@@ -194,6 +197,11 @@ void CaptureManager::InterceptDirectStorageFunctions() {
   ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration1,
                      DStorageSetConfiguration1Wrapper);
   GITS_ASSERT(ret == NO_ERROR);
+  if (m_DstorageDispatchTable.DStorageSetConfiguration2) {
+    ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration2,
+                       DStorageSetConfiguration2Wrapper);
+    GITS_ASSERT(ret == NO_ERROR);
+  }
   ret = DetourAttach(&m_DstorageDispatchTable.DStorageGetFactory, DStorageGetFactoryWrapper);
   GITS_ASSERT(ret == NO_ERROR);
   ret = DetourAttach(&m_DstorageDispatchTable.DStorageCreateCompressionCodec,
