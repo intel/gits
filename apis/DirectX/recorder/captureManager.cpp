@@ -194,9 +194,11 @@ void CaptureManager::InterceptDirectStorageFunctions() {
   ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration,
                      DStorageSetConfigurationWrapper);
   GITS_ASSERT(ret == NO_ERROR);
-  ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration1,
-                     DStorageSetConfiguration1Wrapper);
-  GITS_ASSERT(ret == NO_ERROR);
+  if (m_DstorageDispatchTable.DStorageSetConfiguration1) {
+    ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration1,
+                       DStorageSetConfiguration1Wrapper);
+    GITS_ASSERT(ret == NO_ERROR);
+  }
   if (m_DstorageDispatchTable.DStorageSetConfiguration2) {
     ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration2,
                        DStorageSetConfiguration2Wrapper);
@@ -204,9 +206,11 @@ void CaptureManager::InterceptDirectStorageFunctions() {
   }
   ret = DetourAttach(&m_DstorageDispatchTable.DStorageGetFactory, DStorageGetFactoryWrapper);
   GITS_ASSERT(ret == NO_ERROR);
-  ret = DetourAttach(&m_DstorageDispatchTable.DStorageCreateCompressionCodec,
-                     DStorageCreateCompressionCodecWrapper);
-  GITS_ASSERT(ret == NO_ERROR);
+  if (m_DstorageDispatchTable.DStorageCreateCompressionCodec) {
+    ret = DetourAttach(&m_DstorageDispatchTable.DStorageCreateCompressionCodec,
+                       DStorageCreateCompressionCodecWrapper);
+    GITS_ASSERT(ret == NO_ERROR);
+  }
 
   ret = DetourTransactionCommit();
   GITS_ASSERT(ret == NO_ERROR);

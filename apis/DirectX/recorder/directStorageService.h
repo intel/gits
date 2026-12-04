@@ -23,12 +23,16 @@ namespace DirectX {
 class DirectStorageService {
 public:
   DirectStorageService();
+  ~DirectStorageService();
+  DirectStorageService(const DirectStorageService&) = delete;
+  DirectStorageService& operator=(const DirectStorageService&) = delete;
 
   void OpenFile(IDStorageFactoryOpenFileCommand& c);
   void EnqueueRequest(IDStorageQueueEnqueueRequestCommand& c);
   void EnqueueRequests(IDStorageQueue3EnqueueRequestsCommand& c);
 
 private:
+  void Close();
   void StoreRequestData(const DSTORAGE_REQUEST& request, ObjectKey fileKey, UINT64& newOffsetOut);
 
   struct DataBlock {
@@ -37,8 +41,10 @@ private:
   };
 
   bool m_CaptureDirectStorage{};
+  unsigned m_StreamSavedSubscription{};
   std::filesystem::path m_OutFilePath{};
   std::ofstream m_OutFile{};
+  bool m_Closed{};
   std::mutex m_MapMutex{};
   std::unordered_map<ObjectKey, std::filesystem::path> m_StorageFiles{};
   std::unordered_map<std::filesystem::path, std::unordered_map<uint64_t, DataBlock>>
