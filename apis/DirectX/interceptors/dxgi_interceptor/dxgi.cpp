@@ -13,13 +13,14 @@
 #include <filesystem>
 #include <fstream>
 #include <cassert>
+#include <mutex>
 #include <detours.h>
 
 gits::DirectX::DXGIDispatchTable g_dispatchTableSystem;
 gits::DirectX::DXGIDispatchTable g_dispatchTableWrapper;
 
 using ApplyCompatResolutionQuirkingPtr = void(WINAPI*)(UINT* width, UINT* height);
-using CompatStringPtr = HRESULT(WINAPI*)(const char* name, SIZE_T* size, char* value, bool unknown);
+using CompatStringPtr = BOOL(WINAPI*)(const char* name, SIZE_T* size, char* value, bool unknown);
 using CompatValuePtr = BOOL(WINAPI*)(const char* name, UINT64* value);
 using DXGIDumpJournalPtr = void(WINAPI*)(void* outputFunction);
 using PIXBeginCapturePtr = HRESULT(WINAPI*)(DWORD captureFlags, const void* captureParameters);
@@ -121,7 +122,10 @@ void initializeDispatchTable() {
   }
   s_initialized = true;
 
-  g_systemDll = LoadLibrary("C:\\Windows\\System32\\dxgi.dll");
+  char systemDirectory[MAX_PATH]{};
+  UINT length = GetSystemDirectoryA(systemDirectory, MAX_PATH);
+  assert(length > 0 && length < MAX_PATH);
+  g_systemDll = LoadLibrary((std::filesystem::path(systemDirectory) / "dxgi.dll").string().c_str());
   assert(g_systemDll);
 
   initializeForwardedDispatchTable();
@@ -144,6 +148,15 @@ void initializeDispatchTable() {
           GetProcAddress(g_systemDll, "DXGIGetDebugInterface1"));
 }
 
+template <typename T>
+void attachHook(T*& systemFunction, T* hook) {
+  if (!systemFunction) {
+    return;
+  }
+  LONG ret = DetourAttach(&systemFunction, hook);
+  assert(ret == NO_ERROR);
+}
+
 void hookDxgi() {
   static bool s_initialized = false;
   if (s_initialized) {
@@ -159,91 +172,120 @@ void hookDxgi() {
   ret = DetourUpdateThread(GetCurrentThread());
   assert(ret == NO_ERROR);
 
-  ret = DetourAttach(&g_dispatchTableSystem.CreateDXGIFactory, CreateDXGIFactory);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.CreateDXGIFactory1, CreateDXGIFactory1);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.CreateDXGIFactory2, CreateDXGIFactory2);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.DXGIDeclareAdapterRemovalSupport,
-                     DXGIDeclareAdapterRemovalSupport);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.DXGIGetDebugInterface1, DXGIGetDebugInterface1);
-  assert(ret == NO_ERROR);
+  attachHook(g_dispatchTableSystem.CreateDXGIFactory, CreateDXGIFactory);
+  attachHook(g_dispatchTableSystem.CreateDXGIFactory1, CreateDXGIFactory1);
+  attachHook(g_dispatchTableSystem.CreateDXGIFactory2, CreateDXGIFactory2);
+  attachHook(g_dispatchTableSystem.DXGIDeclareAdapterRemovalSupport,
+             DXGIDeclareAdapterRemovalSupport);
+  attachHook(g_dispatchTableSystem.DXGIGetDebugInterface1, DXGIGetDebugInterface1);
 
   ret = DetourTransactionCommit();
   assert(ret == NO_ERROR);
 }
 
 void initialize() {
-  static bool s_initialized = false;
-  if (s_initialized) {
-    return;
-  }
-  s_initialized = true;
+  static std::once_flag s_initialized;
+  std::call_once(s_initialized, [] {
+    g_gitsLoader = std::make_unique<gits::CGitsLoader>("GITSRecorderD3D12");
 
-  g_gitsLoader = std::make_unique<gits::CGitsLoader>("GITSRecorderD3D12");
+    initializeDispatchTable();
 
-  initializeDispatchTable();
-
-  auto* recorderWrapper =
-      reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
-  recorderWrapper->ExchangeDXGIDispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
+    auto* recorderWrapper =
+        reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
+    recorderWrapper->ExchangeDXGIDispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
+  });
 }
 
 HRESULT WINAPI CreateDXGIFactory(REFIID riid, void** ppFactory) {
+  if (!g_dispatchTableSystem.CreateDXGIFactory) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.CreateDXGIFactory(riid, ppFactory);
 }
 
 HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void** ppFactory) {
+  if (!g_dispatchTableSystem.CreateDXGIFactory1) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.CreateDXGIFactory1(riid, ppFactory);
 }
 
 HRESULT WINAPI CreateDXGIFactory2(UINT Flags, REFIID riid, void** ppFactory) {
+  if (!g_dispatchTableSystem.CreateDXGIFactory2) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.CreateDXGIFactory2(Flags, riid, ppFactory);
 }
 
 HRESULT WINAPI DXGIDeclareAdapterRemovalSupport() {
+  if (!g_dispatchTableSystem.DXGIDeclareAdapterRemovalSupport) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.DXGIDeclareAdapterRemovalSupport();
 }
 
 HRESULT WINAPI DXGIDisableVBlankVirtualization() {
+  if (!g_dispatchTableForwarded.DXGIDisableVBlankVirtualization) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.DXGIDisableVBlankVirtualization();
 }
 
 HRESULT WINAPI DXGIGetDebugInterface(REFIID riid, void** pDebug) {
+  if (!g_dispatchTableForwarded.DXGIGetDebugInterface) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.DXGIGetDebugInterface(riid, pDebug);
 }
 
 void WINAPI ApplyCompatResolutionQuirking(UINT* width, UINT* height) {
-  g_dispatchTableForwarded.ApplyCompatResolutionQuirking(width, height);
+  if (g_dispatchTableForwarded.ApplyCompatResolutionQuirking) {
+    g_dispatchTableForwarded.ApplyCompatResolutionQuirking(width, height);
+  }
 }
 
-HRESULT WINAPI CompatString(const char* name, SIZE_T* size, char* value, bool unknown) {
+BOOL WINAPI CompatString(const char* name, SIZE_T* size, char* value, bool unknown) {
+  if (!g_dispatchTableForwarded.CompatString) {
+    return FALSE;
+  }
   return g_dispatchTableForwarded.CompatString(name, size, value, unknown);
 }
 
 BOOL WINAPI CompatValue(const char* name, UINT64* value) {
+  if (!g_dispatchTableForwarded.CompatValue) {
+    return FALSE;
+  }
   return g_dispatchTableForwarded.CompatValue(name, value);
 }
 
 void WINAPI DXGIDumpJournal(void* outputFunction) {
-  g_dispatchTableForwarded.DXGIDumpJournal(outputFunction);
+  if (g_dispatchTableForwarded.DXGIDumpJournal) {
+    g_dispatchTableForwarded.DXGIDumpJournal(outputFunction);
+  }
 }
 
 HRESULT WINAPI PIXBeginCapture(DWORD captureFlags, const void* captureParameters) {
+  if (!g_dispatchTableForwarded.PIXBeginCapture) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.PIXBeginCapture(captureFlags, captureParameters);
 }
 
 HRESULT WINAPI PIXEndCapture(BOOL discard) {
+  if (!g_dispatchTableForwarded.PIXEndCapture) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.PIXEndCapture(discard);
 }
 
 DWORD WINAPI PIXGetCaptureState() {
+  if (!g_dispatchTableForwarded.PIXGetCaptureState) {
+    return 0;
+  }
   return g_dispatchTableForwarded.PIXGetCaptureState();
 }
 
@@ -258,6 +300,9 @@ void WINAPI SetAppCompatStringPointer(SIZE_T bufferLength, const char* compatStr
 }
 
 HRESULT WINAPI UpdateHMDEmulationStatus(bool enabled) {
+  if (!g_dispatchTableForwarded.UpdateHMDEmulationStatus) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.UpdateHMDEmulationStatus(enabled);
 }
 
@@ -268,47 +313,59 @@ HRESULT WINAPI DXGID3D10CreateDevice(HMODULE d3d10Core,
                                      const D3D_FEATURE_LEVEL* featureLevels,
                                      UINT featureLevelCount,
                                      void** device) {
+  if (!g_dispatchTableForwarded.DXGID3D10CreateDevice) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.DXGID3D10CreateDevice(d3d10Core, factory, adapter, flags,
                                                         featureLevels, featureLevelCount, device);
 }
 
 HRESULT WINAPI DXGID3D10CreateLayeredDevice(
     IDXGIAdapter* adapter, UINT flags, void* unknown, REFIID riid, void** device) {
+  if (!g_dispatchTableForwarded.DXGID3D10CreateLayeredDevice) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.DXGID3D10CreateLayeredDevice(adapter, flags, unknown, riid,
                                                                device);
 }
 
 SIZE_T WINAPI DXGID3D10GetLayeredDeviceSize(const void* layers, UINT numLayers) {
+  if (!g_dispatchTableForwarded.DXGID3D10GetLayeredDeviceSize) {
+    return 0;
+  }
   return g_dispatchTableForwarded.DXGID3D10GetLayeredDeviceSize(layers, numLayers);
 }
 
 HRESULT WINAPI DXGID3D10RegisterLayers(const void* layers, UINT numLayers) {
+  if (!g_dispatchTableForwarded.DXGID3D10RegisterLayers) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.DXGID3D10RegisterLayers(layers, numLayers);
 }
 
 HRESULT WINAPI DXGIReportAdapterConfiguration(void* configuration) {
+  if (!g_dispatchTableForwarded.DXGIReportAdapterConfiguration) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.DXGIReportAdapterConfiguration(configuration);
 }
 
 HRESULT WINAPI DXGIGetDebugInterface1(UINT Flags, REFIID riid, void** pDebug) {
+  if (!g_dispatchTableSystem.DXGIGetDebugInterface1) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.DXGIGetDebugInterface1(Flags, riid, pDebug);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 
-  switch (fdwReason) {
-  case DLL_PROCESS_ATTACH:
+  if (fdwReason == DLL_PROCESS_ATTACH) {
     hookDxgi();
-    break;
-  case DLL_PROCESS_DETACH:
-    if (!lpvReserved) {
-      if (g_systemDll) {
-        FreeLibrary(g_systemDll);
-      }
-      g_gitsLoader.reset();
-    }
-    break;
+    // Hooks and wrappers point into this module, so it must stay loaded until the process exits.
+    HMODULE module{};
+    GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                      reinterpret_cast<LPCSTR>(hinstDLL), &module);
   }
   return TRUE;
 }

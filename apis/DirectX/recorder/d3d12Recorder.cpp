@@ -11,6 +11,8 @@
 #include "log.h"
 #include "configurator.h"
 
+#include <mutex>
+
 namespace gits {
 namespace DirectX {
 
@@ -30,14 +32,17 @@ void RecorderWrapper::ExchangeD3D12DispatchTables(const D3D12DispatchTable& syst
 std::unique_ptr<gits::DirectX::RecorderWrapper> g_recorderWrapper;
 
 gits::DirectX::IRecorderWrapper* __stdcall GITSRecorderD3D12() {
-  if (g_recorderWrapper == nullptr) {
+  static std::once_flag s_created;
+  std::call_once(s_created, [] {
     try {
       g_recorderWrapper = std::make_unique<gits::DirectX::RecorderWrapper>();
     } catch (const std::exception& ex) {
       LOG_ERROR << "Cannot initialize recorder: " << ex.what() << std::endl;
       exit(EXIT_FAILURE);
     }
-  }
+    // Created here so concurrent first calls from both interceptors wait for it.
+    gits::DirectX::CaptureManager::Get();
+  });
   gits::Configurator::Instance().LogUnspportedConfigUsage(gits::ApiBool::DX);
   return g_recorderWrapper.get();
 }

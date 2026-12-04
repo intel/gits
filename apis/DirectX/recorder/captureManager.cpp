@@ -233,7 +233,11 @@ void CaptureManager::InterceptKernelFunctions() {
     return;
   }
 
-  m_KernelDll = LoadLibrary("C:\\Windows\\System32\\kernel32.dll");
+  char systemDirectory[MAX_PATH]{};
+  UINT length = GetSystemDirectoryA(systemDirectory, MAX_PATH);
+  GITS_ASSERT(length > 0 && length < MAX_PATH);
+  m_KernelDll =
+      LoadLibrary((std::filesystem::path(systemDirectory) / "kernel32.dll").string().c_str());
   GITS_ASSERT(m_KernelDll);
 
   m_Kernel32DispatchTableSystem.WaitForSingleObject =

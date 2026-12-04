@@ -15,6 +15,7 @@
 #include "recorderUtils.h"
 
 #include <filesystem>
+#include <mutex>
 
 #include "configurationLib.h"
 #include "log.h"
@@ -44,6 +45,8 @@ BOOL CALLBACK CloseWindows(HWND hwnd, LPARAM lParam) {
 #endif
 
 bool ConfigureRecorder(const std::filesystem::path& configPath) {
+  static std::mutex s_mutex;
+  std::lock_guard<std::mutex> lock(s_mutex);
   static bool configured = false;
   if (configured) {
     return true;

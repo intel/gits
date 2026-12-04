@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cassert>
+#include <mutex>
 #include <detours.h>
 
 gits::DirectX::D3D12DispatchTable g_dispatchTableSystem;
@@ -88,7 +89,11 @@ void initializeDispatchTable() {
   }
   s_initialized = true;
 
-  g_systemDll = LoadLibrary("C:\\Windows\\System32\\d3d12.dll");
+  char systemDirectory[MAX_PATH]{};
+  UINT length = GetSystemDirectoryA(systemDirectory, MAX_PATH);
+  assert(length > 0 && length < MAX_PATH);
+  g_systemDll =
+      LoadLibrary((std::filesystem::path(systemDirectory) / "d3d12.dll").string().c_str());
   assert(g_systemDll);
 
   initializeForwardedDispatchTable();
@@ -124,6 +129,15 @@ void initializeDispatchTable() {
           GetProcAddress(g_systemDll, "D3D12SerializeVersionedRootSignature"));
 }
 
+template <typename T>
+void attachHook(T*& systemFunction, T* hook) {
+  if (!systemFunction) {
+    return;
+  }
+  LONG ret = DetourAttach(&systemFunction, hook);
+  assert(ret == NO_ERROR);
+}
+
 void hookD3d12() {
   static bool s_initialized = false;
   if (s_initialized) {
@@ -139,57 +153,51 @@ void hookD3d12() {
   ret = DetourUpdateThread(GetCurrentThread());
   assert(ret == NO_ERROR);
 
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12CreateDevice, D3D12CreateDevice);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12GetDebugInterface, D3D12GetDebugInterface);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12CreateRootSignatureDeserializer,
-                     D3D12CreateRootSignatureDeserializer);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12CreateVersionedRootSignatureDeserializer,
-                     D3D12CreateVersionedRootSignatureDeserializer);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12EnableExperimentalFeatures,
-                     D3D12EnableExperimentalFeatures);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12GetInterface, D3D12GetInterface);
-  assert(ret == NO_ERROR);
-  ret =
-      DetourAttach(&g_dispatchTableSystem.D3D12SerializeRootSignature, D3D12SerializeRootSignature);
-  assert(ret == NO_ERROR);
-  ret = DetourAttach(&g_dispatchTableSystem.D3D12SerializeVersionedRootSignature,
-                     D3D12SerializeVersionedRootSignature);
-  assert(ret == NO_ERROR);
+  attachHook(g_dispatchTableSystem.D3D12CreateDevice, D3D12CreateDevice);
+  attachHook(g_dispatchTableSystem.D3D12GetDebugInterface, D3D12GetDebugInterface);
+  attachHook(g_dispatchTableSystem.D3D12CreateRootSignatureDeserializer,
+             D3D12CreateRootSignatureDeserializer);
+  attachHook(g_dispatchTableSystem.D3D12CreateVersionedRootSignatureDeserializer,
+             D3D12CreateVersionedRootSignatureDeserializer);
+  attachHook(g_dispatchTableSystem.D3D12EnableExperimentalFeatures,
+             D3D12EnableExperimentalFeatures);
+  attachHook(g_dispatchTableSystem.D3D12GetInterface, D3D12GetInterface);
+  attachHook(g_dispatchTableSystem.D3D12SerializeRootSignature, D3D12SerializeRootSignature);
+  attachHook(g_dispatchTableSystem.D3D12SerializeVersionedRootSignature,
+             D3D12SerializeVersionedRootSignature);
 
   ret = DetourTransactionCommit();
   assert(ret == NO_ERROR);
 }
 
 void initialize() {
-  static bool s_initialized = false;
-  if (s_initialized) {
-    return;
-  }
-  s_initialized = true;
+  static std::once_flag s_initialized;
+  std::call_once(s_initialized, [] {
+    g_gitsLoader = std::make_unique<gits::CGitsLoader>("GITSRecorderD3D12");
 
-  g_gitsLoader = std::make_unique<gits::CGitsLoader>("GITSRecorderD3D12");
+    initializeDispatchTable();
 
-  initializeDispatchTable();
-
-  auto* recorderWrapper =
-      reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
-  recorderWrapper->ExchangeD3D12DispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
+    auto* recorderWrapper =
+        reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
+    recorderWrapper->ExchangeD3D12DispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
+  });
 }
 
 HRESULT WINAPI D3D12CreateDevice(IUnknown* pAdapter,
                                  D3D_FEATURE_LEVEL MinimumFeatureLevel,
                                  REFIID riid,
                                  void** ppDevice) {
+  if (!g_dispatchTableSystem.D3D12CreateDevice) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12CreateDevice(pAdapter, MinimumFeatureLevel, riid, ppDevice);
 }
 
 HRESULT WINAPI D3D12GetDebugInterface(REFIID riid, void** ppvDebug) {
+  if (!g_dispatchTableSystem.D3D12GetDebugInterface) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12GetDebugInterface(riid, ppvDebug);
 }
@@ -198,6 +206,9 @@ HRESULT WINAPI D3D12CreateRootSignatureDeserializer(LPCVOID pSrcData,
                                                     SIZE_T SrcDataSizeInBytes,
                                                     REFIID pRootSignatureDeserializerInterface,
                                                     void** ppRootSignatureDeserializer) {
+  if (!g_dispatchTableSystem.D3D12CreateRootSignatureDeserializer) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12CreateRootSignatureDeserializer(
       pSrcData, SrcDataSizeInBytes, pRootSignatureDeserializerInterface,
@@ -209,6 +220,9 @@ D3D12CreateVersionedRootSignatureDeserializer(LPCVOID pSrcData,
                                               SIZE_T SrcDataSizeInBytes,
                                               REFIID pRootSignatureDeserializerInterface,
                                               void** ppRootSignatureDeserializer) {
+  if (!g_dispatchTableSystem.D3D12CreateVersionedRootSignatureDeserializer) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12CreateVersionedRootSignatureDeserializer(
       pSrcData, SrcDataSizeInBytes, pRootSignatureDeserializerInterface,
@@ -219,12 +233,18 @@ HRESULT WINAPI D3D12EnableExperimentalFeatures(UINT NumFeatures,
                                                const IID* pIIDs,
                                                void* pConfigurationStructs,
                                                UINT* pConfigurationStructSizes) {
+  if (!g_dispatchTableSystem.D3D12EnableExperimentalFeatures) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12EnableExperimentalFeatures(
       NumFeatures, pIIDs, pConfigurationStructs, pConfigurationStructSizes);
 }
 
 HRESULT WINAPI D3D12GetInterface(REFCLSID rclsid, REFIID riid, void** ppvDebug) {
+  if (!g_dispatchTableSystem.D3D12GetInterface) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12GetInterface(rclsid, riid, ppvDebug);
 }
@@ -233,6 +253,9 @@ HRESULT WINAPI D3D12SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC* pRoo
                                            D3D_ROOT_SIGNATURE_VERSION Version,
                                            ID3DBlob** ppBlob,
                                            ID3DBlob** ppErrorBlob) {
+  if (!g_dispatchTableSystem.D3D12SerializeRootSignature) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12SerializeRootSignature(pRootSignature, Version, ppBlob,
                                                             ppErrorBlob);
@@ -242,25 +265,40 @@ HRESULT WINAPI
 D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* pRootSignature,
                                      ID3DBlob** ppBlob,
                                      ID3DBlob** ppErrorBlob) {
+  if (!g_dispatchTableSystem.D3D12SerializeVersionedRootSignature) {
+    return E_NOTIMPL;
+  }
   initialize();
   return g_dispatchTableWrapper.D3D12SerializeVersionedRootSignature(pRootSignature, ppBlob,
                                                                      ppErrorBlob);
 }
 
 HRESULT WINAPI D3D12CoreRegisterLayers(Layer* layers, UINT numLayers) {
+  if (!g_dispatchTableForwarded.D3D12CoreRegisterLayers) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.D3D12CoreRegisterLayers(layers, numLayers);
 }
 
 SIZE_T WINAPI D3D12CoreGetLayeredDeviceSize(Layer* layers, UINT numLayers) {
+  if (!g_dispatchTableForwarded.D3D12CoreGetLayeredDeviceSize) {
+    return 0;
+  }
   return g_dispatchTableForwarded.D3D12CoreGetLayeredDeviceSize(layers, numLayers);
 }
 
 HRESULT WINAPI
 D3D12CoreCreateLayeredDevice(const void* p1, DWORD p2, const void* p3, REFIID riid, void** device) {
+  if (!g_dispatchTableForwarded.D3D12CoreCreateLayeredDevice) {
+    return E_NOTIMPL;
+  }
   return g_dispatchTableForwarded.D3D12CoreCreateLayeredDevice(p1, p2, p3, riid, device);
 }
 
 BOOL WINAPI GetBehaviorValue(const char* name, UINT64* value) {
+  if (!g_dispatchTableForwarded.GetBehaviorValue) {
+    return FALSE;
+  }
   return g_dispatchTableForwarded.GetBehaviorValue(name, value);
 }
 
@@ -277,34 +315,38 @@ void WINAPI SetAppCompatStringPointer(SIZE_T bufferLength, const char* compatStr
 extern "C" D3D12_VERSIONED_DEVICE_REMOVED_EXTENDED_DATA D3D12DeviceRemovedExtendedData{};
 
 UINT64 WINAPI D3D12PIXEventsReplaceBlock(bool getEarliestTime) {
+  if (!g_dispatchTableForwarded.D3D12PIXEventsReplaceBlock) {
+    return 0;
+  }
   return g_dispatchTableForwarded.D3D12PIXEventsReplaceBlock(getEarliestTime);
 }
 
 void* WINAPI D3D12PIXGetThreadInfo() {
+  if (!g_dispatchTableForwarded.D3D12PIXGetThreadInfo) {
+    return nullptr;
+  }
   return g_dispatchTableForwarded.D3D12PIXGetThreadInfo();
 }
 
 void WINAPI D3D12PIXNotifyWakeFromFenceSignal(HANDLE event) {
-  g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal(event);
+  if (g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal) {
+    g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal(event);
+  }
 }
 
 void WINAPI D3D12PIXReportCounter(const wchar_t* name, float value) {
-  g_dispatchTableForwarded.D3D12PIXReportCounter(name, value);
+  if (g_dispatchTableForwarded.D3D12PIXReportCounter) {
+    g_dispatchTableForwarded.D3D12PIXReportCounter(name, value);
+  }
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
-  switch (fdwReason) {
-  case DLL_PROCESS_ATTACH:
+  if (fdwReason == DLL_PROCESS_ATTACH) {
     hookD3d12();
-    break;
-  case DLL_PROCESS_DETACH:
-    if (!lpvReserved) {
-      if (g_systemDll) {
-        FreeLibrary(g_systemDll);
-      }
-      g_gitsLoader.reset();
-    }
-    break;
+    // Hooks and wrappers point into this module, so it must stay loaded until the process exits.
+    HMODULE module{};
+    GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                      reinterpret_cast<LPCSTR>(hinstDLL), &module);
   }
   return TRUE;
 }
