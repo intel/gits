@@ -149,6 +149,7 @@ public:
   }
 
   void InterceptDirectMLFunctions();
+  void InterceptDirectStorageFunctions();
   void InterceptXessFunctions();
   void InterceptXellFunctions();
   void InterceptXefgFunctions();
@@ -161,7 +162,6 @@ private:
   CaptureManager& operator=(const CaptureManager&) = delete;
 
   void Close();
-  void InterceptDirectStorageFunctions();
   void InterceptKernelFunctions();
   void InterceptNvAPIFunctions();
   void InterceptD3D11On12Functions();
@@ -210,10 +210,13 @@ private:
   HMODULE m_KernelDll{};
   HMODULE m_DmlDll{};
   std::once_flag m_DmlOnce;
+  std::recursive_mutex m_DstorageMutex;
+  std::recursive_mutex m_XessMutex;
   HMODULE m_DstorageDll{};
   HMODULE m_XessDll{};
   HMODULE m_XellDll{};
   HMODULE m_XefgDll{};
+  bool m_LoadingDstorageDll{};
   bool m_LoadingXessDll{};
   bool m_LoadingXellDll{};
   bool m_LoadingXefgDll{};

@@ -23,13 +23,15 @@ DirectStorageService::DirectStorageService() {
     const std::filesystem::path& outFileDir =
         Configurator::IsPlayer() ? cfg.common.player.subcapturePath : cfg.common.recorder.dumpPath;
     m_OutFilePath = outFileDir / "DirectStorageResources.bin";
-    m_OutFile.open(m_OutFilePath, std::ios::binary);
   }
 }
 
 void DirectStorageService::OpenFile(IDStorageFactoryOpenFileCommand& c) {
   if (m_CaptureDirectStorage) {
     std::lock_guard<std::mutex> lock(m_MapMutex);
+    if (!m_OutFile.is_open()) {
+      m_OutFile.open(m_OutFilePath, std::ios::binary);
+    }
     m_StorageFiles[c.m_ppv.Key] = c.m_path.Value;
   }
 }

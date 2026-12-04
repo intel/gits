@@ -808,7 +808,7 @@ Configuration:
             LegacyPaths: ["DirectX.Capture.CaptureDirectML"]
           - Name: captureDirectStorage
             Type: bool
-            Default: false
+            Default: true
             LegacyPaths: ["DirectX.Capture.CaptureDirectStorage"]
           - Name: captureXess
             Type: bool

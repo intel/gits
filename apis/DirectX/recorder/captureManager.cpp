@@ -34,9 +34,7 @@ CaptureManager& CaptureManager::Get() {
   if (!m_Instance) {
     m_Instance = new CaptureManager();
     m_Instance->InterceptKernelFunctions();
-    if (Configurator::Get().directx.recorder.captureDirectStorage) {
-      m_Instance->InterceptDirectStorageFunctions();
-    }
+    m_Instance->InterceptDirectStorageFunctions();
     if (Configurator::Get().directx.recorder.captureNvAPI) {
       m_Instance->InterceptNvAPIFunctions();
     }
@@ -154,10 +152,23 @@ void CaptureManager::InterceptDirectMLFunctions() {
 }
 
 void CaptureManager::InterceptDirectStorageFunctions() {
-  // Load directstorage.dll from the current directory
-  // If not available the game does not use directstorage.dll so no need to do anything
+  if (!Configurator::Get().directx.recorder.captureDirectStorage) {
+    return;
+  }
+
+  // Recursive: LoadLibrary below re-enters through the LoadLibrary hooks
+  std::lock_guard<std::recursive_mutex> lock(m_DstorageMutex);
+  if (m_DstorageDll || m_LoadingDstorageDll) {
+    return;
+  }
+
+  // The application ships dstorage.dll, so it is only found if the application uses it
+  m_LoadingDstorageDll = true;
   m_DstorageDll = LoadLibrary("dstorage.dll");
-  GITS_ASSERT(m_DstorageDll);
+  m_LoadingDstorageDll = false;
+  if (!m_DstorageDll) {
+    return;
+  }
 
   m_DstorageDispatchTable.DStorageSetConfiguration =
       reinterpret_cast<decltype(DStorageSetConfiguration)*>(
@@ -288,8 +299,13 @@ void CaptureManager::InterceptKernelFunctions() {
 }
 
 void CaptureManager::InterceptXessFunctions() {
+  if (!Configurator::Get().directx.recorder.captureXess) {
+    return;
+  }
 
-  if (m_XessDll || m_LoadingXessDll || !Configurator::Get().directx.recorder.captureXess) {
+  // Recursive: LoadLibrary below re-enters through the LoadLibrary hooks
+  std::lock_guard<std::recursive_mutex> lock(m_XessMutex);
+  if (m_XessDll || m_LoadingXessDll) {
     return;
   }
 
