@@ -267,22 +267,27 @@ void PipelineStateDumpLayer::Post(ID3D12DeviceCopyDescriptorsCommand& c) {
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
-  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
-  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
-  graphicsState->Reset();
-  computeState->Reset();
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_ComputePipelineStates.erase(c.m_Object.Key);
+  m_GraphicsPipelineStates.erase(c.m_Object.Key);
   if (c.m_pInitialState.Key) {
     auto it = m_GraphicsPipelineStateDescs.find(c.m_pInitialState.Key);
     if (it != m_GraphicsPipelineStateDescs.end()) {
+      GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
       graphicsState->SetStateDesc(it->second.get());
     } else {
       auto it = m_ComputePipelineStateDescs.find(c.m_pInitialState.Key);
       if (it != m_ComputePipelineStateDescs.end()) {
+        ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
         computeState->SetStateDesc(it->second.get());
       } else {
         auto it = m_PipelineStateDescs.find(c.m_pInitialState.Key);
         if (it != m_PipelineStateDescs.end()) {
+          ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
           computeState->SetStateDesc(it->second.get());
+          GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
           graphicsState->SetStateDesc(it->second.get());
         }
       }
@@ -322,21 +327,42 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateComma
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawInstancedCommand& c) {
   if (m_CommandKeys.Contains(c.Key)) {
     GraphicsPipelineState* state = GetGraphicsState(c.m_Object.Key);
-    state->DumpState(m_DumpDir, c);
+    m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
+    state->DrawInstanced(c);
   }
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) {
   if (m_CommandKeys.Contains(c.Key)) {
     GraphicsPipelineState* state = GetGraphicsState(c.m_Object.Key);
-    state->DumpState(m_DumpDir, c);
+    m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
+    state->DrawIndexedInstanced(c);
   }
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDispatchCommand& c) {
   if (m_CommandKeys.Contains(c.Key)) {
     ComputePipelineState* state = GetComputeState(c.m_Object.Key);
-    state->DumpState(m_DumpDir, c);
+    m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
+    state->Dispatch(c);
+  }
+}
+
+void PipelineStateDumpLayer::Post(ID3D12CommandQueueExecuteCommandListsCommand& c) {
+  for (unsigned i = 0; i < c.m_NumCommandLists.Value; ++i) {
+    ObjectKey commandListKey = c.m_ppCommandLists.Keys[i];
+    auto itCompute = m_ComputePipelineStates.find(commandListKey);
+    if (itCompute != m_ComputePipelineStates.end()) {
+      for (auto& state : itCompute->second) {
+        state->DumpState(m_DumpDir);
+      }
+    }
+    auto itGraphics = m_GraphicsPipelineStates.find(commandListKey);
+    if (itGraphics != m_GraphicsPipelineStates.end()) {
+      for (auto& state : itGraphics->second) {
+        state->DumpState(m_DumpDir);
+      }
+    }
   }
 }
 

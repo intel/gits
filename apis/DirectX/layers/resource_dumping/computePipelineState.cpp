@@ -94,13 +94,19 @@ const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
   return m_ShaderBindingsFailed ? nullptr : &m_ShaderBindings;
 }
 
-void ComputePipelineState::DumpState(const std::wstring& dumpDir,
-                                     ID3D12GraphicsCommandListDispatchCommand& c) {
-  std::wstring dumpName = dumpDir + L"/dispatch_" + keyToWStr(c.Key) + L".txt";
-  std::ofstream stream(dumpName);
-  stream << c.Key << " Dispatch(" << c.m_ThreadGroupCountX.Value << ", "
-         << c.m_ThreadGroupCountY.Value << ", " << c.m_ThreadGroupCountZ.Value << ")\n";
-  DumpState(stream);
+void ComputePipelineState::Dispatch(ID3D12GraphicsCommandListDispatchCommand& c) {
+  m_Dispatch.emplace(c.Key, c.m_ThreadGroupCountX.Value, c.m_ThreadGroupCountY.Value,
+                     c.m_ThreadGroupCountZ.Value);
+}
+
+void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
+  if (m_Dispatch.has_value()) {
+    std::wstring dumpName = dumpDir + L"/dispatch_" + keyToWStr(m_Dispatch->Key) + L".txt";
+    std::ofstream stream(dumpName);
+    stream << m_Dispatch->Key << " Dispatch(" << m_Dispatch->ThreadGroupCountX << ", "
+           << m_Dispatch->ThreadGroupCountY << ", " << m_Dispatch->ThreadGroupCountZ << ")\n";
+    DumpState(stream);
+  }
 }
 
 void ComputePipelineState::DumpState(std::ofstream& stream) {

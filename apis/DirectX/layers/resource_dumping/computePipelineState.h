@@ -43,7 +43,8 @@ public:
     m_ShaderBindingsValid = false;
     m_ShaderBindingsFailed = false;
   }
-  void DumpState(const std::wstring& dumpDir, ID3D12GraphicsCommandListDispatchCommand& c);
+  void Dispatch(ID3D12GraphicsCommandListDispatchCommand& c);
+  void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void SetComputeRoot32BitConstant(ID3D12GraphicsCommandListSetComputeRoot32BitConstantCommand& c);
   void SetComputeRoot32BitConstants(
@@ -72,6 +73,14 @@ private:
   const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* m_StateStreamDesc{};
   ObjectKey m_RootSignatureKey{};
   D3D12_ROOT_SIGNATURE_DESC2* m_RootSignatureDesc{};
+
+  struct DispatchCommand {
+    CommandKey Key{};
+    UINT ThreadGroupCountX{};
+    UINT ThreadGroupCountY{};
+    UINT ThreadGroupCountZ{};
+  };
+  std::optional<DispatchCommand> m_Dispatch;
 };
 
 } // namespace DirectX

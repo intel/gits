@@ -171,25 +171,37 @@ void GraphicsPipelineState::SetGraphicsRootDescriptorTable(
                                     c.m_BaseDescriptor.Index);
 }
 
-void GraphicsPipelineState::DumpState(const std::wstring& dumpDir,
-                                      ID3D12GraphicsCommandListDrawInstancedCommand& c) {
-  std::wstring dumpName = dumpDir + L"/draw_" + keyToWStr(c.Key) + L".txt";
-
-  std::ofstream stream(dumpName);
-  stream << c.Key << " DrawInstanced(" << c.m_VertexCountPerInstance.Value << ", "
-         << c.m_InstanceCount.Value << ", " << c.m_StartVertexLocation.Value << ", "
-         << c.m_StartInstanceLocation.Value << ")\n";
-  DumpState(stream);
+void GraphicsPipelineState::DrawInstanced(ID3D12GraphicsCommandListDrawInstancedCommand& c) {
+  m_DrawInstanced.emplace(c.Key, c.m_VertexCountPerInstance.Value, c.m_InstanceCount.Value,
+                          c.m_StartVertexLocation.Value, c.m_StartInstanceLocation.Value);
 }
 
-void GraphicsPipelineState::DumpState(const std::wstring& dumpDir,
-                                      ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) {
-  std::wstring dumpName = dumpDir + L"/draw_" + keyToWStr(c.Key) + L".txt";
-  std::ofstream stream(dumpName);
-  stream << c.Key << " DrawInstanced(" << c.m_IndexCountPerInstance.Value << ", "
-         << c.m_InstanceCount.Value << ", " << c.m_StartIndexLocation.Value << ", "
-         << c.m_BaseVertexLocation.Value << ", " << c.m_StartInstanceLocation.Value << ")\n";
-  DumpState(stream);
+void GraphicsPipelineState::DrawIndexedInstanced(
+    ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) {
+  m_DrawIndexedInstanced.emplace(c.Key, c.m_IndexCountPerInstance.Value, c.m_InstanceCount.Value,
+                                 c.m_StartIndexLocation.Value, c.m_BaseVertexLocation.Value,
+                                 c.m_StartInstanceLocation.Value);
+}
+
+void GraphicsPipelineState::DumpState(const std::wstring& dumpDir) {
+  if (m_DrawInstanced.has_value()) {
+    std::wstring dumpName = dumpDir + L"/draw_" + keyToWStr(m_DrawInstanced->Key) + L".txt";
+    std::ofstream stream(dumpName);
+    stream << m_DrawInstanced->Key << " DrawInstanced(" << m_DrawInstanced->VertexCountPerInstance
+           << ", " << m_DrawInstanced->InstanceCount << ", " << m_DrawInstanced->StartVertexLocation
+           << ", " << m_DrawInstanced->StartInstanceLocation << ")\n";
+    DumpState(stream);
+  } else if (m_DrawIndexedInstanced.has_value()) {
+    std::wstring dumpName = dumpDir + L"/draw_" + keyToWStr(m_DrawIndexedInstanced->Key) + L".txt";
+    std::ofstream stream(dumpName);
+    stream << m_DrawIndexedInstanced->Key << " DrawIndexedInstanced("
+           << m_DrawIndexedInstanced->IndexCountPerInstance << ", "
+           << m_DrawIndexedInstanced->InstanceCount << ", "
+           << m_DrawIndexedInstanced->StartIndexLocation << ", "
+           << m_DrawIndexedInstanced->BaseVertexLocation << ", "
+           << m_DrawIndexedInstanced->StartInstanceLocation << ")\n";
+    DumpState(stream);
+  }
 }
 
 void GraphicsPipelineState::DumpState(std::ofstream& stream) {

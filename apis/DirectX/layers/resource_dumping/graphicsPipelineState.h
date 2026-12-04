@@ -45,9 +45,9 @@ public:
     m_ShaderBindingsValid = false;
     m_ShaderBindingsFailed = false;
   }
-  void DumpState(const std::wstring& dumpDir, ID3D12GraphicsCommandListDrawInstancedCommand& c);
-  void DumpState(const std::wstring& dumpDir,
-                 ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c);
+  void DrawInstanced(ID3D12GraphicsCommandListDrawInstancedCommand& c);
+  void DrawIndexedInstanced(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c);
+  void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndexBufferCommand& c);
   void IASetVertexBuffers(ID3D12GraphicsCommandListIASetVertexBuffersCommand& c);
@@ -105,6 +105,24 @@ private:
   std::optional<UINT> m_StencilRef{};
   std::vector<D3D12_RECT> m_ScissorRects{};
   std::vector<D3D12_VIEWPORT> m_Viewports{};
+
+  struct DrawInstancedCommand {
+    CommandKey Key{};
+    UINT VertexCountPerInstance{};
+    UINT InstanceCount{};
+    UINT StartVertexLocation{};
+    UINT StartInstanceLocation{};
+  };
+  std::optional<DrawInstancedCommand> m_DrawInstanced;
+  struct DrawIndexedInstancedCommand {
+    CommandKey Key{};
+    UINT IndexCountPerInstance{};
+    UINT InstanceCount{};
+    UINT StartIndexLocation{};
+    INT BaseVertexLocation{};
+    UINT StartInstanceLocation{};
+  };
+  std::optional<DrawIndexedInstancedCommand> m_DrawIndexedInstanced;
 };
 
 } // namespace DirectX

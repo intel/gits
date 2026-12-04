@@ -52,6 +52,7 @@ public:
   void Post(ID3D12GraphicsCommandListDrawInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDispatchCommand& c) override;
+  void Post(ID3D12CommandQueueExecuteCommandListsCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetDescriptorHeapsCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetPredicationCommand& c) override;
   void Post(ID3D12GraphicsCommandListIASetIndexBufferCommand& c) override;
@@ -80,21 +81,27 @@ public:
 
 private:
   GraphicsPipelineState* GetGraphicsState(ObjectKey commandListKey) {
-    return m_GraphicsPipelineStates
-        .try_emplace(commandListKey, std::make_unique<GraphicsPipelineState>(m_DescriptorService))
-        .first->second.get();
+    auto& states = m_GraphicsPipelineStates[commandListKey];
+    if (states.empty()) {
+      states.emplace_back(std::make_unique<GraphicsPipelineState>(m_DescriptorService));
+    }
+    return states.back().get();
   }
   ComputePipelineState* GetComputeState(ObjectKey commandListKey) {
-    return m_ComputePipelineStates
-        .try_emplace(commandListKey, std::make_unique<ComputePipelineState>(m_DescriptorService))
-        .first->second.get();
+    auto& states = m_ComputePipelineStates[commandListKey];
+    if (states.empty()) {
+      states.emplace_back(std::make_unique<ComputePipelineState>(m_DescriptorService));
+    }
+    return states.back().get();
   }
 
 private:
   DescriptorHeapTracker m_DescriptorService;
   DescriptorRootSignatureService m_RootSignatureService;
-  std::unordered_map<ObjectKey, std::unique_ptr<GraphicsPipelineState>> m_GraphicsPipelineStates;
-  std::unordered_map<ObjectKey, std::unique_ptr<ComputePipelineState>> m_ComputePipelineStates;
+  std::unordered_map<ObjectKey, std::vector<std::unique_ptr<GraphicsPipelineState>>>
+      m_GraphicsPipelineStates;
+  std::unordered_map<ObjectKey, std::vector<std::unique_ptr<ComputePipelineState>>>
+      m_ComputePipelineStates;
   std::wstring m_DumpDir;
   ConfigKeySet m_CommandKeys;
 
