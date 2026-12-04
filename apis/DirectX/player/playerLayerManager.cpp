@@ -183,6 +183,7 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
     }
   };
   enablePostLayer(debugInfoLayer.get());
+  enablePostLayer(dllOverrideUseLayer.get());
   enablePostLayer(portabilityLayer);
   enablePostLayer(raytracingAssertionsLayer);
   enablePostLayer(logDxErrorLayer.get());

@@ -12,6 +12,7 @@
 #include "configurator.h"
 
 #include <fstream>
+#include <sstream>
 
 namespace gits {
 namespace DirectX {
@@ -91,6 +92,20 @@ void DllOverrideUseLayer::Pre(D3D12CreateDeviceCommand& c) {
   LoadAgilitySdk();
 }
 
+void DllOverrideUseLayer::Post(D3D12CreateDeviceCommand& c) {
+  if (c.Skip || c.m_Result.Value == S_OK) {
+    return;
+  }
+  std::ostringstream msg;
+  msg << "D3D12CreateDevice failed with HRESULT 0x" << std::hex << c.m_Result.Value << ".";
+  if (m_AgilitySdkLoaded) {
+    msg << " The Agility SDK used for replay may not be supported on this platform (OS / driver).";
+  } else {
+    msg << " The Agility SDK was not loaded, the system D3D12 runtime was used.";
+  }
+  GITS_ASSERT(c.m_Result.Value == S_OK, msg.str());
+}
+
 void DllOverrideUseLayer::Pre(D3D12GetDebugInterfaceCommand& c) {
   LoadAgilitySdk();
 }
@@ -133,6 +148,17 @@ void DllOverrideUseLayer::Pre(ID3D12SDKConfiguration1CreateDeviceFactoryCommand&
       FreeLibrary(d3d12CoreDll);
     }
   }
+}
+
+void DllOverrideUseLayer::Post(ID3D12DeviceFactoryCreateDeviceCommand& c) {
+  if (c.Skip || c.m_Result.Value == S_OK) {
+    return;
+  }
+  // The device factory loads the Agility SDK from the path set in CreateDeviceFactory
+  std::ostringstream msg;
+  msg << "ID3D12DeviceFactory::CreateDevice failed with HRESULT 0x" << std::hex << c.m_Result.Value
+      << ". The Agility SDK used for replay may not be supported on this platform (OS / driver).";
+  GITS_ASSERT(c.m_Result.Value == S_OK, msg.str());
 }
 
 void DllOverrideUseLayer::Pre(xessGetVersionCommand& c) {

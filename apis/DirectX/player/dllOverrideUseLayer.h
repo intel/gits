@@ -26,6 +26,7 @@ public:
   void Pre(DllContainerMetaCommand& command) override;
 
   void Pre(D3D12CreateDeviceCommand& command) override;
+  void Post(D3D12CreateDeviceCommand& command) override;
   void Pre(D3D12GetDebugInterfaceCommand& command) override;
   void Pre(D3D12CreateRootSignatureDeserializerCommand& command) override;
   void Pre(D3D12CreateVersionedRootSignatureDeserializerCommand& command) override;
@@ -34,6 +35,7 @@ public:
   void Pre(D3D12SerializeRootSignatureCommand& command) override;
   void Pre(D3D12SerializeVersionedRootSignatureCommand& command) override;
   void Pre(ID3D12SDKConfiguration1CreateDeviceFactoryCommand& command) override;
+  void Post(ID3D12DeviceFactoryCreateDeviceCommand& command) override;
 
   void Pre(xessGetVersionCommand& command) override;
   void Pre(xessD3D12CreateContextCommand& command) override;
