@@ -353,6 +353,15 @@ void CaptureCustomizationLayer::Pre(INTC_D3D12_CreateHeapCommand& c) {
   m_HeapInfo = HeapInfo(desc->Properties, desc->Flags);
   // Modify D3D12_HEAP_PROPERTIES and D3D12_HEAP_FLAGS to enable writewatch
   m_Manager.GetMapTrackingService().EnableWriteWatch(desc->Properties, desc->Flags);
+  if (c.m_pDesc.Value->HeapFlagCpuVisibleVideoMemory &&
+      (desc->Flags & D3D12_HEAP_FLAG_ALLOW_WRITE_WATCH)) {
+    static bool logged = false;
+    if (!logged) {
+      LOG_ERROR << "INTC_D3D12_CreateHeap - write watch does not work with CPU visible video "
+                   "memory heaps. Use ShadowMemory option.";
+      logged = true;
+    }
+  }
 }
 
 void CaptureCustomizationLayer::Post(INTC_D3D12_CreateHeapCommand& c) {
