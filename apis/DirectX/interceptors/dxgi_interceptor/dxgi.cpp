@@ -18,20 +18,27 @@
 gits::DirectX::DXGIDispatchTable g_dispatchTableSystem;
 gits::DirectX::DXGIDispatchTable g_dispatchTableWrapper;
 
-using ApplyCompatResolutionQuirkingPtr = HRESULT(WINAPI*)();
-using CompatStringPtr = HRESULT(WINAPI*)();
-using CompatValuePtr = HRESULT(WINAPI*)();
-using DXGIDumpJournalPtr = HRESULT(WINAPI*)();
-using PIXBeginCapturePtr = HRESULT(WINAPI*)();
-using PIXEndCapturePtr = HRESULT(WINAPI*)();
-using PIXGetCaptureStatePtr = HRESULT(WINAPI*)();
-using SetAppCompatStringPointerPtr = HRESULT(WINAPI*)();
-using UpdateHMDEmulationStatusPtr = HRESULT(WINAPI*)();
-using DXGID3D10CreateDevicePtr = HRESULT(WINAPI*)();
-using DXGID3D10CreateLayeredDevicePtr = HRESULT(WINAPI*)();
-using DXGID3D10GetLayeredDeviceSizePtr = HRESULT(WINAPI*)();
-using DXGID3D10RegisterLayersPtr = HRESULT(WINAPI*)();
-using DXGIReportAdapterConfigurationPtr = HRESULT(WINAPI*)();
+using ApplyCompatResolutionQuirkingPtr = void(WINAPI*)(UINT* width, UINT* height);
+using CompatStringPtr = HRESULT(WINAPI*)(const char* name, SIZE_T* size, char* value, bool unknown);
+using CompatValuePtr = BOOL(WINAPI*)(const char* name, UINT64* value);
+using DXGIDumpJournalPtr = void(WINAPI*)(void* outputFunction);
+using PIXBeginCapturePtr = HRESULT(WINAPI*)(DWORD captureFlags, const void* captureParameters);
+using PIXEndCapturePtr = HRESULT(WINAPI*)(BOOL discard);
+using PIXGetCaptureStatePtr = DWORD(WINAPI*)();
+using SetAppCompatStringPointerPtr = void(WINAPI*)(SIZE_T bufferLength, const char* compatString);
+using UpdateHMDEmulationStatusPtr = HRESULT(WINAPI*)(bool enabled);
+using DXGID3D10CreateDevicePtr = HRESULT(WINAPI*)(HMODULE d3d10Core,
+                                                  IDXGIFactory* factory,
+                                                  IDXGIAdapter* adapter,
+                                                  UINT flags,
+                                                  const D3D_FEATURE_LEVEL* featureLevels,
+                                                  UINT featureLevelCount,
+                                                  void** device);
+using DXGID3D10CreateLayeredDevicePtr =
+    HRESULT(WINAPI*)(IDXGIAdapter* adapter, UINT flags, void* unknown, REFIID riid, void** device);
+using DXGID3D10GetLayeredDeviceSizePtr = SIZE_T(WINAPI*)(const void* layers, UINT numLayers);
+using DXGID3D10RegisterLayersPtr = HRESULT(WINAPI*)(const void* layers, UINT numLayers);
+using DXGIReportAdapterConfigurationPtr = HRESULT(WINAPI*)(void* configuration);
 
 struct DXGIDispatchTableForwarded {
   decltype(DXGIDisableVBlankVirtualization)* DXGIDisableVBlankVirtualization{nullptr};
@@ -56,6 +63,57 @@ DXGIDispatchTableForwarded g_dispatchTableForwarded;
 HMODULE g_systemDll{0};
 std::unique_ptr<gits::CGitsLoader> g_gitsLoader;
 
+bool g_appCompatStringPending{false};
+SIZE_T g_appCompatStringBufferLength{0};
+const char* g_appCompatString{nullptr};
+
+void initializeForwardedDispatchTable() {
+  g_dispatchTableForwarded.DXGIDisableVBlankVirtualization =
+      reinterpret_cast<decltype(DXGIDisableVBlankVirtualization)*>(
+          GetProcAddress(g_systemDll, "DXGIDisableVBlankVirtualization"));
+  g_dispatchTableForwarded.DXGIGetDebugInterface =
+      reinterpret_cast<decltype(DXGIGetDebugInterface)*>(
+          GetProcAddress(g_systemDll, "DXGIGetDebugInterface"));
+  g_dispatchTableForwarded.ApplyCompatResolutionQuirking =
+      reinterpret_cast<ApplyCompatResolutionQuirkingPtr>(
+          GetProcAddress(g_systemDll, "ApplyCompatResolutionQuirking"));
+  g_dispatchTableForwarded.CompatString =
+      reinterpret_cast<CompatStringPtr>(GetProcAddress(g_systemDll, "CompatString"));
+  g_dispatchTableForwarded.CompatValue =
+      reinterpret_cast<CompatValuePtr>(GetProcAddress(g_systemDll, "CompatValue"));
+  g_dispatchTableForwarded.DXGIDumpJournal =
+      reinterpret_cast<DXGIDumpJournalPtr>(GetProcAddress(g_systemDll, "DXGIDumpJournal"));
+  g_dispatchTableForwarded.PIXBeginCapture =
+      reinterpret_cast<PIXBeginCapturePtr>(GetProcAddress(g_systemDll, "PIXBeginCapture"));
+  g_dispatchTableForwarded.PIXEndCapture =
+      reinterpret_cast<PIXEndCapturePtr>(GetProcAddress(g_systemDll, "PIXEndCapture"));
+  g_dispatchTableForwarded.PIXGetCaptureState =
+      reinterpret_cast<PIXGetCaptureStatePtr>(GetProcAddress(g_systemDll, "PIXGetCaptureState"));
+  g_dispatchTableForwarded.SetAppCompatStringPointer =
+      reinterpret_cast<SetAppCompatStringPointerPtr>(
+          GetProcAddress(g_systemDll, "SetAppCompatStringPointer"));
+  g_dispatchTableForwarded.UpdateHMDEmulationStatus = reinterpret_cast<UpdateHMDEmulationStatusPtr>(
+      GetProcAddress(g_systemDll, "UpdateHMDEmulationStatus"));
+  g_dispatchTableForwarded.DXGID3D10CreateDevice = reinterpret_cast<DXGID3D10CreateDevicePtr>(
+      GetProcAddress(g_systemDll, "DXGID3D10CreateDevice"));
+  g_dispatchTableForwarded.DXGID3D10CreateLayeredDevice =
+      reinterpret_cast<DXGID3D10CreateLayeredDevicePtr>(
+          GetProcAddress(g_systemDll, "DXGID3D10CreateLayeredDevice"));
+  g_dispatchTableForwarded.DXGID3D10GetLayeredDeviceSize =
+      reinterpret_cast<DXGID3D10GetLayeredDeviceSizePtr>(
+          GetProcAddress(g_systemDll, "DXGID3D10GetLayeredDeviceSize"));
+  g_dispatchTableForwarded.DXGID3D10RegisterLayers = reinterpret_cast<DXGID3D10RegisterLayersPtr>(
+      GetProcAddress(g_systemDll, "DXGID3D10RegisterLayers"));
+  g_dispatchTableForwarded.DXGIReportAdapterConfiguration =
+      reinterpret_cast<DXGIReportAdapterConfigurationPtr>(
+          GetProcAddress(g_systemDll, "DXGIReportAdapterConfiguration"));
+
+  if (g_appCompatStringPending && g_dispatchTableForwarded.SetAppCompatStringPointer) {
+    g_dispatchTableForwarded.SetAppCompatStringPointer(g_appCompatStringBufferLength,
+                                                       g_appCompatString);
+  }
+}
+
 void initializeDispatchTable() {
   static bool s_initialized = false;
   if (s_initialized) {
@@ -65,6 +123,8 @@ void initializeDispatchTable() {
 
   g_systemDll = LoadLibrary("C:\\Windows\\System32\\dxgi.dll");
   assert(g_systemDll);
+
+  initializeForwardedDispatchTable();
 
   g_dispatchTableSystem.CreateDXGIFactory = reinterpret_cast<decltype(CreateDXGIFactory)*>(
       GetProcAddress(g_systemDll, "CreateDXGIFactory"));
@@ -126,46 +186,6 @@ void initialize() {
 
   initializeDispatchTable();
 
-  g_dispatchTableForwarded.DXGIDisableVBlankVirtualization =
-      reinterpret_cast<decltype(DXGIDisableVBlankVirtualization)*>(
-          GetProcAddress(g_systemDll, "DXGIDisableVBlankVirtualization"));
-  g_dispatchTableForwarded.DXGIGetDebugInterface =
-      +reinterpret_cast<decltype(DXGIGetDebugInterface)*>(
-          +GetProcAddress(g_systemDll, "DXGIGetDebugInterface"));
-  g_dispatchTableForwarded.ApplyCompatResolutionQuirking =
-      reinterpret_cast<ApplyCompatResolutionQuirkingPtr>(
-          GetProcAddress(g_systemDll, "ApplyCompatResolutionQuirking"));
-  g_dispatchTableForwarded.CompatString =
-      reinterpret_cast<CompatStringPtr>(GetProcAddress(g_systemDll, "CompatString"));
-  g_dispatchTableForwarded.CompatValue =
-      reinterpret_cast<CompatValuePtr>(GetProcAddress(g_systemDll, "CompatValue"));
-  g_dispatchTableForwarded.DXGIDumpJournal =
-      reinterpret_cast<DXGIDumpJournalPtr>(GetProcAddress(g_systemDll, "DXGIDumpJournal"));
-  g_dispatchTableForwarded.PIXBeginCapture =
-      reinterpret_cast<PIXBeginCapturePtr>(GetProcAddress(g_systemDll, "PIXBeginCapture"));
-  g_dispatchTableForwarded.PIXEndCapture =
-      reinterpret_cast<PIXEndCapturePtr>(GetProcAddress(g_systemDll, "PIXEndCapture"));
-  g_dispatchTableForwarded.PIXGetCaptureState =
-      reinterpret_cast<PIXGetCaptureStatePtr>(GetProcAddress(g_systemDll, "PIXGetCaptureState"));
-  g_dispatchTableForwarded.SetAppCompatStringPointer =
-      reinterpret_cast<SetAppCompatStringPointerPtr>(
-          GetProcAddress(g_systemDll, "SetAppCompatStringPointer"));
-  g_dispatchTableForwarded.UpdateHMDEmulationStatus = reinterpret_cast<UpdateHMDEmulationStatusPtr>(
-      GetProcAddress(g_systemDll, "UpdateHMDEmulationStatus"));
-  g_dispatchTableForwarded.DXGID3D10CreateDevice = reinterpret_cast<DXGID3D10CreateDevicePtr>(
-      GetProcAddress(g_systemDll, "DXGID3D10CreateDevice"));
-  g_dispatchTableForwarded.DXGID3D10CreateLayeredDevice =
-      reinterpret_cast<DXGID3D10CreateLayeredDevicePtr>(
-          GetProcAddress(g_systemDll, "DXGID3D10CreateLayeredDevice"));
-  g_dispatchTableForwarded.DXGID3D10GetLayeredDeviceSize =
-      reinterpret_cast<DXGID3D10GetLayeredDeviceSizePtr>(
-          GetProcAddress(g_systemDll, "DXGID3D10GetLayeredDeviceSize"));
-  g_dispatchTableForwarded.DXGID3D10RegisterLayers = reinterpret_cast<DXGID3D10RegisterLayersPtr>(
-      GetProcAddress(g_systemDll, "DXGID3D10RegisterLayers"));
-  g_dispatchTableForwarded.DXGIReportAdapterConfiguration =
-      reinterpret_cast<DXGIReportAdapterConfigurationPtr>(
-          GetProcAddress(g_systemDll, "DXGIReportAdapterConfiguration"));
-
   auto* recorderWrapper =
       reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
   recorderWrapper->ExchangeDXGIDispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
@@ -192,83 +212,82 @@ HRESULT WINAPI DXGIDeclareAdapterRemovalSupport() {
 }
 
 HRESULT WINAPI DXGIDisableVBlankVirtualization() {
-  initialize();
   return g_dispatchTableForwarded.DXGIDisableVBlankVirtualization();
 }
 
 HRESULT WINAPI DXGIGetDebugInterface(REFIID riid, void** pDebug) {
-  initialize();
   return g_dispatchTableForwarded.DXGIGetDebugInterface(riid, pDebug);
 }
 
-HRESULT WINAPI ApplyCompatResolutionQuirking() {
-  initialize();
-  return g_dispatchTableForwarded.ApplyCompatResolutionQuirking();
+void WINAPI ApplyCompatResolutionQuirking(UINT* width, UINT* height) {
+  g_dispatchTableForwarded.ApplyCompatResolutionQuirking(width, height);
 }
 
-HRESULT WINAPI CompatString() {
-  initialize();
-  return g_dispatchTableForwarded.CompatString();
+HRESULT WINAPI CompatString(const char* name, SIZE_T* size, char* value, bool unknown) {
+  return g_dispatchTableForwarded.CompatString(name, size, value, unknown);
 }
 
-HRESULT WINAPI CompatValue() {
-  initialize();
-  return g_dispatchTableForwarded.CompatValue();
+BOOL WINAPI CompatValue(const char* name, UINT64* value) {
+  return g_dispatchTableForwarded.CompatValue(name, value);
 }
 
-HRESULT WINAPI DXGIDumpJournal() {
-  initialize();
-  return g_dispatchTableForwarded.DXGIDumpJournal();
+void WINAPI DXGIDumpJournal(void* outputFunction) {
+  g_dispatchTableForwarded.DXGIDumpJournal(outputFunction);
 }
 
-HRESULT WINAPI PIXBeginCapture() {
-  initialize();
-  return g_dispatchTableForwarded.PIXBeginCapture();
+HRESULT WINAPI PIXBeginCapture(DWORD captureFlags, const void* captureParameters) {
+  return g_dispatchTableForwarded.PIXBeginCapture(captureFlags, captureParameters);
 }
 
-HRESULT WINAPI PIXEndCapture() {
-  initialize();
-  return g_dispatchTableForwarded.PIXEndCapture();
+HRESULT WINAPI PIXEndCapture(BOOL discard) {
+  return g_dispatchTableForwarded.PIXEndCapture(discard);
 }
 
-HRESULT WINAPI PIXGetCaptureState() {
-  initialize();
+DWORD WINAPI PIXGetCaptureState() {
   return g_dispatchTableForwarded.PIXGetCaptureState();
 }
 
-HRESULT WINAPI SetAppCompatStringPointer() {
-  initialize();
-  return g_dispatchTableForwarded.SetAppCompatStringPointer();
+void WINAPI SetAppCompatStringPointer(SIZE_T bufferLength, const char* compatString) {
+  if (!g_dispatchTableForwarded.SetAppCompatStringPointer) {
+    g_appCompatStringBufferLength = bufferLength;
+    g_appCompatString = compatString;
+    g_appCompatStringPending = true;
+    return;
+  }
+  g_dispatchTableForwarded.SetAppCompatStringPointer(bufferLength, compatString);
 }
 
-HRESULT WINAPI UpdateHMDEmulationStatus() {
-  initialize();
-  return g_dispatchTableForwarded.UpdateHMDEmulationStatus();
+HRESULT WINAPI UpdateHMDEmulationStatus(bool enabled) {
+  return g_dispatchTableForwarded.UpdateHMDEmulationStatus(enabled);
 }
 
-HRESULT WINAPI DXGID3D10CreateDevice() {
-  initialize();
-  return g_dispatchTableForwarded.DXGID3D10CreateDevice();
+HRESULT WINAPI DXGID3D10CreateDevice(HMODULE d3d10Core,
+                                     IDXGIFactory* factory,
+                                     IDXGIAdapter* adapter,
+                                     UINT flags,
+                                     const D3D_FEATURE_LEVEL* featureLevels,
+                                     UINT featureLevelCount,
+                                     void** device) {
+  return g_dispatchTableForwarded.DXGID3D10CreateDevice(d3d10Core, factory, adapter, flags,
+                                                        featureLevels, featureLevelCount, device);
 }
 
-HRESULT WINAPI DXGID3D10CreateLayeredDevice() {
-  initialize();
-  return g_dispatchTableForwarded.DXGID3D10CreateLayeredDevice();
+HRESULT WINAPI DXGID3D10CreateLayeredDevice(
+    IDXGIAdapter* adapter, UINT flags, void* unknown, REFIID riid, void** device) {
+  return g_dispatchTableForwarded.DXGID3D10CreateLayeredDevice(adapter, flags, unknown, riid,
+                                                               device);
 }
 
-HRESULT WINAPI DXGID3D10GetLayeredDeviceSize() {
-  initialize();
-  return g_dispatchTableForwarded.DXGID3D10GetLayeredDeviceSize();
+SIZE_T WINAPI DXGID3D10GetLayeredDeviceSize(const void* layers, UINT numLayers) {
+  return g_dispatchTableForwarded.DXGID3D10GetLayeredDeviceSize(layers, numLayers);
 }
 
-HRESULT WINAPI DXGID3D10RegisterLayers() {
-  initialize();
-  return g_dispatchTableForwarded.DXGID3D10RegisterLayers();
+HRESULT WINAPI DXGID3D10RegisterLayers(const void* layers, UINT numLayers) {
+  return g_dispatchTableForwarded.DXGID3D10RegisterLayers(layers, numLayers);
 }
 
-HRESULT WINAPI DXGIReportAdapterConfiguration() {
-  initialize();
-  return g_dispatchTableForwarded.DXGIReportAdapterConfiguration();
+HRESULT WINAPI DXGIReportAdapterConfiguration(void* configuration) {
+  return g_dispatchTableForwarded.DXGIReportAdapterConfiguration(configuration);
 }
 
 HRESULT WINAPI DXGIGetDebugInterface1(UINT Flags, REFIID riid, void** pDebug) {

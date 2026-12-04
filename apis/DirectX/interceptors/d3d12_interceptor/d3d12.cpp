@@ -20,16 +20,15 @@ gits::DirectX::D3D12DispatchTable g_dispatchTableWrapper;
 
 class Layer;
 using D3D12CoreRegisterLayersPtr = HRESULT(WINAPI*)(Layer* layers, UINT numLayers);
-using D3D12CoreGetLayeredDeviceSizePtr = HRESULT(WINAPI*)(Layer* layers, UINT numLayers);
+using D3D12CoreGetLayeredDeviceSizePtr = SIZE_T(WINAPI*)(Layer* layers, UINT numLayers);
 using D3D12CoreCreateLayeredDevicePtr =
     HRESULT(WINAPI*)(const void* p1, DWORD p2, const void* p3, REFIID riid, void** device);
-using GetBehaviorValuePtr = HRESULT(WINAPI*)();
-using SetAppCompatStringPointerPtr = HRESULT(WINAPI*)();
-using D3D12DeviceRemovedExtendedDataPtr = HRESULT(WINAPI*)();
-using D3D12PIXEventsReplaceBlockPtr = HRESULT(WINAPI*)();
-using D3D12PIXGetThreadInfoPtr = HRESULT(WINAPI*)();
-using D3D12PIXNotifyWakeFromFenceSignalPtr = HRESULT(WINAPI*)();
-using D3D12PIXReportCounterPtr = HRESULT(WINAPI*)();
+using GetBehaviorValuePtr = BOOL(WINAPI*)(const char* name, UINT64* value);
+using SetAppCompatStringPointerPtr = void(WINAPI*)(SIZE_T bufferLength, const char* compatString);
+using D3D12PIXEventsReplaceBlockPtr = UINT64(WINAPI*)(bool getEarliestTime);
+using D3D12PIXGetThreadInfoPtr = void*(WINAPI*)();
+using D3D12PIXNotifyWakeFromFenceSignalPtr = void(WINAPI*)(HANDLE event);
+using D3D12PIXReportCounterPtr = void(WINAPI*)(const wchar_t* name, float value);
 
 struct D3D12DispatchTableForwarded {
   D3D12CoreRegisterLayersPtr D3D12CoreRegisterLayers{};
@@ -37,7 +36,6 @@ struct D3D12DispatchTableForwarded {
   D3D12CoreCreateLayeredDevicePtr D3D12CoreCreateLayeredDevice{};
   GetBehaviorValuePtr GetBehaviorValue{};
   SetAppCompatStringPointerPtr SetAppCompatStringPointer{};
-  D3D12DeviceRemovedExtendedDataPtr D3D12DeviceRemovedExtendedData{};
   D3D12PIXEventsReplaceBlockPtr D3D12PIXEventsReplaceBlock{};
   D3D12PIXGetThreadInfoPtr D3D12PIXGetThreadInfo{};
   D3D12PIXNotifyWakeFromFenceSignalPtr D3D12PIXNotifyWakeFromFenceSignal{};
@@ -48,6 +46,41 @@ D3D12DispatchTableForwarded g_dispatchTableForwarded;
 HMODULE g_systemDll{0};
 std::unique_ptr<gits::CGitsLoader> g_gitsLoader;
 
+bool g_appCompatStringPending{false};
+SIZE_T g_appCompatStringBufferLength{0};
+const char* g_appCompatString{nullptr};
+
+void initializeForwardedDispatchTable() {
+  g_dispatchTableForwarded.D3D12CoreRegisterLayers = reinterpret_cast<D3D12CoreRegisterLayersPtr>(
+      GetProcAddress(g_systemDll, "D3D12CoreRegisterLayers"));
+  g_dispatchTableForwarded.D3D12CoreGetLayeredDeviceSize =
+      reinterpret_cast<D3D12CoreGetLayeredDeviceSizePtr>(
+          GetProcAddress(g_systemDll, "D3D12CoreGetLayeredDeviceSize"));
+  g_dispatchTableForwarded.D3D12CoreCreateLayeredDevice =
+      reinterpret_cast<D3D12CoreCreateLayeredDevicePtr>(
+          GetProcAddress(g_systemDll, "D3D12CoreCreateLayeredDevice"));
+  g_dispatchTableForwarded.GetBehaviorValue =
+      reinterpret_cast<GetBehaviorValuePtr>(GetProcAddress(g_systemDll, "GetBehaviorValue"));
+  g_dispatchTableForwarded.SetAppCompatStringPointer =
+      reinterpret_cast<SetAppCompatStringPointerPtr>(
+          GetProcAddress(g_systemDll, "SetAppCompatStringPointer"));
+  g_dispatchTableForwarded.D3D12PIXEventsReplaceBlock =
+      reinterpret_cast<D3D12PIXEventsReplaceBlockPtr>(
+          GetProcAddress(g_systemDll, "D3D12PIXEventsReplaceBlock"));
+  g_dispatchTableForwarded.D3D12PIXGetThreadInfo = reinterpret_cast<D3D12PIXGetThreadInfoPtr>(
+      GetProcAddress(g_systemDll, "D3D12PIXGetThreadInfo"));
+  g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal =
+      reinterpret_cast<D3D12PIXNotifyWakeFromFenceSignalPtr>(
+          GetProcAddress(g_systemDll, "D3D12PIXNotifyWakeFromFenceSignal"));
+  g_dispatchTableForwarded.D3D12PIXReportCounter = reinterpret_cast<D3D12PIXReportCounterPtr>(
+      GetProcAddress(g_systemDll, "D3D12PIXReportCounter"));
+
+  if (g_appCompatStringPending && g_dispatchTableForwarded.SetAppCompatStringPointer) {
+    g_dispatchTableForwarded.SetAppCompatStringPointer(g_appCompatStringBufferLength,
+                                                       g_appCompatString);
+  }
+}
+
 void initializeDispatchTable() {
   static bool s_initialized = false;
   if (s_initialized) {
@@ -57,6 +90,8 @@ void initializeDispatchTable() {
 
   g_systemDll = LoadLibrary("C:\\Windows\\System32\\d3d12.dll");
   assert(g_systemDll);
+
+  initializeForwardedDispatchTable();
 
   g_dispatchTableSystem.D3D12CreateDevice = reinterpret_cast<decltype(D3D12CreateDevice)*>(
       GetProcAddress(g_systemDll, "D3D12CreateDevice"));
@@ -141,33 +176,6 @@ void initialize() {
 
   initializeDispatchTable();
 
-  g_dispatchTableForwarded.D3D12CoreRegisterLayers = reinterpret_cast<D3D12CoreRegisterLayersPtr>(
-      GetProcAddress(g_systemDll, "D3D12CoreRegisterLayers"));
-  g_dispatchTableForwarded.D3D12CoreGetLayeredDeviceSize =
-      reinterpret_cast<D3D12CoreGetLayeredDeviceSizePtr>(
-          GetProcAddress(g_systemDll, "D3D12CoreGetLayeredDeviceSize"));
-  g_dispatchTableForwarded.D3D12CoreCreateLayeredDevice =
-      reinterpret_cast<D3D12CoreCreateLayeredDevicePtr>(
-          GetProcAddress(g_systemDll, "D3D12CoreCreateLayeredDevice"));
-  g_dispatchTableForwarded.GetBehaviorValue =
-      reinterpret_cast<GetBehaviorValuePtr>(GetProcAddress(g_systemDll, "GetBehaviorValue"));
-  g_dispatchTableForwarded.SetAppCompatStringPointer =
-      reinterpret_cast<SetAppCompatStringPointerPtr>(
-          GetProcAddress(g_systemDll, "SetAppCompatStringPointer"));
-  g_dispatchTableForwarded.D3D12DeviceRemovedExtendedData =
-      reinterpret_cast<D3D12DeviceRemovedExtendedDataPtr>(
-          GetProcAddress(g_systemDll, "D3D12DeviceRemovedExtendedData"));
-  g_dispatchTableForwarded.D3D12PIXEventsReplaceBlock =
-      reinterpret_cast<D3D12PIXEventsReplaceBlockPtr>(
-          GetProcAddress(g_systemDll, "D3D12PIXEventsReplaceBlock"));
-  g_dispatchTableForwarded.D3D12PIXGetThreadInfo = reinterpret_cast<D3D12PIXGetThreadInfoPtr>(
-      GetProcAddress(g_systemDll, "D3D12PIXGetThreadInfo"));
-  g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal =
-      reinterpret_cast<D3D12PIXNotifyWakeFromFenceSignalPtr>(
-          GetProcAddress(g_systemDll, "D3D12PIXNotifyWakeFromFenceSignal"));
-  g_dispatchTableForwarded.D3D12PIXReportCounter = reinterpret_cast<D3D12PIXReportCounterPtr>(
-      GetProcAddress(g_systemDll, "D3D12PIXReportCounter"));
-
   auto* recorderWrapper =
       reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
   recorderWrapper->ExchangeD3D12DispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
@@ -240,54 +248,48 @@ D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* 
 }
 
 HRESULT WINAPI D3D12CoreRegisterLayers(Layer* layers, UINT numLayers) {
-  initialize();
   return g_dispatchTableForwarded.D3D12CoreRegisterLayers(layers, numLayers);
 }
 
 SIZE_T WINAPI D3D12CoreGetLayeredDeviceSize(Layer* layers, UINT numLayers) {
-  initialize();
   return g_dispatchTableForwarded.D3D12CoreGetLayeredDeviceSize(layers, numLayers);
 }
 
 HRESULT WINAPI
 D3D12CoreCreateLayeredDevice(const void* p1, DWORD p2, const void* p3, REFIID riid, void** device) {
-  initialize();
   return g_dispatchTableForwarded.D3D12CoreCreateLayeredDevice(p1, p2, p3, riid, device);
 }
 
-HRESULT WINAPI GetBehaviorValue() {
-  initialize();
-  return g_dispatchTableForwarded.GetBehaviorValue();
+BOOL WINAPI GetBehaviorValue(const char* name, UINT64* value) {
+  return g_dispatchTableForwarded.GetBehaviorValue(name, value);
 }
 
-HRESULT WINAPI SetAppCompatStringPointer() {
-  initialize();
-  return g_dispatchTableForwarded.SetAppCompatStringPointer();
+void WINAPI SetAppCompatStringPointer(SIZE_T bufferLength, const char* compatString) {
+  if (!g_dispatchTableForwarded.SetAppCompatStringPointer) {
+    g_appCompatStringBufferLength = bufferLength;
+    g_appCompatString = compatString;
+    g_appCompatStringPending = true;
+    return;
+  }
+  g_dispatchTableForwarded.SetAppCompatStringPointer(bufferLength, compatString);
 }
 
-HRESULT WINAPI D3D12DeviceRemovedExtendedData() {
-  initialize();
-  return g_dispatchTableForwarded.D3D12DeviceRemovedExtendedData();
+extern "C" D3D12_VERSIONED_DEVICE_REMOVED_EXTENDED_DATA D3D12DeviceRemovedExtendedData{};
+
+UINT64 WINAPI D3D12PIXEventsReplaceBlock(bool getEarliestTime) {
+  return g_dispatchTableForwarded.D3D12PIXEventsReplaceBlock(getEarliestTime);
 }
 
-HRESULT WINAPI D3D12PIXEventsReplaceBlock() {
-  initialize();
-  return g_dispatchTableForwarded.D3D12PIXEventsReplaceBlock();
-}
-
-HRESULT WINAPI D3D12PIXGetThreadInfo() {
-  initialize();
+void* WINAPI D3D12PIXGetThreadInfo() {
   return g_dispatchTableForwarded.D3D12PIXGetThreadInfo();
 }
 
-HRESULT WINAPI D3D12PIXNotifyWakeFromFenceSignal() {
-  initialize();
-  return g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal();
+void WINAPI D3D12PIXNotifyWakeFromFenceSignal(HANDLE event) {
+  g_dispatchTableForwarded.D3D12PIXNotifyWakeFromFenceSignal(event);
 }
 
-HRESULT WINAPI D3D12PIXReportCounter() {
-  initialize();
-  return g_dispatchTableForwarded.D3D12PIXReportCounter();
+void WINAPI D3D12PIXReportCounter(const wchar_t* name, float value) {
+  g_dispatchTableForwarded.D3D12PIXReportCounter(name, value);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
