@@ -17,17 +17,24 @@
 namespace gits {
 namespace vulkan {
 
-// Thread-safe wrapper around the instance and device dispatch tables.
+// Thread-safe wrapper around the global, instance and device dispatch tables.
 // Shared between CaptureManager and layers that need dispatch access.
 class DispatchTablesHolder {
 public:
   DispatchTablesHolder(
+      VkGlobalLevelDispatchTable& globalDispatchTable,
       std::unordered_map<void*, VkInstanceLevelDispatchTable>& instanceDispatchTables,
       std::unordered_map<void*, VkDeviceLevelDispatchTable>& deviceDispatchTables,
       std::shared_mutex& mutex)
-      : m_InstanceDispatchTables(instanceDispatchTables),
+      : m_GlobalDispatchTable(globalDispatchTable),
+        m_InstanceDispatchTables(instanceDispatchTables),
         m_DeviceDispatchTables(deviceDispatchTables),
         m_Mutex(mutex) {}
+
+  // Loaded once from the Vulkan loader, before vkCreateInstance.
+  VkGlobalLevelDispatchTable& GetGlobalDispatchTable() {
+    return m_GlobalDispatchTable;
+  }
 
   // Pass dispatchable instance level handle:
   // VkInstance, VkPhysicalDevice, VkSurfaceKHR, etc.
@@ -86,6 +93,7 @@ public:
   }
 
 private:
+  VkGlobalLevelDispatchTable& m_GlobalDispatchTable;
   std::unordered_map<void*, VkInstanceLevelDispatchTable>& m_InstanceDispatchTables;
   std::unordered_map<void*, VkDeviceLevelDispatchTable>& m_DeviceDispatchTables;
   std::shared_mutex& m_Mutex;

@@ -67,7 +67,7 @@ PlayerManager::PlayerManager() : m_SwapchainImageSyncService(*this) {
   LoadGlobalFunctions();
 
   m_DispatchTablesHolder = std::make_unique<DispatchTablesHolder>(
-      m_InstanceDispatchTable, m_DeviceDispatchTable, m_DispatchTablesMutex);
+      m_GlobalDispatchTable, m_InstanceDispatchTable, m_DeviceDispatchTable, m_DispatchTablesMutex);
 
   if (Configurator::Get().common.player.execute &&
       Configurator::Get().vulkan.player.multithreadedShaderCompilation) {

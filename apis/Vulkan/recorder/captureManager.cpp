@@ -40,7 +40,7 @@ CaptureManager::CaptureManager() {
       [this] { m_MapTrackingService.SnapshotExportedMapped(); });
 
   m_DispatchTablesHolder = std::make_unique<DispatchTablesHolder>(
-      m_InstanceDispatchTable, m_DeviceDispatchTable, m_DispatchTablesMutex);
+      m_GlobalDispatchTable, m_InstanceDispatchTable, m_DeviceDispatchTable, m_DispatchTablesMutex);
 
   m_PluginService.SetDispatchTablesHolder(m_DispatchTablesHolder.get());
   m_PluginService.LoadPlugins();
