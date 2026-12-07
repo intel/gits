@@ -211,6 +211,13 @@ def parse_interfaces(header):
     return interfaces
 
 def postprocess(functions, interfaces, structures):
+    # Output pointers recorded as raw values; making them interface outputs changes the stream
+    # encoding of these commands and breaks decoding of existing streams.
+    raw_output_functions = {
+        'D3D12CreateRootSignatureDeserializer',
+        'D3D12CreateVersionedRootSignatureDeserializer'
+    }
+
     for function in functions:
         for param in function.params:
             if is_interface(param.type):
@@ -219,6 +226,8 @@ def postprocess(functions, interfaces, structures):
                     param.is_interface_creation = True
             elif function.name == 'xefgSwapChainD3D12GetSwapChainPtr' and param.name == 'ppSwapChain':
                 param.is_interface_creation = True
+            if function.name in raw_output_functions:
+                param.is_interface_creation = False
 
     for interface in interfaces:
         for function in interface.functions:
