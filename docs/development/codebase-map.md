@@ -13,7 +13,7 @@ This page gives a short map of the repository layout so you can find where imple
 |-----------|----------|
 | `common/` | Shared C++ code used across APIs (e.g. configuration, imgui_common). |
 | `player/` | Shared player entry point and utilities (`playerMain.cpp`, `player.cpp`, window/display helpers, statistics). API-specific player code lives in each API folder. |
-| `recorder/` | Shared recorder DLL entry point and utilities (`recorderDLL.cpp`, `recorderIface.cpp`). API-specific recorder code lives in each API folder. |
+| `recorder/` | Shared recorder library: process exit hooks, configuration entry point and utilities (`recorderExitHooks.cpp`, `recorderIface.cpp`). API-specific recorder code lives in each API folder. |
 | `plugins/` | Plugin build and API-specific plugins (e.g. DirectX plugins under `plugins/DirectX/`). |
 | `launcher/` | Launcher component (application used to configure capture and playback sessions). |
 | `ccode/` | CCode runner — the standalone C++ project produced by stream-to-CCode export. Contains `main.cpp`, window/data services, and a `directx/` subdirectory with generated DX12 replay code. |

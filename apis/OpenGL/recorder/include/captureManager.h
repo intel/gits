@@ -38,7 +38,7 @@ public:
   // singleton) from its own destructor, and C++ does not guarantee construction/
   // destruction order across independent singletons in different translation units.
   // Real shutdown instead happens while the process is still fully alive, via the
-  // shared ExitProcess/TerminateProcess hooks in recorder/recorderDLL.cpp publishing
+  // shared exit hooks in recorder/recorderExitHooks.cpp publishing
   // TOPIC_PROGRAM_EXIT (OrderingRecorder::Close() is idempotent, so if this object's
   // destructor never runs at all, nothing is lost).
   static CaptureManager& Get();

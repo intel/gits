@@ -34,7 +34,7 @@ list(APPEND recorder_SOURCES
   ${RECORDER_HEADER_DIR}/recorderIface.h
   ${RECORDER_HEADER_DIR}/recorderUtils.h
   ${RECORDER_SOURCE_DIR}/recorderIface.cpp
-  ${RECORDER_SOURCE_DIR}/recorderDLL.cpp
+  ${RECORDER_SOURCE_DIR}/recorderExitHooks.cpp
   ${RECORDER_SOURCE_DIR}/recorderUtils.cpp
   ${recorder_DEF}
 )

@@ -12,25 +12,7 @@
 #include "systemApi.h"
 #include "unsupportedCommandTypes.h"
 
-#if !defined(_WIN32)
-#include "messageBus.h"
-
-#include <cstdlib>
-#endif
-
 namespace gits::opengl {
-
-#if !defined(_WIN32)
-namespace {
-
-// Windows publishes the program exit from the ExitProcess hook in recorder/recorderDLL.cpp.
-void PublishProgramExit() {
-  MessageBus::get().publish({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
-                            std::make_shared<ProgramMessage>());
-}
-
-} // namespace
-#endif
 
 // See SetPendingPreHookKey()/TakePendingPreHookKey()'s own header comment (captureManager.h).
 thread_local uint64_t CaptureManager::s_PendingPreHookKey = 0;
@@ -59,12 +41,6 @@ CaptureManager::CaptureManager() {
   if (RecordingEnabled()) {
     m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
   }
-#if !defined(_WIN32)
-  // Exit handlers run in reverse order of registration, together with the destructors of static
-  // objects, so everything constructed before this outlives the handler: the plugins, and the
-  // services the recorder constructs at startup to subscribe to the program exit.
-  std::atexit(PublishProgramExit);
-#endif
 }
 
 stream::OrderingRecorder& CaptureManager::GetOrderingRecorder() {
