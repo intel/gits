@@ -130,6 +130,8 @@ custom = [
     'IDStorageFactoryCreateQueue',
     'IDStorageFactory1CreateQueue1',
     'IDStorageQueueEnqueueRequest',
+    'IDStorageQueueEnqueueSignal',
+    'IDStorageQueueSubmit',
     'IDStorageQueue3EnqueueRequests',
     'D3D12CreateDevice',
     'DMLCreateDevice',

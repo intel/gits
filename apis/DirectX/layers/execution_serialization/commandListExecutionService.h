@@ -15,6 +15,7 @@
 #include "gpuExecutionTracker.h"
 #include "keyUtils.h"
 
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -45,6 +46,19 @@ public:
                           UINT64 fenceValue);
   void FenceSignal(CommandKey callKey, ObjectKey fenceKey, UINT64 fenceValue);
   void CreateCommandQueue(ObjectKey deviceKey, ObjectKey commandQueueKey);
+  // DirectStorage commands are recorded in queue order. Fence waits and signals, and the commands
+  // enqueued after a wait, take effect at Submit.
+  void DirectStorageQueueCommand(ObjectKey queueKey, const Command& command);
+  void DirectStorageQueueWait(ObjectKey queueKey,
+                              ObjectKey fenceKey,
+                              UINT64 fenceValue,
+                              const Command& command);
+  void DirectStorageQueueSignal(ObjectKey queueKey,
+                                ObjectKey fenceKey,
+                                UINT64 fenceValue,
+                                const Command& command);
+  void DirectStorageQueueSubmit(ObjectKey queueKey, const Command& command);
+  void WarnUnsubmittedDirectStorageWork();
   CommandKey GetUniqueCommandKey() {
     return ++m_RestoreCommandKey;
   };
@@ -64,13 +78,21 @@ private:
     std::vector<CommandList> CommandLists;
   };
 
+  struct DirectStorageExecute : public GpuExecutionTracker::Executable {
+    std::unique_ptr<stream::CommandSerializer> Command;
+    std::optional<GpuExecutionTracker::TrackedFence> Signal;
+  };
+
   void ExecuteReadyExecutables();
   void ExecuteExecutable(Execute& executeCommandLists);
+  void ExecuteDirectStorage(DirectStorageExecute& execute);
 
   ExecutionSerializationRecorder& m_Recorder;
   CpuDescriptorsService& m_CpuDescriptorsService;
   GpuExecutionTracker m_ExecutionTracker;
   std::unordered_map<ObjectKey, CommandList> m_CommandListsByKey;
+  // DirectStorage queues with an unsubmitted fence wait.
+  std::unordered_set<ObjectKey> m_GatedDirectStorageQueues;
   std::unordered_map<ObjectKey, ObjectKey> m_DeviceByCommandQueue;
   std::unordered_map<ObjectKey, std::pair<ObjectKey, UINT64>> m_FenceByCommandQueue;
   std::unordered_map<ObjectKey, ObjectKey> m_CommandListCreationAllocators;

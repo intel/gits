@@ -66,6 +66,7 @@ void ExecutionSerializationLayer::Post(FrameEndCommand& c) {
     m_Recorder.Record(FrameEndSerializer(c));
   }
   if (m_CurrentFrame == m_EndFrame) {
+    m_ExecutionService.WarnUnsubmittedDirectStorageWork();
     m_Recorder.FinishRecording();
   }
   ++m_CurrentFrame;
@@ -209,6 +210,40 @@ void ExecutionSerializationLayer::Pre(ID3D12Device3EnqueueMakeResidentCommand& c
     getCompletedValue.m_Object.Key = c.m_pFenceToSignal.Key;
     getCompletedValue.m_Result.Value = c.m_FenceValueToSignal.Value;
     m_Recorder.Record(ID3D12FenceGetCompletedValueSerializer(getCompletedValue));
+  }
+}
+
+void ExecutionSerializationLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (!InRange()) {
+    return;
+  }
+  if (!c.m_fence.Key) {
+    m_ExecutionService.DirectStorageQueueCommand(c.m_Object.Key, c);
+    return;
+  }
+  // Queue signals are not serialized, so the batch is recorded without its fence.
+  IDStorageQueue3EnqueueRequestsCommand enqueueRequests(c);
+  enqueueRequests.m_fence.Key = 0;
+  enqueueRequests.m_fence.Value = nullptr;
+  enqueueRequests.m_value.Value = 0;
+  m_ExecutionService.DirectStorageQueueWait(c.m_Object.Key, c.m_fence.Key, c.m_value.Value,
+                                            enqueueRequests);
+}
+
+void ExecutionSerializationLayer::Pre(IDStorageQueueEnqueueSignalCommand& c) {
+  if (!InRange()) {
+    return;
+  }
+  if (c.m_fence.Key) {
+    m_ExecutionService.DirectStorageQueueSignal(c.m_Object.Key, c.m_fence.Key, c.m_value.Value, c);
+  } else {
+    m_ExecutionService.DirectStorageQueueCommand(c.m_Object.Key, c);
+  }
+}
+
+void ExecutionSerializationLayer::Pre(IDStorageQueueSubmitCommand& c) {
+  if (InRange()) {
+    m_ExecutionService.DirectStorageQueueSubmit(c.m_Object.Key, c);
   }
 }
 

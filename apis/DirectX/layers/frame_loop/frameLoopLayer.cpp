@@ -666,9 +666,27 @@ void FrameLoopLayer::Post(IDStorageQueueEnqueueRequestCommand& c) {
 }
 
 void FrameLoopLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
-  if (!c.Skip && c.m_Object.Value) {
+  if (c.Skip) {
+    return;
+  }
+  if (c.m_Object.Value) {
     m_DirectStorageQueues[c.m_Object.Key] = c.m_Object.Value;
   }
+  m_ResourceUsage.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void FrameLoopLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_ResourceUsage.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void FrameLoopLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_ResourceUsage.DirectStorageQueueSubmit(c.m_Object.Key);
 }
 
 void FrameLoopLayer::OnPresent(ObjectKey swapChainKey, IDXGISwapChain* swapChain, UINT flags) {

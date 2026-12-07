@@ -31,6 +31,9 @@ public:
   void Post(ID3D12FenceSignalCommand& c) override;
   void Post(ID3D12DeviceCreateFenceCommand& c) override;
   void Post(ID3D12Device3EnqueueMakeResidentCommand& c) override;
+  void Post(IDStorageQueueEnqueueSignalCommand& c) override;
+  void Post(IDStorageQueue3EnqueueRequestsCommand& c) override;
+  void Post(IDStorageQueueSubmitCommand& c) override;
   void Post(IDXGISwapChainPresentCommand& c) override;
   void Post(IDXGISwapChain1Present1Command& c) override;
   void Post(IUnknownReleaseCommand& c) override;

@@ -303,6 +303,29 @@ void RaytracingAssertionsLayer::Post(ID3D12CommandQueueSignalCommand& c) {
   ProcessReadyEvents();
 }
 
+void RaytracingAssertionsLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_ExecutionTracker.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                              c.m_value.Value);
+}
+
+void RaytracingAssertionsLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_ExecutionTracker.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void RaytracingAssertionsLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_ExecutionTracker.DirectStorageQueueSubmit(c.m_Object.Key);
+  ProcessReadyEvents();
+}
+
 void RaytracingAssertionsLayer::Post(ID3D12DeviceCreateFenceCommand& c) {
   if (c.Skip || FAILED(c.m_Result.Value)) {
     return;

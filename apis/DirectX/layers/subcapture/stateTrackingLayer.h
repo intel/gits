@@ -260,6 +260,9 @@ public:
   void Post(IDStorageFactory1CreateQueue1Command& c) override;
   void Post(IDStorageFactoryCreateStatusArrayCommand& c) override;
   void Post(IDStorageQueueEnqueueStatusCommand& c) override;
+  void Post(IDStorageQueueEnqueueSignalCommand& c) override;
+  void Post(IDStorageQueue3EnqueueRequestsCommand& c) override;
+  void Post(IDStorageQueueSubmitCommand& c) override;
   void Post(NvAPI_InitializeCommand& c) override;
   void Post(NvAPI_UnloadCommand& c) override;
   void Post(NvAPI_D3D12_SetCreatePipelineStateOptionsCommand& c) override;
@@ -302,6 +305,7 @@ private:
   bool IsResourceBarrierRestricted(D3D12_RESOURCE_FLAGS flags);
   void ReleaseSwapChainBuffers(ObjectKey key, unsigned referenceCount);
   void LogInterfaceNotHandled(REFIID riid);
+  void UpdateDirectStorageFenceValues();
 
 private:
   bool m_StateRestored{};
@@ -334,6 +338,7 @@ private:
   MetaCommandsService m_MetaCommandsService;
   std::unordered_map<ObjectKey, std::unordered_set<ObjectKey>> m_ResourceHeaps;
   std::unordered_map<ObjectKey, std::vector<ObjectKey>> m_SwapchainBuffers;
+  std::unordered_set<ObjectKey> m_DirectStorageFences;
   bool m_ForceDirectCommandListType{};
 
   class CommandQueueSwapChainRefCountTracker {

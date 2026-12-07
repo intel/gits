@@ -79,6 +79,25 @@ void ResourceUsageTrackingService::FenceSignal(CommandKey commandKey,
   ProcessReadyExecutables();
 }
 
+void ResourceUsageTrackingService::DirectStorageQueueWait(CommandKey commandKey,
+                                                          ObjectKey queueKey,
+                                                          ObjectKey fenceKey,
+                                                          UINT64 fenceValue) {
+  m_GpuExecutionTracker.DirectStorageQueueWait(commandKey, queueKey, fenceKey, fenceValue);
+}
+
+void ResourceUsageTrackingService::DirectStorageQueueSignal(CommandKey commandKey,
+                                                            ObjectKey queueKey,
+                                                            ObjectKey fenceKey,
+                                                            UINT64 fenceValue) {
+  m_GpuExecutionTracker.DirectStorageQueueSignal(commandKey, queueKey, fenceKey, fenceValue);
+}
+
+void ResourceUsageTrackingService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_GpuExecutionTracker.DirectStorageQueueSubmit(queueKey);
+  ProcessReadyExecutables();
+}
+
 std::vector<ObjectKey> ResourceUsageTrackingService::GetOrderedResources() {
   std::map<UsageNumber, std::vector<ObjectKey>> resourceByCommandKey;
   for (const auto& [resourceKey, usageNumber] : m_UsageByResource) {

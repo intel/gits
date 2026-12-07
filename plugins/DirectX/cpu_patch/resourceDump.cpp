@@ -258,6 +258,24 @@ void ResourceDump::FenceSignal(CommandKey key, ObjectKey fenceKey, UINT64 fenceV
   m_GpuExecutionTracker.FenceSignal(key, fenceKey, fenceValue);
 }
 
+void ResourceDump::DirectStorageQueueWait(CommandKey key,
+                                          ObjectKey queueKey,
+                                          ObjectKey fenceKey,
+                                          UINT64 fenceValue) {
+  m_GpuExecutionTracker.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+}
+
+void ResourceDump::DirectStorageQueueSignal(CommandKey key,
+                                            ObjectKey queueKey,
+                                            ObjectKey fenceKey,
+                                            UINT64 fenceValue) {
+  m_GpuExecutionTracker.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+}
+
+void ResourceDump::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_GpuExecutionTracker.DirectStorageQueueSubmit(queueKey);
+}
+
 void ResourceDump::DumpStagedResources(ThreadInfo* threadInfo) {
 
   struct Cleanup {

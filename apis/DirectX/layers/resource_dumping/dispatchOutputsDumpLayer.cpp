@@ -370,6 +370,24 @@ void DispatchOutputsDumpLayer::Post(ID3D12CommandQueueSignalCommand& c) {
   }
 }
 
+void DispatchOutputsDumpLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (!m_InAnalysis) {
+    m_DispatchOutputsDumpService.DirectStorageQueueSignal(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (!m_InAnalysis) {
+    m_DispatchOutputsDumpService.DirectStorageQueueWait(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (!m_InAnalysis) {
+    m_DispatchOutputsDumpService.DirectStorageQueueSubmit(c);
+  }
+}
+
 void DispatchOutputsDumpLayer::Post(ID3D12FenceSignalCommand& c) {
   if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.FenceSignal(c);

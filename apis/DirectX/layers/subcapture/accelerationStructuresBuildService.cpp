@@ -1020,6 +1020,24 @@ void AccelerationStructuresBuildService::FenceSignal(CommandKey key,
   m_InputBuffersService.FenceSignal(key, fenceKey, fenceValue);
 }
 
+void AccelerationStructuresBuildService::DirectStorageQueueWait(CommandKey key,
+                                                                ObjectKey queueKey,
+                                                                ObjectKey fenceKey,
+                                                                UINT64 fenceValue) {
+  m_InputBuffersService.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+}
+
+void AccelerationStructuresBuildService::DirectStorageQueueSignal(CommandKey key,
+                                                                  ObjectKey queueKey,
+                                                                  ObjectKey fenceKey,
+                                                                  UINT64 fenceValue) {
+  m_InputBuffersService.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+}
+
+void AccelerationStructuresBuildService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_InputBuffersService.DirectStorageQueueSubmit(queueKey);
+}
+
 void AccelerationStructuresBuildService::DestroyResource(CommandKey commandKey,
                                                          ObjectKey resourceKey) {
   m_BufferLifetimeService.AddRelease(commandKey, resourceKey);

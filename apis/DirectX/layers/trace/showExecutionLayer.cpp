@@ -560,6 +560,63 @@ void ShowExecutionLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& command) 
   FenceSignal(command.Key, command.m_pFenceToSignal.Key, command.m_FenceValueToSignal.Value);
 }
 
+void ShowExecutionLayer::Post(IDStorageQueueEnqueueSignalCommand& command) {
+  m_OutBuff.Flush();
+  m_OutBuff << "    ";
+  CommandPrinter p(m_OutBuff, m_PrinterState, command, "IDStorageQueue::EnqueueSignal",
+                   command.m_Object.Key);
+  p.AddArgument(command.m_fence);
+  p.AddArgument(command.m_value);
+  p.Print(false);
+
+  auto* event = new CommandQueueEvent{};
+  event->Str = m_OutBuff.ExtractString();
+  m_GpuExecutionTracker.DirectStorageQueueExecute(command.Key, command.m_Object.Key, event);
+  m_GpuExecutionTracker.DirectStorageQueueSignal(command.Key, command.m_Object.Key,
+                                                 command.m_fence.Key, command.m_value.Value);
+}
+
+void ShowExecutionLayer::Post(IDStorageQueue3EnqueueRequestsCommand& command) {
+  if (!command.m_fence.Key) {
+    return;
+  }
+  m_OutBuff.Flush();
+  m_OutBuff << "    ";
+  CommandPrinter p(m_OutBuff, m_PrinterState, command, "IDStorageQueue3::EnqueueRequests",
+                   command.m_Object.Key);
+  p.AddArgument(command.m_requests);
+  p.AddArgument(command.m_numRequests);
+  p.AddArgument(command.m_fence);
+  p.AddArgument(command.m_value);
+  p.AddArgument(command.m_flag);
+  p.Print(false);
+
+  m_GpuExecutionTracker.DirectStorageQueueWait(command.Key, command.m_Object.Key,
+                                               command.m_fence.Key, command.m_value.Value);
+  auto* event = new CommandQueueEvent{};
+  event->Str = m_OutBuff.ExtractString();
+  m_GpuExecutionTracker.DirectStorageQueueExecute(command.Key, command.m_Object.Key, event);
+}
+
+void ShowExecutionLayer::Post(IDStorageQueueSubmitCommand& command) {
+  if (!m_GpuExecutionTracker.GetUnsubmittedDirectStorageEvents().contains(command.m_Object.Key)) {
+    return;
+  }
+  m_OutBuff.Flush();
+  m_OutBuff << "  ";
+  CommandPrinter p(m_OutBuff, m_PrinterState, command, "IDStorageQueue::Submit",
+                   command.m_Object.Key);
+  p.Print(true);
+
+  m_GpuExecutionTracker.DirectStorageQueueSubmit(command.m_Object.Key);
+  auto count = m_GpuExecutionTracker.GetReadyExecutables().size();
+  if (count > 0) {
+    m_OutBuff << "  Submit unlocking " << count << " events:\n";
+    m_OutBuff.Flush();
+  }
+  DumpReadyCommandQueueEvents();
+}
+
 void ShowExecutionLayer::Post(ID3D12CommandQueueWaitCommand& command) {
   m_OutBuff.Flush();
   m_OutBuff << "  ";

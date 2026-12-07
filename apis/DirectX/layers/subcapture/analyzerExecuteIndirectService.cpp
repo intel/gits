@@ -147,6 +147,24 @@ void AnalyzerExecuteIndirectService::FenceSignal(CommandKey key,
   m_ExecuteIndirectDump.FenceSignal(key, fenceKey, fenceValue);
 }
 
+void AnalyzerExecuteIndirectService::DirectStorageQueueWait(CommandKey key,
+                                                            ObjectKey queueKey,
+                                                            ObjectKey fenceKey,
+                                                            UINT64 fenceValue) {
+  m_ExecuteIndirectDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+}
+
+void AnalyzerExecuteIndirectService::DirectStorageQueueSignal(CommandKey key,
+                                                              ObjectKey queueKey,
+                                                              ObjectKey fenceKey,
+                                                              UINT64 fenceValue) {
+  m_ExecuteIndirectDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+}
+
+void AnalyzerExecuteIndirectService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_ExecuteIndirectDump.DirectStorageQueueSubmit(queueKey);
+}
+
 void AnalyzerExecuteIndirectService::LoadExecuteIndirectDispatchRays() {
   std::filesystem::path dumpPath = Configurator::Get().common.player.streamDir;
   std::ifstream stream(dumpPath / "executeIndirectRaytracing.txt");

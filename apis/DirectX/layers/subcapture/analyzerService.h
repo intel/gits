@@ -69,6 +69,15 @@ public:
                           ObjectKey fenceKey,
                           UINT64 fenceValue);
   void FenceSignal(CommandKey callKey, ObjectKey fenceKey, UINT64 fenceValue);
+  void DirectStorageQueueWait(CommandKey callKey,
+                              ObjectKey queueKey,
+                              ObjectKey fenceKey,
+                              UINT64 fenceValue);
+  void DirectStorageQueueSignal(CommandKey callKey,
+                                ObjectKey queueKey,
+                                ObjectKey fenceKey,
+                                UINT64 fenceValue);
+  void DirectStorageQueueSubmit(ObjectKey queueKey);
   void MappedDataMeta(ObjectKey resourceKey);
   void CreateXessContext(xessD3D12CreateContextCommand& c);
   void CreateXellContext(xellD3D12CreateContextCommand& c);

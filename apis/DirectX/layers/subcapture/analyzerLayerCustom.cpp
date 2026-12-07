@@ -1313,6 +1313,40 @@ void AnalyzerLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
   m_AnalyzerService.NotifyObject(c.m_fence.Key);
   m_AnalyzerService.NotifyObjects(c.m_requests.FileKeys);
   m_AnalyzerService.NotifyObjects(c.m_requests.ResourceKeys);
+  m_AnalyzerService.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+  if (m_Optimize) {
+    m_RaytracingService.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                               c.m_value.Value);
+    m_ExecuteIndirectService.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                    c.m_value.Value);
+  }
+}
+
+void AnalyzerLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (m_AnalyzerService.AfterRange()) {
+    return;
+  }
+  m_AnalyzerService.NotifyObject(c.m_Object.Key);
+  m_AnalyzerService.NotifyObject(c.m_fence.Key);
+  m_AnalyzerService.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+  if (m_Optimize) {
+    m_RaytracingService.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                 c.m_value.Value);
+    m_ExecuteIndirectService.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                      c.m_value.Value);
+  }
+}
+
+void AnalyzerLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (m_AnalyzerService.AfterRange()) {
+    return;
+  }
+  m_AnalyzerService.NotifyObject(c.m_Object.Key);
+  m_AnalyzerService.DirectStorageQueueSubmit(c.m_Object.Key);
+  if (m_Optimize) {
+    m_RaytracingService.DirectStorageQueueSubmit(c.m_Object.Key);
+    m_ExecuteIndirectService.DirectStorageQueueSubmit(c.m_Object.Key);
+  }
 }
 
 void AnalyzerLayer::Post(INTC_D3D12_GetSupportedVersionsCommand& c) {

@@ -1296,6 +1296,27 @@ void GpuPatchLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& c) {
   m_DumpService.FenceSignal(c.Key, c.m_pFenceToSignal.Key, c.m_FenceValueToSignal.Value);
 }
 
+void GpuPatchLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_DumpService.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void GpuPatchLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_DumpService.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void GpuPatchLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (c.Skip) {
+    return;
+  }
+  m_DumpService.DirectStorageQueueSubmit(c.m_Object.Key);
+}
+
 void GpuPatchLayer::Post(ID3D12DeviceCreateCommandSignatureCommand& c) {
   if (c.Skip) {
     return;

@@ -39,6 +39,24 @@ void AccelerationStructuresInputBuffersService::FenceSignal(CommandKey key,
   m_BufferInputDump.FenceSignal(key, fenceKey, fenceValue);
 }
 
+void AccelerationStructuresInputBuffersService::DirectStorageQueueWait(CommandKey key,
+                                                                       ObjectKey queueKey,
+                                                                       ObjectKey fenceKey,
+                                                                       UINT64 fenceValue) {
+  m_BufferInputDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+}
+
+void AccelerationStructuresInputBuffersService::DirectStorageQueueSignal(CommandKey key,
+                                                                         ObjectKey queueKey,
+                                                                         ObjectKey fenceKey,
+                                                                         UINT64 fenceValue) {
+  m_BufferInputDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+}
+
+void AccelerationStructuresInputBuffersService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_BufferInputDump.DirectStorageQueueSubmit(queueKey);
+}
+
 void AccelerationStructuresInputBuffersService::StoreBufferRegion(ObjectKey bufferKey,
                                                                   unsigned bufferOffset,
                                                                   unsigned bufferSize) {

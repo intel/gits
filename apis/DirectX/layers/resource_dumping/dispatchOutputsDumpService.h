@@ -33,6 +33,9 @@ public:
                            unsigned execution);
   void CommandQueueWait(ID3D12CommandQueueWaitCommand& c);
   void CommandQueueSignal(ID3D12CommandQueueSignalCommand& c);
+  void DirectStorageQueueWait(IDStorageQueue3EnqueueRequestsCommand& c);
+  void DirectStorageQueueSignal(IDStorageQueueEnqueueSignalCommand& c);
+  void DirectStorageQueueSubmit(IDStorageQueueSubmitCommand& c);
   void FenceSignal(ID3D12FenceSignalCommand& c);
   void CreateFence(ID3D12DeviceCreateFenceCommand& c);
   void EnqueueMakeResident(ID3D12Device3EnqueueMakeResidentCommand& c);

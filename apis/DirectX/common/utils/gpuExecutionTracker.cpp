@@ -114,5 +114,68 @@ std::optional<UINT64> GpuExecutionTracker::GetFenceValue(ObjectKey fenceKey) con
   return it->second;
 }
 
+void GpuExecutionTracker::DirectStorageQueueWait(CommandKey callKey,
+                                                 ObjectKey queueKey,
+                                                 ObjectKey fenceKey,
+                                                 UINT64 fenceValue) {
+  if (!fenceKey) {
+    return;
+  }
+  WaitEvent* waitEvent = new WaitEvent();
+  waitEvent->CallKey = callKey;
+  waitEvent->CommandQueueKey = queueKey;
+  waitEvent->Fence.Key = fenceKey;
+  waitEvent->Fence.Value = fenceValue;
+  m_UnsubmittedDirectStorageEvents[queueKey].push_back(waitEvent);
+}
+
+void GpuExecutionTracker::DirectStorageQueueSignal(CommandKey callKey,
+                                                   ObjectKey queueKey,
+                                                   ObjectKey fenceKey,
+                                                   UINT64 fenceValue) {
+  SignalEvent* signalEvent = new SignalEvent();
+  signalEvent->CallKey = callKey;
+  signalEvent->CommandQueueKey = queueKey;
+  signalEvent->Fence.Key = fenceKey;
+  signalEvent->Fence.Value = fenceValue;
+  m_UnsubmittedDirectStorageEvents[queueKey].push_back(signalEvent);
+}
+
+void GpuExecutionTracker::DirectStorageQueueExecute(CommandKey callKey,
+                                                    ObjectKey queueKey,
+                                                    Executable* executable) {
+  executable->CallKey = callKey;
+  executable->CommandQueueKey = queueKey;
+  m_UnsubmittedDirectStorageEvents[queueKey].push_back(executable);
+}
+
+void GpuExecutionTracker::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  auto it = m_UnsubmittedDirectStorageEvents.find(queueKey);
+  if (it == m_UnsubmittedDirectStorageEvents.end()) {
+    return;
+  }
+  std::vector<QueueEvent*> events = std::move(it->second);
+  m_UnsubmittedDirectStorageEvents.erase(it);
+
+  for (QueueEvent* event : events) {
+    switch (event->Kind) {
+    case QueueEventKind::Wait: {
+      auto* waitEvent = static_cast<WaitEvent*>(event);
+      CommandQueueWait(waitEvent->CallKey, queueKey, waitEvent->Fence.Key, waitEvent->Fence.Value);
+      delete waitEvent;
+    } break;
+    case QueueEventKind::Signal: {
+      auto* signalEvent = static_cast<SignalEvent*>(event);
+      CommandQueueSignal(signalEvent->CallKey, queueKey, signalEvent->Fence.Key,
+                         signalEvent->Fence.Value);
+      delete signalEvent;
+    } break;
+    case QueueEventKind::Execute:
+      Execute(event->CallKey, queueKey, static_cast<Executable*>(event));
+      break;
+    }
+  }
+}
+
 } // namespace DirectX
 } // namespace gits

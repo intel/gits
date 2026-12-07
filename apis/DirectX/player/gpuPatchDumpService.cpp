@@ -224,5 +224,41 @@ void GpuPatchDumpService::FenceSignal(CommandKey key, ObjectKey fenceKey, UINT64
   }
 }
 
+void GpuPatchDumpService::DirectStorageQueueWait(CommandKey key,
+                                                 ObjectKey queueKey,
+                                                 ObjectKey fenceKey,
+                                                 UINT64 fenceValue) {
+  if (m_DumpInstancesPre || m_DumpInstancesPost || m_DumpBindingTablesPre ||
+      m_DumpBindingTablesPost) {
+    m_ResourceDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+  }
+  if (m_DumpArgumentBufferPre || m_DumpArgumentBufferPost) {
+    m_ExecuteIndirectDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+  }
+}
+
+void GpuPatchDumpService::DirectStorageQueueSignal(CommandKey key,
+                                                   ObjectKey queueKey,
+                                                   ObjectKey fenceKey,
+                                                   UINT64 fenceValue) {
+  if (m_DumpInstancesPre || m_DumpInstancesPost || m_DumpBindingTablesPre ||
+      m_DumpBindingTablesPost) {
+    m_ResourceDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+  }
+  if (m_DumpArgumentBufferPre || m_DumpArgumentBufferPost) {
+    m_ExecuteIndirectDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+  }
+}
+
+void GpuPatchDumpService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  if (m_DumpInstancesPre || m_DumpInstancesPost || m_DumpBindingTablesPre ||
+      m_DumpBindingTablesPost) {
+    m_ResourceDump.DirectStorageQueueSubmit(queueKey);
+  }
+  if (m_DumpArgumentBufferPre || m_DumpArgumentBufferPost) {
+    m_ExecuteIndirectDump.DirectStorageQueueSubmit(queueKey);
+  }
+}
+
 } // namespace DirectX
 } // namespace gits

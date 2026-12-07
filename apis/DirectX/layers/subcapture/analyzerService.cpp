@@ -84,33 +84,43 @@ void AnalyzerService::Present(CommandKey callKey, ObjectKey swapChainKey) {
     m_InRange = true;
     m_BeforeRange = false;
     ClearReadyExecutables();
+    auto addForRestore = [this](GpuExecutionTracker::QueueEvent* event) {
+      std::vector<ObjectKey>& objectKeys = m_CommandQueueCommandsForRestore[event->CallKey];
+      if (event->CommandQueueKey) {
+        objectKeys.push_back(event->CommandQueueKey);
+      }
+      switch (event->Kind) {
+      case GpuExecutionTracker::QueueEventKind::Execute: {
+        auto* execute = static_cast<ExecuteCommandListCommand*>(event);
+        for (ObjectKey commandListKey : execute->CommandListKeys) {
+          m_CommandListsForRestore.insert(commandListKey);
+        }
+      } break;
+      case GpuExecutionTracker::QueueEventKind::Signal: {
+        auto* signal = static_cast<GpuExecutionTracker::SignalEvent*>(event);
+        objectKeys.push_back(signal->Fence.Key);
+      } break;
+      case GpuExecutionTracker::QueueEventKind::Wait: {
+        auto* wait = static_cast<GpuExecutionTracker::WaitEvent*>(event);
+        objectKeys.push_back(wait->Fence.Key);
+      } break;
+      }
+      delete event;
+    };
     auto& queueEvents = m_GpuExecutionTracker.GetQueueEvents();
     for (auto& commandQueue : queueEvents) {
       for (GpuExecutionTracker::QueueEvent* event : commandQueue.second) {
-        std::vector<ObjectKey>& objectKeys = m_CommandQueueCommandsForRestore[event->CallKey];
-        if (event->CommandQueueKey) {
-          objectKeys.push_back(event->CommandQueueKey);
-        }
-        switch (event->Kind) {
-        case GpuExecutionTracker::QueueEventKind::Execute: {
-          auto* execute = static_cast<ExecuteCommandListCommand*>(event);
-          for (ObjectKey commandListKey : execute->CommandListKeys) {
-            m_CommandListsForRestore.insert(commandListKey);
-          }
-        } break;
-        case GpuExecutionTracker::QueueEventKind::Signal: {
-          auto* signal = static_cast<GpuExecutionTracker::SignalEvent*>(event);
-          objectKeys.push_back(signal->Fence.Key);
-        } break;
-        case GpuExecutionTracker::QueueEventKind::Wait: {
-          auto* wait = static_cast<GpuExecutionTracker::WaitEvent*>(event);
-          objectKeys.push_back(wait->Fence.Key);
-        } break;
-        }
-        delete event;
+        addForRestore(event);
       }
     }
     queueEvents.clear();
+    auto& directStorageEvents = m_GpuExecutionTracker.GetUnsubmittedDirectStorageEvents();
+    for (auto& directStorageQueue : directStorageEvents) {
+      for (GpuExecutionTracker::QueueEvent* event : directStorageQueue.second) {
+        addForRestore(event);
+      }
+    }
+    directStorageEvents.clear();
     m_SubcaptureRange.FrameEnd(IsStateRestoreKey(callKey));
     return;
   }
@@ -218,6 +228,30 @@ void AnalyzerService::CommandQueueSignal(CommandKey callKey,
 void AnalyzerService::FenceSignal(CommandKey callKey, ObjectKey fenceKey, UINT64 fenceValue) {
   if (m_BeforeRange) {
     m_GpuExecutionTracker.FenceSignal(callKey, fenceKey, fenceValue);
+  }
+}
+
+void AnalyzerService::DirectStorageQueueWait(CommandKey callKey,
+                                             ObjectKey queueKey,
+                                             ObjectKey fenceKey,
+                                             UINT64 fenceValue) {
+  if (m_BeforeRange) {
+    m_GpuExecutionTracker.DirectStorageQueueWait(callKey, queueKey, fenceKey, fenceValue);
+  }
+}
+
+void AnalyzerService::DirectStorageQueueSignal(CommandKey callKey,
+                                               ObjectKey queueKey,
+                                               ObjectKey fenceKey,
+                                               UINT64 fenceValue) {
+  if (m_BeforeRange) {
+    m_GpuExecutionTracker.DirectStorageQueueSignal(callKey, queueKey, fenceKey, fenceValue);
+  }
+}
+
+void AnalyzerService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  if (m_BeforeRange) {
+    m_GpuExecutionTracker.DirectStorageQueueSubmit(queueKey);
   }
 }
 

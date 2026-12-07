@@ -39,6 +39,9 @@ public:
   void Post(ID3D12CommandQueueExecuteCommandListsCommand& c) override;
   void Post(ID3D12CommandQueueWaitCommand& c) override;
   void Post(ID3D12CommandQueueSignalCommand& c) override;
+  void Post(IDStorageQueueEnqueueSignalCommand& c) override;
+  void Post(IDStorageQueue3EnqueueRequestsCommand& c) override;
+  void Post(IDStorageQueueSubmitCommand& c) override;
   void Post(ID3D12FenceSignalCommand& c) override;
   void Post(ID3D12DeviceCreateFenceCommand& c) override;
   void Post(ID3D12Device3EnqueueMakeResidentCommand& c) override;

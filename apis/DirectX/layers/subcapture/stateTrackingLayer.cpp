@@ -114,6 +114,7 @@ void StateTrackingLayer::Post(IDXGISwapChainPresentCommand& c) {
   if (!m_SubcaptureRange.CommandListSubcapture() &&
       m_SubcaptureRange.IsFrameRangeStart(IsStateRestoreKey(c.Key))) {
     m_GpuExecutionFlusher.FlushCommandQueues();
+    UpdateDirectStorageFenceValues();
     m_StateService.RestoreState();
     m_StateRestored = true;
   }
@@ -129,6 +130,7 @@ void StateTrackingLayer::Post(IDXGISwapChain1Present1Command& c) {
   if (!m_SubcaptureRange.CommandListSubcapture() &&
       m_SubcaptureRange.IsFrameRangeStart(IsStateRestoreKey(c.Key))) {
     m_GpuExecutionFlusher.FlushCommandQueues();
+    UpdateDirectStorageFenceValues();
     m_StateService.RestoreState();
     m_StateRestored = true;
   }
@@ -253,6 +255,21 @@ void StateTrackingLayer::Post(IUnknownQueryInterfaceCommand& c) {
     m_StateService.StoreState(state);
   } else {
     LogInterfaceNotHandled(riid);
+  }
+}
+
+void StateTrackingLayer::UpdateDirectStorageFenceValues() {
+  // A DirectStorage signal takes effect when its queue reaches it, which the tracker follows.
+  for (ObjectKey fenceKey : m_DirectStorageFences) {
+    std::optional<UINT64> value = m_GpuExecutionFlusher.GetFenceValue(fenceKey);
+    ObjectState* state = m_StateService.GetState(fenceKey);
+    if (!value || !state || state->Destroyed) {
+      continue;
+    }
+    // DirectStorage may still be writing the resources read before the signal.
+    HRESULT hr = static_cast<ID3D12Fence*>(state->Object)->SetEventOnCompletion(*value, nullptr);
+    GITS_ASSERT(hr == S_OK);
+    m_FenceTrackingService.SetFenceValue(fenceKey, *value);
   }
 }
 
@@ -2298,6 +2315,7 @@ void StateTrackingLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
 
   if (m_SubcaptureRange.IsExecutionRangeStart()) {
     m_GpuExecutionFlusher.FlushCommandQueues();
+    UpdateDirectStorageFenceValues();
     m_StateService.RestoreState();
   }
 
@@ -3673,6 +3691,51 @@ void StateTrackingLayer::Post(IDStorageQueueEnqueueStatusCommand& c) {
     return;
   }
   m_DirectStorageQueueService.AddEnqueueStatus(c);
+}
+
+void StateTrackingLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (m_StateRestored) {
+    return;
+  }
+  if (m_AnalyzerResults.RestoreCommandQueueCommand(c.Key)) {
+    LOG_WARNING << "IDStorageQueue::EnqueueSignal (command " << c.Key
+                << ") is pending at subcapture start and is not restored. Waits for value "
+                << c.m_value.Value << " on fence O" << c.m_fence.Key << " will not be satisfied.";
+  }
+  m_DirectStorageFences.insert(c.m_fence.Key);
+
+  m_AccelerationStructuresBuildService.DirectStorageQueueSignal(c.Key, c.m_Object.Key,
+                                                                c.m_fence.Key, c.m_value.Value);
+  m_GpuExecutionFlusher.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                 c.m_value.Value);
+  m_ResourceUsageTrackingService.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                          c.m_value.Value);
+}
+
+void StateTrackingLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (m_StateRestored) {
+    return;
+  }
+  if (m_AnalyzerResults.RestoreCommandQueueCommand(c.Key)) {
+    LOG_WARNING << "IDStorageQueue3::EnqueueRequests (command " << c.Key
+                << ") is pending at subcapture start and is not restored.";
+  }
+
+  m_AccelerationStructuresBuildService.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                              c.m_value.Value);
+  m_GpuExecutionFlusher.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                               c.m_value.Value);
+  m_ResourceUsageTrackingService.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                        c.m_value.Value);
+}
+
+void StateTrackingLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (m_StateRestored) {
+    return;
+  }
+  m_AccelerationStructuresBuildService.DirectStorageQueueSubmit(c.m_Object.Key);
+  m_GpuExecutionFlusher.DirectStorageQueueSubmit(c.m_Object.Key);
+  m_ResourceUsageTrackingService.DirectStorageQueueSubmit(c.m_Object.Key);
 }
 
 void StateTrackingLayer::Post(NvAPI_InitializeCommand& c) {

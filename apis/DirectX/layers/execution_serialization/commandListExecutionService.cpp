@@ -96,12 +96,86 @@ void CommandListExecutionService::CreateCommandQueue(ObjectKey deviceKey,
   m_DeviceByCommandQueue[commandQueueKey] = deviceKey;
 }
 
+void CommandListExecutionService::DirectStorageQueueCommand(ObjectKey queueKey,
+                                                            const Command& command) {
+  auto* execute = new DirectStorageExecute();
+  execute->Command = createCommandSerializer(&command);
+  if (m_GatedDirectStorageQueues.contains(queueKey)) {
+    m_ExecutionTracker.DirectStorageQueueExecute(command.Key, queueKey, execute);
+  } else {
+    m_ExecutionTracker.Execute(command.Key, queueKey, execute);
+    ExecuteReadyExecutables();
+  }
+}
+
+void CommandListExecutionService::DirectStorageQueueWait(ObjectKey queueKey,
+                                                         ObjectKey fenceKey,
+                                                         UINT64 fenceValue,
+                                                         const Command& command) {
+  m_ExecutionTracker.DirectStorageQueueWait(command.Key, queueKey, fenceKey, fenceValue);
+  m_GatedDirectStorageQueues.insert(queueKey);
+  DirectStorageQueueCommand(queueKey, command);
+}
+
+void CommandListExecutionService::DirectStorageQueueSignal(ObjectKey queueKey,
+                                                           ObjectKey fenceKey,
+                                                           UINT64 fenceValue,
+                                                           const Command& command) {
+  DirectStorageQueueCommand(queueKey, command);
+
+  auto* wait = new DirectStorageExecute();
+  wait->Signal = GpuExecutionTracker::TrackedFence{fenceKey, fenceValue};
+  m_ExecutionTracker.DirectStorageQueueExecute(command.Key, queueKey, wait);
+  m_ExecutionTracker.DirectStorageQueueSignal(command.Key, queueKey, fenceKey, fenceValue);
+}
+
+void CommandListExecutionService::DirectStorageQueueSubmit(ObjectKey queueKey,
+                                                           const Command& command) {
+  auto* execute = new DirectStorageExecute();
+  execute->Command = createCommandSerializer(&command);
+  m_ExecutionTracker.DirectStorageQueueExecute(command.Key, queueKey, execute);
+  m_GatedDirectStorageQueues.erase(queueKey);
+  m_ExecutionTracker.DirectStorageQueueSubmit(queueKey);
+  ExecuteReadyExecutables();
+}
+
+void CommandListExecutionService::WarnUnsubmittedDirectStorageWork() {
+  for (const auto& [queueKey, events] : m_ExecutionTracker.GetUnsubmittedDirectStorageEvents()) {
+    LOG_WARNING << "Execution serialization - DirectStorage queue O" << queueKey
+                << " has commands without IDStorageQueue::Submit at the end of the range. "
+                   "They and the work waiting for them are not serialized";
+  }
+}
+
+void CommandListExecutionService::ExecuteDirectStorage(DirectStorageExecute& execute) {
+  if (execute.Command) {
+    m_Recorder.Record(*execute.Command);
+  }
+  if (!execute.Signal) {
+    return;
+  }
+  // Submit and wait for the signal on the CPU before recording work that depends on it.
+  IDStorageQueueSubmitCommand submit;
+  submit.Key = GetUniqueCommandKey();
+  submit.m_Object.Key = execute.CommandQueueKey;
+  m_Recorder.Record(IDStorageQueueSubmitSerializer(submit));
+
+  ID3D12FenceGetCompletedValueCommand getCompletedValue;
+  getCompletedValue.Key = GetUniqueCommandKey();
+  getCompletedValue.m_Object.Key = execute.Signal->Key;
+  getCompletedValue.m_Result.Value = execute.Signal->Value;
+  m_Recorder.Record(ID3D12FenceGetCompletedValueSerializer(getCompletedValue));
+}
+
 void CommandListExecutionService::ExecuteReadyExecutables() {
   std::vector<GpuExecutionTracker::Executable*>& executables =
       m_ExecutionTracker.GetReadyExecutables();
   for (GpuExecutionTracker::Executable* executable : executables) {
-    Execute* executeCommandLists = static_cast<Execute*>(executable);
-    ExecuteExecutable(*executeCommandLists);
+    if (auto* directStorage = dynamic_cast<DirectStorageExecute*>(executable)) {
+      ExecuteDirectStorage(*directStorage);
+    } else {
+      ExecuteExecutable(*static_cast<Execute*>(executable));
+    }
     delete executable;
   }
   executables.clear();

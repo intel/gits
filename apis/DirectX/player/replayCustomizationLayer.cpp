@@ -745,6 +745,29 @@ void ReplayCustomizationLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& c) 
   m_GpuExecutionTracker.FenceSignal(c.Key, c.m_pFenceToSignal.Key, c.m_FenceValueToSignal.Value);
 }
 
+void ReplayCustomizationLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  if (c.Skip || !m_NonIncrementalFenceWait) {
+    return;
+  }
+  m_GpuExecutionTracker.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                 c.m_value.Value);
+}
+
+void ReplayCustomizationLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  if (c.Skip || !m_NonIncrementalFenceWait) {
+    return;
+  }
+  m_GpuExecutionTracker.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                               c.m_value.Value);
+}
+
+void ReplayCustomizationLayer::Post(IDStorageQueueSubmitCommand& c) {
+  if (c.Skip || !m_NonIncrementalFenceWait) {
+    return;
+  }
+  m_GpuExecutionTracker.DirectStorageQueueSubmit(c.m_Object.Key);
+}
+
 void ReplayCustomizationLayer::Post(ID3D12DeviceCreateCommittedResourceCommand& c) {
   if (c.Skip || c.m_Result.Value != S_OK ||
       (m_UseAddressPinning && !IsStateRestoreKey(c.m_ppvResource.Key))) {

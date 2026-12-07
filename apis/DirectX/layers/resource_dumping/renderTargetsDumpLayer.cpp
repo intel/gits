@@ -474,6 +474,18 @@ void RenderTargetsDumpLayer::Post(ID3D12CommandQueueSignalCommand& c) {
   m_ResourceDump.CommandQueueSignal(c.Key, c.m_Object.Key, c.m_pFence.Key, c.m_Value.Value);
 }
 
+void RenderTargetsDumpLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  m_ResourceDump.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void RenderTargetsDumpLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  m_ResourceDump.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void RenderTargetsDumpLayer::Post(IDStorageQueueSubmitCommand& c) {
+  m_ResourceDump.DirectStorageQueueSubmit(c.m_Object.Key);
+}
+
 void RenderTargetsDumpLayer::Post(ID3D12FenceSignalCommand& c) {
   m_ResourceDump.FenceSignal(c.Key, c.m_Object.Key, c.m_Value.Value);
 }

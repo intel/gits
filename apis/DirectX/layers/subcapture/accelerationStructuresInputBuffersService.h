@@ -43,6 +43,15 @@ public:
   void CommandQueueWait(ID3D12CommandQueueWaitCommand& c);
   void CommandQueueSignal(ID3D12CommandQueueSignalCommand& c);
   void FenceSignal(CommandKey key, ObjectKey fenceKey, UINT64 fenceValue);
+  void DirectStorageQueueWait(CommandKey key,
+                              ObjectKey queueKey,
+                              ObjectKey fenceKey,
+                              UINT64 fenceValue);
+  void DirectStorageQueueSignal(CommandKey key,
+                                ObjectKey queueKey,
+                                ObjectKey fenceKey,
+                                UINT64 fenceValue);
+  void DirectStorageQueueSubmit(ObjectKey queueKey);
 
   void StoreBufferRegion(ObjectKey bufferKey, unsigned bufferOffset, unsigned bufferSize);
   void StoreBuffers(CommandKey commandKey, ID3D12GraphicsCommandList* commandList);

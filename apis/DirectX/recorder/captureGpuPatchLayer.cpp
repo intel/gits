@@ -104,6 +104,21 @@ void CaptureGpuPatchLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& c) {
   m_GpuPatchDump.FenceSignal(c.Key, c.m_pFenceToSignal.Key, c.m_FenceValueToSignal.Value);
 }
 
+void CaptureGpuPatchLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  m_GpuPatchDump.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void CaptureGpuPatchLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  m_GpuPatchDump.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void CaptureGpuPatchLayer::Post(IDStorageQueueSubmitCommand& c) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  m_GpuPatchDump.DirectStorageQueueSubmit(c.m_Object.Key);
+}
+
 void CaptureGpuPatchLayer::Post(IDXGISwapChainPresentCommand& c) {
   if (!(c.m_Flags.Value & DXGI_PRESENT_TEST)) {
     std::lock_guard<std::mutex> lock(m_Mutex);

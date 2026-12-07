@@ -38,6 +38,15 @@ public:
                           ObjectKey fenceKey,
                           UINT64 fenceValue);
   void FenceSignal(CommandKey commandKey, ObjectKey fenceKey, UINT64 fenceValue);
+  void DirectStorageQueueWait(CommandKey commandKey,
+                              ObjectKey queueKey,
+                              ObjectKey fenceKey,
+                              UINT64 fenceValue);
+  void DirectStorageQueueSignal(CommandKey commandKey,
+                                ObjectKey queueKey,
+                                ObjectKey fenceKey,
+                                UINT64 fenceValue);
+  void DirectStorageQueueSubmit(ObjectKey queueKey);
 
   std::vector<ObjectKey> GetOrderedResources();
 

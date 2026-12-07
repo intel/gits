@@ -38,6 +38,9 @@ public:
   void Post(ID3D12FenceSignalCommand& command) override;
   void Post(ID3D12DeviceCreateFenceCommand& command) override;
   void Post(ID3D12Device3EnqueueMakeResidentCommand& command) override;
+  void Post(IDStorageQueueEnqueueSignalCommand& command) override;
+  void Post(IDStorageQueue3EnqueueRequestsCommand& command) override;
+  void Post(IDStorageQueueSubmitCommand& command) override;
 
 private:
   bool Record() const {

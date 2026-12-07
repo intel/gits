@@ -125,6 +125,20 @@ void AccelerationStructuresDumpLayer::Post(ID3D12CommandQueueSignalCommand& c) {
                                                   c.m_Value.Value);
 }
 
+void AccelerationStructuresDumpLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  m_AccelerationStructuresDump.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                        c.m_value.Value);
+}
+
+void AccelerationStructuresDumpLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  m_AccelerationStructuresDump.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                      c.m_value.Value);
+}
+
+void AccelerationStructuresDumpLayer::Post(IDStorageQueueSubmitCommand& c) {
+  m_AccelerationStructuresDump.DirectStorageQueueSubmit(c.m_Object.Key);
+}
+
 void AccelerationStructuresDumpLayer::Post(ID3D12FenceSignalCommand& c) {
   m_AccelerationStructuresDump.FenceSignal(c.Key, c.m_Object.Key, c.m_Value.Value);
 }

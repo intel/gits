@@ -152,6 +152,10 @@ void DirectStorageLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
   requests.NewOffsets.resize(count);
   c.m_numRequests.Value = count;
   if (count == 0) {
+    // A skipped batch does not wait for its fence.
+    c.m_fence.Key = 0;
+    c.m_fence.Value = nullptr;
+    c.m_value.Value = 0;
     c.Skip = true;
   }
 }

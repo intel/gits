@@ -151,5 +151,25 @@ void RtasCacheLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& command) {
   }
 }
 
+void RtasCacheLayer::Post(IDStorageQueueEnqueueSignalCommand& command) {
+  if (Record()) {
+    m_Serializer.DirectStorageQueueSignal(command.Key, command.m_Object.Key, command.m_fence.Key,
+                                          command.m_value.Value);
+  }
+}
+
+void RtasCacheLayer::Post(IDStorageQueue3EnqueueRequestsCommand& command) {
+  if (Record()) {
+    m_Serializer.DirectStorageQueueWait(command.Key, command.m_Object.Key, command.m_fence.Key,
+                                        command.m_value.Value);
+  }
+}
+
+void RtasCacheLayer::Post(IDStorageQueueSubmitCommand& command) {
+  if (Record()) {
+    m_Serializer.DirectStorageQueueSubmit(command.m_Object.Key);
+  }
+}
+
 } // namespace DirectX
 } // namespace gits

@@ -358,6 +358,27 @@ void AnalyzerRaytracingService::FenceSignal(CommandKey key, ObjectKey fenceKey, 
   m_BindingTablesDump.FenceSignal(key, fenceKey, fenceValue);
 }
 
+void AnalyzerRaytracingService::DirectStorageQueueWait(CommandKey key,
+                                                       ObjectKey queueKey,
+                                                       ObjectKey fenceKey,
+                                                       UINT64 fenceValue) {
+  m_InstancesDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+  m_BindingTablesDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+}
+
+void AnalyzerRaytracingService::DirectStorageQueueSignal(CommandKey key,
+                                                         ObjectKey queueKey,
+                                                         ObjectKey fenceKey,
+                                                         UINT64 fenceValue) {
+  m_InstancesDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+  m_BindingTablesDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+}
+
+void AnalyzerRaytracingService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_InstancesDump.DirectStorageQueueSubmit(queueKey);
+  m_BindingTablesDump.DirectStorageQueueSubmit(queueKey);
+}
+
 void AnalyzerRaytracingService::GetGPUVirtualAddress(ID3D12ResourceGetGPUVirtualAddressCommand& c) {
   m_ResourceByKey[c.m_Object.Key] = c.m_Object.Value;
 }

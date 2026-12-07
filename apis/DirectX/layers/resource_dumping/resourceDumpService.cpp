@@ -167,5 +167,23 @@ void ResourceDumpService::FenceSignal(CommandKey key, ObjectKey fenceKey, UINT64
   m_ResourceDump.FenceSignal(key, fenceKey, fenceValue);
 }
 
+void ResourceDumpService::DirectStorageQueueWait(CommandKey key,
+                                                 ObjectKey queueKey,
+                                                 ObjectKey fenceKey,
+                                                 UINT64 fenceValue) {
+  m_ResourceDump.DirectStorageQueueWait(key, queueKey, fenceKey, fenceValue);
+}
+
+void ResourceDumpService::DirectStorageQueueSignal(CommandKey key,
+                                                   ObjectKey queueKey,
+                                                   ObjectKey fenceKey,
+                                                   UINT64 fenceValue) {
+  m_ResourceDump.DirectStorageQueueSignal(key, queueKey, fenceKey, fenceValue);
+}
+
+void ResourceDumpService::DirectStorageQueueSubmit(ObjectKey queueKey) {
+  m_ResourceDump.DirectStorageQueueSubmit(queueKey);
+}
+
 } // namespace DirectX
 } // namespace gits

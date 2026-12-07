@@ -75,10 +75,27 @@ public:
     return m_QueueEvents;
   }
 
+  // DirectStorage events take effect at Submit. Automatic submission is not tracked and a wait
+  // on a null fence is ignored.
+  void DirectStorageQueueWait(CommandKey callKey,
+                              ObjectKey queueKey,
+                              ObjectKey fenceKey,
+                              UINT64 fenceValue);
+  void DirectStorageQueueSignal(CommandKey callKey,
+                                ObjectKey queueKey,
+                                ObjectKey fenceKey,
+                                UINT64 fenceValue);
+  void DirectStorageQueueExecute(CommandKey callKey, ObjectKey queueKey, Executable* executable);
+  void DirectStorageQueueSubmit(ObjectKey queueKey);
+  std::unordered_map<ObjectKey, std::vector<QueueEvent*>>& GetUnsubmittedDirectStorageEvents() {
+    return m_UnsubmittedDirectStorageEvents;
+  }
+
 private:
   std::unordered_map<ObjectKey, std::deque<QueueEvent*>> m_QueueEvents;
   std::unordered_map<ObjectKey, UINT64> m_SignaledFences;
   std::vector<Executable*> m_ReadyExecutables;
+  std::unordered_map<ObjectKey, std::vector<QueueEvent*>> m_UnsubmittedDirectStorageEvents;
 };
 
 } // namespace DirectX

@@ -54,6 +54,15 @@ public:
                           ObjectKey fenceKey,
                           UINT64 fenceValue);
   void FenceSignal(CommandKey key, ObjectKey fenceKey, UINT64 fenceValue);
+  void DirectStorageQueueWait(CommandKey key,
+                              ObjectKey queueKey,
+                              ObjectKey fenceKey,
+                              UINT64 fenceValue);
+  void DirectStorageQueueSignal(CommandKey key,
+                                ObjectKey queueKey,
+                                ObjectKey fenceKey,
+                                UINT64 fenceValue);
+  void DirectStorageQueueSubmit(ObjectKey queueKey);
   void WaitUntilDumped();
   std::string FormatToString(DXGI_FORMAT value);
 

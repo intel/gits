@@ -211,6 +211,36 @@ void CpuPatchLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& command) {
   }
 }
 
+void CpuPatchLayer::Post(IDStorageQueueEnqueueSignalCommand& command) {
+  if (m_Mode == Mode::Store) {
+    m_InstancesDump->DirectStorageQueueSignal(command.Key, command.m_Object.Key,
+                                              command.m_fence.Key, command.m_value.Value);
+    m_BindingTableDump->DirectStorageQueueSignal(command.Key, command.m_Object.Key,
+                                                 command.m_fence.Key, command.m_value.Value);
+    m_ExecuteIndirectDump->DirectStorageQueueSignal(command.Key, command.m_Object.Key,
+                                                    command.m_fence.Key, command.m_value.Value);
+  }
+}
+
+void CpuPatchLayer::Post(IDStorageQueue3EnqueueRequestsCommand& command) {
+  if (m_Mode == Mode::Store) {
+    m_InstancesDump->DirectStorageQueueWait(command.Key, command.m_Object.Key, command.m_fence.Key,
+                                            command.m_value.Value);
+    m_BindingTableDump->DirectStorageQueueWait(command.Key, command.m_Object.Key,
+                                               command.m_fence.Key, command.m_value.Value);
+    m_ExecuteIndirectDump->DirectStorageQueueWait(command.Key, command.m_Object.Key,
+                                                  command.m_fence.Key, command.m_value.Value);
+  }
+}
+
+void CpuPatchLayer::Post(IDStorageQueueSubmitCommand& command) {
+  if (m_Mode == Mode::Store) {
+    m_InstancesDump->DirectStorageQueueSubmit(command.m_Object.Key);
+    m_BindingTableDump->DirectStorageQueueSubmit(command.m_Object.Key);
+    m_ExecuteIndirectDump->DirectStorageQueueSubmit(command.m_Object.Key);
+  }
+}
+
 void CpuPatchLayer::Post(IDXGISwapChainPresentCommand& command) {
   if (command.m_Flags.Value & DXGI_PRESENT_TEST || IsStateRestoreKey(command.Key)) {
     return;

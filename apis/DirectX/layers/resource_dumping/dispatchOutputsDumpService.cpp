@@ -94,6 +94,18 @@ void DispatchOutputsDumpService::CommandQueueSignal(ID3D12CommandQueueSignalComm
   m_ResourceDump.CommandQueueSignal(c.Key, c.m_Object.Key, c.m_pFence.Key, c.m_Value.Value);
 }
 
+void DispatchOutputsDumpService::DirectStorageQueueWait(IDStorageQueue3EnqueueRequestsCommand& c) {
+  m_ResourceDump.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void DispatchOutputsDumpService::DirectStorageQueueSignal(IDStorageQueueEnqueueSignalCommand& c) {
+  m_ResourceDump.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key, c.m_value.Value);
+}
+
+void DispatchOutputsDumpService::DirectStorageQueueSubmit(IDStorageQueueSubmitCommand& c) {
+  m_ResourceDump.DirectStorageQueueSubmit(c.m_Object.Key);
+}
+
 void DispatchOutputsDumpService::FenceSignal(ID3D12FenceSignalCommand& c) {
   m_ResourceDump.FenceSignal(c.Key, c.m_Object.Key, c.m_Value.Value);
 }
