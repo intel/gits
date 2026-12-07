@@ -24,6 +24,8 @@ namespace DirectX {
 
 namespace {
 
+Microsoft::WRL::ComPtr<IDxcUtils> g_DxcUtils;
+
 HRESULT CreateDxcUtils(IDxcUtils** utils) {
   // dxcompiler.dll is delay loaded, guard against missing dll
   __try {
@@ -34,17 +36,16 @@ HRESULT CreateDxcUtils(IDxcUtils** utils) {
 }
 
 IDxcUtils* GetDxcUtils() {
-  static Microsoft::WRL::ComPtr<IDxcUtils> utils;
   static bool initialized = false;
   if (!initialized) {
     initialized = true;
-    HRESULT hr = CreateDxcUtils(utils.ReleaseAndGetAddressOf());
+    HRESULT hr = CreateDxcUtils(g_DxcUtils.ReleaseAndGetAddressOf());
     if (FAILED(hr)) {
       LOG_ERROR << "PipelineStateDump: Failed to create DXC utils instance";
-      utils.Reset();
+      g_DxcUtils.Reset();
     }
   }
-  return utils.Get();
+  return g_DxcUtils.Get();
 }
 
 Microsoft::WRL::ComPtr<ID3D12ShaderReflection> CreateReflection(
@@ -179,6 +180,10 @@ private:
 };
 
 } // namespace
+
+void ReleaseShaderReflection() {
+  g_DxcUtils.Reset();
+}
 
 std::shared_ptr<const ShaderBindings> ReflectShaderBindings(const D3D12_SHADER_BYTECODE& bytecode) {
   if (!bytecode.pShaderBytecode || !bytecode.BytecodeLength) {

@@ -37,6 +37,8 @@ struct ShaderBindings {
 // Results are cached by bytecode hash
 std::shared_ptr<const ShaderBindings> ReflectShaderBindings(const D3D12_SHADER_BYTECODE& bytecode);
 
+void ReleaseShaderReflection();
+
 class PipelineShaderBindings {
 public:
   void Reset();

@@ -18,6 +18,8 @@ namespace DirectX {
 
 namespace {
 
+Microsoft::WRL::ComPtr<IDxcCompiler3> g_DxcCompiler;
+
 HRESULT CreateDxcCompiler(IDxcCompiler3** compiler) {
   // dxcompiler.dll is delay loaded, guard against missing dll
   __try {
@@ -29,17 +31,16 @@ HRESULT CreateDxcCompiler(IDxcCompiler3** compiler) {
 }
 
 IDxcCompiler3* GetDxcCompiler() {
-  static Microsoft::WRL::ComPtr<IDxcCompiler3> compiler;
   static bool initialized = false;
   if (!initialized) {
     initialized = true;
-    HRESULT hr = CreateDxcCompiler(compiler.ReleaseAndGetAddressOf());
+    HRESULT hr = CreateDxcCompiler(g_DxcCompiler.ReleaseAndGetAddressOf());
     if (FAILED(hr)) {
       LOG_ERROR << "PipelineStateDump: Failed to create DXC compiler instance";
-      compiler.Reset();
+      g_DxcCompiler.Reset();
     }
   }
-  return compiler.Get();
+  return g_DxcCompiler.Get();
 }
 
 bool DisassembleDxc(const D3D12_SHADER_BYTECODE& bytecode, std::string& out) {
@@ -86,6 +87,10 @@ bool DisassembleFxc(const D3D12_SHADER_BYTECODE& bytecode, std::string& out) {
 }
 
 } // namespace
+
+void ReleaseShaderDisassembler() {
+  g_DxcCompiler.Reset();
+}
 
 std::string DisassembleShader(const D3D12_SHADER_BYTECODE& bytecode) {
   if (!bytecode.pShaderBytecode || !bytecode.BytecodeLength) {

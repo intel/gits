@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "pipelineStateDumpLayer.h"
+#include "shaderDisassembler.h"
 #include "configurationLib.h"
 #include "log.h"
 
@@ -39,6 +40,8 @@ PipelineStateDumpLayer::~PipelineStateDumpLayer() {
     delete[] desc->pParameters;
     delete[] desc->pStaticSamplers;
   }
+  ReleaseShaderReflection();
+  ReleaseShaderDisassembler();
 }
 
 void PipelineStateDumpLayer::Post(IUnknownReleaseCommand& c) {

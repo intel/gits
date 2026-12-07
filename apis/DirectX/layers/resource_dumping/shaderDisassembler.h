@@ -16,5 +16,7 @@ namespace DirectX {
 
 std::string DisassembleShader(const D3D12_SHADER_BYTECODE& bytecode);
 
+void ReleaseShaderDisassembler();
+
 } // namespace DirectX
 } // namespace gits
