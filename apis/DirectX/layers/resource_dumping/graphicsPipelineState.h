@@ -25,8 +25,7 @@ namespace DirectX {
 
 class GraphicsPipelineState {
 public:
-  GraphicsPipelineState(DescriptorHeapTracker& descriptorService)
-      : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {}
+  GraphicsPipelineState(DescriptorHeapTracker& descriptorService);
   void Reset();
   void SetStateDesc(const D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument* stateDesc) {
     m_StateDesc = stateDesc;
@@ -81,6 +80,7 @@ private:
 private:
   PipelineBindingState m_BindingState;
   PipelineShaderBindings m_ShaderBindings;
+  bool m_DumpOnlyUsedBindings{};
   bool m_ShaderBindingsValid{};
   bool m_ShaderBindingsFailed{};
   DescriptorHeapTracker& m_DescriptorService;

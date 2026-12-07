@@ -20,6 +20,17 @@
 namespace gits {
 namespace DirectX {
 
+struct UavView {
+  ObjectKey ResourceKey{};
+  bool HasDesc{};
+  unsigned MipSlice{};
+  unsigned FirstArraySlice{};
+  unsigned ArraySize{UINT_MAX};
+  unsigned PlaneSlice{};
+
+  bool operator==(const UavView&) const = default;
+};
+
 class PipelineBindingState {
 public:
   PipelineBindingState(DescriptorHeapTracker& descriptorService)
@@ -42,6 +53,7 @@ public:
                              unsigned resourceOffset);
   // usedBindings - if set only bindings referenced by shaders are dumped
   void DumpState(std::ofstream& stream, const PipelineShaderBindings* usedBindings = nullptr);
+  std::vector<UavView> GetUAVs(const PipelineShaderBindings* usedBindings);
 
 private:
   void DumpShaderResourceView(std::ofstream& stream, const D3D12_SHADER_RESOURCE_VIEW_DESC& desc);

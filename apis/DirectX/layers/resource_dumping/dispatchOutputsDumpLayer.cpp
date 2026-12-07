@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "dispatchOutputsDumpLayer.h"
+#include "descriptorHeapTracker.h"
 #include "keyUtils.h"
 #include "log.h"
 #include "exception.h"
@@ -50,10 +51,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateCommittedResourceCommand& 
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialResourceState.Value);
@@ -64,10 +62,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device4CreateCommittedResource1Command
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialResourceState.Value);
@@ -78,10 +73,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device8CreateCommittedResource2Command
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialResourceState.Value);
@@ -92,10 +84,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device10CreateCommittedResource3Comman
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialLayout.Value);
@@ -106,10 +95,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device16CreateCommittedResource4Comman
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialLayout.Value);
@@ -117,10 +103,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device16CreateCommittedResource4Comman
 }
 
 void DispatchOutputsDumpLayer::Post(INTC_D3D12_CreateCommittedResourceCommand& c) {
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialResourceState.Value);
@@ -131,10 +114,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreatePlacedResourceCommand& c) 
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialState.Value);
@@ -145,10 +125,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device8CreatePlacedResource1Command& c
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialState.Value);
@@ -159,10 +136,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device10CreatePlacedResource2Command& 
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialLayout.Value);
@@ -173,10 +147,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device16CreatePlacedResource3Command& 
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialLayout.Value);
@@ -184,10 +155,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device16CreatePlacedResource3Command& 
 }
 
 void DispatchOutputsDumpLayer::Post(INTC_D3D12_CreatePlacedResourceCommand& c) {
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialState.Value);
@@ -198,10 +166,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateReservedResourceCommand& c
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialState.Value);
@@ -212,10 +177,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device4CreateReservedResource1Command&
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialState.Value);
@@ -226,10 +188,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device10CreateReservedResource2Command
   if (c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
     return;
   }
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialLayout.Value);
@@ -237,10 +196,7 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device10CreateReservedResource2Command
 }
 
 void DispatchOutputsDumpLayer::Post(INTC_D3D12_CreateReservedResourceCommand& c) {
-  if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.CreateResource(static_cast<ID3D12Resource*>(*c.m_ppvResource.Value),
-                                             c.m_ppvResource.Key);
-  } else {
+  if (!m_InAnalysis) {
     m_DispatchOutputsDumpService.CreateResource(
         static_cast<ID3D12Resource*>(*c.m_ppvResource.Value), c.m_ppvResource.Key,
         c.m_InitialState.Value);
@@ -265,166 +221,67 @@ void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateDescriptorHeapCommand& c) 
 
 void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateRenderTargetViewCommand& c) {
   if (m_InAnalysis) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::RTV;
-    if (c.m_pDesc.Value) {
-      descriptor->RenderTargetViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+    m_DispatchOutputsAnalyzer.CreateRenderTargetView(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateRenderTargetViewCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.CreateRenderTargetView(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateDepthStencilViewCommand& c) {
   if (m_InAnalysis) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::DSV;
-    if (c.m_pDesc.Value) {
-      descriptor->DepthStencilViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
-  }
-}
-
-void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateRenderTargetViewCommand& c) {
-  if (m_InAnalysis && c.m_Result.Value == S_OK) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::RTV;
-    if (c.m_pDesc.Value) {
-      descriptor->RenderTargetViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+    m_DispatchOutputsAnalyzer.CreateDepthStencilView(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateDepthStencilViewCommand& c) {
-  if (m_InAnalysis && c.m_Result.Value == S_OK) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::DSV;
-    if (c.m_pDesc.Value) {
-      descriptor->DepthStencilViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.CreateDepthStencilView(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateShaderResourceViewCommand& c) {
   if (m_InAnalysis) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::SRV;
-    if (c.m_pDesc.Value) {
-      descriptor->ShaderResourceViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+    m_DispatchOutputsAnalyzer.CreateShaderResourceView(c);
   }
 }
 
-void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateUnorderedAccessViewCommand& c) {
+void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateShaderResourceViewCommand& c) {
   if (m_InAnalysis) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->UavCounterResourceKey = c.m_pCounterResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::UAV;
-    if (c.m_pDesc.Value) {
-      descriptor->UnorderedAccessViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+    m_DispatchOutputsAnalyzer.CreateShaderResourceView(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateConstantBufferViewCommand& c) {
   if (m_InAnalysis) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pDesc.BufferLocationKey;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::CBV;
-    if (c.m_pDesc.Value) {
-      descriptor->ConstantBufferViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
-  }
-}
-
-void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateShaderResourceViewCommand& c) {
-  if (m_InAnalysis && c.m_Result.Value == S_OK) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::SRV;
-    if (c.m_pDesc.Value) {
-      descriptor->ShaderResourceViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
-  }
-}
-
-void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateUnorderedAccessViewCommand& c) {
-  if (m_InAnalysis && c.m_Result.Value == S_OK) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pResource.Key;
-    descriptor->UavCounterResourceKey = c.m_pCounterResource.Key;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::UAV;
-    if (c.m_pDesc.Value) {
-      descriptor->UnorderedAccessViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+    m_DispatchOutputsAnalyzer.CreateConstantBufferView(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateConstantBufferViewCommand& c) {
-  if (m_InAnalysis && c.m_Result.Value == S_OK) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->ResourceKey = c.m_pDesc.BufferLocationKey;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::CBV;
-    if (c.m_pDesc.Value) {
-      descriptor->ConstantBufferViewDesc = *c.m_pDesc.Value;
-      descriptor->IsDesc = true;
-    }
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.CreateConstantBufferView(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateSamplerCommand& c) {
   if (m_InAnalysis) {
-    auto* descriptor = new DescriptorHeapTracker::Descriptor{};
-    descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
-    descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
-    descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::Sampler;
-    GITS_ASSERT(c.m_pDesc.Value);
-    descriptor->SamplerDesc = *c.m_pDesc.Value;
-    descriptor->IsDesc = true;
-    m_DispatchOutputsAnalyzer.CreateDescriptor(descriptor);
+    m_DispatchOutputsAnalyzer.CreateSampler(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateUnorderedAccessViewCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.CreateUnorderedAccessView(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12Device15TryCreateUnorderedAccessViewCommand& c) {
+  if (m_InAnalysis && c.m_Result.Value == S_OK) {
+    m_DispatchOutputsAnalyzer.CreateUnorderedAccessView(c);
   }
 }
 
@@ -443,6 +300,18 @@ void DispatchOutputsDumpLayer::Post(ID3D12DeviceCopyDescriptorsCommand& c) {
 void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateRootSignatureCommand& c) {
   if (m_InAnalysis) {
     m_DispatchOutputsAnalyzer.CreateRootSignature(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12DeviceCreateComputePipelineStateCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.CreateComputePipelineState(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12Device2CreatePipelineStateCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.CreatePipelineState(c);
   }
 }
 
@@ -521,13 +390,19 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& c) 
 
 void DispatchOutputsDumpLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
   if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.ClearCommandList(c.m_Object.Key);
+    m_DispatchOutputsAnalyzer.Reset(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.SetPipelineState(c);
   }
 }
 
 void DispatchOutputsDumpLayer::Post(ID3D12GraphicsCommandListClearStateCommand& c) {
   if (m_InAnalysis) {
-    m_DispatchOutputsAnalyzer.ClearCommandList(c.m_Object.Key);
+    m_DispatchOutputsAnalyzer.ClearState(c);
   }
 }
 

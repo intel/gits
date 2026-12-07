@@ -27,6 +27,8 @@ PipelineStateDumpLayer::PipelineStateDumpLayer()
     std::filesystem::create_directories(dumpDir);
   }
   m_DumpDir = dumpDir;
+  m_DumpOnlyUsedBindings =
+      Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings;
 }
 
 PipelineStateDumpLayer::~PipelineStateDumpLayer() {

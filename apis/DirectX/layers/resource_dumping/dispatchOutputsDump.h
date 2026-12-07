@@ -7,8 +7,8 @@
 // ===================== end_copyright_notice ==============================
 
 #pragma once
-#include "arguments.h"
 
+#include "arguments.h"
 #include "resourceDump.h"
 
 namespace gits {

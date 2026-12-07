@@ -7,14 +7,13 @@
 // ===================== end_copyright_notice ==============================
 
 #pragma once
-#include "arguments.h"
 
+#include "arguments.h"
 #include "commandsAuto.h"
 #include "resourceStateTracker.h"
 #include "dispatchOutputsDump.h"
 #include "dispatchOutputsAnalyzer.h"
 #include "configurationLib.h"
-#include "bit_range.h"
 
 namespace gits {
 namespace DirectX {
@@ -49,21 +48,17 @@ public:
 
 private:
   bool DumpComputeOutput(ID3D12GraphicsCommandList* commandList,
-                         ObjectKey resourceKey,
+                         const UavView& uavView,
                          ID3D12Resource* resource,
-                         unsigned slot,
                          unsigned frame,
                          unsigned frameDispatch,
                          unsigned commandListDispatch);
-  bool IsUav(BarrierState resourceState) const;
 
 private:
   ResourceStateTracker m_ResourceStateTracker;
   std::unordered_map<ObjectKey, ID3D12Resource*> m_ResourceByKey;
   DispatchOutputsDump m_ResourceDump;
   DispatchOutputsAnalyzer& m_DispatchOutputsAnalyzer;
-  bool m_SkipUnboundedHeaps{};
-  BitRange m_SlotResourcesRange;
   std::wstring m_DumpPath;
   bool m_DryRun{};
 

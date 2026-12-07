@@ -23,8 +23,7 @@ namespace DirectX {
 
 class ComputePipelineState {
 public:
-  ComputePipelineState(DescriptorHeapTracker& descriptorService)
-      : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {}
+  ComputePipelineState(DescriptorHeapTracker& descriptorService, bool dumpOnlyUsedBindings);
   void Reset();
   void SetStateDesc(const D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument* stateDesc) {
     m_StateDesc = stateDesc;
@@ -58,6 +57,11 @@ public:
   void SetComputeRootDescriptorTable(
       ID3D12GraphicsCommandListSetComputeRootDescriptorTableCommand& c);
 
+  CommandKey GetDispatchKey() {
+    return m_Dispatch.has_value() ? m_Dispatch->Key : 0;
+  };
+  std::vector<UavView> GetUAVs();
+
 private:
   void DumpState(std::ofstream& stream);
   void DumpStateDesc(std::ofstream& stream);
@@ -66,6 +70,7 @@ private:
 private:
   PipelineBindingState m_BindingState;
   PipelineShaderBindings m_ShaderBindings;
+  bool m_DumpOnlyUsedBindings{};
   bool m_ShaderBindingsValid{};
   bool m_ShaderBindingsFailed{};
   DescriptorHeapTracker& m_DescriptorService;

@@ -11,6 +11,8 @@
 #include "to_string/enumToStrAuto.h"
 #include "log.h"
 
+#include <algorithm>
+
 namespace gits {
 namespace DirectX {
 
@@ -242,6 +244,125 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
       }
     }
   }
+}
+
+std::vector<UavView> PipelineBindingState::GetUAVs(const PipelineShaderBindings* usedBindings) {
+  std::vector<UavView> uavs;
+  if (!m_RootSignatureDesc) {
+    return uavs;
+  }
+  auto addUavView = [&uavs](const UavView& view) {
+    if (view.ResourceKey && std::find(uavs.begin(), uavs.end(), view) == uavs.end()) {
+      uavs.push_back(view);
+    }
+  };
+  auto addUav = [&addUavView](ObjectKey key) {
+    UavView view{};
+    view.ResourceKey = key;
+    addUavView(view);
+  };
+  auto addUavDesc = [&addUavView](ObjectKey key, const D3D12_UNORDERED_ACCESS_VIEW_DESC& desc) {
+    UavView view{};
+    view.ResourceKey = key;
+    view.HasDesc = true;
+    switch (desc.ViewDimension) {
+    case D3D12_UAV_DIMENSION_TEXTURE1D:
+      view.MipSlice = desc.Texture1D.MipSlice;
+      view.ArraySize = 1;
+      break;
+    case D3D12_UAV_DIMENSION_TEXTURE1DARRAY:
+      view.MipSlice = desc.Texture1DArray.MipSlice;
+      view.FirstArraySlice = desc.Texture1DArray.FirstArraySlice;
+      view.ArraySize = desc.Texture1DArray.ArraySize;
+      break;
+    case D3D12_UAV_DIMENSION_TEXTURE2D:
+      view.MipSlice = desc.Texture2D.MipSlice;
+      view.PlaneSlice = desc.Texture2D.PlaneSlice;
+      view.ArraySize = 1;
+      break;
+    case D3D12_UAV_DIMENSION_TEXTURE2DARRAY:
+      view.MipSlice = desc.Texture2DArray.MipSlice;
+      view.FirstArraySlice = desc.Texture2DArray.FirstArraySlice;
+      view.ArraySize = desc.Texture2DArray.ArraySize;
+      view.PlaneSlice = desc.Texture2DArray.PlaneSlice;
+      break;
+    case D3D12_UAV_DIMENSION_TEXTURE2DMS:
+      view.ArraySize = 1;
+      break;
+    case D3D12_UAV_DIMENSION_TEXTURE2DMSARRAY:
+      view.FirstArraySlice = desc.Texture2DMSArray.FirstArraySlice;
+      view.ArraySize = desc.Texture2DMSArray.ArraySize;
+      break;
+    case D3D12_UAV_DIMENSION_TEXTURE3D:
+      view.MipSlice = desc.Texture3D.MipSlice;
+      break;
+    default:
+      view.HasDesc = false;
+      break;
+    }
+    addUavView(view);
+  };
+  for (unsigned parameterIndex = 0; parameterIndex < m_RootSignatureDesc->NumParameters;
+       ++parameterIndex) {
+    auto it = m_Bindings.find(parameterIndex);
+    if (it == m_Bindings.end()) {
+      continue;
+    }
+    const D3D12_ROOT_PARAMETER1& rootParameter = m_RootSignatureDesc->pParameters[parameterIndex];
+    const D3D12_SHADER_VISIBILITY visibility = rootParameter.ShaderVisibility;
+    Binding& binding = it->second;
+
+    if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_UAV) {
+      if (binding.Type != D3D12_ROOT_PARAMETER_TYPE_UAV) {
+        continue;
+      }
+      if (usedBindings && !usedBindings->IsUsed(visibility, D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+                                                rootParameter.Descriptor.RegisterSpace,
+                                                rootParameter.Descriptor.ShaderRegister, false)) {
+        continue;
+      }
+      addUav(binding.Descriptor.ResourceKey);
+    } else if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
+      if (binding.Type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
+        continue;
+      }
+      unsigned index = binding.DescriptorTable.DescriptorHeapIndex;
+      for (unsigned rangeIndex = 0; rangeIndex < rootParameter.DescriptorTable.NumDescriptorRanges;
+           ++rangeIndex) {
+        const D3D12_DESCRIPTOR_RANGE1& range =
+            rootParameter.DescriptorTable.pDescriptorRanges[rangeIndex];
+        if (range.NumDescriptors == UINT_MAX) {
+          continue;
+        }
+        if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
+          index =
+              range.OffsetInDescriptorsFromTableStart + binding.DescriptorTable.DescriptorHeapIndex;
+        }
+        if (range.RangeType != D3D12_DESCRIPTOR_RANGE_TYPE_UAV) {
+          index += range.NumDescriptors;
+          continue;
+        }
+        for (unsigned i = 0; i < range.NumDescriptors; ++i, ++index) {
+          if (usedBindings &&
+              !usedBindings->IsUsed(visibility, range.RangeType, range.RegisterSpace,
+                                    range.BaseShaderRegister + i, true)) {
+            continue;
+          }
+          DescriptorHeapTracker::Descriptor* descriptor =
+              m_DescriptorService.GetDescriptor(binding.DescriptorTable.DescriptorHeapKey, index);
+          if (descriptor && descriptor->ResourceKey &&
+              descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::UAV) {
+            if (descriptor->IsDesc) {
+              addUavDesc(descriptor->ResourceKey, descriptor->UnorderedAccessViewDesc);
+            } else {
+              addUav(descriptor->ResourceKey);
+            }
+          }
+        }
+      }
+    }
+  }
+  return uavs;
 }
 
 void PipelineBindingState::DumpShaderResourceView(std::ofstream& stream,

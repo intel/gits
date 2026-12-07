@@ -90,7 +90,8 @@ private:
   ComputePipelineState* GetComputeState(ObjectKey commandListKey) {
     auto& states = m_ComputePipelineStates[commandListKey];
     if (states.empty()) {
-      states.emplace_back(std::make_unique<ComputePipelineState>(m_DescriptorService));
+      states.emplace_back(
+          std::make_unique<ComputePipelineState>(m_DescriptorService, m_DumpOnlyUsedBindings));
     }
     return states.back().get();
   }
@@ -98,6 +99,7 @@ private:
 private:
   DescriptorHeapTracker m_DescriptorService;
   DescriptorRootSignatureService m_RootSignatureService;
+  bool m_DumpOnlyUsedBindings{};
   std::unordered_map<ObjectKey, std::vector<std::unique_ptr<GraphicsPipelineState>>>
       m_GraphicsPipelineStates;
   std::unordered_map<ObjectKey, std::vector<std::unique_ptr<ComputePipelineState>>>

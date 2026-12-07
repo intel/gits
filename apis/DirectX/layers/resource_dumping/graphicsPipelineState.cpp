@@ -17,6 +17,12 @@
 namespace gits {
 namespace DirectX {
 
+GraphicsPipelineState::GraphicsPipelineState(DescriptorHeapTracker& descriptorService)
+    : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {
+  m_DumpOnlyUsedBindings =
+      Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings;
+}
+
 void GraphicsPipelineState::Reset() {
   m_StateDesc = nullptr;
   m_StateStreamDesc = nullptr;
@@ -117,7 +123,7 @@ void GraphicsPipelineState::RSSetViewports(ID3D12GraphicsCommandListRSSetViewpor
 void GraphicsPipelineState::SOSetTargets(ID3D12GraphicsCommandListSOSetTargetsCommand& c) {}
 
 const PipelineShaderBindings* GraphicsPipelineState::GetShaderBindings() {
-  if (!Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings) {
+  if (!m_DumpOnlyUsedBindings) {
     return nullptr;
   }
   if (!m_ShaderBindingsValid) {

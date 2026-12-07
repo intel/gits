@@ -18,6 +18,12 @@
 namespace gits {
 namespace DirectX {
 
+ComputePipelineState::ComputePipelineState(DescriptorHeapTracker& descriptorService,
+                                           bool dumpOnlyUsedBindings)
+    : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {
+  m_DumpOnlyUsedBindings = dumpOnlyUsedBindings;
+}
+
 void ComputePipelineState::Reset() {
   m_StateDesc = nullptr;
   m_StateStreamDesc = nullptr;
@@ -77,7 +83,7 @@ void ComputePipelineState::SetComputeRootDescriptorTable(
 }
 
 const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
-  if (!Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings) {
+  if (!m_DumpOnlyUsedBindings) {
     return nullptr;
   }
   if (!m_ShaderBindingsValid) {
@@ -107,6 +113,10 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
            << m_Dispatch->ThreadGroupCountY << ", " << m_Dispatch->ThreadGroupCountZ << ")\n";
     DumpState(stream);
   }
+}
+
+std::vector<UavView> ComputePipelineState::GetUAVs() {
+  return m_BindingState.GetUAVs(GetShaderBindings());
 }
 
 void ComputePipelineState::DumpState(std::ofstream& stream) {

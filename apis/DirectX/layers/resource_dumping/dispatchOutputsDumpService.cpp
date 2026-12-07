@@ -11,6 +11,7 @@
 #include "yaml-cpp/yaml.h"
 
 #include <d3dx12.h>
+#include <algorithm>
 #include <fstream>
 
 namespace gits {
@@ -19,12 +20,9 @@ namespace DirectX {
 DispatchOutputsDumpService::DispatchOutputsDumpService(
     DispatchOutputsAnalyzer& dispatchOutputsAnalyzer)
     : m_DispatchOutputsAnalyzer(dispatchOutputsAnalyzer),
-      m_ResourceDump(Configurator::Get().directx.features.dispatchOutputsDump.format),
-      m_SlotResourcesRange(
-          Configurator::Get().directx.features.dispatchOutputsDump.dispatchSlotRange) {
+      m_ResourceDump(Configurator::Get().directx.features.dispatchOutputsDump.format) {
   const auto& config = Configurator::Get();
-  m_SkipUnboundedHeaps = config.directx.features.dispatchOutputsDump.skipUnboundedHeaps;
-  m_DryRun = config.directx.features.dispatchOutputsDump.dryRun;
+  m_DryRun = Configurator::Get().directx.features.dispatchOutputsDump.dryRun;
 
   auto& dumpPath = config.common.player.outputDir.empty()
                        ? config.common.player.streamDir / "dispatch_outputs"
@@ -67,36 +65,23 @@ void DispatchOutputsDumpService::Dispatch(ID3D12GraphicsCommandListDispatchComma
                                           unsigned frame,
                                           unsigned frameDispatch,
                                           unsigned commandListDispatch) {
-  std::vector<DispatchOutputsAnalyzer::Bindings>* dispatchBindings =
-      m_DispatchOutputsAnalyzer.GetDispatchBindings(c.Key);
-  if (dispatchBindings) {
-    for (DispatchOutputsAnalyzer::Bindings& slotBindings : *dispatchBindings) {
-      if (slotBindings.Unbounded && m_SkipUnboundedHeaps && !m_DryRun) {
-        LOG_WARNING << "Skipped dumping " << slotBindings.Resources.size()
-                    << " resources from unbounded descriptor heap in frame " << frame
-                    << " dispatch " << frameDispatch << " slot " << slotBindings.Slot;
-        continue;
-      }
-      unsigned resourceIndex{};
-      unsigned resourceCount{};
-      for (ObjectKey resourceKey : slotBindings.Resources) {
-        ++resourceIndex;
-        if (m_SlotResourcesRange[resourceIndex]) {
-          ID3D12Resource* resource = m_ResourceByKey[resourceKey];
-          GITS_ASSERT(resource);
-          if (DumpComputeOutput(c.m_Object.Value, resourceKey, resource, slotBindings.Slot, frame,
-                                frameDispatch, commandListDispatch)) {
-            ++resourceCount;
-            m_DispatchOutputsDryRun.AddDispatch(frame, frameDispatch);
-          }
+  std::vector<UavView>* uavs = m_DispatchOutputsAnalyzer.GetUAVs(c.Key);
+  if (uavs) {
+    unsigned resourceCount{};
+    for (const UavView& uavView : *uavs) {
+      ID3D12Resource* resource = m_ResourceByKey[uavView.ResourceKey];
+      GITS_ASSERT(resource);
+      if (resource->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
+        if (DumpComputeOutput(c.m_Object.Value, uavView, resource, frame, frameDispatch,
+                              commandListDispatch)) {
+          ++resourceCount;
+          m_DispatchOutputsDryRun.AddDispatch(frame, frameDispatch);
         }
       }
-      if (!m_DryRun) {
-        LOG_INFO << "Dumping " << resourceCount << " resources from "
-                 << (slotBindings.Unbounded ? "unbounded" : "bounded")
-                 << " descriptor heap in frame " << frame << " dispatch " << frameDispatch
-                 << " slot " << slotBindings.Slot;
-      }
+    }
+    if (!m_DryRun) {
+      LOG_INFO << "Dumping " << resourceCount << " resources from descriptor heap in frame "
+               << frame << " dispatch " << frameDispatch;
     }
   }
 }
@@ -135,24 +120,35 @@ void DispatchOutputsDumpService::Barrier(ID3D12GraphicsCommandList* commandList,
 }
 
 bool DispatchOutputsDumpService::DumpComputeOutput(ID3D12GraphicsCommandList* commandList,
-                                                   ObjectKey resourceKey,
+                                                   const UavView& uavView,
                                                    ID3D12Resource* resource,
-                                                   unsigned slot,
                                                    unsigned frame,
                                                    unsigned frameDispatch,
                                                    unsigned commandListDispatch) {
+  ObjectKey resourceKey = uavView.ResourceKey;
   D3D12_RESOURCE_DESC desc = resource->GetDesc();
   DXGI_FORMAT format = desc.Format;
 
   unsigned arraySize =
       desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : desc.DepthOrArraySize;
   unsigned minArrayIndex = 0;
-  unsigned maxArrayIndex =
-      desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 0 : desc.DepthOrArraySize - 1;
+  unsigned maxArrayIndex = arraySize - 1;
   unsigned mipLevel = 0;
-  unsigned minSlice = 0;
-  unsigned maxSlice =
-      desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? desc.DepthOrArraySize - 1 : 0;
+  if (uavView.HasDesc && desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
+    minArrayIndex = uavView.FirstArraySlice;
+    if (minArrayIndex >= arraySize) {
+      return false;
+    }
+    if (uavView.ArraySize != UINT_MAX && uavView.ArraySize != 0) {
+      maxArrayIndex = std::min(arraySize - 1, minArrayIndex + uavView.ArraySize - 1);
+    }
+  }
+  if (uavView.HasDesc) {
+    mipLevel = uavView.MipSlice;
+    if (mipLevel >= desc.MipLevels) {
+      return false;
+    }
+  }
 
   std::string formatName = m_ResourceDump.FormatToString(format);
   std::wstring formatNameW(formatName.begin(), formatName.end());
@@ -161,16 +157,27 @@ bool DispatchOutputsDumpService::DumpComputeOutput(ID3D12GraphicsCommandList* co
   HRESULT hr = resource->GetDevice(IID_PPV_ARGS(&device));
   GITS_ASSERT(hr == S_OK);
   unsigned planeCount = D3D12GetFormatPlaneCount(device.Get(), format);
+  if (planeCount == 0) {
+    return false;
+  }
+  unsigned minPlane = 0;
+  unsigned maxPlane = planeCount - 1;
+  if (uavView.HasDesc && planeCount > 1) {
+    if (uavView.PlaneSlice >= planeCount) {
+      return false;
+    }
+    minPlane = maxPlane = uavView.PlaneSlice;
+  }
 
   bool dumped = false;
 
   for (unsigned arrayIndex = minArrayIndex; arrayIndex <= maxArrayIndex; ++arrayIndex) {
-    for (unsigned planeSlice = 0; planeSlice < planeCount; ++planeSlice) {
+    for (unsigned planeSlice = minPlane; planeSlice <= maxPlane; ++planeSlice) {
 
-      std::wstring dumpName =
-          m_DumpPath + L"/dispatch_e_" + m_ResourceDump.m_DumpNameExecutionMarker + L"_f_" +
-          std::to_wstring(frame) + L"_d_" + std::to_wstring(frameDispatch) + L"_s_" +
-          std::to_wstring(slot) + L"_O" + std::to_wstring(resourceKey) + L"_" + formatNameW;
+      std::wstring dumpName = m_DumpPath + L"/dispatch_e_" +
+                              m_ResourceDump.m_DumpNameExecutionMarker + L"_f_" +
+                              std::to_wstring(frame) + L"_d_" + std::to_wstring(frameDispatch) +
+                              L"_O" + std::to_wstring(resourceKey) + L"_" + formatNameW;
       if (planeCount > 1) {
         dumpName += L"_plane_" + std::to_wstring(planeSlice);
       }
@@ -181,32 +188,18 @@ bool DispatchOutputsDumpService::DumpComputeOutput(ID3D12GraphicsCommandList* co
         dumpName += L"_mip_" + std::to_wstring(mipLevel);
       }
 
-      unsigned subresource =
-          D3D12CalcSubresource(mipLevel, arrayIndex, planeSlice, desc.MipLevels, arraySize);
-      BarrierState resourceState =
-          m_ResourceStateTracker.GetSubresourceState(commandList, resourceKey, subresource);
-      if (IsUav(resourceState)) {
-        if (!m_DryRun) {
-          m_ResourceDump.DumpResource(commandList, resource, subresource, resourceState, dumpName,
-                                      mipLevel, format, commandListDispatch);
-        }
-        dumped = true;
+      if (!m_DryRun) {
+        unsigned subresource =
+            D3D12CalcSubresource(mipLevel, arrayIndex, planeSlice, desc.MipLevels, arraySize);
+        BarrierState resourceState =
+            m_ResourceStateTracker.GetSubresourceState(commandList, resourceKey, subresource);
+        m_ResourceDump.DumpResource(commandList, resource, subresource, resourceState, dumpName,
+                                    mipLevel, format, commandListDispatch);
       }
+      dumped = true;
     }
   }
   return dumped;
-}
-
-bool DispatchOutputsDumpService::IsUav(BarrierState resourceState) const {
-  if (!resourceState.Enhanced) {
-    return resourceState.State == D3D12_RESOURCE_STATE_UNORDERED_ACCESS ||
-           resourceState.State == D3D12_RESOURCE_STATE_COMMON;
-  } else {
-    return resourceState.Layout == D3D12_BARRIER_LAYOUT_COMMON ||
-           resourceState.Layout == D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS ||
-           resourceState.Layout == D3D12_BARRIER_LAYOUT_COMPUTE_QUEUE_UNORDERED_ACCESS ||
-           resourceState.Layout == D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_UNORDERED_ACCESS;
-  }
 }
 
 void DispatchOutputsDumpService::DumpDryRun() {

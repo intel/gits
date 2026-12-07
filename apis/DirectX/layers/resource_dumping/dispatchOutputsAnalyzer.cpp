@@ -11,6 +11,7 @@
 #include "configurationLib.h"
 
 #include <fstream>
+#include <wrl/client.h>
 
 namespace gits {
 namespace DirectX {
@@ -31,74 +32,265 @@ DispatchOutputsAnalyzer::DispatchOutputsAnalyzer() {
   }
 }
 
+DispatchOutputsAnalyzer::~DispatchOutputsAnalyzer() {
+  ReleaseShaderReflection();
+}
+
 void DispatchOutputsAnalyzer::DumpAnalysisFile() {
-  std::ofstream analysisFile(m_AnalysisFilePath);
-  for (auto& [dispatchKey, bindingsBySlot] : m_BindingsBySlotByDispatch) {
-    for (auto& [slot, bindings] : bindingsBySlot) {
-      analysisFile << dispatchKey << " " << slot << " " << bindings.Resources.size() << " "
-                   << (bindings.Unbounded ? 'u' : 'b');
-
-      std::vector<ObjectKey> sortedResources;
-      sortedResources.resize(bindings.Resources.size());
-      std::copy(bindings.Resources.cbegin(), bindings.Resources.cend(), sortedResources.begin());
-      std::sort(sortedResources.begin(), sortedResources.end());
-
-      for (ObjectKey resourceKey : sortedResources) {
-        analysisFile << " " << resourceKey;
-      }
-      analysisFile << "\n";
+  std::ofstream stream(m_AnalysisFilePath);
+  if (!stream) {
+    LOG_ERROR << "DispatchOutputsDump - cannot create analysis file: " << m_AnalysisFilePath;
+    return;
+  }
+  for (const auto& [commandKey, uavs] : m_UAVs) {
+    stream << commandKey << " " << uavs.size();
+    for (const UavView& uav : uavs) {
+      stream << " " << uav.ResourceKey << " " << uav.HasDesc << " " << uav.MipSlice << " "
+             << uav.FirstArraySlice << " " << uav.ArraySize << " " << uav.PlaneSlice;
     }
+    stream << "\n";
   }
 }
 
 void DispatchOutputsAnalyzer::ReadAnalysisFile() {
-  std::ifstream analysisFile(m_AnalysisFilePath);
-  std::string line;
-  while (std::getline(analysisFile, line)) {
-    std::istringstream iss(line);
-    CommandKey dispatchKey{};
-    iss >> dispatchKey;
-    Bindings bindings{};
-    iss >> bindings.Slot;
-    unsigned size{};
-    iss >> size;
-    char unbounded{};
-    iss >> unbounded;
-    if (unbounded == 'u') {
-      bindings.Unbounded = true;
+  m_UAVs.clear();
+  std::ifstream stream(m_AnalysisFilePath);
+  if (!stream) {
+    LOG_ERROR << "DispatchOutputsDump - cannot open analysis file: " << m_AnalysisFilePath;
+    return;
+  }
+  CommandKey commandKey{};
+  size_t count{};
+  while (stream >> commandKey >> count) {
+    std::vector<UavView>& uavs = m_UAVs[commandKey];
+    uavs.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      UavView uav{};
+      if (!(stream >> uav.ResourceKey >> uav.HasDesc >> uav.MipSlice >> uav.FirstArraySlice >>
+            uav.ArraySize >> uav.PlaneSlice)) {
+        LOG_ERROR << "DispatchOutputsDump - malformed analysis file: " << m_AnalysisFilePath;
+        return;
+      }
+      uavs.push_back(uav);
     }
-    ObjectKey resourceKey{};
-    while (iss >> resourceKey) {
-      bindings.Resources.push_back(resourceKey);
-    }
-    m_DispatchBindings[dispatchKey].push_back(std::move(bindings));
   }
 }
 
-std::vector<DispatchOutputsAnalyzer::Bindings>* DispatchOutputsAnalyzer::GetDispatchBindings(
-    CommandKey dispatchKey) {
-  auto it = m_DispatchBindings.find(dispatchKey);
-  if (it != m_DispatchBindings.end()) {
-    return &it->second;
-  }
-  return nullptr;
+void DispatchOutputsAnalyzer::DestroyInterface(ObjectKey interfaceKey) {
+  m_DescriptorService.DestroyObject(interfaceKey);
 }
 
-void DispatchOutputsAnalyzer::CreateDescriptorHeap(ID3D12DeviceCreateDescriptorHeapCommand& c) {
-  DescriptorHeap& desc = m_DescriptorHeaps[c.m_ppvHeap.Key];
-  desc.Type = c.m_pDescriptorHeapDesc.Value->Type;
-  desc.NumDescriptors = c.m_pDescriptorHeapDesc.Value->NumDescriptors;
+void DispatchOutputsAnalyzer::CreateComputePipelineState(
+    ID3D12DeviceCreateComputePipelineStateCommand& c) {
+  m_ComputePipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument>(c.m_pDesc));
 }
 
-void DispatchOutputsAnalyzer::CreateResource(ID3D12Resource* resource, ObjectKey resourceKey) {
-  m_ResourceByKey[resourceKey] = resource;
+void DispatchOutputsAnalyzer::CreatePipelineState(ID3D12Device2CreatePipelineStateCommand& c) {
+  m_PipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_PIPELINE_STATE_STREAM_DESC_Argument>(c.m_pDesc));
 }
 
 void DispatchOutputsAnalyzer::CreateRootSignature(ID3D12DeviceCreateRootSignatureCommand& c) {
-  m_RootSignatureService.CreateRootSignature(c);
+  Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> deserializer;
+  HRESULT hr = D3D12CreateVersionedRootSignatureDeserializer(
+      c.m_pBlobWithRootSignature.Value, c.m_blobLengthInBytes.Value, IID_PPV_ARGS(&deserializer));
+  GITS_ASSERT(hr == S_OK);
+  const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* versionedDesc{};
+  hr = deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_2, &versionedDesc);
+  GITS_ASSERT(hr == S_OK);
+  D3D12_ROOT_SIGNATURE_DESC2* desc = new D3D12_ROOT_SIGNATURE_DESC2(versionedDesc->Desc_1_2);
+  desc->pParameters = new D3D12_ROOT_PARAMETER1[desc->NumParameters];
+  memcpy(const_cast<D3D12_ROOT_PARAMETER1*>(desc->pParameters), versionedDesc->Desc_1_0.pParameters,
+         desc->NumParameters * sizeof(D3D12_ROOT_PARAMETER1));
+  for (unsigned i = 0; i < desc->NumParameters; ++i) {
+    if (desc->pParameters[i].ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
+      const_cast<D3D12_ROOT_PARAMETER1*>(desc->pParameters)[i].DescriptorTable.pDescriptorRanges =
+          new D3D12_DESCRIPTOR_RANGE1[desc->pParameters[i].DescriptorTable.NumDescriptorRanges];
+      memcpy(const_cast<D3D12_DESCRIPTOR_RANGE1*>(
+                 desc->pParameters[i].DescriptorTable.pDescriptorRanges),
+             versionedDesc->Desc_1_0.pParameters[i].DescriptorTable.pDescriptorRanges,
+             desc->pParameters[i].DescriptorTable.NumDescriptorRanges *
+                 sizeof(D3D12_DESCRIPTOR_RANGE1));
+    }
+  }
+  desc->pStaticSamplers = new D3D12_STATIC_SAMPLER_DESC1[desc->NumStaticSamplers];
+  memcpy(const_cast<D3D12_STATIC_SAMPLER_DESC1*>(desc->pStaticSamplers),
+         versionedDesc->Desc_1_0.pStaticSamplers,
+         desc->NumStaticSamplers * sizeof(D3D12_STATIC_SAMPLER_DESC1));
+  m_RootSignatures[c.m_ppvRootSignature.Key] = desc;
 }
 
-void DispatchOutputsAnalyzer::CreateDescriptor(DescriptorHeapTracker::Descriptor* descriptor) {
+void DispatchOutputsAnalyzer::CreateDescriptorHeap(ID3D12DeviceCreateDescriptorHeapCommand& c) {
+  m_DescriptorHeaps[c.m_ppvHeap.Key] = *c.m_pDescriptorHeapDesc.Value;
+}
+
+void DispatchOutputsAnalyzer::CreateRenderTargetView(ID3D12DeviceCreateRenderTargetViewCommand& c) {
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::RTV;
+  if (c.m_pDesc.Value) {
+    descriptor->RenderTargetViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateRenderTargetView(
+    ID3D12Device15TryCreateRenderTargetViewCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::RTV;
+  if (c.m_pDesc.Value) {
+    descriptor->RenderTargetViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateDepthStencilView(ID3D12DeviceCreateDepthStencilViewCommand& c) {
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::DSV;
+  if (c.m_pDesc.Value) {
+    descriptor->DepthStencilViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateDepthStencilView(
+    ID3D12Device15TryCreateDepthStencilViewCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::DSV;
+  if (c.m_pDesc.Value) {
+    descriptor->DepthStencilViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateShaderResourceView(
+    ID3D12DeviceCreateShaderResourceViewCommand& c) {
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::SRV;
+  if (c.m_pDesc.Value) {
+    descriptor->ShaderResourceViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateShaderResourceView(
+    ID3D12Device15TryCreateShaderResourceViewCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::SRV;
+  if (c.m_pDesc.Value) {
+    descriptor->ShaderResourceViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateConstantBufferView(
+    ID3D12DeviceCreateConstantBufferViewCommand& c) {
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pDesc.BufferLocationKey;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::CBV;
+  if (c.m_pDesc.Value) {
+    descriptor->ConstantBufferViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateConstantBufferView(
+    ID3D12Device15TryCreateConstantBufferViewCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pDesc.BufferLocationKey;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::CBV;
+  if (c.m_pDesc.Value) {
+    descriptor->ConstantBufferViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateSampler(ID3D12DeviceCreateSamplerCommand& c) {
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::Sampler;
+  if (c.m_pDesc.Value) {
+    descriptor->SamplerDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateUnorderedAccessView(
+    ID3D12DeviceCreateUnorderedAccessViewCommand& c) {
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->UavCounterResourceKey = c.m_pCounterResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::UAV;
+  if (c.m_pDesc.Value) {
+    descriptor->UnorderedAccessViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
+  m_DescriptorService.CreateDescriptor(descriptor);
+}
+
+void DispatchOutputsAnalyzer::CreateUnorderedAccessView(
+    ID3D12Device15TryCreateUnorderedAccessViewCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  auto* descriptor = new DescriptorHeapTracker::Descriptor{};
+  descriptor->HeapKey = c.m_DestDescriptor.InterfaceKey;
+  descriptor->DescriptorIndex = c.m_DestDescriptor.Index;
+  descriptor->ResourceKey = c.m_pResource.Key;
+  descriptor->UavCounterResourceKey = c.m_pCounterResource.Key;
+  descriptor->Type = DescriptorHeapTracker::Descriptor::DescriptorType::UAV;
+  if (c.m_pDesc.Value) {
+    descriptor->UnorderedAccessViewDesc = *c.m_pDesc.Value;
+    descriptor->IsDesc = true;
+  }
   m_DescriptorService.CreateDescriptor(descriptor);
 }
 
@@ -110,87 +302,64 @@ void DispatchOutputsAnalyzer::CopyDescriptors(ID3D12DeviceCopyDescriptorsCommand
   m_DescriptorService.CopyDescriptors(c);
 }
 
-void DispatchOutputsAnalyzer::SetComputeRootSignature(
-    ID3D12GraphicsCommandListSetComputeRootSignatureCommand& c) {
-  if (m_RootSignatureByCommandList[c.m_Object.Key] != c.m_pRootSignature.Key) {
-    m_RootSignatureByCommandList[c.m_Object.Key] = c.m_pRootSignature.Key;
-    m_DescriptorBySlotByCommandList.erase(c.m_Object.Key);
-    m_DescriptorTableBySlotByDispatchByCommandList.erase(c.m_Object.Key);
-  }
-}
-
-void DispatchOutputsAnalyzer::SetComputeRootUnorderedAccessView(
-    ID3D12GraphicsCommandListSetComputeRootUnorderedAccessViewCommand& c) {
-  m_DescriptorBySlotByCommandList[c.m_Object.Key].erase(c.m_RootParameterIndex.Value);
-
-  ID3D12Resource* resource = m_ResourceByKey[c.m_BufferLocation.InterfaceKey];
-  if (!resource || resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+void DispatchOutputsAnalyzer::Reset(ID3D12GraphicsCommandListResetCommand& c) {
+  if (c.m_Result.Value != S_OK) {
     return;
   }
-  m_DescriptorBySlotByCommandList[c.m_Object.Key][c.m_RootParameterIndex.Value] =
-      c.m_BufferLocation.InterfaceKey;
-}
-
-void DispatchOutputsAnalyzer::SetComputeRootDescriptorTable(
-    ID3D12GraphicsCommandListSetComputeRootDescriptorTableCommand& c) {
-  m_DescriptorTableBySlotByCommandList[c.m_Object.Key].erase(c.m_RootParameterIndex.Value);
-
-  if (!c.m_BaseDescriptor.Value.ptr) {
-    return;
-  }
-  ObjectKey rootSignatureKey = m_RootSignatureByCommandList[c.m_Object.Key];
-  GITS_ASSERT(rootSignatureKey != ObjectKey{});
-  unsigned numDescriptors = m_DescriptorHeaps[c.m_BaseDescriptor.InterfaceKey].NumDescriptors;
-  GITS_ASSERT(numDescriptors);
-
-  bool unbounded{};
-  std::vector<unsigned> indexes = m_RootSignatureService.GetDescriptorTableIndexes(
-      rootSignatureKey, c.m_BaseDescriptor.InterfaceKey, c.m_RootParameterIndex.Value,
-      c.m_BaseDescriptor.Index, numDescriptors, false, &unbounded);
-
-  DesciptorTable& desciptorTable =
-      m_DescriptorTableBySlotByCommandList[c.m_Object.Key][c.m_RootParameterIndex.Value];
-  desciptorTable.DescriptorHeap = c.m_BaseDescriptor.InterfaceKey;
-  desciptorTable.Unbounded = unbounded;
-  desciptorTable.Indexes = indexes;
-}
-
-void DispatchOutputsAnalyzer::Dispatch(ID3D12GraphicsCommandListDispatchCommand& c) {
-  {
-    auto it = m_DescriptorTableBySlotByCommandList.find(c.m_Object.Key);
-    if (it != m_DescriptorTableBySlotByCommandList.end()) {
-      m_DescriptorTableBySlotByDispatchByCommandList[c.m_Object.Key][c.Key] = it->second;
-    }
-  }
-  {
-    auto it = m_DescriptorBySlotByCommandList.find(c.m_Object.Key);
-    if (it != m_DescriptorBySlotByCommandList.end()) {
-      for (auto& [slot, resourceKey] : it->second) {
-        m_BindingsBySlotByDispatch[c.Key][slot].Resources.insert(resourceKey);
+  m_ComputePipelineStates.erase(c.m_Object.Key);
+  if (c.m_pInitialState.Key) {
+    auto it = m_ComputePipelineStateDescs.find(c.m_pInitialState.Key);
+    if (it != m_ComputePipelineStateDescs.end()) {
+      ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
+      computeState->SetStateDesc(it->second.get());
+    } else {
+      auto it = m_PipelineStateDescs.find(c.m_pInitialState.Key);
+      if (it != m_PipelineStateDescs.end()) {
+        ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
+        computeState->SetStateDesc(it->second.get());
       }
     }
   }
 }
 
+void DispatchOutputsAnalyzer::ClearState(ID3D12GraphicsCommandListClearStateCommand& c) {}
+
+void DispatchOutputsAnalyzer::SetPipelineState(
+    ID3D12GraphicsCommandListSetPipelineStateCommand& c) {
+  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
+  if (c.m_pPipelineState.Key) {
+    auto it = m_ComputePipelineStateDescs.find(c.m_pPipelineState.Key);
+    if (it != m_ComputePipelineStateDescs.end()) {
+      computeState->SetStateDesc(it->second.get());
+    } else {
+      auto it = m_PipelineStateDescs.find(c.m_pPipelineState.Key);
+      if (it != m_PipelineStateDescs.end()) {
+        computeState->SetStateDesc(it->second.get());
+      } else {
+        // Untracked pipeline state (e.g. loaded from a pipeline library): drop the previous
+        // descriptors and reflection so the dump falls back to all bindings.
+        computeState->ClearStateDesc();
+      }
+    }
+  }
+}
+
+void DispatchOutputsAnalyzer::Dispatch(ID3D12GraphicsCommandListDispatchCommand& c) {
+  ComputePipelineState* state = GetComputeState(c.m_Object.Key);
+  m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
+  state->Dispatch(c);
+}
+
 void DispatchOutputsAnalyzer::ExecuteCommandLists(ID3D12CommandQueueExecuteCommandListsCommand& c) {
   for (unsigned i = 0; i < c.m_NumCommandLists.Value; ++i) {
-    const auto it = m_DescriptorTableBySlotByDispatchByCommandList.find(c.m_ppCommandLists.Keys[i]);
-    if (it != m_DescriptorTableBySlotByDispatchByCommandList.end()) {
-      for (const auto& [dispatchKey, descriptorTableBySlot] : it->second) {
-        for (const auto& [slot, descriptorTable] : descriptorTableBySlot) {
-          for (unsigned index : descriptorTable.Indexes) {
-            const auto* descriptorInfo =
-                m_DescriptorService.GetDescriptor(descriptorTable.DescriptorHeap, index);
-            if (descriptorInfo &&
-                descriptorInfo->Type == DescriptorHeapTracker::Descriptor::DescriptorType::UAV &&
-                descriptorInfo->ResourceKey) {
-              ID3D12Resource* resource = m_ResourceByKey[descriptorInfo->ResourceKey];
-              if (resource && resource->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
-                AnalysisBindings& bindings = m_BindingsBySlotByDispatch[dispatchKey][slot];
-                bindings.Unbounded = descriptorTable.Unbounded;
-                bindings.Resources.insert(descriptorInfo->ResourceKey);
-              }
-            }
+    ObjectKey commandListKey = c.m_ppCommandLists.Keys[i];
+    auto itCompute = m_ComputePipelineStates.find(commandListKey);
+    if (itCompute != m_ComputePipelineStates.end()) {
+      for (auto& state : itCompute->second) {
+        if (state->GetDispatchKey()) {
+          std::vector<UavView> uavs = state->GetUAVs();
+          if (!uavs.empty()) {
+            m_UAVs[state->GetDispatchKey()] = uavs;
           }
         }
       }
@@ -198,21 +367,28 @@ void DispatchOutputsAnalyzer::ExecuteCommandLists(ID3D12CommandQueueExecuteComma
   }
 }
 
-void DispatchOutputsAnalyzer::ClearCommandList(ObjectKey commandListKey) {
-  m_RootSignatureByCommandList.erase(commandListKey);
-  m_DescriptorBySlotByCommandList.erase(commandListKey);
-  m_DescriptorTableBySlotByCommandList.erase(commandListKey);
-  m_DescriptorTableBySlotByDispatchByCommandList.erase(commandListKey);
+void DispatchOutputsAnalyzer::SetComputeRootSignature(
+    ID3D12GraphicsCommandListSetComputeRootSignatureCommand& c) {
+  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
+  D3D12_ROOT_SIGNATURE_DESC2* desc{};
+  if (c.m_pRootSignature.Key) {
+    auto it = m_RootSignatures.find(c.m_pRootSignature.Key);
+    GITS_ASSERT(it != m_RootSignatures.end());
+    desc = it->second;
+  }
+  computeState->SetRootSignature(c.m_pRootSignature.Key, desc);
 }
 
-void DispatchOutputsAnalyzer::DestroyInterface(ObjectKey interfaceKey) {
-  m_RootSignatureByCommandList.erase(interfaceKey);
-  m_DescriptorBySlotByCommandList.erase(interfaceKey);
-  m_DescriptorTableBySlotByCommandList.erase(interfaceKey);
-  m_DescriptorTableBySlotByDispatchByCommandList.erase(interfaceKey);
-  m_DescriptorHeaps.erase(interfaceKey);
-  m_DescriptorService.DestroyObject(interfaceKey);
-  m_ResourceByKey.erase(interfaceKey);
+void DispatchOutputsAnalyzer::SetComputeRootUnorderedAccessView(
+    ID3D12GraphicsCommandListSetComputeRootUnorderedAccessViewCommand& c) {
+  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
+  computeState->SetComputeRootUnorderedAccessView(c);
+}
+
+void DispatchOutputsAnalyzer::SetComputeRootDescriptorTable(
+    ID3D12GraphicsCommandListSetComputeRootDescriptorTableCommand& c) {
+  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
+  computeState->SetComputeRootDescriptorTable(c);
 }
 
 } // namespace DirectX
