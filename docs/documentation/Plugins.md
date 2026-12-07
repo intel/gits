@@ -23,13 +23,13 @@ See the per-API catalogs for the full plugin list and API-specific enablement:
 
 Each plugin folder contains:
 
-- `plugin.dll`: Main library containing the plugin logic.
+- `plugin.dll` / `plugin.so`: Main library containing the plugin logic (Windows / Linux).
 - `config.yml`: Configuration file (defaults, documentation, and `Info` metadata).
-- `dependencies/`: Optional directory with extra DLLs the plugin depends on.
+- `dependencies/`: Optional directory with extra libraries the plugin depends on.
 
 # config.yml
 
-Every plugin ships a `config.yml` beside `plugin.dll` with two top-level sections:
+Every plugin ships a `config.yml` beside `plugin.dll` / `plugin.so` with two top-level sections:
 
 ```yaml
 Info:

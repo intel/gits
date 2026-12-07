@@ -7,7 +7,7 @@ Vulkan plugins extend capture and replay for the **Vulkan** backend. Built plugi
 
 # Usage
 
-Enable plugins under `Common.Recorder` or `Common.Player` using the `Plugins` list. Each entry must match the name returned by the DLL (`IPlugin::getName()`), which should match the `Info.Name` value in that plugin’s `config.yml`.
+Enable plugins under `Common.Recorder` or `Common.Player` using the `Plugins` list. Each entry must match the name returned by the library (`IPlugin::getName()`), which should match the `Info.Name` value in that plugin’s `config.yml`.
 
 ``` yaml
 Common:
@@ -29,11 +29,11 @@ Common:
     Plugins: ['HelloPlugin']
 ```
 
-On **Linux**, the Vulkan plugin service currently skips loading plugins and logs that Vulkan plugins are not yet supported on that platform. Use **Windows** for Vulkan plugin workflows today.
+Plugins load on **Windows** (`plugin.dll`) and **Linux** (`plugin.so`).
 
 ## Plugin names
 
-Use the **Name** column from the [summary table](#vulkan-plugins). Full defaults and comments are in each plugin’s `config.yml` beside `plugin.dll`.
+Use the **Name** column from the [summary table](#vulkan-plugins). Full defaults and comments are in each plugin’s `config.yml` beside `plugin.dll` / `plugin.so`.
 
 ## Configuration overrides
 

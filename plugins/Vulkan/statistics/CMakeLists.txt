@@ -7,7 +7,7 @@
 # ===================== end_copyright_notice ==============================
 
 add_library(Vulkan_statistics SHARED)
-set_target_properties(Vulkan_statistics PROPERTIES OUTPUT_NAME plugin)
+set_target_properties(Vulkan_statistics PROPERTIES OUTPUT_NAME plugin PREFIX "")
 
 target_compile_definitions(Vulkan_statistics
 PRIVATE

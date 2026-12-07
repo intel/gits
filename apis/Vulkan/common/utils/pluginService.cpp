@@ -8,10 +8,12 @@
 
 #include "pluginService.h"
 #include "configurator.h"
+#include "dynamic_linker.h"
 #include "gits.h"
 #include "log.h"
 
 #include <algorithm>
+#include <cctype>
 #include <unordered_set>
 
 #if defined(_WIN32)
@@ -21,23 +23,38 @@
 namespace gits {
 namespace vulkan {
 
+namespace {
+#if defined(_WIN32)
+constexpr const char* PLUGIN_FILE_NAME = "plugin.dll";
+#else
+constexpr const char* PLUGIN_FILE_NAME = "plugin.so";
+#endif
+
+bool IsLibraryFile(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  return path.extension() == ".dll";
+#else
+  // Libraries are often shipped under their versioned SONAME, such as libfoo.so.1.
+  return path.extension() == ".so" || path.filename().string().find(".so.") != std::string::npos;
+#endif
+}
+} // namespace
+
 void PluginInfo::Free() {
   if (DestroyPlugin) {
     DestroyPlugin();
     DestroyPlugin = nullptr;
   }
   Impl = nullptr;
-#if defined(_WIN32)
-  if (Dll) {
-    FreeLibrary(static_cast<HMODULE>(Dll));
-    Dll = nullptr;
+  if (Library) {
+    dl::close_library(Library);
+    Library = nullptr;
   }
-  for (void* dep : Dependencies) {
+  for (dl::SharedObject dep : Dependencies) {
     if (dep) {
-      FreeLibrary(static_cast<HMODULE>(dep));
+      dl::close_library(dep);
     }
   }
-#endif
   Dependencies.clear();
 }
 
@@ -76,10 +93,6 @@ void PluginService::LoadPlugins() {
     return;
   }
 
-#if !defined(_WIN32)
-  LOG_INFO << "PluginService - Vulkan plugins are not yet supported on Linux. Skipping load...";
-  return;
-#else
   const auto isValidPluginsPath = [](const std::filesystem::path& path) -> bool {
     return std::filesystem::exists(path) && std::filesystem::is_directory(path);
   };
@@ -90,10 +103,15 @@ void PluginService::LoadPlugins() {
     return lowerCaseStr;
   };
 
+#if defined(_WIN32)
   std::vector<char> moduleFilename(MAX_PATH + 1, 0);
   GetModuleFileNameA(nullptr, moduleFilename.data(), static_cast<DWORD>(moduleFilename.size()));
 
   auto exePath = std::filesystem::absolute(moduleFilename.data());
+#else
+  std::error_code error;
+  auto exePath = std::filesystem::read_symlink("/proc/self/exe", error);
+#endif
   auto pluginsPath = std::filesystem::absolute(exePath.parent_path() / "Plugins" / "Vulkan");
   if (!isValidPluginsPath(pluginsPath)) {
     pluginsPath = std::filesystem::absolute(cfg.common.recorder.installPath.parent_path() /
@@ -123,42 +141,46 @@ void PluginService::LoadPlugins() {
       continue;
     }
 
-    auto pluginDllPath = entry.path() / "plugin.dll";
-    if (!std::filesystem::exists(pluginDllPath) ||
-        !std::filesystem::is_regular_file(pluginDllPath)) {
-      LOG_ERROR << "PluginService - Can't find: " << pluginDllPath << ". The plugin will not load";
+    auto pluginLibraryPath = entry.path() / PLUGIN_FILE_NAME;
+    if (!std::filesystem::exists(pluginLibraryPath) ||
+        !std::filesystem::is_regular_file(pluginLibraryPath)) {
+      LOG_ERROR << "PluginService - Can't find: " << pluginLibraryPath
+                << ". The plugin will not load";
       continue;
     }
 
     PluginInfo plugin = {};
-    plugin.DllPath = std::move(pluginDllPath);
+    plugin.LibraryPath = std::move(pluginLibraryPath);
 
     auto dependenciesPath = entry.path() / "dependencies";
     if (std::filesystem::exists(dependenciesPath)) {
       for (const auto& dependency : std::filesystem::directory_iterator(dependenciesPath)) {
-        if (!dependency.is_regular_file() || dependency.path().extension() != ".dll") {
+        if (!dependency.is_regular_file() || !IsLibraryFile(dependency.path())) {
           continue;
         }
-        auto depDll = LoadLibraryA(dependency.path().string().c_str());
-        if (!depDll) {
-          LOG_ERROR << "PluginService - Failed to load dependency DLL: " << dependency.path();
+        auto dependencyLibrary = dl::open_library(dependency.path().string().c_str());
+        if (!dependencyLibrary) {
+          LOG_ERROR << "PluginService - Failed to load dependency library: " << dependency.path()
+                    << " (" << dl::last_error() << ")";
           continue;
         }
-        plugin.Dependencies.push_back(depDll);
+        plugin.Dependencies.push_back(dependencyLibrary);
       }
     }
 
-    auto mainDll = LoadLibraryA(plugin.DllPath.string().c_str());
-    if (!mainDll) {
-      LOG_ERROR << "PluginService - Failed to load Plugin DLL: " << plugin.DllPath;
+    auto library = dl::open_library(plugin.LibraryPath.string().c_str());
+    if (!library) {
+      LOG_ERROR << "PluginService - Failed to load plugin library: " << plugin.LibraryPath << " ("
+                << dl::last_error() << ")";
+      plugin.Free();
       continue;
     }
-    plugin.Dll = mainDll;
+    plugin.Library = library;
 
-    auto createPlugin = reinterpret_cast<CreatePluginPtr>(GetProcAddress(mainDll, "createPlugin"));
+    auto createPlugin = reinterpret_cast<CreatePluginPtr>(dl::load_symbol(library, "createPlugin"));
     if (!createPlugin) {
-      LOG_ERROR << "PluginService - Failed to locate the 'createPlugin' function in DLL: "
-                << plugin.DllPath;
+      LOG_ERROR << "PluginService - Failed to locate the 'createPlugin' function in: "
+                << plugin.LibraryPath;
       plugin.Free();
       continue;
     }
@@ -174,11 +196,11 @@ void PluginService::LoadPlugins() {
     pluginContext.vkDispatchTables = m_DispatchTablesHolder;
 
     plugin.DestroyPlugin =
-        reinterpret_cast<DestroyPluginPtr>(GetProcAddress(mainDll, "destroyPlugin"));
-    plugin.Impl = createPlugin(pluginContext, plugin.DllPath.string().c_str());
+        reinterpret_cast<DestroyPluginPtr>(dl::load_symbol(library, "destroyPlugin"));
+    plugin.Impl = createPlugin(pluginContext, plugin.LibraryPath.string().c_str());
     if (!plugin.Impl) {
-      LOG_ERROR << "PluginService - Could not create the plugin instance for DLL: "
-                << plugin.DllPath;
+      LOG_ERROR << "PluginService - Could not create the plugin instance for: "
+                << plugin.LibraryPath;
       plugin.Free();
       continue;
     }
@@ -200,7 +222,6 @@ void PluginService::LoadPlugins() {
               << pluginNames.size() << " requested";
     LOG_ERROR << "PluginService - Check the plugin names in the GITS config file";
   }
-#endif
 }
 
 const std::vector<PluginInfo>& PluginService::GetPlugins() const {

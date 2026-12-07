@@ -7,7 +7,7 @@
 # ===================== end_copyright_notice ==============================
 
 add_library(Vulkan_hello_plugin SHARED)
-set_target_properties(Vulkan_hello_plugin PROPERTIES OUTPUT_NAME plugin)
+set_target_properties(Vulkan_hello_plugin PROPERTIES OUTPUT_NAME plugin PREFIX "")
 
 target_compile_definitions(Vulkan_hello_plugin
 PRIVATE

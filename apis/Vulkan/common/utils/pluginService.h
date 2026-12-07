@@ -9,6 +9,7 @@
 #pragma once
 
 #include "IPlugin.h"
+#include "dynamic_linker.h"
 
 #include <filesystem>
 #include <vector>
@@ -21,10 +22,10 @@ struct VkDeviceLevelDispatchTable;
 struct VkInstanceLevelDispatchTable;
 
 struct PluginInfo {
-  std::filesystem::path DllPath = {};
-  void* Dll = nullptr;
+  std::filesystem::path LibraryPath = {};
+  dl::SharedObject Library = nullptr;
   IPlugin* Impl = nullptr;
-  std::vector<void*> Dependencies = {};
+  std::vector<dl::SharedObject> Dependencies = {};
   DestroyPluginPtr DestroyPlugin = nullptr;
 
   void Free();
