@@ -220,6 +220,8 @@ void RenderTargetsDumpLayer::Post(ID3D12GraphicsCommandListOMSetRenderTargetsCom
     }
   }
 
+  m_DepthStencilByCommandList.erase(c.m_Object.Key);
+
   if (c.m_pDepthStencilDescriptor.Value && c.m_pDepthStencilDescriptor.InterfaceKeys[0]) {
     auto it = m_DepthStencilsByDescriptorHandle.find(std::make_pair(
         c.m_pDepthStencilDescriptor.InterfaceKeys[0], c.m_pDepthStencilDescriptor.Indexes[0]));
@@ -248,6 +250,9 @@ void RenderTargetsDumpLayer::OnDraw(ID3D12GraphicsCommandList* commandList,
   if (!m_FrameRange[m_CurrentFrame] || !m_DrawRange[m_DrawCount]) {
     return;
   }
+
+  LOG_INFO << "Dumping render targets and depthstencil in frame " << m_CurrentFrame << " draw "
+           << m_DrawCount;
 
   auto itRenderTargets = m_RenderTargetsByCommandList.find(commandListKey);
   if (itRenderTargets != m_RenderTargetsByCommandList.end()) {

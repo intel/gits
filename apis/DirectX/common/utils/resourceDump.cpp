@@ -21,6 +21,35 @@
 namespace gits {
 namespace DirectX {
 
+namespace {
+
+DXGI_FORMAT GetResolveFormat(const D3D12_RESOURCE_DESC& desc,
+                             unsigned subresource,
+                             DXGI_FORMAT subresourceFormat) {
+  unsigned arraySize =
+      desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : desc.DepthOrArraySize;
+  unsigned planeSize = std::max<unsigned>(desc.MipLevels, 1) * std::max<unsigned>(arraySize, 1);
+  unsigned planeSlice = subresource / planeSize;
+
+  switch (desc.Format) {
+  case DXGI_FORMAT_R32G8X24_TYPELESS:
+  case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+  case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+  case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
+    return planeSlice == 0 ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS
+                           : DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+  case DXGI_FORMAT_R24G8_TYPELESS:
+  case DXGI_FORMAT_D24_UNORM_S8_UINT:
+  case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+  case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+    return planeSlice == 0 ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS : DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+  default:
+    return subresourceFormat;
+  }
+}
+
+} // namespace
+
 ResourceDump::ResourceDump(ImageFormat format, const std::string& textureRescaleRange)
     : m_Format(format) {
   if (!textureRescaleRange.empty()) {
@@ -178,8 +207,21 @@ void ResourceDump::StageResource(ID3D12GraphicsCommandList* commandList,
                                                 dumpInfo.Subresource);
     resourceStateEnhanced.SetState(D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
 
-    commandList->ResolveSubresource(dumpInfo.ResolvedResource.Get(), dumpInfo.Subresource, resource,
-                                    dumpInfo.Subresource, dumpInfo.SubresourceFormat);
+    DXGI_FORMAT resolveFormat =
+        GetResolveFormat(dumpInfo.Desc, dumpInfo.Subresource, dumpInfo.SubresourceFormat);
+    if (resolveFormat == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT ||
+        resolveFormat == DXGI_FORMAT_X24_TYPELESS_G8_UINT) {
+      // Stencil can't be resolved by averaging, MIN/MAX resolve modes have to be used
+      Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList1> commandList1;
+      HRESULT hr = commandList->QueryInterface(IID_PPV_ARGS(&commandList1));
+      GITS_ASSERT(hr == S_OK);
+      commandList1->ResolveSubresourceRegion(dumpInfo.ResolvedResource.Get(), dumpInfo.Subresource,
+                                             0, 0, resource, dumpInfo.Subresource, nullptr,
+                                             resolveFormat, D3D12_RESOLVE_MODE_MAX);
+    } else {
+      commandList->ResolveSubresource(dumpInfo.ResolvedResource.Get(), dumpInfo.Subresource,
+                                      resource, dumpInfo.Subresource, resolveFormat);
+    }
 
     resourceStateEnhanced.RevertState();
   }
