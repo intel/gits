@@ -41,6 +41,7 @@ graph TB
 - Memory destination requests (`DSTORAGE_REQUEST_DESTINATION_MEMORY`) are recorded, but their data is not stored and they are skipped on **gitsPlayer.exe**. **DirectStorage** decompresses them on the CPU and the application consumes the result on the CPU, so they add no GPU work.
 - Unsupported requests passed to `IDStorageQueue3::EnqueueRequests` are removed from the batch on **gitsPlayer.exe**. The remaining requests are replayed.
 - `IDStorageQueueSubmit` operations are synchronized (cause a Wait) on **gitsPlayer.exe**.
-- `IDStorageQueue::EnqueueSignal` and the optional fence of `IDStorageQueue3::EnqueueRequests` are tracked like command queue signals and waits. They take effect at `IDStorageQueue::Submit`. Automatic submission of a half full queue is not tracked.
+- `IDStorageQueue::EnqueueSignal` and the optional fence of `IDStorageQueue3::EnqueueRequests` are tracked like command queue signals and waits. They take effect at `IDStorageQueue::Submit`.
+- Automatic submission of a half full queue is recorded as an `IDStorageQueue::Submit` after the enqueue call that triggered it. **gitsPlayer.exe** therefore submits at the same points, even when it skips some of the requests. During recording, signals and waits included in an automatic submission take effect at the next explicit `IDStorageQueue::Submit`.
 - A signal or a batch waiting for a fence that is still pending when a subcapture starts is not restored. **gitsPlayer.exe** logs a warning when recording such a subcapture.
 - Execution serialization records a signal, a batch waiting for a fence and the commands enqueued after such a batch at the following `IDStorageQueue::Submit`. Without one they are not serialized and a warning is logged.

@@ -7,6 +7,8 @@
 // ===================== end_copyright_notice ==============================
 
 #include "directStorageService.h"
+#include "captureManager.h"
+#include "commandSerializersAuto.h"
 #include "log.h"
 #include "exception.h"
 #include "configurationLib.h"
@@ -18,7 +20,9 @@
 namespace gits {
 namespace DirectX {
 
-DirectStorageService::DirectStorageService() {
+DirectStorageService::DirectStorageService(CaptureManager& manager,
+                                           stream::OrderingRecorder& recorder)
+    : m_Manager(manager), m_Recorder(recorder) {
   const auto& cfg = Configurator::Get();
   m_CaptureDirectStorage = cfg.directx.recorder.captureDirectStorage;
   if (m_CaptureDirectStorage) {
@@ -135,6 +139,51 @@ void DirectStorageService::StoreRequestData(const DSTORAGE_REQUEST& request,
   }
   dataBlocks[offset] = DataBlock{newOffset, size};
   newOffsetOut = newOffset;
+}
+
+DirectStorageService::QueueState& DirectStorageService::GetQueueState(ObjectKey queueKey) {
+  std::lock_guard<std::mutex> lock(m_QueueStatesMutex);
+  std::unique_ptr<QueueState>& state = m_QueueStates[queueKey];
+  if (!state) {
+    state = std::make_unique<QueueState>();
+  }
+  return *state;
+}
+
+void DirectStorageService::BeginQueueCall(ObjectKey queueKey, IDStorageQueue* queue) {
+  QueueState& state = GetQueueState(queueKey);
+  state.Mutex.lock();
+  DSTORAGE_QUEUE_INFO info{};
+  queue->Query(&info);
+  state.RequestCountUntilAutoSubmit = info.RequestCountUntilAutoSubmit;
+}
+
+void DirectStorageService::EndQueueCall(ObjectKey queueKey,
+                                        IDStorageQueue* queue,
+                                        unsigned entryCount,
+                                        unsigned threadId) {
+  QueueState& state = GetQueueState(queueKey);
+  std::lock_guard<std::mutex> lock(state.Mutex, std::adopt_lock);
+  if (!entryCount) {
+    return;
+  }
+  DSTORAGE_QUEUE_INFO info{};
+  queue->Query(&info);
+
+  // Each entry decrements the count until it is 0
+  const int expectedCount = int(state.RequestCountUntilAutoSubmit) - int(entryCount);
+  if (expectedCount >= 0 && int(info.RequestCountUntilAutoSubmit) <= expectedCount) {
+    return;
+  }
+  if (!m_AutoSubmitLogged.exchange(true)) {
+    LOG_INFO << "DirectStorage - Queue O" << queueKey
+             << " submitted automatically, recording IDStorageQueue::Submit";
+  }
+  IDStorageQueueSubmitCommand submit;
+  submit.Key = m_Manager.CreateCommandKey();
+  submit.ThreadId = threadId;
+  submit.m_Object.Key = queueKey;
+  m_Recorder.Record(submit.Key, new IDStorageQueueSubmitSerializer(submit));
 }
 
 } // namespace DirectX

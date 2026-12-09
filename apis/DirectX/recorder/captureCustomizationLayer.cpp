@@ -27,7 +27,10 @@ thread_local CaptureCustomizationLayer::HeapInfo CaptureCustomizationLayer::m_He
 
 CaptureCustomizationLayer::CaptureCustomizationLayer(CaptureManager& manager,
                                                      stream::OrderingRecorder& recorder)
-    : Layer("CaptureCustomization"), m_Manager(manager), m_Recorder(recorder) {}
+    : Layer("CaptureCustomization"),
+      m_Manager(manager),
+      m_Recorder(recorder),
+      m_DirectStorageService(manager, recorder) {}
 
 void CaptureCustomizationLayer::Post(IDXGISwapChainPresentCommand& c) {
   if (!(c.m_Flags.Value & DXGI_PRESENT_TEST)) {
@@ -1410,10 +1413,53 @@ void CaptureCustomizationLayer::Post(IDStorageFactoryOpenFileCommand& c) {
 
 void CaptureCustomizationLayer::Pre(IDStorageQueueEnqueueRequestCommand& c) {
   m_DirectStorageService.EnqueueRequest(c);
+  m_DirectStorageService.BeginQueueCall(c.m_Object.Key, c.m_Object.Value);
+}
+
+void CaptureCustomizationLayer::Post(IDStorageQueueEnqueueRequestCommand& c) {
+  m_DirectStorageService.EndQueueCall(c.m_Object.Key, c.m_Object.Value, c.Skip ? 0 : 1, c.ThreadId);
 }
 
 void CaptureCustomizationLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
   m_DirectStorageService.EnqueueRequests(c);
+  m_DirectStorageService.BeginQueueCall(c.m_Object.Key, c.m_Object.Value);
+}
+
+void CaptureCustomizationLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  m_DirectStorageService.EndQueueCall(c.m_Object.Key, c.m_Object.Value,
+                                      c.Skip ? 0 : c.m_numRequests.Value, c.ThreadId);
+}
+
+void CaptureCustomizationLayer::Pre(IDStorageQueueEnqueueStatusCommand& c) {
+  m_DirectStorageService.BeginQueueCall(c.m_Object.Key, c.m_Object.Value);
+}
+
+void CaptureCustomizationLayer::Post(IDStorageQueueEnqueueStatusCommand& c) {
+  m_DirectStorageService.EndQueueCall(c.m_Object.Key, c.m_Object.Value, c.Skip ? 0 : 1, c.ThreadId);
+}
+
+void CaptureCustomizationLayer::Pre(IDStorageQueueEnqueueSignalCommand& c) {
+  m_DirectStorageService.BeginQueueCall(c.m_Object.Key, c.m_Object.Value);
+}
+
+void CaptureCustomizationLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  m_DirectStorageService.EndQueueCall(c.m_Object.Key, c.m_Object.Value, c.Skip ? 0 : 1, c.ThreadId);
+}
+
+void CaptureCustomizationLayer::Pre(IDStorageQueue1EnqueueSetEventCommand& c) {
+  m_DirectStorageService.BeginQueueCall(c.m_Object.Key, c.m_Object.Value);
+}
+
+void CaptureCustomizationLayer::Post(IDStorageQueue1EnqueueSetEventCommand& c) {
+  m_DirectStorageService.EndQueueCall(c.m_Object.Key, c.m_Object.Value, c.Skip ? 0 : 1, c.ThreadId);
+}
+
+void CaptureCustomizationLayer::Pre(IDStorageQueueSubmitCommand& c) {
+  m_DirectStorageService.BeginQueueCall(c.m_Object.Key, c.m_Object.Value);
+}
+
+void CaptureCustomizationLayer::Post(IDStorageQueueSubmitCommand& c) {
+  m_DirectStorageService.EndQueueCall(c.m_Object.Key, c.m_Object.Value, 0, c.ThreadId);
 }
 
 void CaptureCustomizationLayer::Pre(xefgSwapChainD3D12InitFromSwapChainCommand& c) {
