@@ -11,6 +11,7 @@
 
 #include "commandsAuto.h"
 #include "pipelineBindingState.h"
+#include "pipelineStateExecuteIndirectDump.h"
 #include "descriptorHeapTracker.h"
 #include "descriptorRootSignatureService.h"
 #include "shaderReflection.h"
@@ -43,6 +44,9 @@ public:
     m_ShaderBindingsFailed = false;
   }
   void Dispatch(ID3D12GraphicsCommandListDispatchCommand& c);
+  void ExecuteIndirect(const ExecuteIndirectState& executeIndirect) {
+    m_ExecuteIndirect = executeIndirect;
+  }
   void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void SetComputeRoot32BitConstant(ID3D12GraphicsCommandListSetComputeRoot32BitConstantCommand& c);
@@ -86,6 +90,7 @@ private:
     UINT ThreadGroupCountZ{};
   };
   std::optional<DispatchCommand> m_Dispatch;
+  std::optional<ExecuteIndirectState> m_ExecuteIndirect;
 };
 
 } // namespace DirectX

@@ -12,6 +12,7 @@
 #include "commandsAuto.h"
 #include "commandsCustom.h"
 #include "pipelineBindingState.h"
+#include "pipelineStateExecuteIndirectDump.h"
 #include "descriptorHeapTracker.h"
 #include "descriptorRootSignatureService.h"
 #include "shaderReflection.h"
@@ -46,6 +47,9 @@ public:
   }
   void DrawInstanced(ID3D12GraphicsCommandListDrawInstancedCommand& c);
   void DrawIndexedInstanced(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c);
+  void ExecuteIndirect(const ExecuteIndirectState& executeIndirect) {
+    m_ExecuteIndirect = executeIndirect;
+  }
   void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndexBufferCommand& c);
@@ -123,6 +127,7 @@ private:
     UINT StartInstanceLocation{};
   };
   std::optional<DrawIndexedInstancedCommand> m_DrawIndexedInstanced;
+  std::optional<ExecuteIndirectState> m_ExecuteIndirect;
 };
 
 } // namespace DirectX

@@ -11,11 +11,18 @@
 #include "layerAuto.h"
 #include "graphicsPipelineState.h"
 #include "computePipelineState.h"
+#include "pipelineStateExecuteIndirectDump.h"
 #include "keyUtils.h"
 #include "descriptorHeapTracker.h"
 #include "descriptorRootSignatureService.h"
+#include "gpuExecutionTracker.h"
+#include "resourceStateTracker.h"
+#include "capturePlayerGpuAddressService.h"
 
+#include <memory>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace gits {
 namespace DirectX {
@@ -32,7 +39,29 @@ public:
   void Post(ID3D12DeviceCreateComputePipelineStateCommand& c) override;
   void Post(ID3D12Device2CreatePipelineStateCommand& c) override;
   void Post(ID3D12DeviceCreateRootSignatureCommand& c) override;
+  void Post(ID3D12DeviceCreateCommandSignatureCommand& c) override;
   void Post(ID3D12DeviceCreateDescriptorHeapCommand& c) override;
+  void Post(ID3D12DeviceCreateCommittedResourceCommand& c) override;
+  void Post(ID3D12Device4CreateCommittedResource1Command& c) override;
+  void Post(ID3D12Device8CreateCommittedResource2Command& c) override;
+  void Post(ID3D12Device10CreateCommittedResource3Command& c) override;
+  void Post(ID3D12Device16CreateCommittedResource4Command& c) override;
+  void Post(INTC_D3D12_CreateCommittedResourceCommand& c) override;
+  void Post(ID3D12DeviceCreatePlacedResourceCommand& c) override;
+  void Post(ID3D12Device8CreatePlacedResource1Command& c) override;
+  void Post(ID3D12Device10CreatePlacedResource2Command& c) override;
+  void Post(ID3D12Device16CreatePlacedResource3Command& c) override;
+  void Post(INTC_D3D12_CreatePlacedResourceCommand& c) override;
+  void Post(ID3D12DeviceCreateReservedResourceCommand& c) override;
+  void Post(ID3D12Device4CreateReservedResource1Command& c) override;
+  void Post(ID3D12Device10CreateReservedResource2Command& c) override;
+  void Post(INTC_D3D12_CreateReservedResourceCommand& c) override;
+  void Pre(ID3D12ResourceGetGPUVirtualAddressCommand& c) override;
+  void Post(ID3D12ResourceGetGPUVirtualAddressCommand& c) override;
+  void Post(ID3D12GraphicsCommandListResourceBarrierCommand& c) override;
+  void Post(ID3D12GraphicsCommandList7BarrierCommand& c) override;
+  void Post(ID3D12GraphicsCommandList11WaitBarrierCommand& c) override;
+  void Post(ID3D12GraphicsCommandList11SignalBarrierCommand& c) override;
   void Post(ID3D12DeviceCreateRenderTargetViewCommand& c) override;
   void Post(ID3D12DeviceCreateDepthStencilViewCommand& c) override;
   void Post(ID3D12Device15TryCreateRenderTargetViewCommand& c) override;
@@ -52,7 +81,16 @@ public:
   void Post(ID3D12GraphicsCommandListDrawInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDispatchCommand& c) override;
+  void Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) override;
   void Post(ID3D12CommandQueueExecuteCommandListsCommand& c) override;
+  void Post(ID3D12CommandQueueWaitCommand& c) override;
+  void Post(ID3D12CommandQueueSignalCommand& c) override;
+  void Post(ID3D12FenceSignalCommand& c) override;
+  void Post(ID3D12DeviceCreateFenceCommand& c) override;
+  void Post(ID3D12Device3EnqueueMakeResidentCommand& c) override;
+  void Post(IDStorageQueueEnqueueSignalCommand& c) override;
+  void Post(IDStorageQueue3EnqueueRequestsCommand& c) override;
+  void Post(IDStorageQueueSubmitCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetDescriptorHeapsCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetPredicationCommand& c) override;
   void Post(ID3D12GraphicsCommandListIASetIndexBufferCommand& c) override;
@@ -97,6 +135,18 @@ private:
   }
 
 private:
+  struct PipelineStatesDump : public GpuExecutionTracker::Executable {
+    std::vector<std::unique_ptr<GraphicsPipelineState>> GraphicsStates;
+    std::vector<std::unique_ptr<ComputePipelineState>> ComputeStates;
+  };
+
+  void DumpReadyStates();
+  template <typename Command, typename State>
+  void AddBuffer(Command& c, State initialState, ObjectKey heapKey = {});
+  std::shared_ptr<ExecuteIndirectArguments> StageExecuteIndirectArguments(
+      ID3D12GraphicsCommandListExecuteIndirectCommand& c, unsigned byteStride);
+
+private:
   DescriptorHeapTracker m_DescriptorService;
   DescriptorRootSignatureService m_RootSignatureService;
   bool m_DumpOnlyUsedBindings{};
@@ -106,6 +156,7 @@ private:
       m_ComputePipelineStates;
   std::wstring m_DumpDir;
   ConfigKeySet m_CommandKeys;
+  GpuExecutionTracker m_GpuExecutionTracker;
 
   std::unordered_map<ObjectKey, std::unique_ptr<D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument>>
       m_GraphicsPipelineStateDescs;
@@ -115,6 +166,12 @@ private:
       m_PipelineStateDescs;
   std::unordered_map<ObjectKey, D3D12_DESCRIPTOR_HEAP_DESC> m_DescriptorHeaps;
   std::unordered_map<ObjectKey, D3D12_ROOT_SIGNATURE_DESC2*> m_RootSignatures;
+
+  std::unordered_map<ObjectKey, ExecuteIndirectCommandSignature> m_CommandSignatures;
+  std::unordered_set<ObjectKey> m_BufferKeys;
+  ResourceStateTracker m_ResourceStateTracker;
+  CapturePlayerGpuAddressService m_GpuAddressService;
+  PipelineStateExecuteIndirectDump m_ExecuteIndirectDump;
 };
 
 } // namespace DirectX

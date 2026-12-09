@@ -10,6 +10,7 @@
 #include "shaderDisassembler.h"
 #include "configurationLib.h"
 #include "log.h"
+#include "to_string/toStr.h"
 
 #include <wrl/client.h>
 
@@ -29,9 +30,31 @@ PipelineStateDumpLayer::PipelineStateDumpLayer()
   m_DumpDir = dumpDir;
   m_DumpOnlyUsedBindings =
       Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings;
+  m_GpuAddressService.EnablePlayerAddressLookup();
 }
 
 PipelineStateDumpLayer::~PipelineStateDumpLayer() {
+  // Dump states still waiting for a fence that was never signaled, before anything is freed.
+  for (auto& [queueKey, events] : m_GpuExecutionTracker.GetQueueEvents()) {
+    for (GpuExecutionTracker::QueueEvent* event : events) {
+      if (event->Kind != GpuExecutionTracker::QueueEventKind::Execute) {
+        continue;
+      }
+      LOG_WARNING << "PipelineStateDump: dumping states of ExecuteCommandLists call "
+                  << event->CallKey << " on queue O" << keyToStr(queueKey)
+
+                  << " that is still waiting on a fence at the end of the stream";
+      PipelineStatesDump* dump = static_cast<PipelineStatesDump*>(event);
+      for (auto& state : dump->ComputeStates) {
+        state->DumpState(m_DumpDir);
+      }
+      for (auto& state : dump->GraphicsStates) {
+        state->DumpState(m_DumpDir);
+      }
+      delete dump;
+    }
+  }
+  m_GpuExecutionTracker.GetQueueEvents().clear();
   for (auto& it : m_RootSignatures) {
     D3D12_ROOT_SIGNATURE_DESC2* desc = it.second;
     for (unsigned i = 0; i < desc->NumParameters; ++i) {
@@ -49,6 +72,8 @@ PipelineStateDumpLayer::~PipelineStateDumpLayer() {
 void PipelineStateDumpLayer::Post(IUnknownReleaseCommand& c) {
   if (c.m_Result.Value == 0) {
     m_DescriptorService.DestroyObject(c.m_Object.Key);
+    m_GpuAddressService.DestroyInterface(c.m_Object.Key);
+    m_BufferKeys.erase(c.m_Object.Key);
   }
 }
 
@@ -102,6 +127,155 @@ void PipelineStateDumpLayer::Post(ID3D12DeviceCreateRootSignatureCommand& c) {
 
 void PipelineStateDumpLayer::Post(ID3D12DeviceCreateDescriptorHeapCommand& c) {
   m_DescriptorHeaps[c.m_ppvHeap.Key] = *c.m_pDescriptorHeapDesc.Value;
+}
+
+void PipelineStateDumpLayer::Post(ID3D12DeviceCreateCommandSignatureCommand& c) {
+  if (c.Skip || c.m_Result.Value != S_OK || !c.m_pDesc.Value) {
+    return;
+  }
+  ExecuteIndirectCommandSignature& commandSignature =
+      m_CommandSignatures[c.m_ppvCommandSignature.Key];
+  commandSignature.Key = c.m_ppvCommandSignature.Key;
+  commandSignature.RootSignatureKey = c.m_pRootSignature.Key;
+  commandSignature.Desc =
+      std::make_unique<PointerArgument<D3D12_COMMAND_SIGNATURE_DESC>>(c.m_pDesc);
+}
+
+// Argument and count buffers of ExecuteIndirect are read back from the GPU, which needs their
+// states and the addresses they contain resolved to resources.
+template <typename Command, typename State>
+void PipelineStateDumpLayer::AddBuffer(Command& c, State initialState, ObjectKey heapKey) {
+  if (c.Skip || c.m_Result.Value != S_OK || !c.m_ppvResource.Value || !*c.m_ppvResource.Value) {
+    return;
+  }
+  ID3D12Resource* resource = static_cast<ID3D12Resource*>(*c.m_ppvResource.Value);
+  D3D12_RESOURCE_DESC desc = resource->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
+    return;
+  }
+  if (heapKey) {
+    m_GpuAddressService.CreatePlacedResource(heapKey, c.m_ppvResource.Key, desc.Flags,
+                                             initialState);
+  }
+  m_BufferKeys.insert(c.m_ppvResource.Key);
+  m_ResourceStateTracker.AddResource(resource, c.m_ppvResource.Key, initialState);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12DeviceCreateCommittedResourceCommand& c) {
+  AddBuffer(c, c.m_InitialResourceState.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device4CreateCommittedResource1Command& c) {
+  AddBuffer(c, c.m_InitialResourceState.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device8CreateCommittedResource2Command& c) {
+  AddBuffer(c, c.m_InitialResourceState.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device10CreateCommittedResource3Command& c) {
+  AddBuffer(c, c.m_InitialLayout.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device16CreateCommittedResource4Command& c) {
+  AddBuffer(c, c.m_InitialLayout.Value);
+}
+
+void PipelineStateDumpLayer::Post(INTC_D3D12_CreateCommittedResourceCommand& c) {
+  AddBuffer(c, c.m_InitialResourceState.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12DeviceCreatePlacedResourceCommand& c) {
+  AddBuffer(c, c.m_InitialState.Value, c.m_pHeap.Key);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device8CreatePlacedResource1Command& c) {
+  AddBuffer(c, c.m_InitialState.Value, c.m_pHeap.Key);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device10CreatePlacedResource2Command& c) {
+  AddBuffer(c, c.m_InitialLayout.Value, c.m_pHeap.Key);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device16CreatePlacedResource3Command& c) {
+  AddBuffer(c, c.m_InitialLayout.Value, c.m_pHeap.Key);
+}
+
+void PipelineStateDumpLayer::Post(INTC_D3D12_CreatePlacedResourceCommand& c) {
+  AddBuffer(c, c.m_InitialState.Value, c.m_pHeap.Key);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12DeviceCreateReservedResourceCommand& c) {
+  AddBuffer(c, c.m_InitialState.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device4CreateReservedResource1Command& c) {
+  AddBuffer(c, c.m_InitialState.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device10CreateReservedResource2Command& c) {
+  AddBuffer(c, c.m_InitialLayout.Value);
+}
+
+void PipelineStateDumpLayer::Post(INTC_D3D12_CreateReservedResourceCommand& c) {
+  AddBuffer(c, c.m_InitialState.Value);
+}
+
+void PipelineStateDumpLayer::Pre(ID3D12ResourceGetGPUVirtualAddressCommand& c) {
+  if (c.Skip || !c.m_Object.Value) {
+    return;
+  }
+  D3D12_RESOURCE_DESC desc = c.m_Object.Value->GetDesc();
+  if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+    m_GpuAddressService.AddGpuCaptureAddress(c.Key, c.m_Object.Value, c.m_Object.Key, desc.Width,
+                                             c.m_Result.Value);
+  }
+}
+
+void PipelineStateDumpLayer::Post(ID3D12ResourceGetGPUVirtualAddressCommand& c) {
+  if (c.Skip || !c.m_Object.Value) {
+    return;
+  }
+  D3D12_RESOURCE_DESC desc = c.m_Object.Value->GetDesc();
+  if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+    m_GpuAddressService.AddGpuPlayerAddress(c.Key, c.m_Object.Value, c.m_Object.Key, desc.Width,
+                                            c.m_Result.Value);
+  }
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListResourceBarrierCommand& c) {
+  if (c.Skip || !c.m_Object.Value) {
+    return;
+  }
+  m_ResourceStateTracker.ResourceBarrier(c.m_Object.Value, c.m_pBarriers.Value,
+                                         c.m_NumBarriers.Value, c.m_pBarriers.ResourceKeys.data());
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList7BarrierCommand& c) {
+  if (c.Skip || !c.m_Object.Value) {
+    return;
+  }
+  m_ResourceStateTracker.ResourceBarrier(c.m_Object.Value, c.m_pBarrierGroups.Value,
+                                         static_cast<unsigned>(c.m_pBarrierGroups.Size),
+                                         c.m_pBarrierGroups.ObjectKeys.data());
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList11WaitBarrierCommand& c) {
+  if (c.Skip || !c.m_Object.Value) {
+    return;
+  }
+  m_ResourceStateTracker.ResourceBarrier(c.m_Object.Value, c.m_pBarrierGroups.Value,
+                                         static_cast<unsigned>(c.m_pBarrierGroups.Size),
+                                         c.m_pBarrierGroups.ObjectKeys.data());
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList11SignalBarrierCommand& c) {
+  if (c.Skip || !c.m_Object.Value) {
+    return;
+  }
+  m_ResourceStateTracker.ResourceBarrier(c.m_Object.Value, c.m_pBarrierGroups.Value,
+                                         static_cast<unsigned>(c.m_pBarrierGroups.Size),
+                                         c.m_pBarrierGroups.ObjectKeys.data());
 }
 
 void PipelineStateDumpLayer::Post(ID3D12DeviceCreateRenderTargetViewCommand& c) {
@@ -353,22 +527,217 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDispatchCommand& c) {
   }
 }
 
+// Handled before the call, as the GPU patch layer replaces the argument buffer of the command.
+void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
+  if (c.Skip || !m_CommandKeys.Contains(c.Key)) {
+    return;
+  }
+  auto it = m_CommandSignatures.find(c.m_pCommandSignature.Key);
+  if (it == m_CommandSignatures.end()) {
+    LOG_WARNING << "PipelineStateDump: unknown command signature O"
+                << keyToStr(c.m_pCommandSignature.Key) << " of ExecuteIndirect call "
+                << keyToStr(c.Key);
+    return;
+  }
+  const ExecuteIndirectCommandSignature& commandSignature = it->second;
+  const D3D12_COMMAND_SIGNATURE_DESC& desc = *commandSignature.Desc->Value;
+
+  bool graphics = false;
+  bool compute = false;
+  for (unsigned i = 0; i < desc.NumArgumentDescs; ++i) {
+    switch (desc.pArgumentDescs[i].Type) {
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW:
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED:
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH:
+      graphics = true;
+      break;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH:
+      compute = true;
+      break;
+    default:
+      break;
+    }
+  }
+  if (!graphics && !compute) {
+    LOG_WARNING << "PipelineStateDump: ExecuteIndirect call " << keyToStr(c.Key)
+                << " is neither a draw nor a dispatch (DispatchRays is not supported), pipeline "
+                   "state not dumped";
+    return;
+  }
+
+  ExecuteIndirectState executeIndirect{};
+  executeIndirect.Key = c.Key;
+  executeIndirect.CommandSignature = &commandSignature;
+  executeIndirect.MaxCommandCount = c.m_MaxCommandCount.Value;
+  executeIndirect.ArgumentBufferKey = c.m_pArgumentBuffer.Key;
+  executeIndirect.ArgumentBufferOffset = c.m_ArgumentBufferOffset.Value;
+  executeIndirect.CountBufferKey = c.m_pCountBuffer.Key;
+  executeIndirect.CountBufferOffset = c.m_CountBufferOffset.Value;
+  executeIndirect.Arguments = StageExecuteIndirectArguments(c, desc.ByteStride);
+  executeIndirect.GpuAddressService = &m_GpuAddressService;
+
+  if (graphics) {
+    GraphicsPipelineState* state = GetGraphicsState(c.m_Object.Key);
+    m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
+    state->ExecuteIndirect(executeIndirect);
+  } else {
+    ComputePipelineState* state = GetComputeState(c.m_Object.Key);
+    m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
+    state->ExecuteIndirect(executeIndirect);
+  }
+}
+
+std::shared_ptr<ExecuteIndirectArguments> PipelineStateDumpLayer::StageExecuteIndirectArguments(
+    ID3D12GraphicsCommandListExecuteIndirectCommand& c, unsigned byteStride) {
+  ID3D12GraphicsCommandList* commandList = c.m_Object.Value;
+  ID3D12Resource* argumentBuffer = c.m_pArgumentBuffer.Value;
+  ID3D12Resource* countBuffer = c.m_pCountBuffer.Value;
+  if (!commandList || !argumentBuffer) {
+    // Nothing to read back when the stream is replayed without execution.
+    return {};
+  }
+  if (commandList->GetType() == D3D12_COMMAND_LIST_TYPE_BUNDLE) {
+    LOG_WARNING << "PipelineStateDump: arguments of ExecuteIndirect call " << keyToStr(c.Key)
+                << " can't be read back in a bundle";
+    return {};
+  }
+  if (!m_BufferKeys.contains(c.m_pArgumentBuffer.Key) ||
+      (countBuffer && !m_BufferKeys.contains(c.m_pCountBuffer.Key))) {
+    LOG_WARNING << "PipelineStateDump: unknown argument or count buffer of ExecuteIndirect call "
+                << keyToStr(c.Key) << ", arguments not dumped";
+    return {};
+  }
+
+  BarrierState argumentBufferState =
+      GetAdjustedCurrentState(m_ResourceStateTracker, m_GpuAddressService, commandList,
+                              argumentBuffer, c.m_ArgumentBufferOffset.Value,
+                              c.m_pArgumentBuffer.Key, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+  BarrierState countBufferState{};
+  if (countBuffer) {
+    countBufferState = GetAdjustedCurrentState(
+        m_ResourceStateTracker, m_GpuAddressService, commandList, countBuffer,
+        c.m_CountBufferOffset.Value, c.m_pCountBuffer.Key, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+  }
+
+  std::shared_ptr<ExecuteIndirectArguments> arguments = m_ExecuteIndirectDump.StageArguments(
+      commandList, byteStride, c.m_MaxCommandCount.Value, argumentBuffer,
+      c.m_ArgumentBufferOffset.Value, argumentBufferState, countBuffer, c.m_CountBufferOffset.Value,
+      countBufferState);
+  if (!arguments) {
+    LOG_WARNING << "PipelineStateDump: argument or count buffer range of ExecuteIndirect call "
+                << keyToStr(c.Key) << " is not supported, arguments not dumped";
+  }
+  return arguments;
+}
+
 void PipelineStateDumpLayer::Post(ID3D12CommandQueueExecuteCommandListsCommand& c) {
+  if (!c.Skip && c.m_Object.Value) {
+    m_ResourceStateTracker.ExecuteCommandLists(
+        reinterpret_cast<ID3D12GraphicsCommandList**>(c.m_ppCommandLists.Value),
+        c.m_NumCommandLists.Value);
+    m_ExecuteIndirectDump.ExecuteCommandLists(c.Key, c.m_Object.Key, c.m_Object.Value,
+                                              c.m_ppCommandLists.Value, c.m_NumCommandLists.Value);
+  }
+
+  std::unique_ptr<PipelineStatesDump> dump;
   for (unsigned i = 0; i < c.m_NumCommandLists.Value; ++i) {
     ObjectKey commandListKey = c.m_ppCommandLists.Keys[i];
+    // The last state is the working one with no draw or dispatch recorded.
     auto itCompute = m_ComputePipelineStates.find(commandListKey);
-    if (itCompute != m_ComputePipelineStates.end()) {
-      for (auto& state : itCompute->second) {
-        state->DumpState(m_DumpDir);
+    if (itCompute != m_ComputePipelineStates.end() && itCompute->second.size() > 1) {
+      if (!dump) {
+        dump = std::make_unique<PipelineStatesDump>();
+      }
+      for (size_t s = 0; s + 1 < itCompute->second.size(); ++s) {
+        dump->ComputeStates.emplace_back(
+            std::make_unique<ComputePipelineState>(*itCompute->second[s]));
       }
     }
     auto itGraphics = m_GraphicsPipelineStates.find(commandListKey);
-    if (itGraphics != m_GraphicsPipelineStates.end()) {
-      for (auto& state : itGraphics->second) {
-        state->DumpState(m_DumpDir);
+    if (itGraphics != m_GraphicsPipelineStates.end() && itGraphics->second.size() > 1) {
+      if (!dump) {
+        dump = std::make_unique<PipelineStatesDump>();
+      }
+      for (size_t s = 0; s + 1 < itGraphics->second.size(); ++s) {
+        dump->GraphicsStates.emplace_back(
+            std::make_unique<GraphicsPipelineState>(*itGraphics->second[s]));
       }
     }
   }
+  if (!dump) {
+    return;
+  }
+  m_GpuExecutionTracker.Execute(c.Key, c.m_Object.Key, dump.release());
+  DumpReadyStates();
+}
+
+void PipelineStateDumpLayer::Post(ID3D12CommandQueueWaitCommand& c) {
+  m_GpuExecutionTracker.CommandQueueWait(c.Key, c.m_Object.Key, c.m_pFence.Key, c.m_Value.Value);
+  m_ExecuteIndirectDump.CommandQueueWait(c.Key, c.m_Object.Key, c.m_pFence.Key, c.m_Value.Value);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12CommandQueueSignalCommand& c) {
+  m_GpuExecutionTracker.CommandQueueSignal(c.Key, c.m_Object.Key, c.m_pFence.Key, c.m_Value.Value);
+  m_ExecuteIndirectDump.CommandQueueSignal(c.Key, c.m_Object.Key, c.m_pFence.Key, c.m_Value.Value);
+  DumpReadyStates();
+}
+
+void PipelineStateDumpLayer::Post(ID3D12FenceSignalCommand& c) {
+  m_GpuExecutionTracker.FenceSignal(c.Key, c.m_Object.Key, c.m_Value.Value);
+  m_ExecuteIndirectDump.FenceSignal(c.Key, c.m_Object.Key, c.m_Value.Value);
+  DumpReadyStates();
+}
+
+void PipelineStateDumpLayer::Post(ID3D12DeviceCreateFenceCommand& c) {
+  m_GpuExecutionTracker.FenceSignal(c.Key, c.m_ppFence.Key, c.m_InitialValue.Value);
+  m_ExecuteIndirectDump.FenceSignal(c.Key, c.m_ppFence.Key, c.m_InitialValue.Value);
+  DumpReadyStates();
+}
+
+void PipelineStateDumpLayer::Post(ID3D12Device3EnqueueMakeResidentCommand& c) {
+  m_GpuExecutionTracker.FenceSignal(c.Key, c.m_pFenceToSignal.Key, c.m_FenceValueToSignal.Value);
+  m_ExecuteIndirectDump.FenceSignal(c.Key, c.m_pFenceToSignal.Key, c.m_FenceValueToSignal.Value);
+  DumpReadyStates();
+}
+
+void PipelineStateDumpLayer::Post(IDStorageQueueEnqueueSignalCommand& c) {
+  m_GpuExecutionTracker.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                 c.m_value.Value);
+  m_ExecuteIndirectDump.DirectStorageQueueSignal(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                                 c.m_value.Value);
+}
+
+void PipelineStateDumpLayer::Post(IDStorageQueue3EnqueueRequestsCommand& c) {
+  m_GpuExecutionTracker.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                               c.m_value.Value);
+  m_ExecuteIndirectDump.DirectStorageQueueWait(c.Key, c.m_Object.Key, c.m_fence.Key,
+                                               c.m_value.Value);
+}
+
+void PipelineStateDumpLayer::Post(IDStorageQueueSubmitCommand& c) {
+  m_GpuExecutionTracker.DirectStorageQueueSubmit(c.m_Object.Key);
+  m_ExecuteIndirectDump.DirectStorageQueueSubmit(c.m_Object.Key);
+  DumpReadyStates();
+}
+
+void PipelineStateDumpLayer::DumpReadyStates() {
+  // The execute indirect dump tracks the same queue events, so the arguments of the states that
+  // got ready are read back once this returns.
+  m_ExecuteIndirectDump.WaitUntilDumped();
+
+  std::vector<GpuExecutionTracker::Executable*>& executables =
+      m_GpuExecutionTracker.GetReadyExecutables();
+  for (GpuExecutionTracker::Executable* executable : executables) {
+    PipelineStatesDump* dump = static_cast<PipelineStatesDump*>(executable);
+    for (auto& state : dump->ComputeStates) {
+      state->DumpState(m_DumpDir);
+    }
+    for (auto& state : dump->GraphicsStates) {
+      state->DumpState(m_DumpDir);
+    }
+    delete dump;
+  }
+  executables.clear();
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetDescriptorHeapsCommand& c) {}

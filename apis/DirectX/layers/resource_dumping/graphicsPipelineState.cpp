@@ -207,6 +207,12 @@ void GraphicsPipelineState::DumpState(const std::wstring& dumpDir) {
            << m_DrawIndexedInstanced->BaseVertexLocation << ", "
            << m_DrawIndexedInstanced->StartInstanceLocation << ")\n";
     DumpState(stream);
+  } else if (m_ExecuteIndirect.has_value()) {
+    std::wstring dumpName =
+        dumpDir + L"/execute_indirect_" + keyToWStr(m_ExecuteIndirect->Key) + L".txt";
+    std::ofstream stream(dumpName);
+    DumpExecuteIndirect(stream, *m_ExecuteIndirect);
+    DumpState(stream);
   }
 }
 

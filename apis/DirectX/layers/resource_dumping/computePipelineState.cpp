@@ -112,6 +112,12 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
     stream << m_Dispatch->Key << " Dispatch(" << m_Dispatch->ThreadGroupCountX << ", "
            << m_Dispatch->ThreadGroupCountY << ", " << m_Dispatch->ThreadGroupCountZ << ")\n";
     DumpState(stream);
+  } else if (m_ExecuteIndirect.has_value()) {
+    std::wstring dumpName =
+        dumpDir + L"/execute_indirect_" + keyToWStr(m_ExecuteIndirect->Key) + L".txt";
+    std::ofstream stream(dumpName);
+    DumpExecuteIndirect(stream, *m_ExecuteIndirect);
+    DumpState(stream);
   }
 }
 

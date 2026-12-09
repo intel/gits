@@ -160,6 +160,9 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   enablePreLayer(executionSerializationLayer);
   enablePreLayer(commandListSplitLayer);
   enablePreLayer(analyzerLayer);
+  // Before the GPU patch layer, so that it sees the argument buffers of ExecuteIndirect as they
+  // are in the stream.
+  enablePreLayer(pipelineStateDumpLayer);
   enablePreLayer(gpuPatchLayer.get());
   enablePreLayer(addressPinningLayer);
   enablePreLayer(replayCustomizationLayer.get());
