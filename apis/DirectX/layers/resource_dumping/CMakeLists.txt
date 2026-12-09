@@ -79,8 +79,16 @@ set(PIPELINE_STATE_DUMP_SRC
   ${SRC_DIR}/pipelineBindingState.cpp
   ${SRC_DIR}/pipelineStateExecuteIndirectDump.h
   ${SRC_DIR}/pipelineStateExecuteIndirectDump.cpp
+  ${SRC_DIR}/pipelineStateDispatchRaysDump.h
+  ${SRC_DIR}/pipelineStateDispatchRaysDump.cpp
+  ${SRC_DIR}/pipelineStateBufferReadback.h
+  ${SRC_DIR}/pipelineStateBufferReadback.cpp
   ${SRC_DIR}/pipelineStateStreamDescDump.h
   ${SRC_DIR}/pipelineStateStreamDescDump.cpp
+  ${SRC_DIR}/stateObjectTracker.h
+  ${SRC_DIR}/stateObjectTracker.cpp
+  ${SRC_DIR}/stateObjectDump.h
+  ${SRC_DIR}/stateObjectDump.cpp
   ${SRC_DIR}/shaderDisassembler.h
   ${SRC_DIR}/shaderDisassembler.cpp
   ${SRC_DIR}/shaderReflection.h

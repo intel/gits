@@ -10,7 +10,6 @@
 
 #include "arguments.h"
 #include "command.h"
-#include "resourceDump.h"
 #include "capturePlayerGpuAddressService.h"
 
 #include <atomic>
@@ -52,30 +51,10 @@ struct ExecuteIndirectState {
 
 void DumpExecuteIndirect(std::ofstream& stream, const ExecuteIndirectState& state);
 
-class PipelineStateExecuteIndirectDump : public ResourceDump {
-public:
-  ~PipelineStateExecuteIndirectDump();
-  // Returns empty pointer if the buffers can't be read back.
-  std::shared_ptr<ExecuteIndirectArguments> StageArguments(ID3D12GraphicsCommandList* commandList,
-                                                           unsigned byteStride,
-                                                           unsigned maxCommandCount,
-                                                           ID3D12Resource* argumentBuffer,
-                                                           UINT64 argumentBufferOffset,
-                                                           BarrierState argumentBufferState,
-                                                           ID3D12Resource* countBuffer,
-                                                           UINT64 countBufferOffset,
-                                                           BarrierState countBufferState);
-
-private:
-  struct ArgumentsDumpInfo : public DumpInfo {
-    unsigned ByteStride{};
-    unsigned MaxCommandCount{};
-    DumpInfo CountDumpInfo;
-    std::shared_ptr<ExecuteIndirectArguments> Arguments;
-  };
-
-  void DumpStagedResource(DumpInfo& dumpInfo) override;
-};
+// Dumps the resource and the offset a GPU address from the stream points to
+void DumpCaptureGpuAddress(std::ofstream& stream,
+                           CapturePlayerGpuAddressService* gpuAddressService,
+                           D3D12_GPU_VIRTUAL_ADDRESS address);
 
 } // namespace DirectX
 } // namespace gits

@@ -12,6 +12,8 @@
 #include "commandsAuto.h"
 #include "pipelineBindingState.h"
 #include "pipelineStateExecuteIndirectDump.h"
+#include "pipelineStateDispatchRaysDump.h"
+#include "stateObjectTracker.h"
 #include "descriptorHeapTracker.h"
 #include "descriptorRootSignatureService.h"
 #include "shaderReflection.h"
@@ -47,6 +49,16 @@ public:
   void ExecuteIndirect(const ExecuteIndirectState& executeIndirect) {
     m_ExecuteIndirect = executeIndirect;
   }
+  // stateObject is empty if the state object is not tracked
+  void SetStateObject(ObjectKey stateObjectKey,
+                      std::shared_ptr<const StateObjectTracker::StateObject> stateObject) {
+    m_StateObjectKey = stateObjectKey;
+    m_StateObject = std::move(stateObject);
+    m_StateObjectBindingsValid = false;
+  }
+  void DispatchRays(const DispatchRaysState& dispatchRays) {
+    m_DispatchRays = dispatchRays;
+  }
   void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void SetComputeRoot32BitConstant(ID3D12GraphicsCommandListSetComputeRoot32BitConstantCommand& c);
@@ -69,7 +81,10 @@ public:
 private:
   void DumpState(std::ofstream& stream);
   void DumpStateDesc(std::ofstream& stream);
+  void DumpRootSignature(std::ofstream& stream);
+  void DumpDispatchRaysState(std::ofstream& stream);
   const PipelineShaderBindings* GetShaderBindings();
+  const PipelineShaderBindings* GetStateObjectBindings();
 
 private:
   PipelineBindingState m_BindingState;
@@ -91,6 +106,14 @@ private:
   };
   std::optional<DispatchCommand> m_Dispatch;
   std::optional<ExecuteIndirectState> m_ExecuteIndirect;
+
+  // Raytracing uses the compute root signature and a state object instead of a pipeline state.
+  ObjectKey m_StateObjectKey{};
+  std::shared_ptr<const StateObjectTracker::StateObject> m_StateObject;
+  PipelineShaderBindings m_StateObjectBindings;
+  bool m_StateObjectBindingsValid{};
+  bool m_StateObjectBindingsAvailable{};
+  std::optional<DispatchRaysState> m_DispatchRays;
 };
 
 } // namespace DirectX

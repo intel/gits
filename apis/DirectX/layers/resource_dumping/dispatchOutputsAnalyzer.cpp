@@ -197,6 +197,8 @@ void DispatchOutputsAnalyzer::CreateShaderResourceView(
   if (c.m_pDesc.Value) {
     descriptor->ShaderResourceViewDesc = *c.m_pDesc.Value;
     descriptor->IsDesc = true;
+    descriptor->RaytracingLocationKey = c.m_pDesc.RaytracingLocationKey;
+    descriptor->RaytracingLocationOffset = c.m_pDesc.RaytracingLocationOffset;
   }
   m_DescriptorService.CreateDescriptor(descriptor);
 }
@@ -214,6 +216,8 @@ void DispatchOutputsAnalyzer::CreateShaderResourceView(
   if (c.m_pDesc.Value) {
     descriptor->ShaderResourceViewDesc = *c.m_pDesc.Value;
     descriptor->IsDesc = true;
+    descriptor->RaytracingLocationKey = c.m_pDesc.RaytracingLocationKey;
+    descriptor->RaytracingLocationOffset = c.m_pDesc.RaytracingLocationOffset;
   }
   m_DescriptorService.CreateDescriptor(descriptor);
 }

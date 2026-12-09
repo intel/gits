@@ -14,6 +14,7 @@
 
 #include <d3d12.h>
 #include <fstream>
+#include <string>
 #include <unordered_map>
 #include <array>
 
@@ -53,6 +54,18 @@ public:
                              unsigned resourceOffset);
   // usedBindings - if set only bindings referenced by shaders are dumped
   void DumpState(std::ofstream& stream, const PipelineShaderBindings* usedBindings = nullptr);
+  // Dumps descriptors of a descriptor table bound at descriptorHeapIndex
+  void DumpDescriptorTable(std::ofstream& stream,
+                           const D3D12_ROOT_PARAMETER1& rootParameter,
+                           ObjectKey descriptorHeapKey,
+                           unsigned descriptorHeapIndex,
+                           const PipelineShaderBindings* usedBindings,
+                           const std::string& indent);
+  static bool IsParameterUsed(const D3D12_ROOT_PARAMETER1& rootParameter,
+                              const PipelineShaderBindings& usedBindings);
+  // true if the root SRV is declared by shaders as an acceleration structure
+  static bool IsAccelerationStructure(const D3D12_ROOT_PARAMETER1& rootParameter,
+                                      const PipelineShaderBindings* usedBindings);
   std::vector<UavView> GetUAVs(const PipelineShaderBindings* usedBindings);
 
 private:

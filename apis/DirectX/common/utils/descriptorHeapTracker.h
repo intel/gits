@@ -24,6 +24,9 @@ public:
     unsigned DescriptorIndex{};
     ObjectKey ResourceKey{};
     ObjectKey UavCounterResourceKey{};
+    // Acceleration structure views have no resource, the buffer is given by a GPU address
+    ObjectKey RaytracingLocationKey{};
+    unsigned RaytracingLocationOffset{};
     enum class DescriptorType {
       Unknown,
       RTV,

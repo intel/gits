@@ -10,11 +10,15 @@
 
 #include <d3d12.h>
 #include <fstream>
+#include <string>
 
 namespace gits {
 namespace DirectX {
 
-void DumpShader(std::ofstream& stream, const char* name, const D3D12_SHADER_BYTECODE& bytecode);
+void DumpShader(std::ofstream& stream,
+                const char* name,
+                const D3D12_SHADER_BYTECODE& bytecode,
+                const std::string& indent = "\t");
 
 } // namespace DirectX
 } // namespace gits

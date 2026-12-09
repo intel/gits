@@ -9,21 +9,16 @@
 #include "pipelineStateExecuteIndirectDump.h"
 #include "to_string/toStr.h"
 #include "to_string/enumToStrAuto.h"
-#include "log.h"
 
-#include <algorithm>
-#include <climits>
 #include <cstring>
 #include <iomanip>
 
 namespace gits {
 namespace DirectX {
 
-namespace {
-
-void DumpGpuAddress(std::ofstream& stream,
-                    CapturePlayerGpuAddressService* gpuAddressService,
-                    D3D12_GPU_VIRTUAL_ADDRESS address) {
+void DumpCaptureGpuAddress(std::ofstream& stream,
+                           CapturePlayerGpuAddressService* gpuAddressService,
+                           D3D12_GPU_VIRTUAL_ADDRESS address) {
   if (!address) {
     stream << "NULL";
     return;
@@ -36,6 +31,8 @@ void DumpGpuAddress(std::ofstream& stream,
     stream << "address 0x" << std::hex << address << std::dec << " NOT FOUND";
   }
 }
+
+namespace {
 
 void DumpConstant(std::ofstream& stream, UINT value) {
   stream << " 0x" << std::hex << std::setw(8) << std::setfill('0') << value << std::dec
@@ -104,7 +101,7 @@ bool DumpCommandArguments(std::ofstream& stream,
       return false;
     }
     stream << "\tBinding[" << rootParameterIndex << "] " << toStr(type) << " resource ";
-    DumpGpuAddress(stream, state.GpuAddressService, address);
+    DumpCaptureGpuAddress(stream, state.GpuAddressService, address);
     stream << "\n";
     return true;
   };
@@ -155,7 +152,7 @@ bool DumpCommandArguments(std::ofstream& stream,
         return false;
       }
       stream << "\tVertexBuffer[" << argument.VertexBuffer.Slot << "] ";
-      DumpGpuAddress(stream, state.GpuAddressService, args.BufferLocation);
+      DumpCaptureGpuAddress(stream, state.GpuAddressService, args.BufferLocation);
       stream << " size " << args.SizeInBytes << " stride " << args.StrideInBytes << "\n";
       break;
     }
@@ -165,7 +162,7 @@ bool DumpCommandArguments(std::ofstream& stream,
         return false;
       }
       stream << "\tIndexBuffer ";
-      DumpGpuAddress(stream, state.GpuAddressService, args.BufferLocation);
+      DumpCaptureGpuAddress(stream, state.GpuAddressService, args.BufferLocation);
       stream << " size " << args.SizeInBytes << " format " << toStr(args.Format) << "\n";
       break;
     }
@@ -261,99 +258,6 @@ void DumpExecuteIndirect(std::ofstream& stream, const ExecuteIndirectState& stat
       break;
     }
   }
-}
-
-PipelineStateExecuteIndirectDump::~PipelineStateExecuteIndirectDump() {
-  WaitUntilDumped();
-}
-
-std::shared_ptr<ExecuteIndirectArguments> PipelineStateExecuteIndirectDump::StageArguments(
-    ID3D12GraphicsCommandList* commandList,
-    unsigned byteStride,
-    unsigned maxCommandCount,
-    ID3D12Resource* argumentBuffer,
-    UINT64 argumentBufferOffset,
-    BarrierState argumentBufferState,
-    ID3D12Resource* countBuffer,
-    UINT64 countBufferOffset,
-    BarrierState countBufferState) {
-  auto arguments = std::make_shared<ExecuteIndirectArguments>();
-
-  UINT64 size = static_cast<UINT64>(byteStride) * maxCommandCount;
-  if (!size) {
-    arguments->Ready = true;
-    return arguments;
-  }
-  // Offsets and sizes of dumped buffer regions are 32-bit.
-  UINT64 argumentBufferWidth = argumentBuffer->GetDesc().Width;
-  if (argumentBufferOffset >= argumentBufferWidth || argumentBufferOffset > UINT_MAX) {
-    return {};
-  }
-  size = std::min(size, argumentBufferWidth - argumentBufferOffset);
-  if (size > UINT_MAX) {
-    return {};
-  }
-  if (countBuffer) {
-    if (countBufferOffset > UINT_MAX ||
-        countBufferOffset + sizeof(unsigned) > countBuffer->GetDesc().Width) {
-      return {};
-    }
-  }
-
-  ArgumentsDumpInfo* dumpInfo = new ArgumentsDumpInfo();
-  dumpInfo->Offset = static_cast<unsigned>(argumentBufferOffset);
-  dumpInfo->Size = static_cast<unsigned>(size);
-  dumpInfo->ByteStride = byteStride;
-  dumpInfo->MaxCommandCount = maxCommandCount;
-  dumpInfo->Arguments = arguments;
-  if (countBuffer) {
-    dumpInfo->CountDumpInfo.Offset = static_cast<unsigned>(countBufferOffset);
-    dumpInfo->CountDumpInfo.Size = sizeof(unsigned);
-  }
-
-  StageResource(commandList, argumentBuffer, argumentBufferState, *dumpInfo);
-  if (countBuffer) {
-    StageResource(commandList, countBuffer, countBufferState, dumpInfo->CountDumpInfo, true);
-  }
-  return arguments;
-}
-
-void PipelineStateExecuteIndirectDump::DumpStagedResource(DumpInfo& dumpInfo) {
-  ArgumentsDumpInfo& info = static_cast<ArgumentsDumpInfo&>(dumpInfo);
-  ExecuteIndirectArguments& arguments = *info.Arguments;
-
-  unsigned commandCount = info.MaxCommandCount;
-  if (info.CountDumpInfo.StagingBuffer) {
-    void* data{};
-    HRESULT hr = info.CountDumpInfo.StagingBuffer->Map(0, nullptr, &data);
-    if (hr != S_OK) {
-      LOG_ERROR << "PipelineStateDump - Map of ExecuteIndirect count buffer failed 0x" << std::hex
-                << hr << std::dec;
-      return;
-    }
-    unsigned countBufferValue{};
-    std::memcpy(&countBufferValue, data, sizeof(countBufferValue));
-    info.CountDumpInfo.StagingBuffer->Unmap(0, nullptr);
-    arguments.CountBufferValue = countBufferValue;
-    commandCount = std::min(commandCount, countBufferValue);
-  }
-  arguments.CommandCount = commandCount;
-
-  size_t size = static_cast<size_t>(
-      std::min<UINT64>(static_cast<UINT64>(commandCount) * info.ByteStride, info.Size));
-  if (size) {
-    void* data{};
-    HRESULT hr = info.StagingBuffer->Map(0, nullptr, &data);
-    if (hr != S_OK) {
-      LOG_ERROR << "PipelineStateDump - Map of ExecuteIndirect argument buffer failed 0x"
-                << std::hex << hr << std::dec;
-      return;
-    }
-    const uint8_t* bytes = static_cast<const uint8_t*>(data);
-    arguments.Data.assign(bytes, bytes + size);
-    info.StagingBuffer->Unmap(0, nullptr);
-  }
-  arguments.Ready = true;
 }
 
 } // namespace DirectX

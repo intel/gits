@@ -15,6 +15,7 @@
 #include <d3d12shader.h>
 #include <d3dx12/d3dx12_pipeline_state_stream.h>
 
+#include <algorithm>
 #include <string_view>
 #include <unordered_map>
 #include <mutex>
@@ -88,6 +89,16 @@ D3D12_DESCRIPTOR_RANGE_TYPE ToRangeType(D3D_SHADER_INPUT_TYPE type) {
   }
 }
 
+ShaderBinding ToShaderBinding(const D3D12_SHADER_INPUT_BIND_DESC& bindDesc) {
+  ShaderBinding binding{};
+  binding.Type = ToRangeType(bindDesc.Type);
+  binding.Space = bindDesc.Space;
+  binding.BindPoint = bindDesc.BindPoint;
+  binding.BindCount = bindDesc.BindCount == UINT_MAX ? 0 : bindDesc.BindCount;
+  binding.AccelerationStructure = bindDesc.Type == D3D_SIT_RTACCELERATIONSTRUCTURE;
+  return binding;
+}
+
 std::shared_ptr<const ShaderBindings> Reflect(const D3D12_SHADER_BYTECODE& bytecode) {
   auto bindings = std::make_shared<ShaderBindings>();
   Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection = CreateReflection(bytecode);
@@ -112,14 +123,94 @@ std::shared_ptr<const ShaderBindings> Reflect(const D3D12_SHADER_BYTECODE& bytec
       bindings->Bindings.clear();
       return bindings;
     }
-    ShaderBinding binding{};
-    binding.Type = ToRangeType(bindDesc.Type);
-    binding.Space = bindDesc.Space;
-    binding.BindPoint = bindDesc.BindPoint;
-    binding.BindCount = bindDesc.BindCount == UINT_MAX ? 0 : bindDesc.BindCount;
-    bindings->Bindings.push_back(binding);
+    bindings->Bindings.push_back(ToShaderBinding(bindDesc));
   }
   bindings->Valid = true;
+  return bindings;
+}
+
+std::shared_ptr<const ShaderBindings> ReflectLibrary(const D3D12_SHADER_BYTECODE& bytecode) {
+  auto bindings = std::make_shared<ShaderBindings>();
+  Microsoft::WRL::ComPtr<ID3D12LibraryReflection> reflection;
+  if (IDxcUtils* utils = GetDxcUtils()) {
+    DxcBuffer buffer{};
+    buffer.Ptr = bytecode.pShaderBytecode;
+    buffer.Size = bytecode.BytecodeLength;
+    buffer.Encoding = 0;
+    if (FAILED(utils->CreateReflection(&buffer, IID_PPV_ARGS(&reflection)))) {
+      reflection.Reset();
+    }
+  }
+  if (!reflection) {
+    LOG_ERROR << "PipelineStateDump: DXIL library reflection failed - all bindings treated as "
+                 "used";
+    return bindings;
+  }
+  D3D12_LIBRARY_DESC desc{};
+  if (FAILED(reflection->GetDesc(&desc))) {
+    LOG_ERROR << "PipelineStateDump: DXIL library reflection GetDesc failed";
+    return bindings;
+  }
+
+  auto fail = [&bindings](const char* method) {
+    LOG_ERROR << "PipelineStateDump: DXIL library reflection " << method
+              << " failed - all bindings treated as used";
+    bindings->Bindings.clear();
+    return bindings;
+  };
+  for (unsigned i = 0; i < desc.FunctionCount; ++i) {
+    ID3D12FunctionReflection* function = reflection->GetFunctionByIndex(i);
+    D3D12_FUNCTION_DESC functionDesc{};
+    if (!function || FAILED(function->GetDesc(&functionDesc))) {
+      return fail("GetFunctionByIndex");
+    }
+    UINT64 flags = functionDesc.RequiredFeatureFlags;
+    bindings->ResourceHeapIndexing |=
+        (flags & D3D_SHADER_REQUIRES_RESOURCE_DESCRIPTOR_HEAP_INDEXING) != 0;
+    bindings->SamplerHeapIndexing |=
+        (flags & D3D_SHADER_REQUIRES_SAMPLER_DESCRIPTOR_HEAP_INDEXING) != 0;
+
+    for (unsigned j = 0; j < functionDesc.BoundResources; ++j) {
+      D3D12_SHADER_INPUT_BIND_DESC bindDesc{};
+      if (FAILED(function->GetResourceBindingDesc(j, &bindDesc))) {
+        return fail("GetResourceBindingDesc");
+      }
+      // Functions of a library usually share most of their bindings
+      ShaderBinding binding = ToShaderBinding(bindDesc);
+      if (std::find(bindings->Bindings.begin(), bindings->Bindings.end(), binding) ==
+          bindings->Bindings.end()) {
+        bindings->Bindings.push_back(binding);
+      }
+    }
+  }
+  bindings->Valid = true;
+  return bindings;
+}
+
+using ReflectFunction = std::shared_ptr<const ShaderBindings> (*)(const D3D12_SHADER_BYTECODE&);
+
+// Results are cached by bytecode hash, kind separates different reflections of a bytecode
+std::shared_ptr<const ShaderBindings> GetCachedBindings(const D3D12_SHADER_BYTECODE& bytecode,
+                                                        const char* kind,
+                                                        ReflectFunction reflect) {
+  if (!bytecode.pShaderBytecode || !bytecode.BytecodeLength) {
+    return nullptr;
+  }
+  static std::mutex mutex;
+  static std::unordered_map<std::string, std::shared_ptr<const ShaderBindings>> cache;
+
+  std::string_view data(static_cast<const char*>(bytecode.pShaderBytecode),
+                        bytecode.BytecodeLength);
+  std::string key = kind + std::to_string(std::hash<std::string_view>{}(data)) + "_" +
+                    std::to_string(bytecode.BytecodeLength);
+
+  std::lock_guard<std::mutex> lock(mutex);
+  auto it = cache.find(key);
+  if (it != cache.end()) {
+    return it->second;
+  }
+  auto bindings = reflect(bytecode);
+  cache[key] = bindings;
   return bindings;
 }
 
@@ -186,31 +277,38 @@ void ReleaseShaderReflection() {
 }
 
 std::shared_ptr<const ShaderBindings> ReflectShaderBindings(const D3D12_SHADER_BYTECODE& bytecode) {
-  if (!bytecode.pShaderBytecode || !bytecode.BytecodeLength) {
-    return nullptr;
-  }
-  static std::mutex mutex;
-  static std::unordered_map<std::string, std::shared_ptr<const ShaderBindings>> cache;
-
-  std::string_view data(static_cast<const char*>(bytecode.pShaderBytecode),
-                        bytecode.BytecodeLength);
-  std::string key = std::to_string(std::hash<std::string_view>{}(data)) + "_" +
-                    std::to_string(bytecode.BytecodeLength);
-
-  std::lock_guard<std::mutex> lock(mutex);
-  auto it = cache.find(key);
-  if (it != cache.end()) {
-    return it->second;
-  }
-  auto bindings = Reflect(bytecode);
-  cache[key] = bindings;
-  return bindings;
+  return GetCachedBindings(bytecode, "", Reflect);
 }
 
 void PipelineShaderBindings::Reset() {
   m_Stages.fill(nullptr);
   m_Compute.reset();
+  m_Libraries = false;
   m_Unfiltered = false;
+}
+
+void PipelineShaderBindings::SetLibraries(const std::vector<D3D12_SHADER_BYTECODE>& libraries) {
+  Reset();
+  auto merged = std::make_shared<ShaderBindings>();
+  merged->Valid = true;
+  for (const D3D12_SHADER_BYTECODE& bytecode : libraries) {
+    std::shared_ptr<const ShaderBindings> library =
+        GetCachedBindings(bytecode, "library_", ReflectLibrary);
+    if (!library || !library->Valid) {
+      merged->Valid = false;
+      continue;
+    }
+    merged->ResourceHeapIndexing |= library->ResourceHeapIndexing;
+    merged->SamplerHeapIndexing |= library->SamplerHeapIndexing;
+    for (const ShaderBinding& binding : library->Bindings) {
+      if (std::find(merged->Bindings.begin(), merged->Bindings.end(), binding) ==
+          merged->Bindings.end()) {
+        merged->Bindings.push_back(binding);
+      }
+    }
+  }
+  m_Compute = merged;
+  m_Libraries = true;
 }
 
 void PipelineShaderBindings::SetComputeShader(const D3D12_SHADER_BYTECODE& bytecode) {
@@ -282,6 +380,30 @@ bool PipelineShaderBindings::IsRangeUsed(D3D12_SHADER_VISIBILITY visibility,
   return stage && IsUsedByStage(*stage, type, space, baseRegister, numRegisters);
 }
 
+bool PipelineShaderBindings::IsAccelerationStructure(D3D12_SHADER_VISIBILITY visibility,
+                                                     unsigned space,
+                                                     unsigned shaderRegister) const {
+  auto declares = [space, shaderRegister](const std::shared_ptr<const ShaderBindings>& stage) {
+    if (!stage || !stage->Valid) {
+      return false;
+    }
+    for (const ShaderBinding& binding : stage->Bindings) {
+      if (binding.AccelerationStructure && binding.Space == space &&
+          Overlaps(binding.BindPoint, binding.BindCount, shaderRegister, 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (m_Compute) {
+    return declares(m_Compute);
+  }
+  if (visibility == D3D12_SHADER_VISIBILITY_ALL) {
+    return std::any_of(m_Stages.begin(), m_Stages.end(), declares);
+  }
+  return visibility < m_Stages.size() && declares(m_Stages[visibility]);
+}
+
 bool PipelineShaderBindings::UsesDirectHeapIndexing(bool sampler) const {
   auto uses = [sampler](const std::shared_ptr<const ShaderBindings>& stage) {
     return stage && stage->Valid &&
@@ -311,7 +433,7 @@ std::string PipelineShaderBindings::GetUnreflectedStages() const {
     }
   };
   if (m_Compute) {
-    add(m_Compute, "CS");
+    add(m_Compute, m_Libraries ? "DXIL libraries" : "CS");
     return stages;
   }
   for (size_t i = 1; i < m_Stages.size() && i < std::size(stageNames); ++i) {

@@ -9,6 +9,7 @@
 #include "computePipelineState.h"
 #include "arguments.h"
 #include "pipelineStateStreamDescDump.h"
+#include "stateObjectDump.h"
 #include "shaderDump.h"
 #include "to_string/toStr.h"
 #include "configurationLib.h"
@@ -33,6 +34,11 @@ void ComputePipelineState::Reset() {
   m_RootSignatureKey = ObjectKey{};
   m_RootSignatureDesc = nullptr;
   m_BindingState.Reset();
+  m_StateObjectKey = ObjectKey{};
+  m_StateObject.reset();
+  m_StateObjectBindings.Reset();
+  m_StateObjectBindingsValid = false;
+  m_StateObjectBindingsAvailable = false;
 }
 
 void ComputePipelineState::SetRootSignature(ObjectKey rootSignatureKey,
@@ -100,6 +106,24 @@ const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
   return m_ShaderBindingsFailed ? nullptr : &m_ShaderBindings;
 }
 
+const PipelineShaderBindings* ComputePipelineState::GetStateObjectBindings() {
+  if (!m_DumpOnlyUsedBindings || !m_StateObject) {
+    return nullptr;
+  }
+  if (!m_StateObjectBindingsValid) {
+    // Bindings can be filtered only if all the shaders of the state object are known.
+    std::vector<D3D12_SHADER_BYTECODE> libraries;
+    m_StateObjectBindingsAvailable = m_StateObject->GetLibraries(libraries) && !libraries.empty();
+    if (m_StateObjectBindingsAvailable) {
+      m_StateObjectBindings.SetLibraries(libraries);
+    } else {
+      m_StateObjectBindings.Reset();
+    }
+    m_StateObjectBindingsValid = true;
+  }
+  return m_StateObjectBindingsAvailable ? &m_StateObjectBindings : nullptr;
+}
+
 void ComputePipelineState::Dispatch(ID3D12GraphicsCommandListDispatchCommand& c) {
   m_Dispatch.emplace(c.Key, c.m_ThreadGroupCountX.Value, c.m_ThreadGroupCountY.Value,
                      c.m_ThreadGroupCountZ.Value);
@@ -118,6 +142,11 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
     std::ofstream stream(dumpName);
     DumpExecuteIndirect(stream, *m_ExecuteIndirect);
     DumpState(stream);
+  } else if (m_DispatchRays.has_value()) {
+    std::wstring dumpName = dumpDir + L"/dispatch_rays_" + keyToWStr(m_DispatchRays->Key) + L".txt";
+    std::ofstream stream(dumpName);
+    DumpDispatchRays(stream, *m_DispatchRays);
+    DumpDispatchRaysState(stream);
   }
 }
 
@@ -130,17 +159,42 @@ void ComputePipelineState::DumpState(std::ofstream& stream) {
   m_BindingState.DumpState(stream, GetShaderBindings());
 
   stream << "\n";
-  stream << "RootSignature O" << m_RootSignatureKey;
-  if (m_RootSignatureDesc) {
-    stream << " " << toStr(m_RootSignatureDesc->Flags);
-  }
-  stream << "\n";
+  DumpRootSignature(stream);
 
   stream << "\n";
   if (m_StateDesc) {
     DumpStateDesc(stream);
   } else if (m_StateStreamDesc) {
     DumpPipelineStateStreamDesc(*m_StateStreamDesc, stream);
+  }
+}
+
+void ComputePipelineState::DumpRootSignature(std::ofstream& stream) {
+  stream << "RootSignature O" << m_RootSignatureKey;
+  if (m_RootSignatureDesc) {
+    stream << " " << toStr(m_RootSignatureDesc->Flags);
+  }
+  stream << "\n";
+}
+
+void ComputePipelineState::DumpDispatchRaysState(std::ofstream& stream) {
+  const PipelineShaderBindings* usedBindings = GetStateObjectBindings();
+
+  stream << "\n";
+  m_BindingState.DumpState(stream, usedBindings);
+
+  stream << "\n";
+  DumpRootSignature(stream);
+
+  stream << "\n";
+  DumpShaderTables(stream, *m_DispatchRays, m_StateObject.get(), m_BindingState, usedBindings);
+
+  stream << "\n";
+  if (m_StateObject) {
+    DumpStateObject(stream, *m_StateObject);
+  } else {
+    stream << "StateObject O" << m_StateObjectKey << "\n";
+    stream << "\tDescription not available\n";
   }
 }
 

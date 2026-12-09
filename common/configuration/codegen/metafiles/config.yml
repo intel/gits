@@ -955,7 +955,7 @@ Configuration:
               - Name: commandKeys
                 Type: std::string
                 Default: ""
-                Description: Comma separated list of command keys of draws, dispatches and ExecuteIndirect calls
+                Description: Comma separated list of command keys of draws, dispatches, DispatchRays and ExecuteIndirect calls
               - Name: disassembleShaders
                 Type: bool
                 Default: false

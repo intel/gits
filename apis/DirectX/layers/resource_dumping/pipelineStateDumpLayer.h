@@ -11,13 +11,15 @@
 #include "layerAuto.h"
 #include "graphicsPipelineState.h"
 #include "computePipelineState.h"
-#include "pipelineStateExecuteIndirectDump.h"
+#include "pipelineStateBufferReadback.h"
+#include "stateObjectTracker.h"
 #include "keyUtils.h"
 #include "descriptorHeapTracker.h"
 #include "descriptorRootSignatureService.h"
 #include "gpuExecutionTracker.h"
 #include "resourceStateTracker.h"
 #include "capturePlayerGpuAddressService.h"
+#include "capturePlayerDescriptorHandleService.h"
 
 #include <memory>
 #include <unordered_map>
@@ -35,12 +37,17 @@ public:
   PipelineStateDumpLayer& operator=(const PipelineStateDumpLayer&) = delete;
 
   void Post(IUnknownReleaseCommand& c) override;
+  void Post(IUnknownQueryInterfaceCommand& c) override;
   void Post(ID3D12DeviceCreateGraphicsPipelineStateCommand& c) override;
   void Post(ID3D12DeviceCreateComputePipelineStateCommand& c) override;
   void Post(ID3D12Device2CreatePipelineStateCommand& c) override;
+  void Post(ID3D12Device5CreateStateObjectCommand& c) override;
+  void Post(ID3D12Device7AddToStateObjectCommand& c) override;
+  void Pre(ID3D12StateObjectPropertiesGetShaderIdentifierCommand& c) override;
   void Post(ID3D12DeviceCreateRootSignatureCommand& c) override;
   void Post(ID3D12DeviceCreateCommandSignatureCommand& c) override;
   void Post(ID3D12DeviceCreateDescriptorHeapCommand& c) override;
+  void Pre(ID3D12DescriptorHeapGetGPUDescriptorHandleForHeapStartCommand& c) override;
   void Post(ID3D12DeviceCreateCommittedResourceCommand& c) override;
   void Post(ID3D12Device4CreateCommittedResource1Command& c) override;
   void Post(ID3D12Device8CreateCommittedResource2Command& c) override;
@@ -78,9 +85,11 @@ public:
   void Post(ID3D12GraphicsCommandListResetCommand& c) override;
   void Post(ID3D12GraphicsCommandListClearStateCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) override;
+  void Post(ID3D12GraphicsCommandList4SetPipelineState1Command& c) override;
   void Post(ID3D12GraphicsCommandListDrawInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDispatchCommand& c) override;
+  void Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& c) override;
   void Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) override;
   void Post(ID3D12CommandQueueExecuteCommandListsCommand& c) override;
   void Post(ID3D12CommandQueueWaitCommand& c) override;
@@ -145,6 +154,13 @@ private:
   void AddBuffer(Command& c, State initialState, ObjectKey heapKey = {});
   std::shared_ptr<ExecuteIndirectArguments> StageExecuteIndirectArguments(
       ID3D12GraphicsCommandListExecuteIndirectCommand& c, unsigned byteStride);
+  ShaderTable StageShaderTable(ID3D12GraphicsCommandList4DispatchRaysCommand& c,
+                               const char* name,
+                               D3D12_GPU_VIRTUAL_ADDRESS startAddress,
+                               UINT64 sizeInBytes,
+                               UINT64 strideInBytes,
+                               ObjectKey bufferKey,
+                               unsigned bufferOffset);
 
 private:
   DescriptorHeapTracker m_DescriptorService;
@@ -166,12 +182,14 @@ private:
       m_PipelineStateDescs;
   std::unordered_map<ObjectKey, D3D12_DESCRIPTOR_HEAP_DESC> m_DescriptorHeaps;
   std::unordered_map<ObjectKey, D3D12_ROOT_SIGNATURE_DESC2*> m_RootSignatures;
+  StateObjectTracker m_StateObjectTracker;
 
   std::unordered_map<ObjectKey, ExecuteIndirectCommandSignature> m_CommandSignatures;
   std::unordered_set<ObjectKey> m_BufferKeys;
   ResourceStateTracker m_ResourceStateTracker;
   CapturePlayerGpuAddressService m_GpuAddressService;
-  PipelineStateExecuteIndirectDump m_ExecuteIndirectDump;
+  CapturePlayerDescriptorHandleService m_DescriptorHandleService;
+  PipelineStateBufferReadback m_BufferReadback;
 };
 
 } // namespace DirectX
