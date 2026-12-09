@@ -7,7 +7,7 @@ title: DirectStorage
 
 **GITS** supports capture and replay of **DirectStorage** commands as part of the **DirectX12** backend.
 
-All the `DSTORAGE_REQUEST_SOURCE_FILE` reads are stored into the **DirectStorageResources.bin** file (part of the GITS stream). This allows **gitsPlayer.exe** to replay the **DirectStorage** commands.
+All the `DSTORAGE_REQUEST_SOURCE_FILE` reads into GPU resources are stored into the **DirectStorageResources.bin** file (part of the GITS stream). This allows **gitsPlayer.exe** to replay the **DirectStorage** commands.
 
 See the diagram below:
 
@@ -38,6 +38,7 @@ graph TB
 - **DirectStorage 1.4** is supported, including `IDStorageFactory1::CreateQueue1`, `IDStorageQueue3::EnqueueRequests`, `IDStorageQueue4::Query1` and `DStorageSetConfiguration2`.
 - Custom compression (`DSTORAGE_CUSTOM_COMPRESSION_0`) is not supported.
 - Memory source reads (`DSTORAGE_REQUEST_SOURCE_MEMORY`) are not supported.
+- Memory destination requests (`DSTORAGE_REQUEST_DESTINATION_MEMORY`) are recorded, but their data is not stored and they are skipped on **gitsPlayer.exe**. **DirectStorage** decompresses them on the CPU and the application consumes the result on the CPU, so they add no GPU work.
 - Unsupported requests passed to `IDStorageQueue3::EnqueueRequests` are removed from the batch on **gitsPlayer.exe**. The remaining requests are replayed.
 - `IDStorageQueueSubmit` operations are synchronized (cause a Wait) on **gitsPlayer.exe**.
 - `IDStorageQueue::EnqueueSignal` and the optional fence of `IDStorageQueue3::EnqueueRequests` are tracked like command queue signals and waits. They take effect at `IDStorageQueue::Submit`. Automatic submission of a half full queue is not tracked.

@@ -11,7 +11,6 @@
 #include "configurationLib.h"
 #include "log.h"
 #include "exception.h"
-#include "to_string/toStr.h"
 
 #include <chrono>
 
@@ -26,10 +25,6 @@ DirectStorageLayer::DirectStorageLayer()
 DirectStorageLayer::~DirectStorageLayer() {
   try {
     CompleteAllBatches();
-    for (const auto& [queueKey, buffers] : m_Buffers) {
-      LOG_WARNING << "DirectStorageLayer - Queue O" << keyToStr(queueKey) << " has "
-                  << buffers.size() << " unsubmitted memory destination request(s) at shutdown";
-    }
   } catch (...) {
     topmost_exception_handler("DirectStorageLayer::~DirectStorageLayer");
   }
@@ -96,21 +91,16 @@ void DirectStorageLayer::Pre(IDStorageFactoryOpenFileCommand& c) {
 bool DirectStorageLayer::IsRequestSupported(const DSTORAGE_REQUEST& request) {
   // Custom compression is not supported
   // Memory source is not supported
+  // Memory destination data is not captured
   return !(request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) &&
-         request.Options.SourceType != DSTORAGE_REQUEST_SOURCE_MEMORY;
+         request.Options.SourceType != DSTORAGE_REQUEST_SOURCE_MEMORY &&
+         request.Options.DestinationType != DSTORAGE_REQUEST_DESTINATION_MEMORY;
 }
 
-void DirectStorageLayer::PrepareRequest(ObjectKey queueKey,
-                                        DSTORAGE_REQUEST& request,
-                                        UINT64 newOffset) {
+void DirectStorageLayer::PrepareRequest(DSTORAGE_REQUEST& request, UINT64 newOffset) {
   if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_FILE) {
     // Update the source file offset to the new offset
     request.Source.File.Offset = newOffset;
-  }
-  if (request.Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY) {
-    // Allocate a buffer for the request and set it as the destination buffer
-    m_Buffers[queueKey].emplace_back(request.Destination.Memory.Size);
-    request.Destination.Memory.Buffer = m_Buffers[queueKey].back().data();
   }
 }
 
@@ -121,7 +111,7 @@ void DirectStorageLayer::Pre(IDStorageQueueEnqueueRequestCommand& c) {
     c.Skip = true;
     return;
   }
-  PrepareRequest(c.m_Object.Key, request, c.m_request.NewOffset);
+  PrepareRequest(request, c.m_request.NewOffset);
 }
 
 void DirectStorageLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
@@ -142,7 +132,7 @@ void DirectStorageLayer::Pre(IDStorageQueue3EnqueueRequestsCommand& c) {
       requests.ResourceKeys[count] = requests.ResourceKeys[i];
       requests.NewOffsets[count] = requests.NewOffsets[i];
     }
-    PrepareRequest(c.m_Object.Key, requests.Value[count], requests.NewOffsets[count]);
+    PrepareRequest(requests.Value[count], requests.NewOffsets[count]);
     ++count;
   }
 
@@ -185,11 +175,6 @@ void DirectStorageLayer::Pre(IDStorageQueueSubmitCommand& c) {
 
   auto batch = std::make_unique<Batch>();
   batch->CompletionEvent.Attach(CreateEventA(nullptr, FALSE, FALSE, nullptr));
-  auto itBuffers = m_Buffers.find(queueKey);
-  if (itBuffers != m_Buffers.end()) {
-    batch->Buffers = std::move(itBuffers->second);
-    m_Buffers.erase(itBuffers);
-  }
 
   auto* queue = static_cast<IDStorageQueue1*>(c.m_Object.Value);
   queue->EnqueueSetEvent(batch->CompletionEvent.Get());

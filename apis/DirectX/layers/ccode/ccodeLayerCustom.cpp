@@ -930,16 +930,18 @@ void CCodeLayer::postProcess(ccode::CommandPrinter& p, IDStorageQueueEnqueueRequ
 
   // Custom compression is not supported
   // Memory source is not supported
+  // Memory destination data is not captured
   if ((c.m_request.Value->Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) ||
-      (c.m_request.Value->Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY)) {
+      (c.m_request.Value->Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY) ||
+      (c.m_request.Value->Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY)) {
     p.skip();
     return;
   }
 
   std::ostringstream ss;
   // Argument order: DSTORAGE_REQUEST is the first (and only) non-trivial parameter.
-  ss << "directx::DirectStorageService::Get().PrepareEnqueueRequest(" << c.m_Object.Key << ", "
-     << p.getArgumentValue(0) << ", " << c.m_request.NewOffset << ");" << std::endl;
+  ss << "directx::DirectStorageService::Get().PrepareEnqueueRequest(" << p.getArgumentValue(0)
+     << ", " << c.m_request.NewOffset << ");" << std::endl;
   p.setPreCommand(ss.str());
 }
 
@@ -956,8 +958,8 @@ void CCodeLayer::postProcess(ccode::CommandPrinter& p, IDStorageQueue3EnqueueReq
   const std::string& requestsName = p.getArgumentValue(0);
   std::ostringstream ss;
   for (unsigned i = 0; i < requests.Size; ++i) {
-    ss << "directx::DirectStorageService::Get().PrepareEnqueueRequest(" << c.m_Object.Key << ", &"
-       << requestsName << "[" << i << "], " << requests.NewOffsets[i] << ");" << std::endl;
+    ss << "directx::DirectStorageService::Get().PrepareEnqueueRequest(&" << requestsName << "[" << i
+       << "], " << requests.NewOffsets[i] << ");" << std::endl;
   }
   p.setPreCommand(ss.str());
 }

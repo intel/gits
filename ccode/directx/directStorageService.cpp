@@ -36,27 +36,11 @@ LPCWSTR DirectStorageService::ResourcesFilePath() {
   return m_ResourcesFilePath.c_str();
 }
 
-void DirectStorageService::PrepareEnqueueRequest(unsigned queueKey,
-                                                 DSTORAGE_REQUEST* request,
-                                                 uint64_t newOffset) {
+void DirectStorageService::PrepareEnqueueRequest(DSTORAGE_REQUEST* request, uint64_t newOffset) {
   if (!request) {
     return;
   }
-
   request->Source.File.Offset = newOffset;
-
-  if (request->Options.DestinationType != DSTORAGE_REQUEST_DESTINATION_MEMORY) {
-    return;
-  }
-
-  const uint64_t dstSize = request->Destination.Memory.Size;
-  if (!dstSize) {
-    return;
-  }
-
-  auto& buffers = m_Buffers[queueKey];
-  buffers.emplace_back(dstSize);
-  request->Destination.Memory.Buffer = buffers.back().data();
 }
 
 void DirectStorageService::ClearCompletedBatches(unsigned queueKey) {
@@ -122,12 +106,6 @@ void DirectStorageService::OnSubmit(unsigned queueKey, IDStorageQueue1* queue) {
 
   auto batch = std::make_unique<Batch>();
   batch->CompletionEvent.Attach(CreateEventA(nullptr, FALSE, FALSE, nullptr));
-  auto itBuffers = m_Buffers.find(queueKey);
-  if (itBuffers != m_Buffers.end()) {
-    batch->Buffers = std::move(itBuffers->second);
-    m_Buffers.erase(itBuffers);
-  }
-
   queue->EnqueueSetEvent(batch->CompletionEvent.Get());
   m_InflightBatches[queueKey].push_back(std::move(batch));
 }

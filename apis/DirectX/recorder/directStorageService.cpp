@@ -90,7 +90,8 @@ void DirectStorageService::StoreRequestData(const DSTORAGE_REQUEST& request,
                                             ObjectKey fileKey,
                                             UINT64& newOffsetOut) {
   if ((request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) ||
-      (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY)) {
+      (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY) ||
+      (request.Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY)) {
     return;
   }
   GITS_ASSERT(fileKey != ObjectKey{});

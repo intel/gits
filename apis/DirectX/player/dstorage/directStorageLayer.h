@@ -11,7 +11,6 @@
 #include "layerAuto.h"
 
 #include <deque>
-#include <list>
 #include <memory>
 #include <wrl.h>
 #include <unordered_map>
@@ -38,21 +37,17 @@ public:
   void Pre(IDStorageCompressionCodecDecompressBufferCommand& c) override;
 
 private:
-  using Buffer = std::vector<std::byte>;
-
   struct Batch {
     Microsoft::WRL::Wrappers::Event CompletionEvent;
-    std::list<Buffer> Buffers;
   };
 
   static bool IsRequestSupported(const DSTORAGE_REQUEST& request);
-  void PrepareRequest(ObjectKey queueKey, DSTORAGE_REQUEST& request, UINT64 newOffset);
+  static void PrepareRequest(DSTORAGE_REQUEST& request, UINT64 newOffset);
   void ClearCompletedBatches(ObjectKey queueKey);
   void CompleteAllBatches();
   void WaitForStatusArray(IDStorageStatusArray* statusArray, UINT32 index);
 
   std::wstring m_ResourcesFilePath;
-  std::unordered_map<ObjectKey, std::list<Buffer>> m_Buffers;
   std::unordered_map<ObjectKey, std::deque<std::unique_ptr<Batch>>> m_InflightBatches;
 };
 
