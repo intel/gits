@@ -246,6 +246,8 @@ void MapTrackingService::CaptureModifiedData(MappedInfo* info) {
       const char* dataEnd = data + dataSize;
 
       if (dataEnd > mappedMemoryEnd) {
+        // Without a shadow copy, aliased placed resources share dirty pages. The last page was
+        // reset but is captured only up to this resource's end, losing alias writes to the rest.
         dataSize -= static_cast<unsigned>(dataEnd - mappedMemoryEnd);
       }
     }
