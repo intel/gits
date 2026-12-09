@@ -18,8 +18,10 @@
 #include "hashUtils.h"
 #include "resourceDump.h"
 
+#include <cstdint>
 #include <unordered_map>
 #include <mutex>
+#include <vector>
 
 namespace gits {
 namespace DirectX {
@@ -79,8 +81,12 @@ private:
   };
   std::unordered_map<CommandKey, std::unique_ptr<InputBuffers>> m_InputBuffers;
 
-  std::unordered_map<std::pair<ObjectKey, unsigned>, uint64_t, UnsignedPairHash>
-      m_BufferHashesByKeyOffset;
+  struct RestoredBufferRegion {
+    uint64_t Start{};
+    uint64_t End{};
+    unsigned Hash{};
+  };
+  std::unordered_map<ObjectKey, std::vector<RestoredBufferRegion>> m_RestoredBufferRegions;
   std::unordered_map<ObjectKey, std::unordered_set<unsigned>> m_TiledResourceUpdatesRestored;
 
   ObjectKey m_CommandQueueKey{};

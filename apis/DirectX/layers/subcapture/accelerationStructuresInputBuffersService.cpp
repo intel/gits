@@ -234,11 +234,20 @@ void AccelerationStructuresInputBuffersService::RestoreBuffers(CommandKey comman
   std::unordered_set<ObjectKey> restoredBuffers;
   size_t uploadBufferOffset{};
   for (BufferInputDump::InputBuffer& info : inputBufferDumps) {
-    auto itHash = m_BufferHashesByKeyOffset.find(std::pair(info.BufferKey, info.Offset));
-    if (itHash != m_BufferHashesByKeyOffset.end() && itHash->second == info.BufferHash) {
+    const uint64_t start = info.Offset;
+    const uint64_t end = start + (info.BufferData ? info.BufferData->size() : 0);
+    auto& restoredRegions = m_RestoredBufferRegions[info.BufferKey];
+    auto itExact = std::find_if(
+        restoredRegions.begin(), restoredRegions.end(), [&](const RestoredBufferRegion& region) {
+          return region.Start == start && region.End == end && region.Hash == info.BufferHash;
+        });
+    if (itExact != restoredRegions.end()) {
       continue;
     }
-    m_BufferHashesByKeyOffset[std::pair(info.BufferKey, info.Offset)] = info.BufferHash;
+    std::erase_if(restoredRegions, [&](const RestoredBufferRegion& region) {
+      return region.Start < end && start < region.End;
+    });
+    restoredRegions.push_back({start, end, info.BufferHash});
     restoredBuffers.insert(info.BufferKey);
 
     for (auto& itTiledResource : inputBuffers->TiledResources) {
