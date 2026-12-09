@@ -17,6 +17,7 @@ import tempfile
 import zipfile
 import hashlib
 
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 import shutil
@@ -36,6 +37,42 @@ logger.setLevel(logging.INFO)
 if not logger.handlers:
     logger.addHandler(handler)
 logger.propagate = False
+
+
+@contextmanager
+def progress_line(progress_logger):
+    stream = handler.stream
+    terminal = stream
+    if not stream.isatty() and os.environ.get("GITS_CMAKE_PROGRESS") == "1":
+        terminal = sys.stdin
+    interactive = terminal.isatty() and progress_logger.isEnabledFor(logging.INFO)
+    last_message = None
+    last_width = 0
+
+    def update(message):
+        nonlocal last_message, last_width
+        last_message = message
+        if interactive:
+            record = logging.LogRecord(progress_logger.name, logging.INFO, "", 0, message, (), None)
+            try:
+                columns = os.get_terminal_size(terminal.fileno()).columns
+            except OSError:
+                columns = 80
+            width = max(0, columns - 1)
+            text = handler.format(record)[:width]
+            stream.write("\r" + text.ljust(min(max(len(text), last_width), width)))
+            stream.flush()
+            last_width = len(text)
+
+    try:
+        yield update
+    finally:
+        if last_message is not None:
+            if interactive:
+                stream.write("\n")
+                stream.flush()
+            else:
+                progress_logger.info(last_message)
 
 
 def get_script_path():
@@ -250,43 +287,50 @@ class GitRepository(Dependency):
                 self.logger.warning(f"Could not remove repository path {self.repository_path}: {e}")
 
     @retry(stop_max_attempt_number=5, wait_fixed=100000)
-    def execute_with_retry(self, cmd, cwd=None, must_pass=True):
+    def execute_with_retry(self, cmd, cwd=None, must_pass=True, *, show_progress=False):
+        try:
+            return self.execute(cmd, cwd, must_pass, show_progress=show_progress)
+        except subprocess.CalledProcessError:
+            self.cleanup()
+            raise
+
+    def execute(self, cmd, cwd=None, must_pass=True, *, show_progress=False):
         self.logger.info(f"> {cmd}")
-        process = subprocess.run(
-            cmd,
-            cwd=cwd if cwd else self.repository_path,
-            shell=True,
-            stderr=subprocess.PIPE,
-        )
-        if must_pass and process.returncode != 0:
-            self.logger.error(process.stdout)
-            self.logger.error(process.stderr)
+        cwd = cwd if cwd else self.repository_path
+        if show_progress:
+            process = self.execute_with_progress(cmd, cwd)
+        else:
+            process = subprocess.run(
+                cmd, cwd=cwd, shell=True, stderr=subprocess.PIPE, text=True, errors="replace"
+            )
         if must_pass:
-            try:
-                process.check_returncode()
-            except subprocess.CalledProcessError as e:
-                self.cleanup()
-                self.logger.error(e.output)
-                raise RetryError()
+            if process.returncode != 0 and process.stderr.strip():
+                self.logger.error(process.stderr.strip())
+            process.check_returncode()
         return process
 
-    def execute(self, cmd, cwd=None, must_pass=True):
-        self.logger.info(f"> {cmd}")
-        process = subprocess.run(
-            cmd,
-            cwd=cwd if cwd else self.repository_path,
-            shell=True,
-            stderr=subprocess.PIPE,
-        )
-        if must_pass and process.returncode != 0:
-            self.logger.error(process.stdout)
-            self.logger.error(process.stderr)
-        if must_pass:
-            try:
-                process.check_returncode()
-            except:
-                exit(1)
-        return process
+    def execute_with_progress(self, cmd, cwd):
+        diagnostics = []
+        last_progress = None
+        with progress_line(self.logger) as update, subprocess.Popen(
+            cmd, cwd=cwd, shell=True, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True, errors="replace",
+        ) as process:
+            for line in process.stderr:
+                line = line.strip()
+                match = re.match(
+                    r"((?:remote: )?(?:Counting objects|Compressing objects|Receiving objects|"
+                    r"Resolving deltas|Updating files|Filtering content)):\s+(\d+)%", line
+                )
+                if match:
+                    phase, percent = match.groups()
+                    progress = (phase, int(percent) // 10)
+                    if progress != last_progress:
+                        update(f"{phase}: {percent}%")
+                        last_progress = progress
+                elif line:
+                    diagnostics.append(line)
+            return subprocess.CompletedProcess(cmd, process.wait(), stderr="\n".join(diagnostics))
 
     def apply_patches(self, repo_meta_info):
         self.patches = []
@@ -330,7 +374,7 @@ class GitRepository(Dependency):
     def clone(self):
         try:
             clone_cmd = [
-                f"git clone {self.url} --depth 1 --branch {self.branch} --recursive {self.name}"
+                f"git clone --progress {self.url} --depth 1 --branch {self.branch} --recursive {self.name}"
             ]
             if USE_PARALLEL_GIT:
                 clone_cmd.append("-j 8")
@@ -339,19 +383,22 @@ class GitRepository(Dependency):
             self.execute_with_retry(
                 " ".join(clone_cmd),
                 cwd=self.repository_path.parent,
+                show_progress=True,
             )
             if self.sparse_checkout:
                 self.execute(f"git sparse-checkout set --no-cone {self.sparse_checkout}")
-                self.execute(f"git checkout {self.branch}")
+                self.execute(f"git checkout --quiet {self.branch}")
             if self.commit_id:
-                self.execute(f"git fetch --depth 1 origin {self.commit_id}")
-                self.execute(f"git checkout {self.commit_id}")
+                self.execute(f"git fetch --progress --depth 1 origin {self.commit_id}",
+                             show_progress=True)
+                self.execute(f"git -c advice.detachedHead=false checkout --quiet {self.commit_id}")
             if self.recursive:
                 # A pinned parent can reference different submodule commits than
                 # the branch cloned above. Synchronize only after checkout so
                 # the dependency graph matches the requested parent exactly.
-                self.execute("git submodule sync --recursive")
-                self.execute("git submodule update --init --recursive --depth 1")
+                self.execute("git submodule sync --quiet --recursive")
+                self.execute("git submodule update --progress --init --recursive --depth 1",
+                             show_progress=True)
         except Exception as e:
             self.logger.error(f"Error during clone: {e}")
             return False
@@ -594,13 +641,34 @@ class Nuget(Dependency):
         if proxies:
             session.proxies = proxies
 
-        # Download the package
-        response = session.get(package_url)
         package_path = output_directory / "package.nupkg"
 
-        # Save the package to the output directory
-        with open(package_path, "wb") as file:
-            file.write(response.content)
+        with session, session.get(package_url, stream=True) as response:
+            response.raise_for_status()
+            content_length = response.headers.get("Content-Length", "")
+            total_bytes = 0
+            if content_length.isascii() and content_length.isdecimal() and (
+                response.headers.get("Content-Encoding", "identity").lower() == "identity"
+            ):
+                total_bytes = int(content_length)
+
+            mib = 1024 * 1024
+            downloaded = 0
+            progress_step = 0
+            with progress_line(self.logger) as update, package_path.open("wb") as package_file:
+                for chunk in response.iter_content(chunk_size=mib):
+                    package_file.write(chunk)
+                    downloaded += len(chunk)
+                    if total_bytes:
+                        percent = min(100, downloaded * 100 // total_bytes)
+                        if percent // 10 > progress_step:
+                            progress_step = percent // 10
+                            update(f"Downloading: {percent}% ({downloaded / mib:.1f} MiB)")
+                    elif downloaded // (16 * mib) > progress_step:
+                        progress_step = downloaded // (16 * mib)
+                        update(f"Downloading: {downloaded / mib:.1f} MiB")
+
+        self.logger.info(f"Downloaded {downloaded / mib:.1f} MiB; extracting package...")
 
         # Extract the package
         with zipfile.ZipFile(package_path, 'r') as zip_ref:
@@ -702,8 +770,8 @@ def install_dependencies(args, dependencies, meta_data) -> bool:
                 dependency.logger.exception(f"Encountered exception: {e}")
                 result_dep = False
             if not result_dep:
-                logger.exception(f"Failed installing dependency {dependency.name} to {dependency.relative_repository_path()}")
-            result = result or result_dep
+                logger.error(f"Failed installing dependency {dependency.name} to {dependency.relative_repository_path()}")
+            result = result and result_dep
     return result
 
 
