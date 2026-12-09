@@ -99,9 +99,7 @@ HMODULE MyLoadLibraryA(LPCSTR lpLibFileName) {
 
   std::string libStr = lpLibFileName;
   std::transform(libStr.begin(), libStr.end(), libStr.begin(), ::tolower);
-  if (libStr.find("dstorage.dll") != std::string::npos) {
-    CaptureManager::Get().InterceptDirectStorageFunctions();
-  } else if (libStr.find("libxess.dll") != std::string::npos) {
+  if (libStr.find("libxess.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXessFunctions();
   } else if (libStr.find("libxell.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXellFunctions();
@@ -120,9 +118,7 @@ HMODULE MyLoadLibraryW(LPCWSTR lpLibFileName) {
 
   std::wstring libStr = lpLibFileName;
   std::transform(libStr.begin(), libStr.end(), libStr.begin(), ::towlower);
-  if (libStr.find(L"dstorage.dll") != std::string::npos) {
-    CaptureManager::Get().InterceptDirectStorageFunctions();
-  } else if (libStr.find(L"libxess.dll") != std::string::npos) {
+  if (libStr.find(L"libxess.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXessFunctions();
   } else if (libStr.find(L"libxell.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXellFunctions();
@@ -142,9 +138,7 @@ HMODULE MyLoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
 
   std::string libStr = lpLibFileName;
   std::transform(libStr.begin(), libStr.end(), libStr.begin(), ::tolower);
-  if (libStr.find("dstorage.dll") != std::string::npos) {
-    CaptureManager::Get().InterceptDirectStorageFunctions();
-  } else if (libStr.find("libxess.dll") != std::string::npos) {
+  if (libStr.find("libxess.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXessFunctions();
   } else if (libStr.find("libxell.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXellFunctions();
@@ -164,9 +158,7 @@ HMODULE MyLoadLibraryExW(LPCWSTR lpLibFileName, HANDLE hFile, DWORD dwFlags) {
 
   std::wstring libStr = lpLibFileName;
   std::transform(libStr.begin(), libStr.end(), libStr.begin(), ::towlower);
-  if (libStr.find(L"dstorage.dll") != std::string::npos) {
-    CaptureManager::Get().InterceptDirectStorageFunctions();
-  } else if (libStr.find(L"libxess.dll") != std::string::npos) {
+  if (libStr.find(L"libxess.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXessFunctions();
   } else if (libStr.find(L"libxell.dll") != std::string::npos) {
     CaptureManager::Get().InterceptXellFunctions();

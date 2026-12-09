@@ -29,6 +29,7 @@ function(set_auto_generated_property)
   endforeach()
 endfunction()
 
+add_subdirectory(interceptors/dstorageInterception)
 add_subdirectory(interceptors/d3d12_interceptor)
 add_subdirectory(interceptors/dxgi_interceptor)
 add_subdirectory(recorder)

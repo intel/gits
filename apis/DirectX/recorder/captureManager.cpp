@@ -34,7 +34,6 @@ CaptureManager& CaptureManager::Get() {
   if (!m_Instance) {
     m_Instance = new CaptureManager();
     m_Instance->InterceptKernelFunctions();
-    m_Instance->InterceptDirectStorageFunctions();
     if (Configurator::Get().directx.recorder.captureNvAPI) {
       m_Instance->InterceptNvAPIFunctions();
     }
@@ -50,9 +49,6 @@ CaptureManager::~CaptureManager() {
   }
   if (m_DmlDll) {
     FreeLibrary(m_DmlDll);
-  }
-  if (m_DstorageDll) {
-    FreeLibrary(m_DstorageDll);
   }
   if (m_XessDll) {
     FreeLibrary(m_XessDll);
@@ -84,6 +80,20 @@ void CaptureManager::ExchangeD3D12DispatchTables(const D3D12DispatchTable& syste
                                                  D3D12DispatchTable& wrapperTable) {
   m_D3D12DispatchTableSystem = systemTable;
   wrapperTable = m_D3D12DispatchTableWrapper;
+}
+
+void CaptureManager::ExchangeDStorageDispatchTables(const DStorageDispatchTable& systemTable,
+                                                    DStorageDispatchTable& wrapperTable) {
+  m_DstorageDispatchTable = systemTable;
+  if (!Configurator::Get().directx.recorder.captureDirectStorage) {
+    wrapperTable = systemTable;
+    return;
+  }
+  wrapperTable.DStorageSetConfiguration = DStorageSetConfigurationWrapper;
+  wrapperTable.DStorageSetConfiguration1 = DStorageSetConfiguration1Wrapper;
+  wrapperTable.DStorageSetConfiguration2 = DStorageSetConfiguration2Wrapper;
+  wrapperTable.DStorageGetFactory = DStorageGetFactoryWrapper;
+  wrapperTable.DStorageCreateCompressionCodec = DStorageCreateCompressionCodecWrapper;
 }
 
 CaptureManager::CaptureManager() {
@@ -149,71 +159,6 @@ void CaptureManager::InterceptDirectMLFunctions() {
     ret = DetourTransactionCommit();
     GITS_ASSERT(ret == NO_ERROR);
   });
-}
-
-void CaptureManager::InterceptDirectStorageFunctions() {
-  if (!Configurator::Get().directx.recorder.captureDirectStorage) {
-    return;
-  }
-
-  // Recursive: LoadLibrary below re-enters through the LoadLibrary hooks
-  std::lock_guard<std::recursive_mutex> lock(m_DstorageMutex);
-  if (m_DstorageDll || m_LoadingDstorageDll) {
-    return;
-  }
-
-  // The application ships dstorage.dll, so it is only found if the application uses it
-  m_LoadingDstorageDll = true;
-  m_DstorageDll = LoadLibrary("dstorage.dll");
-  m_LoadingDstorageDll = false;
-  if (!m_DstorageDll) {
-    return;
-  }
-
-  m_DstorageDispatchTable.DStorageSetConfiguration =
-      reinterpret_cast<decltype(DStorageSetConfiguration)*>(
-          GetProcAddress(m_DstorageDll, "DStorageSetConfiguration"));
-  m_DstorageDispatchTable.DStorageSetConfiguration1 =
-      reinterpret_cast<decltype(DStorageSetConfiguration1)*>(
-          GetProcAddress(m_DstorageDll, "DStorageSetConfiguration1"));
-  m_DstorageDispatchTable.DStorageSetConfiguration2 =
-      reinterpret_cast<decltype(DStorageSetConfiguration2)*>(
-          GetProcAddress(m_DstorageDll, "DStorageSetConfiguration2"));
-  m_DstorageDispatchTable.DStorageGetFactory = reinterpret_cast<decltype(DStorageGetFactory)*>(
-      GetProcAddress(m_DstorageDll, "DStorageGetFactory"));
-  m_DstorageDispatchTable.DStorageCreateCompressionCodec =
-      reinterpret_cast<decltype(DStorageCreateCompressionCodec)*>(
-          GetProcAddress(m_DstorageDll, "DStorageCreateCompressionCodec"));
-
-  std::lock_guard<std::mutex> detoursLock(m_DetoursMutex);
-  LONG ret = DetourTransactionBegin();
-  GITS_ASSERT(ret == NO_ERROR);
-  ret = DetourUpdateThread(GetCurrentThread());
-  GITS_ASSERT(ret == NO_ERROR);
-
-  ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration,
-                     DStorageSetConfigurationWrapper);
-  GITS_ASSERT(ret == NO_ERROR);
-  if (m_DstorageDispatchTable.DStorageSetConfiguration1) {
-    ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration1,
-                       DStorageSetConfiguration1Wrapper);
-    GITS_ASSERT(ret == NO_ERROR);
-  }
-  if (m_DstorageDispatchTable.DStorageSetConfiguration2) {
-    ret = DetourAttach(&m_DstorageDispatchTable.DStorageSetConfiguration2,
-                       DStorageSetConfiguration2Wrapper);
-    GITS_ASSERT(ret == NO_ERROR);
-  }
-  ret = DetourAttach(&m_DstorageDispatchTable.DStorageGetFactory, DStorageGetFactoryWrapper);
-  GITS_ASSERT(ret == NO_ERROR);
-  if (m_DstorageDispatchTable.DStorageCreateCompressionCodec) {
-    ret = DetourAttach(&m_DstorageDispatchTable.DStorageCreateCompressionCodec,
-                       DStorageCreateCompressionCodecWrapper);
-    GITS_ASSERT(ret == NO_ERROR);
-  }
-
-  ret = DetourTransactionCommit();
-  GITS_ASSERT(ret == NO_ERROR);
 }
 
 std::pair<CommandKey, CommandKey> CaptureManager::CreateCommandKeyRange(unsigned rangeSize) {

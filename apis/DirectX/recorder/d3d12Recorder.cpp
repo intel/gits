@@ -26,6 +26,11 @@ void RecorderWrapper::ExchangeD3D12DispatchTables(const D3D12DispatchTable& syst
   CaptureManager::Get().ExchangeD3D12DispatchTables(systemTable, wrapperTable);
 }
 
+void RecorderWrapper::ExchangeDStorageDispatchTables(const DStorageDispatchTable& systemTable,
+                                                     DStorageDispatchTable& wrapperTable) {
+  CaptureManager::Get().ExchangeDStorageDispatchTables(systemTable, wrapperTable);
+}
+
 } // namespace DirectX
 } // namespace gits
 

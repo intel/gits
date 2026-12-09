@@ -19,6 +19,8 @@ public:
                                   DXGIDispatchTable& wrapperTable) override;
   void ExchangeD3D12DispatchTables(const D3D12DispatchTable& systemTable,
                                    D3D12DispatchTable& wrapperTable) override;
+  void ExchangeDStorageDispatchTables(const DStorageDispatchTable& systemTable,
+                                      DStorageDispatchTable& wrapperTable) override;
 };
 
 } // namespace DirectX

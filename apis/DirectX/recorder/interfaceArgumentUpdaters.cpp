@@ -793,11 +793,19 @@ UpdateInterfaceT<DSTORAGE_QUEUE_DESC1_Argument, DSTORAGE_QUEUE_DESC1>::UpdateInt
   }
 }
 
+static IUnknownWrapper* GetDStorageRequestWrapper(IUnknown* object) {
+  IUnknownWrapper* wrapper{};
+  if (object->QueryInterface(IID_IUnknownWrapper, reinterpret_cast<void**>(&wrapper)) != S_OK) {
+    GITS_ASSERT(false, "DSTORAGE_REQUEST references an object not created through GITS");
+  }
+  return wrapper;
+}
+
 static void UnwrapDStorageRequest(DSTORAGE_REQUEST& request,
                                   ObjectKey& fileKey,
                                   ObjectKey& resourceKey) {
   if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_FILE && request.Source.File.Source) {
-    IUnknownWrapper* wrapper = reinterpret_cast<IUnknownWrapper*>(request.Source.File.Source);
+    IUnknownWrapper* wrapper = GetDStorageRequestWrapper(request.Source.File.Source);
     fileKey = wrapper->GetKey();
     request.Source.File.Source = wrapper->GetWrappedObject<IDStorageFile>();
   }
@@ -821,7 +829,7 @@ static void UnwrapDStorageRequest(DSTORAGE_REQUEST& request,
     break;
   }
   if (resource && *resource) {
-    IUnknownWrapper* wrapper = reinterpret_cast<IUnknownWrapper*>(*resource);
+    IUnknownWrapper* wrapper = GetDStorageRequestWrapper(*resource);
     resourceKey = wrapper->GetKey();
     *resource = wrapper->GetWrappedObject<ID3D12Resource>();
   }

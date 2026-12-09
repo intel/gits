@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "d3d12RecorderInterface.h"
+#include "dstorageInterception.h"
 #include "gitsLoader.h"
 
 #include <string>
@@ -46,6 +47,7 @@ D3D12DispatchTableForwarded g_dispatchTableForwarded;
 
 HMODULE g_systemDll{0};
 std::unique_ptr<gits::CGitsLoader> g_gitsLoader;
+gits::DirectX::IRecorderWrapper* g_recorderWrapper{};
 
 bool g_appCompatStringPending{false};
 SIZE_T g_appCompatStringBufferLength{0};
@@ -177,9 +179,9 @@ void initialize() {
 
     initializeDispatchTable();
 
-    auto* recorderWrapper =
+    g_recorderWrapper =
         reinterpret_cast<gits::DirectX::IRecorderWrapper*>(g_gitsLoader->GetRecorderWrapperPtr());
-    recorderWrapper->ExchangeD3D12DispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
+    g_recorderWrapper->ExchangeD3D12DispatchTables(g_dispatchTableSystem, g_dispatchTableWrapper);
   });
 }
 
@@ -340,9 +342,15 @@ void WINAPI D3D12PIXReportCounter(const wchar_t* name, float value) {
   }
 }
 
+gits::DirectX::IRecorderWrapper* getRecorderWrapper() {
+  initialize();
+  return g_recorderWrapper;
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
   if (fdwReason == DLL_PROCESS_ATTACH) {
     hookD3d12();
+    gits::DirectX::InterceptDStorage(getRecorderWrapper);
     // Hooks and wrappers point into this module, so it must stay loaded until the process exits.
     HMODULE module{};
     GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,

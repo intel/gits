@@ -40,6 +40,7 @@ target_link_libraries(d3d12_interceptor PRIVATE
   detours
   DirectX_layer_interface
   DirectX_recorder
+  DirectX_dstorage_interception
 )
 
 target_compile_definitions(d3d12_interceptor PRIVATE PLOG_IMPORT)

@@ -34,6 +34,7 @@ graph TB
 # Notes
 
 - Support for this feature is enabled by default and can be toggled in the config file by using the `DirectX.Recorder.CaptureDirectStorage` option.
+- The GITS `d3d12.dll` interceptor must be loaded before the application first uses **DirectStorage**. It hooks `dstorage.dll` as soon as `dstorage.dll` is loaded, which can be before the first **D3D12** call.
 - **DirectStorage 1.4** is supported, including `IDStorageFactory1::CreateQueue1`, `IDStorageQueue3::EnqueueRequests`, `IDStorageQueue4::Query1` and `DStorageSetConfiguration2`.
 - Custom compression (`DSTORAGE_CUSTOM_COMPRESSION_0`) is not supported.
 - Memory source reads (`DSTORAGE_REQUEST_SOURCE_MEMORY`) are not supported.

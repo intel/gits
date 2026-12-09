@@ -48,6 +48,8 @@ public:
                                   DXGIDispatchTable& wrapperTable);
   void ExchangeD3D12DispatchTables(const D3D12DispatchTable& systemTable,
                                    D3D12DispatchTable& wrapperTable);
+  void ExchangeDStorageDispatchTables(const DStorageDispatchTable& systemTable,
+                                      DStorageDispatchTable& wrapperTable);
 
   DXGIDispatchTable& GetDXGIDispatchTable() {
     return m_DxgiDispatchTableSystem;
@@ -149,7 +151,6 @@ public:
   }
 
   void InterceptDirectMLFunctions();
-  void InterceptDirectStorageFunctions();
   void InterceptXessFunctions();
   void InterceptXellFunctions();
   void InterceptXefgFunctions();
@@ -210,13 +211,10 @@ private:
   HMODULE m_KernelDll{};
   HMODULE m_DmlDll{};
   std::once_flag m_DmlOnce;
-  std::recursive_mutex m_DstorageMutex;
   std::recursive_mutex m_XessMutex;
-  HMODULE m_DstorageDll{};
   HMODULE m_XessDll{};
   HMODULE m_XellDll{};
   HMODULE m_XefgDll{};
-  bool m_LoadingDstorageDll{};
   bool m_LoadingXessDll{};
   bool m_LoadingXellDll{};
   bool m_LoadingXefgDll{};
