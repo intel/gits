@@ -30,45 +30,45 @@ MapTrackingService::MapTrackingService(stream::OrderingRecorder* recorder) : m_R
 
 void MapTrackingService::EnableWriteWatch(D3D12_HEAP_PROPERTIES& properties,
                                           D3D12_HEAP_FLAGS& flags) {
-  if (!IsUploadHeap(properties.Type, properties.CPUPageProperty)) {
+  if (!UsesWriteWatchHeap(properties)) {
     return;
   }
-  if (!m_ShadowMemory) {
-    flags |= D3D12_HEAP_FLAG_ALLOW_WRITE_WATCH;
-    properties.Type = D3D12_HEAP_TYPE_CUSTOM;
-    properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
-    properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
-  }
+  flags |= D3D12_HEAP_FLAG_ALLOW_WRITE_WATCH;
+  properties.Type = D3D12_HEAP_TYPE_CUSTOM;
+  properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+  properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
 }
 
 void MapTrackingService::StoreAppHeapProperties(ObjectKey key,
                                                 const D3D12_HEAP_PROPERTIES& properties,
                                                 D3D12_HEAP_FLAGS flags) {
-  if (m_ShadowMemory || !IsUploadHeap(properties.Type, properties.CPUPageProperty)) {
+  if (!UsesWriteWatchHeap(properties)) {
     return;
   }
   std::lock_guard<std::mutex> lock(m_Mutex);
   m_AppHeapProperties[key] = AppHeapProperties{properties, flags};
 }
 
+void MapTrackingService::StoreShadowMemoryHeap(ObjectKey key) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  m_ShadowMemoryHeaps.insert(key);
+}
+
 void MapTrackingService::StorePlacedResourceHeap(ObjectKey resourceKey, ObjectKey heapKey) {
-  if (m_ShadowMemory) {
-    return;
-  }
   std::lock_guard<std::mutex> lock(m_Mutex);
   auto it = m_AppHeapProperties.find(heapKey);
   if (it != m_AppHeapProperties.end()) {
     AppHeapProperties heapProperties = it->second;
     m_AppHeapProperties[resourceKey] = heapProperties;
   }
+  if (m_ShadowMemoryHeaps.contains(heapKey)) {
+    m_ShadowMemoryHeaps.insert(resourceKey);
+  }
 }
 
 void MapTrackingService::RestoreAppHeapProperties(ObjectKey key,
                                                   D3D12_HEAP_PROPERTIES* properties,
                                                   D3D12_HEAP_FLAGS* flags) {
-  if (m_ShadowMemory) {
-    return;
-  }
   std::lock_guard<std::mutex> lock(m_Mutex);
   auto it = m_AppHeapProperties.find(key);
   if (it == m_AppHeapProperties.end()) {
@@ -107,6 +107,9 @@ void MapTrackingService::MapResource(ObjectKey resourceKey,
 
   if (!info) {
 
+    bool shadow = m_ShadowMemoryHeaps.contains(resourceKey) ||
+                  (m_ShadowMemory && !m_AppHeapProperties.contains(resourceKey));
+
     m_Mutex.unlock();
 
     D3D12_HEAP_PROPERTIES properties{};
@@ -122,7 +125,7 @@ void MapTrackingService::MapResource(ObjectKey resourceKey,
     info->Size = GetSubresourceSize(resource, subresourceIndex);
     info->WatchedPages.resize((info->Size + (m_PageSize - 1)) / m_PageSize);
 
-    if (m_ShadowMemory) {
+    if (shadow) {
       info->ShadowAddress = static_cast<char*>(VirtualAlloc(
           nullptr, info->Size, MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE));
       memcpy(info->ShadowAddress, *mappedData, info->Size);
@@ -136,7 +139,7 @@ void MapTrackingService::MapResource(ObjectKey resourceKey,
   info->MappedAddress = static_cast<char*>(*mappedData);
   ++info->MapCount;
 
-  if (m_ShadowMemory) {
+  if (info->ShadowAddress) {
     *mappedData = info->ShadowAddress;
   }
 
@@ -176,6 +179,7 @@ void MapTrackingService::DestroyResource(ObjectKey resourceKey) {
   std::lock_guard<std::mutex> lock(m_Mutex);
 
   m_AppHeapProperties.erase(resourceKey);
+  m_ShadowMemoryHeaps.erase(resourceKey);
   auto it = m_MappedData.find(resourceKey);
   if (it == m_MappedData.end()) {
     return;
@@ -191,11 +195,24 @@ bool MapTrackingService::IsUploadHeap(D3D12_HEAP_TYPE heapType,
              cpuPageProperty != D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
 }
 
+bool MapTrackingService::UsesWriteWatchHeap(const D3D12_HEAP_PROPERTIES& properties) {
+  if (!IsUploadHeap(properties.Type, properties.CPUPageProperty)) {
+    return false;
+  }
+  if (!m_ShadowMemory) {
+    return true;
+  }
+  // A shadow copy is never refreshed with GPU writes, so custom heaps with write-back CPU pages
+  // use write watch also in ShadowMemory mode.
+  return properties.Type == D3D12_HEAP_TYPE_CUSTOM &&
+         properties.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+}
+
 void MapTrackingService::CaptureModifiedData(MappedInfo* info) {
 
   UINT64 pageCount = info->WatchedPages.size();
   unsigned long pageSize;
-  char* watchedAddress = m_ShadowMemory ? info->ShadowAddress : info->MappedAddress;
+  char* watchedAddress = info->ShadowAddress ? info->ShadowAddress : info->MappedAddress;
   GITS_ASSERT(reinterpret_cast<uintptr_t>(watchedAddress) % m_PageSize == 0,
               "MapTrackingService - watchedAddress must be page-aligned. WriteWatch for tightly "
               "aligned placed resources is not handled. Try ShadowMemory option.");
@@ -233,7 +250,7 @@ void MapTrackingService::CaptureModifiedData(MappedInfo* info) {
       }
     }
 
-    if (m_ShadowMemory) {
+    if (info->ShadowAddress) {
       memcpy(info->MappedAddress + offset, watchedAddress + offset, dataSize);
     }
     CaptureData(info->ResourceKey, watchedAddress, offset, data, dataSize);

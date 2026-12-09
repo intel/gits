@@ -13,6 +13,7 @@
 
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <memory>
 #include <d3d12.h>
@@ -28,6 +29,7 @@ public:
   void StoreAppHeapProperties(ObjectKey key,
                               const D3D12_HEAP_PROPERTIES& properties,
                               D3D12_HEAP_FLAGS flags);
+  void StoreShadowMemoryHeap(ObjectKey key);
   void StorePlacedResourceHeap(ObjectKey resourceKey, ObjectKey heapKey);
   void RestoreAppHeapProperties(ObjectKey key,
                                 D3D12_HEAP_PROPERTIES* properties,
@@ -66,6 +68,7 @@ private:
     D3D12_HEAP_FLAGS Flags{};
   };
   std::unordered_map<ObjectKey, AppHeapProperties> m_AppHeapProperties;
+  std::unordered_set<ObjectKey> m_ShadowMemoryHeaps;
 
   size_t m_PageSize{0};
   std::mutex m_Mutex;
@@ -74,6 +77,7 @@ private:
 
 private:
   bool IsUploadHeap(D3D12_HEAP_TYPE heapType, D3D12_CPU_PAGE_PROPERTY cpuPageProperty);
+  bool UsesWriteWatchHeap(const D3D12_HEAP_PROPERTIES& properties);
   void CaptureModifiedData(MappedInfo* info);
   void CaptureData(
       ObjectKey resourceKey, void* mappedAddress, unsigned offset, void* data, unsigned dataSize);

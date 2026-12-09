@@ -351,16 +351,9 @@ void CaptureCustomizationLayer::Post(ID3D12Device4CreateHeap1Command& c) {
 void CaptureCustomizationLayer::Pre(INTC_D3D12_CreateHeapCommand& c) {
   auto* desc = c.m_pDesc.Value->pD3D12Desc;
   m_HeapInfo = HeapInfo(desc->Properties, desc->Flags);
-  // Modify D3D12_HEAP_PROPERTIES and D3D12_HEAP_FLAGS to enable writewatch
-  m_Manager.GetMapTrackingService().EnableWriteWatch(desc->Properties, desc->Flags);
-  if (c.m_pDesc.Value->HeapFlagCpuVisibleVideoMemory &&
-      (desc->Flags & D3D12_HEAP_FLAG_ALLOW_WRITE_WATCH)) {
-    static bool logged = false;
-    if (!logged) {
-      LOG_ERROR << "INTC_D3D12_CreateHeap - write watch does not work with CPU visible video "
-                   "memory heaps. Use ShadowMemory option.";
-      logged = true;
-    }
+  if (!c.m_pDesc.Value->HeapFlagCpuVisibleVideoMemory) {
+    // Modify D3D12_HEAP_PROPERTIES and D3D12_HEAP_FLAGS to enable writewatch
+    m_Manager.GetMapTrackingService().EnableWriteWatch(desc->Properties, desc->Flags);
   }
 }
 
@@ -368,8 +361,18 @@ void CaptureCustomizationLayer::Post(INTC_D3D12_CreateHeapCommand& c) {
   if (c.m_Result.Value == S_OK) {
     ID3D12Heap* heap = static_cast<ID3D12Heap*>(*c.m_ppvHeap.Value);
     m_Manager.GetGpuAddressService().CreateHeap(c.m_ppvHeap.Key, heap);
-    m_Manager.GetMapTrackingService().StoreAppHeapProperties(c.m_ppvHeap.Key, m_HeapInfo.Properties,
-                                                             m_HeapInfo.Flags);
+    if (c.m_pDesc.Value->HeapFlagCpuVisibleVideoMemory) {
+      static bool logged = false;
+      if (!logged) {
+        LOG_INFO << "INTC_D3D12_CreateHeap - CPU visible video memory heaps use shadow memory "
+                    "(write watch is not supported).";
+        logged = true;
+      }
+      m_Manager.GetMapTrackingService().StoreShadowMemoryHeap(c.m_ppvHeap.Key);
+    } else {
+      m_Manager.GetMapTrackingService().StoreAppHeapProperties(
+          c.m_ppvHeap.Key, m_HeapInfo.Properties, m_HeapInfo.Flags);
+    }
   }
   // Restore D3D12_HEAP_PROPERTIES and D3D12_HEAP_FLAGS
   c.m_pDesc.Value->pD3D12Desc->Properties = m_HeapInfo.Properties;

@@ -786,6 +786,9 @@ Configuration:
             LongDescription:
               Use an extra copy of the resource to track memory updates (Map
               / Unmap). By default GITS uses write watch mechanics to track memory updates.
+              Custom heaps with write-back CPU pages always use write watch, because
+              the GPU may write to them. Intel CPU visible video memory heaps always
+              use shadow memory, because they do not support write watch.
             LegacyPaths: ["DirectX.Capture.ShadowMemory"]
           - Name: captureIntelExtensions
             Type: bool
