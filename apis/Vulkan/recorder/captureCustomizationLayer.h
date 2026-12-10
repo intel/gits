@@ -39,8 +39,6 @@ public:
         m_DescriptorHeapService(descriptorHeapService) {}
 
   void Pre(vkCreateInstanceCommand& command) override;
-  void Post(vkCreateInstanceCommand& command) override;
-  void Post(vkEnumeratePhysicalDevicesCommand& command) override;
 
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;

@@ -32,6 +32,10 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(rayTracingLayer.get());
   m_PostLayers.push_back(descriptorLayer.get());
 
+  auto memoryMappingLayer =
+      std::make_unique<MemoryMappingCaptureLayer>(m_Manager.GetMapTrackingService());
+  m_PostLayers.push_back(memoryMappingLayer.get());
+
   auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(
       m_Manager, m_Recorder, rayTracingLayer->GetService(),
       descriptorLayer->GetDescriptorBufferService(), descriptorLayer->GetDescriptorHeapService());
@@ -39,10 +43,7 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
 
-  auto memoryMappingLayer =
-      std::make_unique<MemoryMappingCaptureLayer>(m_Manager.GetMapTrackingService());
   m_PreLayers.push_back(memoryMappingLayer.get());
-  m_PostLayers.push_back(memoryMappingLayer.get());
   addLayer(std::move(memoryMappingLayer));
 
   m_PreLayers.push_back(rayTracingLayer.get());

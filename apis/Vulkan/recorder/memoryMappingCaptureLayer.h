@@ -43,6 +43,9 @@ public:
   void Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) override;
   void Post(vkGetPhysicalDeviceMemoryProperties2Command& command) override;
   void Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) override;
+  void Post(vkCreateInstanceCommand& command) override;
+  void Post(vkEnumeratePhysicalDevicesCommand& command) override;
+  void Post(vkFreeMemoryCommand& command) override;
 
 private:
   MapTrackingService& m_Service;

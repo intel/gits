@@ -174,5 +174,28 @@ void MemoryMappingCaptureLayer::Post(vkGetPhysicalDeviceMemoryProperties2KHRComm
       command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
 }
 
+void MemoryMappingCaptureLayer::Post(vkCreateInstanceCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS && command.m_pCreateInfo.Value) {
+    const VkApplicationInfo* appInfo = command.m_pCreateInfo.Value->pApplicationInfo;
+    m_Service.StoreInstanceApiVersion(command.m_pInstance.Key, appInfo && appInfo->apiVersion
+                                                                   ? appInfo->apiVersion
+                                                                   : VK_API_VERSION_1_0);
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkEnumeratePhysicalDevicesCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS && command.m_Return.Value != VK_INCOMPLETE) ||
+      !command.m_pPhysicalDevices.Value) {
+    return;
+  }
+  for (GITSKey physicalDeviceKey : command.m_pPhysicalDevices.Keys) {
+    m_Service.StorePhysicalDeviceInstance(physicalDeviceKey, command.m_instance.Key);
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkFreeMemoryCommand& command) {
+  m_Service.RemoveAllocationInfo(command.m_memory.Key);
+}
+
 } // namespace vulkan
 } // namespace gits

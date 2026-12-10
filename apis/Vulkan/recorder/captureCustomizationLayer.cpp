@@ -131,26 +131,6 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
 
 void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
 
-void CaptureCustomizationLayer::Post(vkCreateInstanceCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS && command.m_pCreateInfo.Value) {
-    const VkApplicationInfo* appInfo = command.m_pCreateInfo.Value->pApplicationInfo;
-    m_Manager.GetMapTrackingService().StoreInstanceApiVersion(
-        command.m_pInstance.Key,
-        appInfo && appInfo->apiVersion ? appInfo->apiVersion : VK_API_VERSION_1_0);
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkEnumeratePhysicalDevicesCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS && command.m_Return.Value != VK_INCOMPLETE) ||
-      !command.m_pPhysicalDevices.Value) {
-    return;
-  }
-  for (GITSKey physicalDeviceKey : command.m_pPhysicalDevices.Keys) {
-    m_Manager.GetMapTrackingService().StorePhysicalDeviceInstance(physicalDeviceKey,
-                                                                  command.m_instance.Key);
-  }
-}
-
 void CaptureCustomizationLayer::Pre(vkCreateDeviceCommand& command) {
   s_DeviceCreateInfo = {};
   if (!command.m_pCreateInfo.Value || !command.m_pDevice.Value) {
@@ -275,7 +255,6 @@ void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
 }
 
 void CaptureCustomizationLayer::Post(vkFreeMemoryCommand& command) {
-  m_Manager.GetMapTrackingService().RemoveAllocationInfo(command.m_memory.Key);
   stream::ExternalHandleService::Get().RemoveRecordedExports(command.m_memory.Key);
 }
 
