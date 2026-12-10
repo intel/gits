@@ -17,58 +17,55 @@
 #include "rayTracingCaptureLayer.h"
 #include "windowCaptureLayer.h"
 #include "configurator.h"
+
+#include <vector>
+
 namespace gits {
 namespace vulkan {
 
 void CaptureCustomizationLayerGroup::loadLayers() {
-  auto rayTracingLayer = std::make_unique<RayTracingCaptureLayer>(m_Manager);
-  auto descriptorLayer = std::make_unique<DescriptorCaptureLayer>(m_Manager);
+  auto* capabilitySuppressionLayer =
+      addLayer(std::make_unique<CapabilitySuppressionLayer>(m_Manager));
+  auto* rayTracingLayer = addLayer(std::make_unique<RayTracingCaptureLayer>(m_Manager));
+  auto* descriptorLayer = addLayer(std::make_unique<DescriptorCaptureLayer>(m_Manager));
+  auto* memoryMappingLayer = static_cast<MemoryMappingCaptureLayer*>(
+      addLayer(std::make_unique<MemoryMappingCaptureLayer>(m_Manager.GetMapTrackingService())));
 
-  auto capabilitySuppressionLayer = std::make_unique<CapabilitySuppressionLayer>(m_Manager);
-  m_PreLayers.push_back(capabilitySuppressionLayer.get());
-  m_PostLayers.push_back(capabilitySuppressionLayer.get());
-  addLayer(std::move(capabilitySuppressionLayer));
+  auto* customizationLayer =
+      addLayer(std::make_unique<CaptureCustomizationLayer>(m_Manager, m_Recorder));
 
-  auto memoryMappingLayer =
-      std::make_unique<MemoryMappingCaptureLayer>(m_Manager.GetMapTrackingService());
-  m_PostLayers.push_back(memoryMappingLayer.get());
-  m_PostLayers.push_back(rayTracingLayer.get());
-  m_PostLayers.push_back(descriptorLayer.get());
+  auto* windowLayer = addLayer(std::make_unique<WindowCaptureLayer>(m_Manager, m_Recorder));
+  auto* descriptorUpdateTemplateLayer =
+      addLayer(std::make_unique<DescriptorUpdateTemplateCaptureLayer>());
 
-  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(m_Manager, m_Recorder);
-  m_PreLayers.push_back(customizationLayer.get());
-  m_PostLayers.push_back(customizationLayer.get());
-  addLayer(std::move(customizationLayer));
-
-  m_PreLayers.push_back(rayTracingLayer.get());
-  m_PreLayers.push_back(descriptorLayer.get());
-  m_PreLayers.push_back(memoryMappingLayer.get());
-  addLayer(std::move(memoryMappingLayer));
-  addLayer(std::move(descriptorLayer));
-
-  auto windowLayer = std::make_unique<WindowCaptureLayer>(m_Manager, m_Recorder);
-  m_PreLayers.push_back(windowLayer.get());
-  m_PostLayers.push_back(windowLayer.get());
-  addLayer(std::move(windowLayer));
-
-  addLayer(std::move(rayTracingLayer));
-
-  auto descriptorUpdateTemplateLayer = std::make_unique<DescriptorUpdateTemplateCaptureLayer>();
-  m_PreLayers.push_back(descriptorUpdateTemplateLayer.get());
-  m_PostLayers.push_back(descriptorUpdateTemplateLayer.get());
-  addLayer(std::move(descriptorUpdateTemplateLayer));
-
+  Layer* memoryRequirementsLayer = nullptr;
   const auto& config = Configurator::Get().vulkan.recorder;
   const auto& sizeIncrease = config.portability.imageMemoryRequirementIncrease.size;
   const auto alignment = config.portability.imageMemoryRequirementIncrease.alignment;
 
   if (sizeIncrease.fixedAmount != 0 || sizeIncrease.percent != 0 || alignment != 0) {
-    auto memoryRequirementsLayer = std::make_unique<MemoryRequirementsCaptureLayer>(
-        sizeIncrease.fixedAmount, sizeIncrease.percent, alignment);
-    m_PreLayers.push_back(memoryRequirementsLayer.get());
-    m_PostLayers.push_back(memoryRequirementsLayer.get());
-    addLayer(std::move(memoryRequirementsLayer));
+    memoryRequirementsLayer = addLayer(std::make_unique<MemoryRequirementsCaptureLayer>(
+        sizeIncrease.fixedAmount, sizeIncrease.percent, alignment));
   }
+
+  const auto appendLayers = [](std::vector<Layer*>& destination,
+                               const std::vector<Layer*>& layers) {
+    for (Layer* layer : layers) {
+      if (layer) {
+        destination.push_back(layer);
+      }
+    }
+  };
+
+  // Pre hooks run in insertion order.
+  appendLayers(m_PreLayers, {capabilitySuppressionLayer, customizationLayer, rayTracingLayer,
+                             descriptorLayer, memoryMappingLayer});
+  appendLayers(m_PreLayers, {windowLayer, descriptorUpdateTemplateLayer, memoryRequirementsLayer});
+
+  // Post hooks run in insertion order; mapping must unlink its import before address capture.
+  appendLayers(m_PostLayers, {capabilitySuppressionLayer, memoryMappingLayer, rayTracingLayer,
+                              descriptorLayer, customizationLayer});
+  appendLayers(m_PostLayers, {windowLayer, descriptorUpdateTemplateLayer, memoryRequirementsLayer});
 }
 
 } // namespace vulkan

@@ -37,13 +37,15 @@ public:
 protected:
   LayerGroup() = default;
 
-  void addLayer(std::unique_ptr<Layer> layer) {
+  Layer* addLayer(std::unique_ptr<Layer> layer) {
     if (!layer) {
-      return;
+      return nullptr;
     }
     const std::string& key = layer->GetName();
     assert(layers_.find(key) == layers_.end());
+    Layer* addedLayer = layer.get();
     layers_[key] = std::move(layer);
+    return addedLayer;
   }
 
 private:
