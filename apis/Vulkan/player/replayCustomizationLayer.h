@@ -174,6 +174,7 @@ public:
   void Post(vkCmdPushConstantsCommand& command) override;
 
   void Pre(vkCreateGraphicsPipelinesCommand& command) override;
+  void Pre(vkCreateComputePipelinesCommand& command) override;
   void Pre(vkAcquireNextImageKHRCommand& command) override;
   void Pre(vkAcquireNextImage2KHRCommand& command) override;
   // Per-fence "pending signal" tracking, delegated to FencePendingSignalService.

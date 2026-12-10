@@ -1301,8 +1301,31 @@ void ReplayCustomizationLayer::Post(vkCmdPushConstantsCommand& command) {
 
 void ReplayCustomizationLayer::Pre(vkCreateGraphicsPipelinesCommand& command) {
   for (uint32_t i = 0; i < command.m_createInfoCount.Value; ++i) {
-    command.m_pCreateInfos.Value[i].flags &=
-        ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    auto* pCreateInfo = &command.m_pCreateInfos.Value[i];
+
+    auto* flags2 = const_cast<VkPipelineCreateFlags2CreateInfo*>(
+        static_cast<const VkPipelineCreateFlags2CreateInfo*>(getPNextStructure(
+            pCreateInfo->pNext, VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO)));
+    if (flags2) {
+      flags2->flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    } else {
+      pCreateInfo->flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    }
+  }
+}
+
+void ReplayCustomizationLayer::Pre(vkCreateComputePipelinesCommand& command) {
+  for (uint32_t i = 0; i < command.m_createInfoCount.Value; ++i) {
+    auto* pCreateInfo = &command.m_pCreateInfos.Value[i];
+
+    auto* flags2 = const_cast<VkPipelineCreateFlags2CreateInfo*>(
+        static_cast<const VkPipelineCreateFlags2CreateInfo*>(getPNextStructure(
+            pCreateInfo->pNext, VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO)));
+    if (flags2) {
+      flags2->flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    } else {
+      pCreateInfo->flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    }
   }
 }
 
