@@ -124,8 +124,6 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
   ModifyImageCreateInfo(s_ImageCreateCommandInfo);
 }
 
-void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
-
 void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
   if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
     return;
@@ -163,7 +161,7 @@ void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& comman
       command.m_pGetWin32HandleInfo.HandleKeys[0], command.m_Key, *command.m_pHandle.Value,
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
-#endif
+#endif // VK_USE_PLATFORM_WIN32_KHR
 
 } // namespace vulkan
 } // namespace gits

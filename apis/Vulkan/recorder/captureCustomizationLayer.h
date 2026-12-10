@@ -28,8 +28,6 @@ public:
                             std::function<void()> observeCompletion = {})
       : Layer("CaptureCustomization"), m_Manager(manager), m_Recorder(recorder) {}
 
-  void Pre(vkCreateInstanceCommand& command) override;
-
   void Pre(vkCreateBufferCommand& command) override;
   void Pre(vkCreateImageCommand& command) override;
 
@@ -63,6 +61,7 @@ private:
     VkBufferCreateInfo CreateInfo{};
     PNextChainCopy PNext;
   };
+
   static void CopyBufferCreateInfo(const VkBufferCreateInfo& createInfo,
                                    BufferCreateInfoCopy& copy);
 
