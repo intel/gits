@@ -62,6 +62,23 @@ void RayTracingCaptureLayer::Post(vkCreateMicromapEXTCommand& command) {
   m_Service.OnPostCreateMicromapEXT(command);
 }
 
+void RayTracingCaptureLayer::Pre(vkCreateDeviceCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pDevice.Value) {
+    return;
+  }
+
+  m_Service.OnPreCreateDevice(command);
+}
+
+void RayTracingCaptureLayer::Post(vkCreateDeviceCommand& command) {
+  if (command.m_Return.Value != VK_SUCCESS || !command.m_pDevice.Value ||
+      (*command.m_pDevice.Value == VK_NULL_HANDLE) || !command.m_pCreateInfo.Value) {
+    return;
+  }
+
+  m_Service.OnPostCreateDevice(command);
+}
+
 void RayTracingCaptureLayer::PatchMemoryRequirementsInfo(
     GITSKey deviceKey, PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo) {
   if (!pInfo.Value || !pInfo.Value->pCreateInfo) {

@@ -28,6 +28,8 @@ public:
   void Post(vkCopyMemoryToAccelerationStructureKHRCommand& command) override;
   void Post(vkCopyMemoryToMicromapEXTCommand& command) override;
   void Post(vkCreateMicromapEXTCommand& command) override;
+  void Pre(vkCreateDeviceCommand& command) override;
+  void Post(vkCreateDeviceCommand& command) override;
   void Pre(vkCreateBufferCommand& command) override;
   void Post(vkCreateBufferCommand& command) override;
   void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;

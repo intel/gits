@@ -28,8 +28,6 @@ namespace gits {
 namespace vulkan {
 
 thread_local CaptureCustomizationLayer::AllocateInfo CaptureCustomizationLayer::s_AllocateInfo;
-thread_local CaptureCustomizationLayer::DeviceCreateInfo
-    CaptureCustomizationLayer::s_DeviceCreateInfo;
 thread_local CaptureCustomizationLayer::BufferCreateInfoCopy
     CaptureCustomizationLayer::s_CreateBufferInfo;
 thread_local VkDeviceBufferMemoryRequirements
@@ -130,69 +128,6 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
-
-void CaptureCustomizationLayer::Pre(vkCreateDeviceCommand& command) {
-  s_DeviceCreateInfo = {};
-  if (!command.m_pCreateInfo.Value || !command.m_pDevice.Value) {
-    return;
-  }
-
-  m_RayTracingService.OnPreCreateDevice(command);
-  m_DescriptorBufferService.OnPreCreateDevice(command);
-  m_DescriptorHeapService.OnPreCreateDevice(command);
-
-#ifdef GITS_PLATFORM_WINDOWS
-  // Write watch tracking of mapped memory imports GITS-allocated host memory into allocations.
-  VkDeviceCreateInfo* createInfo = command.m_pCreateInfo.Value;
-  std::vector<const char*> extensions(createInfo->ppEnabledExtensionNames,
-                                      createInfo->ppEnabledExtensionNames +
-                                          createInfo->enabledExtensionCount);
-  s_DeviceCreateInfo.HostPointerImportAlignment =
-      m_Manager.GetMapTrackingService().QueryHostPointerImport(command.m_physicalDevice,
-                                                               extensions);
-  if (!s_DeviceCreateInfo.HostPointerImportAlignment ||
-      std::any_of(extensions.begin(), extensions.end(), [](const char* extension) {
-        return std::strcmp(extension, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0;
-      })) {
-    return;
-  }
-  s_DeviceCreateInfo.Extensions = std::move(extensions);
-  s_DeviceCreateInfo.Extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
-  s_DeviceCreateInfo.CreateInfoPtr = createInfo;
-  s_DeviceCreateInfo.CreateInfoModified = *createInfo;
-  s_DeviceCreateInfo.CreateInfoModified.enabledExtensionCount =
-      static_cast<uint32_t>(s_DeviceCreateInfo.Extensions.size());
-  s_DeviceCreateInfo.CreateInfoModified.ppEnabledExtensionNames =
-      s_DeviceCreateInfo.Extensions.data();
-  command.m_pCreateInfo.Value = &s_DeviceCreateInfo.CreateInfoModified;
-#endif
-}
-
-void CaptureCustomizationLayer::Post(vkCreateDeviceCommand& command) {
-  // The extension GITS enables for itself must not reach the stream.
-  if (s_DeviceCreateInfo.CreateInfoPtr) {
-    command.m_pCreateInfo.Value = s_DeviceCreateInfo.CreateInfoPtr;
-  }
-  const std::optional<VkDeviceSize> hostPointerImportAlignment =
-      s_DeviceCreateInfo.HostPointerImportAlignment;
-  s_DeviceCreateInfo = {};
-
-  if (command.m_Return.Value != VK_SUCCESS || !command.m_pDevice.Value ||
-      (*command.m_pDevice.Value == VK_NULL_HANDLE) || !command.m_pCreateInfo.Value) {
-    return;
-  }
-
-  m_Manager.GetMapTrackingService().StoreDevice(command.m_pDevice.Key, command.m_physicalDevice.Key,
-                                                GetDeviceGroupSize(*command.m_pCreateInfo.Value));
-  if (hostPointerImportAlignment) {
-    m_Manager.GetMapTrackingService().StoreHostPointerImport(command.m_pDevice.Key,
-                                                             *hostPointerImportAlignment);
-  }
-
-  m_RayTracingService.OnPostCreateDevice(command);
-  m_DescriptorBufferService.OnPostCreateDevice(command);
-  m_DescriptorHeapService.OnPostCreateDevice(command);
-}
 
 void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
   if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {

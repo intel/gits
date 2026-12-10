@@ -40,9 +40,6 @@ public:
 
   void Pre(vkCreateInstanceCommand& command) override;
 
-  void Pre(vkCreateDeviceCommand& command) override;
-  void Post(vkCreateDeviceCommand& command) override;
-
   void Pre(vkCreateBufferCommand& command) override;
   void Pre(vkCreateImageCommand& command) override;
 
@@ -88,14 +85,6 @@ private:
     }
   };
 
-  struct DeviceCreateInfo {
-    // Pointer to the original data, set only when the create info is modified
-    VkDeviceCreateInfo* CreateInfoPtr{nullptr};
-    VkDeviceCreateInfo CreateInfoModified{};
-    std::vector<const char*> Extensions;
-    std::optional<VkDeviceSize> HostPointerImportAlignment;
-  };
-
   // A copy of a buffer create info, with its pNext chain copied up to the
   // VkBufferUsageFlags2CreateInfo, so the usage can be extended without writing to application
   // memory. The rest of the chain is the application's. A structure unknown to GITS before the
@@ -108,7 +97,6 @@ private:
                                    BufferCreateInfoCopy& copy);
 
   static thread_local AllocateInfo s_AllocateInfo;
-  static thread_local DeviceCreateInfo s_DeviceCreateInfo;
   static thread_local BufferCreateInfoCopy s_CreateBufferInfo;
   static thread_local VkDeviceBufferMemoryRequirements s_BufferMemoryRequirementsInfo;
   static thread_local BufferCreateInfoCopy s_BufferCreateInfo;

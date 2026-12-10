@@ -8,12 +8,71 @@
 
 #include "memoryMappingCaptureLayer.h"
 #include "mapTrackingService.h"
+#include "vulkanHelpers.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
+#include <utility>
 
 namespace gits {
 namespace vulkan {
+
+thread_local MemoryMappingCaptureLayer::DeviceCreateInfo
+    MemoryMappingCaptureLayer::s_DeviceCreateInfo;
+
+void MemoryMappingCaptureLayer::Pre(vkCreateDeviceCommand& command) {
+  s_DeviceCreateInfo = {};
+  if (!command.m_pCreateInfo.Value || !command.m_pDevice.Value) {
+    return;
+  }
+
+#ifdef GITS_PLATFORM_WINDOWS
+  // Write watch tracking of mapped memory imports GITS-allocated host memory into allocations.
+  VkDeviceCreateInfo* createInfo = command.m_pCreateInfo.Value;
+  std::vector<const char*> extensions(createInfo->ppEnabledExtensionNames,
+                                      createInfo->ppEnabledExtensionNames +
+                                          createInfo->enabledExtensionCount);
+  s_DeviceCreateInfo.HostPointerImportAlignment =
+      m_Service.QueryHostPointerImport(command.m_physicalDevice, extensions);
+  if (!s_DeviceCreateInfo.HostPointerImportAlignment ||
+      std::any_of(extensions.begin(), extensions.end(), [](const char* extension) {
+        return std::strcmp(extension, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0;
+      })) {
+    return;
+  }
+  s_DeviceCreateInfo.Extensions = std::move(extensions);
+  s_DeviceCreateInfo.Extensions.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+  s_DeviceCreateInfo.CreateInfoPtr = createInfo;
+  s_DeviceCreateInfo.CreateInfoModified = *createInfo;
+  s_DeviceCreateInfo.CreateInfoModified.enabledExtensionCount =
+      static_cast<uint32_t>(s_DeviceCreateInfo.Extensions.size());
+  s_DeviceCreateInfo.CreateInfoModified.ppEnabledExtensionNames =
+      s_DeviceCreateInfo.Extensions.data();
+  command.m_pCreateInfo.Value = &s_DeviceCreateInfo.CreateInfoModified;
+#endif
+}
+
+void MemoryMappingCaptureLayer::Post(vkCreateDeviceCommand& command) {
+  // The extension GITS enables for itself must not reach the stream.
+  if (s_DeviceCreateInfo.CreateInfoPtr) {
+    command.m_pCreateInfo.Value = s_DeviceCreateInfo.CreateInfoPtr;
+  }
+  const std::optional<VkDeviceSize> hostPointerImportAlignment =
+      s_DeviceCreateInfo.HostPointerImportAlignment;
+  s_DeviceCreateInfo = {};
+
+  if (command.m_Return.Value != VK_SUCCESS || !command.m_pDevice.Value ||
+      (*command.m_pDevice.Value == VK_NULL_HANDLE) || !command.m_pCreateInfo.Value) {
+    return;
+  }
+
+  m_Service.StoreDevice(command.m_pDevice.Key, command.m_physicalDevice.Key,
+                        GetDeviceGroupSize(*command.m_pCreateInfo.Value));
+  if (hostPointerImportAlignment) {
+    m_Service.StoreHostPointerImport(command.m_pDevice.Key, hostPointerImportAlignment.value());
+  }
+}
 
 void MemoryMappingCaptureLayer::Post(vkMapMemoryCommand& command) {
   if ((command.m_Return.Value != VK_SUCCESS) || !command.m_ppData.Value ||

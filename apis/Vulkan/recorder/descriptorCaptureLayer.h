@@ -30,6 +30,8 @@ public:
 
   void Pre(vkCreateSamplerCommand& command) override;
   void Post(vkCreateSamplerCommand& command) override;
+  void Pre(vkCreateDeviceCommand& command) override;
+  void Post(vkCreateDeviceCommand& command) override;
   void Pre(vkCreateImageViewCommand& command) override;
   void Post(vkCreateImageViewCommand& command) override;
   void Pre(vkCreateBufferCommand& command) override;

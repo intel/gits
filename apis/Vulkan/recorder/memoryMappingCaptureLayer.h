@@ -10,6 +10,9 @@
 
 #include "layerAuto.h"
 
+#include <optional>
+#include <vector>
+
 namespace gits {
 namespace vulkan {
 
@@ -46,8 +49,20 @@ public:
   void Post(vkCreateInstanceCommand& command) override;
   void Post(vkEnumeratePhysicalDevicesCommand& command) override;
   void Post(vkFreeMemoryCommand& command) override;
+  void Pre(vkCreateDeviceCommand& command) override;
+  void Post(vkCreateDeviceCommand& command) override;
 
 private:
+  struct DeviceCreateInfo {
+    // Pointer to the original data, set only when the create info is modified
+    VkDeviceCreateInfo* CreateInfoPtr{nullptr};
+    VkDeviceCreateInfo CreateInfoModified{};
+    std::vector<const char*> Extensions;
+    std::optional<VkDeviceSize> HostPointerImportAlignment;
+  };
+
+  static thread_local DeviceCreateInfo s_DeviceCreateInfo;
+
   MapTrackingService& m_Service;
 };
 

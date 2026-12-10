@@ -72,6 +72,25 @@ void DescriptorCaptureLayer::Post(vkCreateSamplerCommand& command) {
   m_DescriptorBufferService.OnPostCreateSampler(command);
 }
 
+void DescriptorCaptureLayer::Pre(vkCreateDeviceCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pDevice.Value) {
+    return;
+  }
+
+  m_DescriptorBufferService.OnPreCreateDevice(command);
+  m_DescriptorHeapService.OnPreCreateDevice(command);
+}
+
+void DescriptorCaptureLayer::Post(vkCreateDeviceCommand& command) {
+  if (command.m_Return.Value != VK_SUCCESS || !command.m_pDevice.Value ||
+      (*command.m_pDevice.Value == VK_NULL_HANDLE) || !command.m_pCreateInfo.Value) {
+    return;
+  }
+
+  m_DescriptorBufferService.OnPostCreateDevice(command);
+  m_DescriptorHeapService.OnPostCreateDevice(command);
+}
+
 void DescriptorCaptureLayer::Pre(vkCreateImageViewCommand& command) {
   if (!command.m_pCreateInfo.Value || !command.m_pView.Value) {
     return;
