@@ -67,17 +67,6 @@ public:
   void Post(vkGetMemoryWin32HandleKHRCommand& command) override;
   void Post(vkGetSemaphoreWin32HandleKHRCommand& command) override;
 #endif
-  void Post(vkMapMemoryCommand& command) override;
-  void Post(vkMapMemory2Command& command) override;
-  void Post(vkMapMemory2KHRCommand& command) override;
-  void Pre(vkUnmapMemoryCommand& command) override;
-  void Pre(vkUnmapMemory2Command& command) override;
-  void Pre(vkUnmapMemory2KHRCommand& command) override;
-  void Pre(vkQueueSubmitCommand& command) override;
-  void Pre(vkQueueSubmit2Command& command) override;
-  void Pre(vkQueueSubmit2KHRCommand& command) override;
-  void Pre(vkFlushMappedMemoryRangesCommand& command) override;
-  void Post(vkInvalidateMappedMemoryRangesCommand& command) override;
   void Post(vkWaitForFencesCommand& command) override;
   void Post(vkGetFenceStatusCommand& command) override;
   void Post(vkQueueWaitIdleCommand& command) override;

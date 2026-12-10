@@ -12,6 +12,7 @@
 #include "captureManager.h"
 #include "descriptorCaptureLayer.h"
 #include "descriptorUpdateTemplateCaptureLayer.h"
+#include "memoryMappingCaptureLayer.h"
 #include "memoryRequirementsCaptureLayer.h"
 #include "rayTracingCaptureLayer.h"
 #include "windowCaptureLayer.h"
@@ -37,6 +38,12 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
+
+  auto memoryMappingLayer =
+      std::make_unique<MemoryMappingCaptureLayer>(m_Manager.GetMapTrackingService());
+  m_PreLayers.push_back(memoryMappingLayer.get());
+  m_PostLayers.push_back(memoryMappingLayer.get());
+  addLayer(std::move(memoryMappingLayer));
 
   m_PreLayers.push_back(rayTracingLayer.get());
   m_PreLayers.push_back(descriptorLayer.get());
