@@ -31,6 +31,18 @@ public:
   void Pre(vkQueueSubmitCommand& command) override;
   void Pre(vkQueueSubmit2Command& command) override;
   void Pre(vkQueueSubmit2KHRCommand& command) override;
+  void Post(vkWaitForFencesCommand& command) override;
+  void Post(vkGetFenceStatusCommand& command) override;
+  void Post(vkQueueWaitIdleCommand& command) override;
+  void Post(vkDeviceWaitIdleCommand& command) override;
+  void Post(vkWaitSemaphoresCommand& command) override;
+  void Post(vkWaitSemaphoresKHRCommand& command) override;
+  void Post(vkGetSemaphoreCounterValueCommand& command) override;
+  void Post(vkGetSemaphoreCounterValueKHRCommand& command) override;
+  void Post(vkGetEventStatusCommand& command) override;
+  void Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) override;
+  void Post(vkGetPhysicalDeviceMemoryProperties2Command& command) override;
+  void Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) override;
 
 private:
   MapTrackingService& m_Service;

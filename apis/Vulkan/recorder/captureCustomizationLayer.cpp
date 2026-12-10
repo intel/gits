@@ -214,30 +214,6 @@ void CaptureCustomizationLayer::Post(vkCreateDeviceCommand& command) {
   m_DescriptorHeapService.OnPostCreateDevice(command);
 }
 
-void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) {
-  if (!command.m_pMemoryProperties.Value) {
-    return;
-  }
-  m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
-      command.m_physicalDevice.Key, *command.m_pMemoryProperties.Value);
-}
-
-void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryProperties2Command& command) {
-  if (!command.m_pMemoryProperties.Value) {
-    return;
-  }
-  m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
-      command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
-}
-
-void CaptureCustomizationLayer::Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) {
-  if (!command.m_pMemoryProperties.Value) {
-    return;
-  }
-  m_Manager.GetMapTrackingService().StorePhysicalDeviceMemoryProperties(
-      command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
-}
-
 void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
   if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
     return;
@@ -328,60 +304,6 @@ void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& comman
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 #endif
-
-void CaptureCustomizationLayer::Post(vkWaitForFencesCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkGetFenceStatusCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkQueueWaitIdleCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkDeviceWaitIdleCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkWaitSemaphoresCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkWaitSemaphoresKHRCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkGetSemaphoreCounterValueCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkGetSemaphoreCounterValueKHRCommand& command) {
-  if (command.m_Return.Value == VK_SUCCESS) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
-
-void CaptureCustomizationLayer::Post(vkGetEventStatusCommand& command) {
-  if (command.m_Return.Value == VK_EVENT_SET) {
-    m_Manager.GetMapTrackingService().RefreshCoherentMapped();
-  }
-}
 
 } // namespace vulkan
 } // namespace gits

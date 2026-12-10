@@ -55,9 +55,6 @@ public:
   void Pre(vkGetDeviceImageSparseMemoryRequirementsCommand& command) override;
   void Pre(vkGetDeviceImageSparseMemoryRequirementsKHRCommand& command) override;
 
-  void Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) override;
-  void Post(vkGetPhysicalDeviceMemoryProperties2Command& command) override;
-  void Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) override;
   void Pre(vkAllocateMemoryCommand& command) override;
   void Post(vkAllocateMemoryCommand& command) override;
   void Post(vkFreeMemoryCommand& command) override;
@@ -67,15 +64,6 @@ public:
   void Post(vkGetMemoryWin32HandleKHRCommand& command) override;
   void Post(vkGetSemaphoreWin32HandleKHRCommand& command) override;
 #endif
-  void Post(vkWaitForFencesCommand& command) override;
-  void Post(vkGetFenceStatusCommand& command) override;
-  void Post(vkQueueWaitIdleCommand& command) override;
-  void Post(vkDeviceWaitIdleCommand& command) override;
-  void Post(vkWaitSemaphoresCommand& command) override;
-  void Post(vkWaitSemaphoresKHRCommand& command) override;
-  void Post(vkGetSemaphoreCounterValueCommand& command) override;
-  void Post(vkGetSemaphoreCounterValueKHRCommand& command) override;
-  void Post(vkGetEventStatusCommand& command) override;
 
 private:
   void ModifyImageCreateInfo(VkImageCreateInfo& createInfo);

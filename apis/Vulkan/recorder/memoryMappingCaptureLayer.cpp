@@ -96,5 +96,83 @@ void MemoryMappingCaptureLayer::Pre(vkQueueSubmit2KHRCommand&) {
   m_Service.SnapshotAllMapped();
 }
 
+void MemoryMappingCaptureLayer::Post(vkWaitForFencesCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetFenceStatusCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkQueueWaitIdleCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkDeviceWaitIdleCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkWaitSemaphoresCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkWaitSemaphoresKHRCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetSemaphoreCounterValueCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetSemaphoreCounterValueKHRCommand& command) {
+  if (command.m_Return.Value == VK_SUCCESS) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetEventStatusCommand& command) {
+  if (command.m_Return.Value == VK_EVENT_SET) {
+    m_Service.RefreshCoherentMapped();
+  }
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetPhysicalDeviceMemoryPropertiesCommand& command) {
+  if (!command.m_pMemoryProperties.Value) {
+    return;
+  }
+  m_Service.StorePhysicalDeviceMemoryProperties(command.m_physicalDevice.Key,
+                                                *command.m_pMemoryProperties.Value);
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetPhysicalDeviceMemoryProperties2Command& command) {
+  if (!command.m_pMemoryProperties.Value) {
+    return;
+  }
+  m_Service.StorePhysicalDeviceMemoryProperties(
+      command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
+}
+
+void MemoryMappingCaptureLayer::Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) {
+  if (!command.m_pMemoryProperties.Value) {
+    return;
+  }
+  m_Service.StorePhysicalDeviceMemoryProperties(
+      command.m_physicalDevice.Key, command.m_pMemoryProperties.Value->memoryProperties);
+}
+
 } // namespace vulkan
 } // namespace gits
