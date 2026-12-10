@@ -46,11 +46,7 @@ public:
   void Post(vkCreateDeviceCommand& command) override;
 
   void Pre(vkCreateBufferCommand& command) override;
-  void Post(vkCreateBufferCommand& command) override;
   void Pre(vkCreateImageCommand& command) override;
-  void Post(vkCreateImageCommand& command) override;
-  void Pre(vkCreateImageViewCommand& command) override;
-  void Post(vkCreateImageViewCommand& command) override;
 
   void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;
   void Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) override;
@@ -91,8 +87,6 @@ public:
   void Post(vkGetSemaphoreCounterValueCommand& command) override;
   void Post(vkGetSemaphoreCounterValueKHRCommand& command) override;
   void Post(vkGetEventStatusCommand& command) override;
-
-  void Post(vkRegisterCustomBorderColorEXTCommand& command) override;
 
 private:
   void ModifyBufferCreateInfo(GITSKey deviceKey, VkBufferCreateInfo& createInfo);
@@ -150,7 +144,6 @@ private:
   static thread_local VkImageCreateInfo s_ImageCreateInfo;
 
   static thread_local VkImageCreateInfo s_ImageCreateCommandInfo;
-  static thread_local VkImageViewCreateInfo s_ImageViewCreateCommandInfo;
 
   CaptureManager& m_Manager;
   stream::OrderingRecorder& m_Recorder;

@@ -62,6 +62,15 @@ void RayTracingCaptureLayer::Post(vkCreateMicromapEXTCommand& command) {
   m_Service.OnPostCreateMicromapEXT(command);
 }
 
+void RayTracingCaptureLayer::Post(vkCreateBufferCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pBuffer.Value || (command.m_pBuffer.Value == VK_NULL_HANDLE)) {
+    return;
+  }
+
+  m_Service.OnPostCreateBuffer(command);
+}
+
 void RayTracingCaptureLayer::Pre(vkCreateRayTracingPipelinesKHRCommand& command) {
   if (!command.m_createInfoCount.Value || !command.m_pCreateInfos.Value) {
     return;

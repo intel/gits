@@ -28,6 +28,7 @@ public:
   void Post(vkCopyMemoryToAccelerationStructureKHRCommand& command) override;
   void Post(vkCopyMemoryToMicromapEXTCommand& command) override;
   void Post(vkCreateMicromapEXTCommand& command) override;
+  void Post(vkCreateBufferCommand& command) override;
   void Pre(vkCreateRayTracingPipelinesKHRCommand& command) override;
   void Post(vkCreateRayTracingPipelinesKHRCommand& command) override;
   void Post(vkCreateAccelerationStructureKHRCommand& command) override;

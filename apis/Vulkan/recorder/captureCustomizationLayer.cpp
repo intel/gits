@@ -41,7 +41,6 @@ thread_local VkDeviceImageMemoryRequirements
 thread_local VkImageCreateInfo CaptureCustomizationLayer::s_ImageCreateInfo;
 
 thread_local VkImageCreateInfo CaptureCustomizationLayer::s_ImageCreateCommandInfo;
-thread_local VkImageViewCreateInfo CaptureCustomizationLayer::s_ImageViewCreateCommandInfo;
 
 void CaptureCustomizationLayer::ModifyBufferCreateInfo(GITSKey deviceKey,
                                                        VkBufferCreateInfo& createInfo) {
@@ -132,17 +131,6 @@ void CaptureCustomizationLayer::Pre(vkGetDeviceImageSparseMemoryRequirementsKHRC
   PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
 }
 
-void CaptureCustomizationLayer::Post(vkCreateBufferCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
-      !command.m_pBuffer.Value || (command.m_pBuffer.Value == VK_NULL_HANDLE)) {
-    return;
-  }
-
-  m_RayTracingService.OnPostCreateBuffer(command);
-  m_DescriptorBufferService.OnPostCreateBuffer(command);
-  m_DescriptorHeapService.OnPostCreateBuffer(command);
-}
-
 void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
   if (!command.m_pCreateInfo.Value || !command.m_pImage.Value) {
     return;
@@ -151,21 +139,6 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
   s_ImageCreateCommandInfo = *command.m_pCreateInfo.Value;
   command.m_pCreateInfo.Value = &s_ImageCreateCommandInfo;
   ModifyImageCreateInfo(command.m_device.Key, s_ImageCreateCommandInfo);
-}
-
-void CaptureCustomizationLayer::Pre(vkCreateImageViewCommand& command) {
-  if (!command.m_pCreateInfo.Value || !command.m_pView.Value) {
-    return;
-  }
-
-  s_ImageViewCreateCommandInfo = *command.m_pCreateInfo.Value;
-  command.m_pCreateInfo.Value = &s_ImageViewCreateCommandInfo;
-  m_DescriptorBufferService.ModifyImageViewCreateInfo(command.m_device.Key,
-                                                      s_ImageViewCreateCommandInfo);
-}
-
-void CaptureCustomizationLayer::Post(vkCreateImageViewCommand& command) {
-  m_DescriptorBufferService.OnPostCreateImageView(command);
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
@@ -188,15 +161,6 @@ void CaptureCustomizationLayer::Post(vkEnumeratePhysicalDevicesCommand& command)
     m_Manager.GetMapTrackingService().StorePhysicalDeviceInstance(physicalDeviceKey,
                                                                   command.m_instance.Key);
   }
-}
-
-void CaptureCustomizationLayer::Post(vkCreateImageCommand& command) {
-  if (command.m_Return.Value != VK_SUCCESS) {
-    return;
-  }
-
-  m_DescriptorBufferService.OnPostCreateImage(command);
-  m_DescriptorHeapService.OnPostCreateImage(command);
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateDeviceCommand& command) {
@@ -511,10 +475,6 @@ void CaptureCustomizationLayer::Post(vkGetEventStatusCommand& command) {
   if (command.m_Return.Value == VK_EVENT_SET) {
     m_Manager.GetMapTrackingService().RefreshCoherentMapped();
   }
-}
-
-void CaptureCustomizationLayer::Post(vkRegisterCustomBorderColorEXTCommand& command) {
-  m_DescriptorHeapService.OnPostRegisterCustomBorderColor(command);
 }
 
 } // namespace vulkan

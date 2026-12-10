@@ -12,6 +12,7 @@ namespace gits {
 namespace vulkan {
 
 thread_local VkSamplerCreateInfo DescriptorCaptureLayer::s_SamplerCreateCommandInfo;
+thread_local VkImageViewCreateInfo DescriptorCaptureLayer::s_ImageViewCreateCommandInfo;
 thread_local VkAccelerationStructureCreateInfoKHR
     DescriptorCaptureLayer::s_AccelerationStructureCreateCommandInfo;
 thread_local VkAccelerationStructureCreateInfo2KHR
@@ -37,6 +38,40 @@ void DescriptorCaptureLayer::Pre(vkCreateSamplerCommand& command) {
 
 void DescriptorCaptureLayer::Post(vkCreateSamplerCommand& command) {
   m_DescriptorBufferService.OnPostCreateSampler(command);
+}
+
+void DescriptorCaptureLayer::Pre(vkCreateImageViewCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pView.Value) {
+    return;
+  }
+
+  s_ImageViewCreateCommandInfo = *command.m_pCreateInfo.Value;
+  command.m_pCreateInfo.Value = &s_ImageViewCreateCommandInfo;
+  m_DescriptorBufferService.ModifyImageViewCreateInfo(command.m_device.Key,
+                                                      s_ImageViewCreateCommandInfo);
+}
+
+void DescriptorCaptureLayer::Post(vkCreateImageViewCommand& command) {
+  m_DescriptorBufferService.OnPostCreateImageView(command);
+}
+
+void DescriptorCaptureLayer::Post(vkCreateBufferCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pBuffer.Value || (command.m_pBuffer.Value == VK_NULL_HANDLE)) {
+    return;
+  }
+
+  m_DescriptorBufferService.OnPostCreateBuffer(command);
+  m_DescriptorHeapService.OnPostCreateBuffer(command);
+}
+
+void DescriptorCaptureLayer::Post(vkCreateImageCommand& command) {
+  if (command.m_Return.Value != VK_SUCCESS) {
+    return;
+  }
+
+  m_DescriptorBufferService.OnPostCreateImage(command);
+  m_DescriptorHeapService.OnPostCreateImage(command);
 }
 
 void DescriptorCaptureLayer::Pre(vkCreateAccelerationStructureKHRCommand& command) {
@@ -79,6 +114,10 @@ void DescriptorCaptureLayer::Post(vkCreateAccelerationStructure2KHRCommand& comm
   }
 
   m_DescriptorBufferService.OnPostCreateAccelerationStructure2KHR(command);
+}
+
+void DescriptorCaptureLayer::Post(vkRegisterCustomBorderColorEXTCommand& command) {
+  m_DescriptorHeapService.OnPostRegisterCustomBorderColor(command);
 }
 
 } // namespace vulkan
