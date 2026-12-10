@@ -20,18 +20,12 @@ class DescriptorCaptureLayer : public Layer {
 public:
   explicit DescriptorCaptureLayer(CaptureManager& manager);
 
-  DescriptorBufferCaptureService& GetDescriptorBufferService() {
-    return m_DescriptorBufferService;
-  }
-
-  DescriptorHeapCaptureService& GetDescriptorHeapService() {
-    return m_DescriptorHeapService;
-  }
-
   void Pre(vkCreateSamplerCommand& command) override;
   void Post(vkCreateSamplerCommand& command) override;
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;
+  void Pre(vkAllocateMemoryCommand& command) override;
+  void Post(vkAllocateMemoryCommand& command) override;
   void Pre(vkCreateImageViewCommand& command) override;
   void Post(vkCreateImageViewCommand& command) override;
   void Pre(vkCreateBufferCommand& command) override;

@@ -79,6 +79,23 @@ void RayTracingCaptureLayer::Post(vkCreateDeviceCommand& command) {
   m_Service.OnPostCreateDevice(command);
 }
 
+void RayTracingCaptureLayer::Pre(vkAllocateMemoryCommand& command) {
+  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
+    return;
+  }
+
+  m_Service.OnPreAllocateMemory(command);
+}
+
+void RayTracingCaptureLayer::Post(vkAllocateMemoryCommand& command) {
+  if (command.m_Return.Value != VK_SUCCESS || !command.m_pAllocateInfo.Value ||
+      !command.m_pMemory.Value) {
+    return;
+  }
+
+  m_Service.OnPostAllocateMemory(command);
+}
+
 void RayTracingCaptureLayer::PatchMemoryRequirementsInfo(
     GITSKey deviceKey, PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo) {
   if (!pInfo.Value || !pInfo.Value->pCreateInfo) {

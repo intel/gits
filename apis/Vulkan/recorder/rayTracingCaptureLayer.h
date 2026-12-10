@@ -19,10 +19,6 @@ public:
   explicit RayTracingCaptureLayer(CaptureManager& manager)
       : Layer("RayTracingCapture"), m_Service(manager) {}
 
-  RayTracingCaptureService& GetService() {
-    return m_Service;
-  }
-
   void Post(vkBuildAccelerationStructuresKHRCommand& command) override;
   void Post(vkBuildMicromapsEXTCommand& command) override;
   void Post(vkCopyMemoryToAccelerationStructureKHRCommand& command) override;
@@ -30,6 +26,8 @@ public:
   void Post(vkCreateMicromapEXTCommand& command) override;
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;
+  void Pre(vkAllocateMemoryCommand& command) override;
+  void Post(vkAllocateMemoryCommand& command) override;
   void Pre(vkCreateBufferCommand& command) override;
   void Post(vkCreateBufferCommand& command) override;
   void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;

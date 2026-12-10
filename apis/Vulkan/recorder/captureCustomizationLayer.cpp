@@ -11,12 +11,9 @@
 #include "captureManager.h"
 #include "commandSerializersCustom.h"
 #include "configurator.h"
-#include "descriptorBufferCaptureService.h"
-#include "descriptorHeapCaptureService.h"
 #include "externalHandleService.h"
 #include "handleMapService.h"
 #include "log.h"
-#include "rayTracingCaptureService.h"
 #include "vulkanHelpers.h"
 
 #include <algorithm>
@@ -27,7 +24,7 @@
 namespace gits {
 namespace vulkan {
 
-thread_local CaptureCustomizationLayer::AllocateInfo CaptureCustomizationLayer::s_AllocateInfo;
+thread_local VkMemoryAllocateInfo CaptureCustomizationLayer::s_AllocateInfo;
 thread_local CaptureCustomizationLayer::BufferCreateInfoCopy
     CaptureCustomizationLayer::s_CreateBufferInfo;
 thread_local VkDeviceBufferMemoryRequirements
@@ -134,59 +131,8 @@ void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
     return;
   }
 
-  s_AllocateInfo = AllocateInfo(command.m_pAllocateInfo.Value);
-  command.m_pAllocateInfo.Value = &s_AllocateInfo.AllocateInfoModified;
-
-  m_RayTracingService.OnPreAllocateMemory(command);
-
-  {
-    m_DescriptorBufferService.OnPreAllocateMemory(command);
-    m_DescriptorHeapService.OnPreAllocateMemory(command);
-  }
-
-  auto& mapTrackingService = m_Manager.GetMapTrackingService();
-  if (!mapTrackingService.IsMemoryMappable(command.m_device.Key,
-                                           s_AllocateInfo.AllocateInfoModified.memoryTypeIndex)) {
-    return;
-  }
-
-  s_AllocateInfo.ExternalMemory = mapTrackingService.EnableExternalMemory(
-      command.m_device.Key, command.m_device.Value, command.m_pAllocateInfo.Value,
-      s_AllocateInfo.HostPointerInfo);
-}
-
-void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
-  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
-    return;
-  }
-
-  auto& mapTrackingService = m_Manager.GetMapTrackingService();
-  // Must run before OnPostAllocateMemory, which prepends its own pNext node and would otherwise
-  // chain it onto the import struct, leaving the import in what the encoder serializes.
-  mapTrackingService.UnlinkExternalMemory(command.m_pAllocateInfo.Value,
-                                          s_AllocateInfo.HostPointerInfo,
-                                          s_AllocateInfo.AllocateInfoPtr->allocationSize);
-
-  if (command.m_Return.Value != VK_SUCCESS) {
-    mapTrackingService.ReleaseExternalMemory(s_AllocateInfo.ExternalMemory);
-    return;
-  }
-
-  m_RayTracingService.OnPostAllocateMemory(command);
-  m_DescriptorBufferService.OnPostAllocateMemory(command);
-  m_DescriptorHeapService.OnPostAllocateMemory(command);
-  if (!mapTrackingService.IsMemoryMappable(command.m_device.Key,
-                                           s_AllocateInfo.AllocateInfoModified.memoryTypeIndex)) {
-    return;
-  }
-
-  mapTrackingService.StoreAllocationInfo(
-      command.m_device.Key, command.m_pMemory.Key, *command.m_pMemory.Value,
-      s_AllocateInfo.AllocateInfoModified, s_AllocateInfo.ExternalMemory, s_AllocateInfo.Tracking);
-  if (!IsMemoryImport(command.m_pAllocateInfo.Value->pNext)) {
-    mapTrackingService.ClearMemory(command.m_device.Value, command.m_pMemory.Key,
-                                   *command.m_pAllocateInfo.Value);
-  }
+  s_AllocateInfo = *command.m_pAllocateInfo.Value;
+  command.m_pAllocateInfo.Value = &s_AllocateInfo;
 }
 
 void CaptureCustomizationLayer::Post(vkFreeMemoryCommand& command) {

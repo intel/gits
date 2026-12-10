@@ -35,9 +35,7 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(rayTracingLayer.get());
   m_PostLayers.push_back(descriptorLayer.get());
 
-  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(
-      m_Manager, m_Recorder, rayTracingLayer->GetService(),
-      descriptorLayer->GetDescriptorBufferService(), descriptorLayer->GetDescriptorHeapService());
+  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(m_Manager, m_Recorder);
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));

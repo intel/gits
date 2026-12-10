@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "descriptorCaptureLayer.h"
+#include "vulkanHelpers.h"
 
 namespace gits {
 namespace vulkan {
@@ -89,6 +90,25 @@ void DescriptorCaptureLayer::Post(vkCreateDeviceCommand& command) {
 
   m_DescriptorBufferService.OnPostCreateDevice(command);
   m_DescriptorHeapService.OnPostCreateDevice(command);
+}
+
+void DescriptorCaptureLayer::Pre(vkAllocateMemoryCommand& command) {
+  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
+    return;
+  }
+
+  m_DescriptorBufferService.OnPreAllocateMemory(command);
+  m_DescriptorHeapService.OnPreAllocateMemory(command);
+}
+
+void DescriptorCaptureLayer::Post(vkAllocateMemoryCommand& command) {
+  if (command.m_Return.Value != VK_SUCCESS || !command.m_pAllocateInfo.Value ||
+      !command.m_pMemory.Value) {
+    return;
+  }
+
+  m_DescriptorBufferService.OnPostAllocateMemory(command);
+  m_DescriptorHeapService.OnPostAllocateMemory(command);
 }
 
 void DescriptorCaptureLayer::Pre(vkCreateImageViewCommand& command) {

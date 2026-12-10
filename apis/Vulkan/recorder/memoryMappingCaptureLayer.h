@@ -9,14 +9,13 @@
 #pragma once
 
 #include "layerAuto.h"
+#include "mapTrackingService.h"
 
 #include <optional>
 #include <vector>
 
 namespace gits {
 namespace vulkan {
-
-class MapTrackingService;
 
 class MemoryMappingCaptureLayer : public Layer {
 public:
@@ -51,6 +50,8 @@ public:
   void Post(vkFreeMemoryCommand& command) override;
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;
+  void Pre(vkAllocateMemoryCommand& command) override;
+  void Post(vkAllocateMemoryCommand& command) override;
 
 private:
   struct DeviceCreateInfo {
@@ -61,7 +62,17 @@ private:
     std::optional<VkDeviceSize> HostPointerImportAlignment;
   };
 
+  struct AllocationState {
+    VkDeviceSize AllocationSize{0};
+    void* ExternalMemory{nullptr};
+    // Owned per-thread to avoid shared state race between concurrent vkAllocateMemory calls
+    std::optional<VkImportMemoryHostPointerInfoEXT> HostPointerInfo;
+    // Decided in Pre and reused in Post so both halves agree on how this allocation is tracked
+    MemoryTracking Tracking{MemoryTracking::Default};
+  };
+
   static thread_local DeviceCreateInfo s_DeviceCreateInfo;
+  static thread_local AllocationState s_AllocationState;
 
   MapTrackingService& m_Service;
 };

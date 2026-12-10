@@ -12,31 +12,21 @@
 #include "orderingRecorder.h"
 #include "pNextChainCopy.h"
 #include "vulkanHeader2.h"
-#include "mapTrackingService.h"
-#include <optional>
+#include <functional>
+#include <utility>
 #include <vector>
 
 namespace gits {
 namespace vulkan {
 
 class CaptureManager;
-class RayTracingCaptureService;
-class DescriptorBufferCaptureService;
-class DescriptorHeapCaptureService;
 
 class CaptureCustomizationLayer : public Layer {
 public:
   CaptureCustomizationLayer(CaptureManager& manager,
                             stream::OrderingRecorder& recorder,
-                            RayTracingCaptureService& rayTracingService,
-                            DescriptorBufferCaptureService& descriptorBufferService,
-                            DescriptorHeapCaptureService& descriptorHeapService)
-      : Layer("CaptureCustomization"),
-        m_Manager(manager),
-        m_Recorder(recorder),
-        m_RayTracingService(rayTracingService),
-        m_DescriptorBufferService(descriptorBufferService),
-        m_DescriptorHeapService(descriptorHeapService) {}
+                            std::function<void()> observeCompletion = {})
+      : Layer("CaptureCustomization"), m_Manager(manager), m_Recorder(recorder) {}
 
   void Pre(vkCreateInstanceCommand& command) override;
 
@@ -51,7 +41,6 @@ public:
   void Pre(vkGetDeviceImageSparseMemoryRequirementsKHRCommand& command) override;
 
   void Pre(vkAllocateMemoryCommand& command) override;
-  void Post(vkAllocateMemoryCommand& command) override;
   void Post(vkFreeMemoryCommand& command) override;
   void Post(vkDestroySemaphoreCommand& command) override;
 #ifdef VK_USE_PLATFORM_WIN32_KHR
@@ -66,25 +55,6 @@ private:
   void PatchMemoryRequirementsInfo(PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo);
   void PatchMemoryRequirementsInfo(PointerArgument<VkDeviceImageMemoryRequirements>& pInfo);
 
-  struct AllocateInfo {
-    // Pointer to the original data
-    VkMemoryAllocateInfo* AllocateInfoPtr{nullptr};
-    // Local copy of the data
-    VkMemoryAllocateInfo AllocateInfoModified{};
-
-    void* ExternalMemory{nullptr};
-    // Owned per-thread to avoid shared state race between concurrent vkAllocateMemory calls
-    std::optional<VkImportMemoryHostPointerInfoEXT> HostPointerInfo;
-    // Decided in Pre and reused in Post so both halves agree on how this allocation is tracked
-    MemoryTracking Tracking{MemoryTracking::Default};
-
-    AllocateInfo() = default;
-    AllocateInfo(VkMemoryAllocateInfo* p) {
-      this->AllocateInfoPtr = p;
-      this->AllocateInfoModified = *p;
-    }
-  };
-
   // A copy of a buffer create info, with its pNext chain copied up to the
   // VkBufferUsageFlags2CreateInfo, so the usage can be extended without writing to application
   // memory. The rest of the chain is the application's. A structure unknown to GITS before the
@@ -96,7 +66,7 @@ private:
   static void CopyBufferCreateInfo(const VkBufferCreateInfo& createInfo,
                                    BufferCreateInfoCopy& copy);
 
-  static thread_local AllocateInfo s_AllocateInfo;
+  static thread_local VkMemoryAllocateInfo s_AllocateInfo;
   static thread_local BufferCreateInfoCopy s_CreateBufferInfo;
   static thread_local VkDeviceBufferMemoryRequirements s_BufferMemoryRequirementsInfo;
   static thread_local BufferCreateInfoCopy s_BufferCreateInfo;
@@ -107,9 +77,6 @@ private:
 
   CaptureManager& m_Manager;
   stream::OrderingRecorder& m_Recorder;
-  RayTracingCaptureService& m_RayTracingService;
-  DescriptorBufferCaptureService& m_DescriptorBufferService;
-  DescriptorHeapCaptureService& m_DescriptorHeapService;
 }; // class CaptureCustomizationLayer
 
 } // namespace vulkan

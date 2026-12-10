@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "memoryMappingCaptureLayer.h"
+#include "log.h"
 #include "mapTrackingService.h"
 #include "vulkanHelpers.h"
 
@@ -20,6 +21,8 @@ namespace vulkan {
 
 thread_local MemoryMappingCaptureLayer::DeviceCreateInfo
     MemoryMappingCaptureLayer::s_DeviceCreateInfo;
+thread_local MemoryMappingCaptureLayer::AllocationState
+    MemoryMappingCaptureLayer::s_AllocationState;
 
 void MemoryMappingCaptureLayer::Pre(vkCreateDeviceCommand& command) {
   s_DeviceCreateInfo = {};
@@ -71,6 +74,52 @@ void MemoryMappingCaptureLayer::Post(vkCreateDeviceCommand& command) {
                         GetDeviceGroupSize(*command.m_pCreateInfo.Value));
   if (hostPointerImportAlignment) {
     m_Service.StoreHostPointerImport(command.m_pDevice.Key, hostPointerImportAlignment.value());
+  }
+}
+
+void MemoryMappingCaptureLayer::Pre(vkAllocateMemoryCommand& command) {
+  s_AllocationState = {};
+  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
+    return;
+  }
+
+  auto* allocateInfo = command.m_pAllocateInfo.Value;
+  s_AllocationState.AllocationSize = allocateInfo->allocationSize;
+  if (!m_Service.IsMemoryMappable(command.m_device.Key, allocateInfo->memoryTypeIndex)) {
+    return;
+  }
+
+  s_AllocationState.ExternalMemory =
+      m_Service.EnableExternalMemory(command.m_device.Key, command.m_device.Value, allocateInfo,
+                                     s_AllocationState.HostPointerInfo);
+}
+
+void MemoryMappingCaptureLayer::Post(vkAllocateMemoryCommand& command) {
+  if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
+    return;
+  }
+
+  // Must run before OnPostAllocateMemory, which prepends its own pNext node and would otherwise
+  // chain it onto the import struct, leaving the import in what the encoder serializes.
+  m_Service.UnlinkExternalMemory(command.m_pAllocateInfo.Value, s_AllocationState.HostPointerInfo,
+                                 s_AllocationState.AllocationSize);
+
+  if (command.m_Return.Value != VK_SUCCESS) {
+    m_Service.ReleaseExternalMemory(s_AllocationState.ExternalMemory);
+    return;
+  }
+
+  if (!m_Service.IsMemoryMappable(command.m_device.Key,
+                                  command.m_pAllocateInfo.Value->memoryTypeIndex)) {
+    return;
+  }
+
+  m_Service.StoreAllocationInfo(command.m_device.Key, command.m_pMemory.Key,
+                                *command.m_pMemory.Value, *command.m_pAllocateInfo.Value,
+                                s_AllocationState.ExternalMemory, s_AllocationState.Tracking);
+  if (!IsMemoryImport(command.m_pAllocateInfo.Value->pNext)) {
+    m_Service.ClearMemory(command.m_device.Value, command.m_pMemory.Key,
+                          *command.m_pAllocateInfo.Value);
   }
 }
 
