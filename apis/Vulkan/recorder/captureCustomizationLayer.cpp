@@ -14,6 +14,7 @@
 #include "externalHandleService.h"
 #include "handleMapService.h"
 #include "log.h"
+#include "rayTracingCaptureService.h"
 #include "vulkanHelpers.h"
 
 #include <algorithm>
@@ -561,7 +562,6 @@ void CaptureCustomizationLayer::Post(vkCreateAccelerationStructureKHRCommand& co
     return;
   }
 
-  m_RayTracingService.OnPostCreateAccelerationStructureKHR(command);
   m_DescriptorBufferService.OnPostCreateAccelerationStructureKHR(command);
 }
 
@@ -572,38 +572,11 @@ void CaptureCustomizationLayer::Post(vkCreateAccelerationStructure2KHRCommand& c
     return;
   }
 
-  m_RayTracingService.OnPostCreateAccelerationStructure2KHR(command);
   m_DescriptorBufferService.OnPostCreateAccelerationStructure2KHR(command);
 }
 
 void CaptureCustomizationLayer::Post(vkRegisterCustomBorderColorEXTCommand& command) {
   m_DescriptorHeapService.OnPostRegisterCustomBorderColor(command);
-}
-
-void CaptureCustomizationLayer::Post(vkCreateMicromapEXTCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
-      !command.m_pMicromap.Value || (*command.m_pMicromap.Value == VK_NULL_HANDLE)) {
-    return;
-  }
-
-  m_RayTracingService.OnPostCreateMicromapEXT(command);
-}
-
-void CaptureCustomizationLayer::Pre(vkCreateRayTracingPipelinesKHRCommand& command) {
-  if (!command.m_createInfoCount.Value || !command.m_pCreateInfos.Value) {
-    return;
-  }
-
-  m_RayTracingService.OnPreCreateRayTracingPipelinesKHR(command);
-}
-
-void CaptureCustomizationLayer::Post(vkCreateRayTracingPipelinesKHRCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_createInfoCount.Value ||
-      !command.m_pCreateInfos.Value || !command.m_pPipelines.Value) {
-    return;
-  }
-
-  m_RayTracingService.OnPostCreateRayTracingPipelinesKHR(command);
 }
 
 } // namespace vulkan

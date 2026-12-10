@@ -12,7 +12,6 @@
 #include "orderingRecorder.h"
 #include "pNextChainCopy.h"
 #include "vulkanHeader2.h"
-#include "rayTracingCaptureService.h"
 #include "descriptorBufferCaptureService.h"
 #include "descriptorHeapCaptureService.h"
 #include "mapTrackingService.h"
@@ -23,14 +22,17 @@ namespace gits {
 namespace vulkan {
 
 class CaptureManager;
+class RayTracingCaptureService;
 
 class CaptureCustomizationLayer : public Layer {
 public:
-  CaptureCustomizationLayer(CaptureManager& manager, stream::OrderingRecorder& recorder)
+  CaptureCustomizationLayer(CaptureManager& manager,
+                            stream::OrderingRecorder& recorder,
+                            RayTracingCaptureService& rayTracingService)
       : Layer("CaptureCustomization"),
         m_Manager(manager),
         m_Recorder(recorder),
-        m_RayTracingService(manager),
+        m_RayTracingService(rayTracingService),
         m_DescriptorBufferService(manager),
         m_DescriptorHeapService(manager) {}
 
@@ -95,9 +97,6 @@ public:
   void Post(vkCreateAccelerationStructureKHRCommand& command) override;
   void Post(vkCreateAccelerationStructure2KHRCommand& command) override;
   void Post(vkRegisterCustomBorderColorEXTCommand& command) override;
-  void Post(vkCreateMicromapEXTCommand& command) override;
-  void Pre(vkCreateRayTracingPipelinesKHRCommand& command) override;
-  void Post(vkCreateRayTracingPipelinesKHRCommand& command) override;
 
 private:
   void ModifyBufferCreateInfo(GITSKey deviceKey, VkBufferCreateInfo& createInfo);
@@ -163,7 +162,7 @@ private:
 
   CaptureManager& m_Manager;
   stream::OrderingRecorder& m_Recorder;
-  RayTracingCaptureService m_RayTracingService;
+  RayTracingCaptureService& m_RayTracingService;
   DescriptorBufferCaptureService m_DescriptorBufferService;
   DescriptorHeapCaptureService m_DescriptorHeapService;
 }; // class CaptureCustomizationLayer

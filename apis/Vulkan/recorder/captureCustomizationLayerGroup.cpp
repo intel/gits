@@ -19,12 +19,17 @@ namespace gits {
 namespace vulkan {
 
 void CaptureCustomizationLayerGroup::loadLayers() {
+  auto rayTracingLayer = std::make_unique<RayTracingCaptureLayer>(m_Manager);
+
   auto capabilitySuppressionLayer = std::make_unique<CapabilitySuppressionLayer>(m_Manager);
   m_PreLayers.push_back(capabilitySuppressionLayer.get());
   m_PostLayers.push_back(capabilitySuppressionLayer.get());
   addLayer(std::move(capabilitySuppressionLayer));
 
-  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(m_Manager, m_Recorder);
+  m_PostLayers.push_back(rayTracingLayer.get());
+
+  auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(
+      m_Manager, m_Recorder, rayTracingLayer->GetService());
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
@@ -34,8 +39,7 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(windowLayer.get());
   addLayer(std::move(windowLayer));
 
-  auto rayTracingLayer = std::make_unique<RayTracingCaptureLayer>();
-  m_PostLayers.push_back(rayTracingLayer.get());
+  m_PreLayers.push_back(rayTracingLayer.get());
   addLayer(std::move(rayTracingLayer));
 
   auto descriptorUpdateTemplateLayer = std::make_unique<DescriptorUpdateTemplateCaptureLayer>();

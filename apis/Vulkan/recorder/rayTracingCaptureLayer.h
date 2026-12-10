@@ -9,18 +9,32 @@
 #pragma once
 
 #include "layerAuto.h"
+#include "rayTracingCaptureService.h"
 
 namespace gits {
 namespace vulkan {
 
 class RayTracingCaptureLayer : public Layer {
 public:
-  RayTracingCaptureLayer() : Layer("RayTracingCapture") {}
+  explicit RayTracingCaptureLayer(CaptureManager& manager)
+      : Layer("RayTracingCapture"), m_Service(manager) {}
+
+  RayTracingCaptureService& GetService() {
+    return m_Service;
+  }
 
   void Post(vkBuildAccelerationStructuresKHRCommand& command) override;
   void Post(vkBuildMicromapsEXTCommand& command) override;
   void Post(vkCopyMemoryToAccelerationStructureKHRCommand& command) override;
   void Post(vkCopyMemoryToMicromapEXTCommand& command) override;
+  void Post(vkCreateMicromapEXTCommand& command) override;
+  void Pre(vkCreateRayTracingPipelinesKHRCommand& command) override;
+  void Post(vkCreateRayTracingPipelinesKHRCommand& command) override;
+  void Post(vkCreateAccelerationStructureKHRCommand& command) override;
+  void Post(vkCreateAccelerationStructure2KHRCommand& command) override;
+
+private:
+  RayTracingCaptureService m_Service;
 };
 
 } // namespace vulkan

@@ -53,5 +53,51 @@ void RayTracingCaptureLayer::Post(vkCopyMemoryToMicromapEXTCommand& command) {
   };
 }
 
+void RayTracingCaptureLayer::Post(vkCreateMicromapEXTCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pMicromap.Value || (*command.m_pMicromap.Value == VK_NULL_HANDLE)) {
+    return;
+  }
+
+  m_Service.OnPostCreateMicromapEXT(command);
+}
+
+void RayTracingCaptureLayer::Pre(vkCreateRayTracingPipelinesKHRCommand& command) {
+  if (!command.m_createInfoCount.Value || !command.m_pCreateInfos.Value) {
+    return;
+  }
+
+  m_Service.OnPreCreateRayTracingPipelinesKHR(command);
+}
+
+void RayTracingCaptureLayer::Post(vkCreateRayTracingPipelinesKHRCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_createInfoCount.Value ||
+      !command.m_pCreateInfos.Value || !command.m_pPipelines.Value) {
+    return;
+  }
+
+  m_Service.OnPostCreateRayTracingPipelinesKHR(command);
+}
+
+void RayTracingCaptureLayer::Post(vkCreateAccelerationStructureKHRCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pAccelerationStructure.Value ||
+      (*command.m_pAccelerationStructure.Value == VK_NULL_HANDLE)) {
+    return;
+  }
+
+  m_Service.OnPostCreateAccelerationStructureKHR(command);
+}
+
+void RayTracingCaptureLayer::Post(vkCreateAccelerationStructure2KHRCommand& command) {
+  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
+      !command.m_pAccelerationStructure.Value ||
+      (*command.m_pAccelerationStructure.Value == VK_NULL_HANDLE)) {
+    return;
+  }
+
+  m_Service.OnPostCreateAccelerationStructure2KHR(command);
+}
+
 } // namespace vulkan
 } // namespace gits
