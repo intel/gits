@@ -23,6 +23,38 @@ DescriptorCaptureLayer::DescriptorCaptureLayer(CaptureManager& manager)
       m_DescriptorBufferService(manager),
       m_DescriptorHeapService(manager) {}
 
+void DescriptorCaptureLayer::ModifyBufferCreateInfo(GITSKey deviceKey,
+                                                    VkBufferCreateInfo& createInfo) {
+  m_DescriptorBufferService.ModifyBufferCreateInfo(deviceKey, createInfo);
+  m_DescriptorHeapService.ModifyBufferCreateInfo(deviceKey, createInfo);
+}
+
+void DescriptorCaptureLayer::ModifyImageCreateInfo(GITSKey deviceKey,
+                                                   VkImageCreateInfo& createInfo) {
+  m_DescriptorBufferService.ModifyImageCreateInfo(deviceKey, createInfo);
+  m_DescriptorHeapService.ModifyImageCreateInfo(deviceKey, createInfo);
+}
+
+void DescriptorCaptureLayer::PatchMemoryRequirementsInfo(
+    GITSKey deviceKey, PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo) {
+  if (!pInfo.Value || !pInfo.Value->pCreateInfo) {
+    return;
+  }
+
+  auto* createInfo = const_cast<VkBufferCreateInfo*>(pInfo.Value->pCreateInfo);
+  ModifyBufferCreateInfo(deviceKey, *createInfo);
+}
+
+void DescriptorCaptureLayer::PatchMemoryRequirementsInfo(
+    GITSKey deviceKey, PointerArgument<VkDeviceImageMemoryRequirements>& pInfo) {
+  if (!pInfo.Value || !pInfo.Value->pCreateInfo) {
+    return;
+  }
+
+  auto* createInfo = const_cast<VkImageCreateInfo*>(pInfo.Value->pCreateInfo);
+  ModifyImageCreateInfo(deviceKey, *createInfo);
+}
+
 void DescriptorCaptureLayer::Pre(vkCreateSamplerCommand& command) {
   if (!command.m_pCreateInfo.Value) {
     return;
@@ -55,6 +87,22 @@ void DescriptorCaptureLayer::Post(vkCreateImageViewCommand& command) {
   m_DescriptorBufferService.OnPostCreateImageView(command);
 }
 
+void DescriptorCaptureLayer::Pre(vkCreateBufferCommand& command) {
+  if (!command.m_pCreateInfo.Value) {
+    return;
+  }
+
+  ModifyBufferCreateInfo(command.m_device.Key, *command.m_pCreateInfo.Value);
+}
+
+void DescriptorCaptureLayer::Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
+void DescriptorCaptureLayer::Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
 void DescriptorCaptureLayer::Post(vkCreateBufferCommand& command) {
   if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
       !command.m_pBuffer.Value || (command.m_pBuffer.Value == VK_NULL_HANDLE)) {
@@ -65,6 +113,14 @@ void DescriptorCaptureLayer::Post(vkCreateBufferCommand& command) {
   m_DescriptorHeapService.OnPostCreateBuffer(command);
 }
 
+void DescriptorCaptureLayer::Pre(vkCreateImageCommand& command) {
+  if (!command.m_pCreateInfo.Value || !command.m_pImage.Value) {
+    return;
+  }
+
+  ModifyImageCreateInfo(command.m_device.Key, *command.m_pCreateInfo.Value);
+}
+
 void DescriptorCaptureLayer::Post(vkCreateImageCommand& command) {
   if (command.m_Return.Value != VK_SUCCESS) {
     return;
@@ -72,6 +128,22 @@ void DescriptorCaptureLayer::Post(vkCreateImageCommand& command) {
 
   m_DescriptorBufferService.OnPostCreateImage(command);
   m_DescriptorHeapService.OnPostCreateImage(command);
+}
+
+void DescriptorCaptureLayer::Pre(vkGetDeviceImageMemoryRequirementsCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
+void DescriptorCaptureLayer::Pre(vkGetDeviceImageMemoryRequirementsKHRCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
+void DescriptorCaptureLayer::Pre(vkGetDeviceImageSparseMemoryRequirementsCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
+void DescriptorCaptureLayer::Pre(vkGetDeviceImageSparseMemoryRequirementsKHRCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
 }
 
 void DescriptorCaptureLayer::Pre(vkCreateAccelerationStructureKHRCommand& command) {

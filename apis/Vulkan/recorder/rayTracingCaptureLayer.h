@@ -28,13 +28,19 @@ public:
   void Post(vkCopyMemoryToAccelerationStructureKHRCommand& command) override;
   void Post(vkCopyMemoryToMicromapEXTCommand& command) override;
   void Post(vkCreateMicromapEXTCommand& command) override;
+  void Pre(vkCreateBufferCommand& command) override;
   void Post(vkCreateBufferCommand& command) override;
+  void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;
+  void Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) override;
   void Pre(vkCreateRayTracingPipelinesKHRCommand& command) override;
   void Post(vkCreateRayTracingPipelinesKHRCommand& command) override;
   void Post(vkCreateAccelerationStructureKHRCommand& command) override;
   void Post(vkCreateAccelerationStructure2KHRCommand& command) override;
 
 private:
+  void PatchMemoryRequirementsInfo(GITSKey deviceKey,
+                                   PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo);
+
   RayTracingCaptureService m_Service;
 };
 

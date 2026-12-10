@@ -32,8 +32,16 @@ public:
   void Post(vkCreateSamplerCommand& command) override;
   void Pre(vkCreateImageViewCommand& command) override;
   void Post(vkCreateImageViewCommand& command) override;
+  void Pre(vkCreateBufferCommand& command) override;
   void Post(vkCreateBufferCommand& command) override;
+  void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;
+  void Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) override;
+  void Pre(vkCreateImageCommand& command) override;
   void Post(vkCreateImageCommand& command) override;
+  void Pre(vkGetDeviceImageMemoryRequirementsCommand& command) override;
+  void Pre(vkGetDeviceImageMemoryRequirementsKHRCommand& command) override;
+  void Pre(vkGetDeviceImageSparseMemoryRequirementsCommand& command) override;
+  void Pre(vkGetDeviceImageSparseMemoryRequirementsKHRCommand& command) override;
   void Pre(vkCreateAccelerationStructureKHRCommand& command) override;
   void Pre(vkCreateAccelerationStructure2KHRCommand& command) override;
   void Post(vkCreateAccelerationStructureKHRCommand& command) override;
@@ -41,6 +49,13 @@ public:
   void Post(vkRegisterCustomBorderColorEXTCommand& command) override;
 
 private:
+  void ModifyBufferCreateInfo(GITSKey deviceKey, VkBufferCreateInfo& createInfo);
+  void ModifyImageCreateInfo(GITSKey deviceKey, VkImageCreateInfo& createInfo);
+  void PatchMemoryRequirementsInfo(GITSKey deviceKey,
+                                   PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo);
+  void PatchMemoryRequirementsInfo(GITSKey deviceKey,
+                                   PointerArgument<VkDeviceImageMemoryRequirements>& pInfo);
+
   static thread_local VkSamplerCreateInfo s_SamplerCreateCommandInfo;
   static thread_local VkImageViewCreateInfo s_ImageViewCreateCommandInfo;
   static thread_local VkAccelerationStructureCreateInfoKHR s_AccelerationStructureCreateCommandInfo;

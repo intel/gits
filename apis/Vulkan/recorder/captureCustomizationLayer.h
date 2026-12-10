@@ -89,13 +89,10 @@ public:
   void Post(vkGetEventStatusCommand& command) override;
 
 private:
-  void ModifyBufferCreateInfo(GITSKey deviceKey, VkBufferCreateInfo& createInfo);
-  void ModifyImageCreateInfo(GITSKey deviceKey, VkImageCreateInfo& createInfo);
+  void ModifyImageCreateInfo(VkImageCreateInfo& createInfo);
   // The queried create info has to match the one GITS creates the resource with
-  void PatchMemoryRequirementsInfo(GITSKey deviceKey,
-                                   PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo);
-  void PatchMemoryRequirementsInfo(GITSKey deviceKey,
-                                   PointerArgument<VkDeviceImageMemoryRequirements>& pInfo);
+  void PatchMemoryRequirementsInfo(PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo);
+  void PatchMemoryRequirementsInfo(PointerArgument<VkDeviceImageMemoryRequirements>& pInfo);
 
   struct AllocateInfo {
     // Pointer to the original data

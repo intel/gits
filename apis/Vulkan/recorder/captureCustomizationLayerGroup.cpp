@@ -38,6 +38,7 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
 
+  m_PreLayers.push_back(rayTracingLayer.get());
   m_PreLayers.push_back(descriptorLayer.get());
   addLayer(std::move(descriptorLayer));
 
@@ -46,7 +47,6 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   m_PostLayers.push_back(windowLayer.get());
   addLayer(std::move(windowLayer));
 
-  m_PreLayers.push_back(rayTracingLayer.get());
   addLayer(std::move(rayTracingLayer));
 
   auto descriptorUpdateTemplateLayer = std::make_unique<DescriptorUpdateTemplateCaptureLayer>();

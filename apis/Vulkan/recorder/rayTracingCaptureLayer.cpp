@@ -62,6 +62,32 @@ void RayTracingCaptureLayer::Post(vkCreateMicromapEXTCommand& command) {
   m_Service.OnPostCreateMicromapEXT(command);
 }
 
+void RayTracingCaptureLayer::PatchMemoryRequirementsInfo(
+    GITSKey deviceKey, PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo) {
+  if (!pInfo.Value || !pInfo.Value->pCreateInfo) {
+    return;
+  }
+
+  auto* createInfo = const_cast<VkBufferCreateInfo*>(pInfo.Value->pCreateInfo);
+  m_Service.ModifyBufferCreateInfo(deviceKey, *createInfo);
+}
+
+void RayTracingCaptureLayer::Pre(vkCreateBufferCommand& command) {
+  if (!command.m_pCreateInfo.Value) {
+    return;
+  }
+
+  m_Service.ModifyBufferCreateInfo(command.m_device.Key, *command.m_pCreateInfo.Value);
+}
+
+void RayTracingCaptureLayer::Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
+void RayTracingCaptureLayer::Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) {
+  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+}
+
 void RayTracingCaptureLayer::Post(vkCreateBufferCommand& command) {
   if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
       !command.m_pBuffer.Value || (command.m_pBuffer.Value == VK_NULL_HANDLE)) {

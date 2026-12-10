@@ -42,15 +42,6 @@ thread_local VkImageCreateInfo CaptureCustomizationLayer::s_ImageCreateInfo;
 
 thread_local VkImageCreateInfo CaptureCustomizationLayer::s_ImageCreateCommandInfo;
 
-void CaptureCustomizationLayer::ModifyBufferCreateInfo(GITSKey deviceKey,
-                                                       VkBufferCreateInfo& createInfo) {
-  AddBufferUsage(createInfo, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-
-  m_RayTracingService.ModifyBufferCreateInfo(deviceKey, createInfo);
-  m_DescriptorBufferService.ModifyBufferCreateInfo(deviceKey, createInfo);
-  m_DescriptorHeapService.ModifyBufferCreateInfo(deviceKey, createInfo);
-}
-
 void CaptureCustomizationLayer::CopyBufferCreateInfo(const VkBufferCreateInfo& createInfo,
                                                      BufferCreateInfoCopy& copy) {
   copy.CreateInfo = createInfo;
@@ -58,25 +49,22 @@ void CaptureCustomizationLayer::CopyBufferCreateInfo(const VkBufferCreateInfo& c
       copy.PNext.Copy(createInfo.pNext, VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO);
 }
 
-void CaptureCustomizationLayer::ModifyImageCreateInfo(GITSKey deviceKey,
-                                                      VkImageCreateInfo& createInfo) {
+void CaptureCustomizationLayer::ModifyImageCreateInfo(VkImageCreateInfo& createInfo) {
   if (!isBitSet(createInfo.usage, VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)) {
     createInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   }
-  m_DescriptorBufferService.ModifyImageCreateInfo(deviceKey, createInfo);
-  m_DescriptorHeapService.ModifyImageCreateInfo(deviceKey, createInfo);
 }
 
 // Requirements queried from a create info instead of a handle bypass the modifications GITS applies
 // on resource creation, so the application would size its allocations for a resource it never gets
 void CaptureCustomizationLayer::PatchMemoryRequirementsInfo(
-    GITSKey deviceKey, PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo) {
+    PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo) {
   if (!pInfo.Value || !pInfo.Value->pCreateInfo) {
     return;
   }
 
   CopyBufferCreateInfo(*pInfo.Value->pCreateInfo, s_BufferCreateInfo);
-  ModifyBufferCreateInfo(deviceKey, s_BufferCreateInfo.CreateInfo);
+  AddBufferUsage(s_BufferCreateInfo.CreateInfo, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
   s_BufferMemoryRequirementsInfo = *pInfo.Value;
   s_BufferMemoryRequirementsInfo.pCreateInfo = &s_BufferCreateInfo.CreateInfo;
@@ -84,13 +72,13 @@ void CaptureCustomizationLayer::PatchMemoryRequirementsInfo(
 }
 
 void CaptureCustomizationLayer::PatchMemoryRequirementsInfo(
-    GITSKey deviceKey, PointerArgument<VkDeviceImageMemoryRequirements>& pInfo) {
+    PointerArgument<VkDeviceImageMemoryRequirements>& pInfo) {
   if (!pInfo.Value || !pInfo.Value->pCreateInfo) {
     return;
   }
 
   s_ImageCreateInfo = *pInfo.Value->pCreateInfo;
-  ModifyImageCreateInfo(deviceKey, s_ImageCreateInfo);
+  ModifyImageCreateInfo(s_ImageCreateInfo);
 
   s_ImageMemoryRequirementsInfo = *pInfo.Value;
   s_ImageMemoryRequirementsInfo.pCreateInfo = &s_ImageCreateInfo;
@@ -103,32 +91,32 @@ void CaptureCustomizationLayer::Pre(vkCreateBufferCommand& command) {
   }
 
   CopyBufferCreateInfo(*command.m_pCreateInfo.Value, s_CreateBufferInfo);
-  ModifyBufferCreateInfo(command.m_device.Key, s_CreateBufferInfo.CreateInfo);
+  AddBufferUsage(s_CreateBufferInfo.CreateInfo, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
   command.m_pCreateInfo.Value = &s_CreateBufferInfo.CreateInfo;
 }
 
 void CaptureCustomizationLayer::Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) {
-  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+  PatchMemoryRequirementsInfo(command.m_pInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) {
-  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+  PatchMemoryRequirementsInfo(command.m_pInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkGetDeviceImageMemoryRequirementsCommand& command) {
-  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+  PatchMemoryRequirementsInfo(command.m_pInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkGetDeviceImageMemoryRequirementsKHRCommand& command) {
-  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+  PatchMemoryRequirementsInfo(command.m_pInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkGetDeviceImageSparseMemoryRequirementsCommand& command) {
-  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+  PatchMemoryRequirementsInfo(command.m_pInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkGetDeviceImageSparseMemoryRequirementsKHRCommand& command) {
-  PatchMemoryRequirementsInfo(command.m_device.Key, command.m_pInfo);
+  PatchMemoryRequirementsInfo(command.m_pInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
@@ -138,7 +126,7 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
 
   s_ImageCreateCommandInfo = *command.m_pCreateInfo.Value;
   command.m_pCreateInfo.Value = &s_ImageCreateCommandInfo;
-  ModifyImageCreateInfo(command.m_device.Key, s_ImageCreateCommandInfo);
+  ModifyImageCreateInfo(s_ImageCreateCommandInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
