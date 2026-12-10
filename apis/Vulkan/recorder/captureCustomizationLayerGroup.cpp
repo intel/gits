@@ -10,6 +10,7 @@
 #include "capabilitySuppressionLayer.h"
 #include "captureCustomizationLayer.h"
 #include "captureManager.h"
+#include "descriptorCaptureLayer.h"
 #include "descriptorUpdateTemplateCaptureLayer.h"
 #include "memoryRequirementsCaptureLayer.h"
 #include "rayTracingCaptureLayer.h"
@@ -20,6 +21,7 @@ namespace vulkan {
 
 void CaptureCustomizationLayerGroup::loadLayers() {
   auto rayTracingLayer = std::make_unique<RayTracingCaptureLayer>(m_Manager);
+  auto descriptorLayer = std::make_unique<DescriptorCaptureLayer>(m_Manager);
 
   auto capabilitySuppressionLayer = std::make_unique<CapabilitySuppressionLayer>(m_Manager);
   m_PreLayers.push_back(capabilitySuppressionLayer.get());
@@ -27,12 +29,17 @@ void CaptureCustomizationLayerGroup::loadLayers() {
   addLayer(std::move(capabilitySuppressionLayer));
 
   m_PostLayers.push_back(rayTracingLayer.get());
+  m_PostLayers.push_back(descriptorLayer.get());
 
   auto customizationLayer = std::make_unique<CaptureCustomizationLayer>(
-      m_Manager, m_Recorder, rayTracingLayer->GetService());
+      m_Manager, m_Recorder, rayTracingLayer->GetService(),
+      descriptorLayer->GetDescriptorBufferService(), descriptorLayer->GetDescriptorHeapService());
   m_PreLayers.push_back(customizationLayer.get());
   m_PostLayers.push_back(customizationLayer.get());
   addLayer(std::move(customizationLayer));
+
+  m_PreLayers.push_back(descriptorLayer.get());
+  addLayer(std::move(descriptorLayer));
 
   auto windowLayer = std::make_unique<WindowCaptureLayer>(m_Manager, m_Recorder);
   m_PreLayers.push_back(windowLayer.get());

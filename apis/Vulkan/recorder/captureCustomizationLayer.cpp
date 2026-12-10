@@ -11,6 +11,8 @@
 #include "captureManager.h"
 #include "commandSerializersCustom.h"
 #include "configurator.h"
+#include "descriptorBufferCaptureService.h"
+#include "descriptorHeapCaptureService.h"
 #include "externalHandleService.h"
 #include "handleMapService.h"
 #include "log.h"
@@ -40,11 +42,6 @@ thread_local VkImageCreateInfo CaptureCustomizationLayer::s_ImageCreateInfo;
 
 thread_local VkImageCreateInfo CaptureCustomizationLayer::s_ImageCreateCommandInfo;
 thread_local VkImageViewCreateInfo CaptureCustomizationLayer::s_ImageViewCreateCommandInfo;
-thread_local VkSamplerCreateInfo CaptureCustomizationLayer::s_SamplerCreateCommandInfo;
-thread_local VkAccelerationStructureCreateInfoKHR
-    CaptureCustomizationLayer::s_AccelerationStructureCreateCommandInfo;
-thread_local VkAccelerationStructureCreateInfo2KHR
-    CaptureCustomizationLayer::s_AccelerationStructureCreate2CommandInfo;
 
 void CaptureCustomizationLayer::ModifyBufferCreateInfo(GITSKey deviceKey,
                                                        VkBufferCreateInfo& createInfo) {
@@ -169,45 +166,6 @@ void CaptureCustomizationLayer::Pre(vkCreateImageViewCommand& command) {
 
 void CaptureCustomizationLayer::Post(vkCreateImageViewCommand& command) {
   m_DescriptorBufferService.OnPostCreateImageView(command);
-}
-
-void CaptureCustomizationLayer::Pre(vkCreateSamplerCommand& command) {
-  if (!command.m_pCreateInfo.Value) {
-    return;
-  }
-
-  // Sampler create infos may be reused, so apply recorder modifications to a local copy.
-  s_SamplerCreateCommandInfo = *command.m_pCreateInfo.Value;
-  command.m_pCreateInfo.Value = &s_SamplerCreateCommandInfo;
-
-  m_DescriptorBufferService.ModifySamplerCreateInfo(command.m_device.Key,
-                                                    s_SamplerCreateCommandInfo);
-}
-
-void CaptureCustomizationLayer::Post(vkCreateSamplerCommand& command) {
-  m_DescriptorBufferService.OnPostCreateSampler(command);
-}
-
-void CaptureCustomizationLayer::Pre(vkCreateAccelerationStructureKHRCommand& command) {
-  if (!command.m_pCreateInfo.Value) {
-    return;
-  }
-
-  s_AccelerationStructureCreateCommandInfo = *command.m_pCreateInfo.Value;
-  command.m_pCreateInfo.Value = &s_AccelerationStructureCreateCommandInfo;
-  m_DescriptorBufferService.ModifyAccelerationStructureCreateInfo(
-      command.m_device.Key, s_AccelerationStructureCreateCommandInfo);
-}
-
-void CaptureCustomizationLayer::Pre(vkCreateAccelerationStructure2KHRCommand& command) {
-  if (!command.m_pCreateInfo.Value) {
-    return;
-  }
-
-  s_AccelerationStructureCreate2CommandInfo = *command.m_pCreateInfo.Value;
-  command.m_pCreateInfo.Value = &s_AccelerationStructureCreate2CommandInfo;
-  m_DescriptorBufferService.ModifyAccelerationStructureCreateInfo(
-      command.m_device.Key, s_AccelerationStructureCreate2CommandInfo);
 }
 
 void CaptureCustomizationLayer::Pre(vkCreateInstanceCommand& command) {}
@@ -553,26 +511,6 @@ void CaptureCustomizationLayer::Post(vkGetEventStatusCommand& command) {
   if (command.m_Return.Value == VK_EVENT_SET) {
     m_Manager.GetMapTrackingService().RefreshCoherentMapped();
   }
-}
-
-void CaptureCustomizationLayer::Post(vkCreateAccelerationStructureKHRCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
-      !command.m_pAccelerationStructure.Value ||
-      (*command.m_pAccelerationStructure.Value == VK_NULL_HANDLE)) {
-    return;
-  }
-
-  m_DescriptorBufferService.OnPostCreateAccelerationStructureKHR(command);
-}
-
-void CaptureCustomizationLayer::Post(vkCreateAccelerationStructure2KHRCommand& command) {
-  if ((command.m_Return.Value != VK_SUCCESS) || !command.m_pCreateInfo.Value ||
-      !command.m_pAccelerationStructure.Value ||
-      (*command.m_pAccelerationStructure.Value == VK_NULL_HANDLE)) {
-    return;
-  }
-
-  m_DescriptorBufferService.OnPostCreateAccelerationStructure2KHR(command);
 }
 
 void CaptureCustomizationLayer::Post(vkRegisterCustomBorderColorEXTCommand& command) {

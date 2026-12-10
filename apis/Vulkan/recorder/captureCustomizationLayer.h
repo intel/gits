@@ -12,8 +12,6 @@
 #include "orderingRecorder.h"
 #include "pNextChainCopy.h"
 #include "vulkanHeader2.h"
-#include "descriptorBufferCaptureService.h"
-#include "descriptorHeapCaptureService.h"
 #include "mapTrackingService.h"
 #include <optional>
 #include <vector>
@@ -23,18 +21,22 @@ namespace vulkan {
 
 class CaptureManager;
 class RayTracingCaptureService;
+class DescriptorBufferCaptureService;
+class DescriptorHeapCaptureService;
 
 class CaptureCustomizationLayer : public Layer {
 public:
   CaptureCustomizationLayer(CaptureManager& manager,
                             stream::OrderingRecorder& recorder,
-                            RayTracingCaptureService& rayTracingService)
+                            RayTracingCaptureService& rayTracingService,
+                            DescriptorBufferCaptureService& descriptorBufferService,
+                            DescriptorHeapCaptureService& descriptorHeapService)
       : Layer("CaptureCustomization"),
         m_Manager(manager),
         m_Recorder(recorder),
         m_RayTracingService(rayTracingService),
-        m_DescriptorBufferService(manager),
-        m_DescriptorHeapService(manager) {}
+        m_DescriptorBufferService(descriptorBufferService),
+        m_DescriptorHeapService(descriptorHeapService) {}
 
   void Pre(vkCreateInstanceCommand& command) override;
   void Post(vkCreateInstanceCommand& command) override;
@@ -49,10 +51,6 @@ public:
   void Post(vkCreateImageCommand& command) override;
   void Pre(vkCreateImageViewCommand& command) override;
   void Post(vkCreateImageViewCommand& command) override;
-  void Pre(vkCreateSamplerCommand& command) override;
-  void Post(vkCreateSamplerCommand& command) override;
-  void Pre(vkCreateAccelerationStructureKHRCommand& command) override;
-  void Pre(vkCreateAccelerationStructure2KHRCommand& command) override;
 
   void Pre(vkGetDeviceBufferMemoryRequirementsCommand& command) override;
   void Pre(vkGetDeviceBufferMemoryRequirementsKHRCommand& command) override;
@@ -94,8 +92,6 @@ public:
   void Post(vkGetSemaphoreCounterValueKHRCommand& command) override;
   void Post(vkGetEventStatusCommand& command) override;
 
-  void Post(vkCreateAccelerationStructureKHRCommand& command) override;
-  void Post(vkCreateAccelerationStructure2KHRCommand& command) override;
   void Post(vkRegisterCustomBorderColorEXTCommand& command) override;
 
 private:
@@ -155,16 +151,12 @@ private:
 
   static thread_local VkImageCreateInfo s_ImageCreateCommandInfo;
   static thread_local VkImageViewCreateInfo s_ImageViewCreateCommandInfo;
-  static thread_local VkSamplerCreateInfo s_SamplerCreateCommandInfo;
-  static thread_local VkAccelerationStructureCreateInfoKHR s_AccelerationStructureCreateCommandInfo;
-  static thread_local VkAccelerationStructureCreateInfo2KHR
-      s_AccelerationStructureCreate2CommandInfo;
 
   CaptureManager& m_Manager;
   stream::OrderingRecorder& m_Recorder;
   RayTracingCaptureService& m_RayTracingService;
-  DescriptorBufferCaptureService m_DescriptorBufferService;
-  DescriptorHeapCaptureService m_DescriptorHeapService;
+  DescriptorBufferCaptureService& m_DescriptorBufferService;
+  DescriptorHeapCaptureService& m_DescriptorHeapService;
 }; // class CaptureCustomizationLayer
 
 } // namespace vulkan
