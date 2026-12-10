@@ -70,7 +70,7 @@ void MemoryMappingCaptureLayer::Post(vkCreateDeviceCommand& command) {
     return;
   }
 
-  m_Service.StoreDevice(command.m_pDevice.Key, command.m_physicalDevice.Key,
+  m_Service.StoreDevice(command.m_pDevice.Key, command.m_physicalDevice,
                         GetDeviceGroupSize(*command.m_pCreateInfo.Value));
   if (hostPointerImportAlignment) {
     m_Service.StoreHostPointerImport(command.m_pDevice.Key, hostPointerImportAlignment.value());
@@ -300,6 +300,16 @@ void MemoryMappingCaptureLayer::Post(vkEnumeratePhysicalDevicesCommand& command)
     m_Service.StorePhysicalDeviceInstance(physicalDeviceKey, command.m_instance.Key);
   }
 }
+
+#ifdef GITS_PLATFORM_LINUX
+void MemoryMappingCaptureLayer::Pre(vkFreeMemoryCommand& command) {
+  m_Service.RemoveFreedMapping(command.m_memory.Key);
+}
+
+void MemoryMappingCaptureLayer::Pre(vkDestroyDeviceCommand& command) {
+  m_Service.RemoveDeviceAllocations(command.m_device.Key);
+}
+#endif
 
 void MemoryMappingCaptureLayer::Post(vkFreeMemoryCommand& command) {
   m_Service.RemoveAllocationInfo(command.m_memory.Key);

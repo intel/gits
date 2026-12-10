@@ -130,6 +130,24 @@ void RestoreSigsegvHandler() {
   GITS_ASSERT(ret != -1, "Sigaction restore for SIGSEGV failed.");
   g_PreviousSigsegvValid = false;
 }
+
+template <typename State, typename Matches, typename OnRun>
+void ForEachPageRun(
+    const std::vector<State>& pageStates, size_t begin, size_t end, Matches matches, OnRun onRun) {
+  size_t first = begin;
+  while (first < end) {
+    if (!matches(pageStates[first])) {
+      ++first;
+      continue;
+    }
+    size_t last = first + 1;
+    while (last < end && matches(pageStates[last])) {
+      ++last;
+    }
+    onRun(first, last - first);
+    first = last;
+  }
+}
 } // namespace
 
 #else
@@ -265,15 +283,16 @@ MapTrackingService::~MapTrackingService() {
 #ifdef GITS_PLATFORM_LINUX
   g_MapTrackingActive.store(false, std::memory_order_release);
   std::lock_guard<std::mutex> lock(m_Mutex);
-  // The app may keep using its mapped pointers after recording ends, so the shadows are left
-  // mapped and accessible instead of being released.
-  for (auto& entry : m_ShadowAllocations) {
-    AllocationInfo* allocationInfo = entry.second;
-    int ret = mprotect(allocationInfo->ShadowMemory, static_cast<size_t>(allocationInfo->MapSize),
-                       PROT_READ | PROT_WRITE);
+  // The app may keep using its mapped pointers after recording ends, so tracked mappings are made
+  // accessible again and shadows are not released.
+  for (auto& [address, allocationInfo] : m_TrackedMappings) {
+    const size_t size = allocationInfo->Tracking == MemoryTracking::InPlace
+                            ? DriverPageCount(*allocationInfo) * m_PageSize
+                            : static_cast<size_t>(allocationInfo->MapSize);
+    int ret = mprotect(reinterpret_cast<void*>(address), size, PROT_READ | PROT_WRITE);
     GITS_ASSERT(ret != -1);
   }
-  m_ShadowAllocations.clear();
+  m_TrackedMappings.clear();
   RestoreSigsegvHandler();
 #else
   std::lock_guard<std::mutex> lock(m_Mutex);
@@ -284,7 +303,7 @@ MapTrackingService::~MapTrackingService() {
     CommitReservedPages(entry.second->ExternalMemory);
   }
   m_ExternalAllocations.clear();
-  for (auto& entry : m_ShadowAllocations) {
+  for (auto& entry : m_TrackedMappings) {
     AllocationInfo* allocationInfo = entry.second;
     CommitReservedPages(allocationInfo->ShadowAllocation);
     char* pageBase = ShadowPageBase(*allocationInfo);
@@ -298,7 +317,7 @@ MapTrackingService::~MapTrackingService() {
       }
     }
   }
-  m_ShadowAllocations.clear();
+  m_TrackedMappings.clear();
   g_MapTrackingActive.store(false, std::memory_order_release);
   RemoveVectoredExceptionHandler(g_ExceptionHandler);
   g_ExceptionHandler = nullptr;
@@ -385,10 +404,14 @@ void MapTrackingService::StoreHostPointerImport(GITSKey deviceKey, VkDeviceSize 
 }
 
 void MapTrackingService::StoreDevice(GITSKey deviceKey,
-                                     GITSKey physicalDeviceKey,
+                                     HandleArgument<VkPhysicalDevice>& physicalDevice,
                                      uint32_t deviceGroupSize) {
+  VkPhysicalDeviceProperties properties{};
+  m_Manager.GetInstanceDispatchTable(physicalDevice.Value)
+      .vkGetPhysicalDeviceProperties(physicalDevice.Value, &properties);
+  const bool isIntegrated = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
   std::lock_guard<std::mutex> lock(m_Mutex);
-  m_Devices[deviceKey] = DeviceInfo{physicalDeviceKey, deviceGroupSize};
+  m_Devices[deviceKey] = DeviceInfo{physicalDevice.Key, deviceGroupSize, isIntegrated};
 }
 
 void MapTrackingService::StorePhysicalDeviceMemoryProperties(
@@ -517,6 +540,11 @@ void MapTrackingService::StoreAllocationInfo(GITSKey deviceKey,
                                              void* externalPtr,
                                              MemoryTracking tracking) {
   std::lock_guard<std::mutex> lock(m_Mutex);
+#ifdef GITS_PLATFORM_LINUX
+  if (tracking == MemoryTracking::Default) {
+    tracking = SelectTracking(deviceKey, allocateInfo.memoryTypeIndex, allocateInfo);
+  }
+#endif
   AllocationInfo allocationInfo{};
   allocationInfo.DeviceKey = deviceKey;
   allocationInfo.Memory = memory;
@@ -745,27 +773,47 @@ void MapTrackingService::StoreData(GITSKey deviceMemoryKey,
   ResetWriteWatch(allocationInfo.ShadowMemory, mapSize);
   allocationInfo.PageStates.assign((residue % m_PageSize + mapSize + m_PageSize - 1) / m_PageSize,
                                    PageState::Read);
-  m_ShadowAllocations[reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory)] = &allocationInfo;
+  m_TrackedMappings[reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory)] = &allocationInfo;
   *ppData = allocationInfo.ShadowMemory;
 #else
-  size_t shadowSize = static_cast<size_t>(allocationInfo.MapSize);
-  allocationInfo.ShadowMemory =
-      mmap(nullptr, shadowSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  GITS_ASSERT(allocationInfo.ShadowMemory != MAP_FAILED);
-  std::memcpy(allocationInfo.ShadowMemory, *ppData, shadowSize);
-  int ret = mprotect(allocationInfo.ShadowMemory, shadowSize, PROT_NONE);
-  GITS_ASSERT(ret != -1);
-  allocationInfo.PageStates.assign((shadowSize + m_PageSize - 1) / m_PageSize,
-                                   PageState::Protected);
-  allocationInfo.AccessedBegin = 0;
-  allocationInfo.AccessedEnd = 0;
-  m_ShadowAllocations[reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory)] = &allocationInfo;
   if (!m_SigsegvHandlerReplacedLogged && !IsSigsegvHandlerInstalled()) {
     LOG_WARNING << "MapTrackingService SIGSEGV handler was replaced. Accessing mapped memory may "
                    "crash unless the new handler forwards to the previous one.";
     m_SigsegvHandlerReplacedLogged = true;
   }
-  *ppData = allocationInfo.ShadowMemory;
+  CheckPageSharing(deviceMemoryKey, allocationInfo);
+  // A shadow goes stale, so reads fault too and refresh it. InPlace reads see the mapped memory.
+  char* protectedBase = nullptr;
+  size_t protectedSize = 0;
+  int protection = PROT_READ;
+  PageState pageState = PageState::Read;
+  if (allocationInfo.Tracking == MemoryTracking::InPlace) {
+    protectedBase = DriverPageBase(allocationInfo);
+    protectedSize = DriverPageCount(allocationInfo) * m_PageSize;
+  } else {
+    protectedSize = static_cast<size_t>(allocationInfo.MapSize);
+    allocationInfo.ShadowMemory =
+        mmap(nullptr, protectedSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    GITS_ASSERT(allocationInfo.ShadowMemory != MAP_FAILED);
+    std::memcpy(allocationInfo.ShadowMemory, *ppData, protectedSize);
+    protectedBase = static_cast<char*>(allocationInfo.ShadowMemory);
+    protection = PROT_NONE;
+    pageState = PageState::Protected;
+    *ppData = allocationInfo.ShadowMemory;
+  }
+  if (mprotect(protectedBase, protectedSize, protection) == -1) {
+    const int error = errno;
+    std::ostringstream message;
+    message << "Protecting the mapping of memory key=" << deviceMemoryKey
+            << " memoryType=" << allocationInfo.MemoryTypeIndex
+            << " ptr=" << allocationInfo.MappedData << " size=" << allocationInfo.MapSize
+            << " failed: " << std::strerror(error) << ".";
+    GITS_ASSERT(false, message.str());
+  }
+  allocationInfo.PageStates.assign((protectedSize + m_PageSize - 1) / m_PageSize, pageState);
+  allocationInfo.AccessedBegin = 0;
+  allocationInfo.AccessedEnd = 0;
+  m_TrackedMappings[reinterpret_cast<uintptr_t>(protectedBase)] = &allocationInfo;
 #endif
 }
 
@@ -790,7 +838,7 @@ void MapTrackingService::RemoveData(GITSKey deviceMemoryKey) {
     ReleaseShadowMemory(it->second);
   }
 #else
-  ReleaseShadowMemory(it->second);
+  ReleaseMapping(it->second);
 #endif
   it->second.IsMapped = false;
   it->second.MapOffset = 0;
@@ -798,15 +846,60 @@ void MapTrackingService::RemoveData(GITSKey deviceMemoryKey) {
   it->second.MappedData = nullptr;
 }
 
+#ifdef GITS_PLATFORM_LINUX
+void MapTrackingService::RemoveFreedMapping(GITSKey deviceMemoryKey) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  auto it = m_Allocations.find(deviceMemoryKey);
+  if (it != m_Allocations.end()) {
+    ReleaseFreedMapping(it->second);
+  }
+}
+
+void MapTrackingService::RemoveDeviceAllocations(GITSKey deviceKey) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  for (auto it = m_Allocations.begin(); it != m_Allocations.end();) {
+    if (it->second.DeviceKey != deviceKey) {
+      ++it;
+      continue;
+    }
+    ReleaseFreedMapping(it->second);
+    it = m_Allocations.erase(it);
+  }
+}
+
+void MapTrackingService::ReleaseFreedMapping(AllocationInfo& allocationInfo) {
+  if (!allocationInfo.IsMapped) {
+    return;
+  }
+  if (allocationInfo.IsExported) {
+    m_MappedExportedCount.fetch_sub(1, std::memory_order_release);
+  }
+  ReleaseMapping(allocationInfo);
+  allocationInfo.IsMapped = false;
+  allocationInfo.MapOffset = 0;
+  allocationInfo.MapSize = 0;
+  allocationInfo.MappedData = nullptr;
+}
+
+void MapTrackingService::ReleaseMapping(AllocationInfo& allocationInfo) {
+  if (allocationInfo.Tracking == MemoryTracking::InPlace && allocationInfo.IsMapped) {
+    int ret = mprotect(DriverPageBase(allocationInfo), DriverPageCount(allocationInfo) * m_PageSize,
+                       PROT_READ | PROT_WRITE);
+    GITS_ASSERT(ret != -1);
+  }
+  ReleaseShadowMemory(allocationInfo);
+}
+#endif
+
 void MapTrackingService::ReleaseShadowMemory(AllocationInfo& allocationInfo) {
 #ifdef GITS_PLATFORM_WINDOWS
   if (allocationInfo.ShadowAllocation) {
-    m_ShadowAllocations.erase(reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory));
+    m_TrackedMappings.erase(reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory));
     VirtualFree(allocationInfo.ShadowAllocation, 0, MEM_RELEASE);
     allocationInfo.ShadowAllocation = nullptr;
     allocationInfo.ShadowMemory = nullptr;
   } else if (allocationInfo.ShadowMemory) {
-    // A ShadowWriteWatch shadow, which is not in m_ShadowAllocations.
+    // A ShadowWriteWatch shadow, which is not in m_TrackedMappings.
     VirtualFree(allocationInfo.ShadowMemory, 0, MEM_RELEASE);
     allocationInfo.ShadowMemory = nullptr;
     allocationInfo.ShadowSize = 0;
@@ -815,10 +908,12 @@ void MapTrackingService::ReleaseShadowMemory(AllocationInfo& allocationInfo) {
   allocationInfo.PageStates = {};
 #else
   if (allocationInfo.ShadowMemory) {
-    m_ShadowAllocations.erase(reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory));
+    m_TrackedMappings.erase(reinterpret_cast<uintptr_t>(allocationInfo.ShadowMemory));
     int ret = munmap(allocationInfo.ShadowMemory, static_cast<size_t>(allocationInfo.MapSize));
     GITS_ASSERT(ret != -1);
     allocationInfo.ShadowMemory = nullptr;
+  } else if (allocationInfo.Tracking == MemoryTracking::InPlace && allocationInfo.IsMapped) {
+    m_TrackedMappings.erase(reinterpret_cast<uintptr_t>(DriverPageBase(allocationInfo)));
   }
   allocationInfo.PageStates = {};
   allocationInfo.AccessedBegin = 0;
@@ -1039,7 +1134,7 @@ void MapTrackingService::LogShadowWriteWatchRefresh() {
 void MapTrackingService::RefreshCoherentMapped() {
 #ifdef GITS_PLATFORM_WINDOWS
   std::lock_guard<std::mutex> lock(m_Mutex);
-  for (auto& entry : m_ShadowAllocations) {
+  for (auto& entry : m_TrackedMappings) {
     AllocationInfo& allocationInfo = *entry.second;
     if (allocationInfo.IsCoherent) {
       InvalidateShadowMemory(allocationInfo, 0, allocationInfo.MapSize);
@@ -1162,8 +1257,8 @@ bool MapTrackingService::CommitPastEnd(void* address) {
   char* const page = reinterpret_cast<char*>(addr - addr % m_PageSize);
   const char* source = nullptr;
   if (m_ExternalAllocations.count(reinterpret_cast<uintptr_t>(region.AllocationBase)) == 0) {
-    auto it = m_ShadowAllocations.upper_bound(addr);
-    if (it == m_ShadowAllocations.begin()) {
+    auto it = m_TrackedMappings.upper_bound(addr);
+    if (it == m_TrackedMappings.begin()) {
       return false;
     }
     --it;
@@ -1192,8 +1287,8 @@ bool MapTrackingService::HandleAddress(void* address) {
   const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
   std::lock_guard<std::mutex> lock(m_Mutex);
   // The last shadow starting at or below the address is the only one that can contain it.
-  auto it = m_ShadowAllocations.upper_bound(addr);
-  if (it != m_ShadowAllocations.begin()) {
+  auto it = m_TrackedMappings.upper_bound(addr);
+  if (it != m_TrackedMappings.begin()) {
     --it;
     AllocationInfo& allocationInfo = *it->second;
     // The last page also holds the bytes past the end of the mapping.
@@ -1310,26 +1405,13 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
     return;
   }
 
-  char* shadow = static_cast<char*>(allocationInfo.ShadowMemory);
+  const bool inPlace = allocationInfo.Tracking == MemoryTracking::InPlace;
+  char* const pageBase =
+      inPlace ? DriverPageBase(allocationInfo) : static_cast<char*>(allocationInfo.ShadowMemory);
+  // Mapped range relative to pageBase; an InPlace mapping may start inside its first page.
+  const size_t mapBegin = inPlace ? static_cast<char*>(allocationInfo.MappedData) - pageBase : 0;
+  const size_t mapEnd = mapBegin + static_cast<size_t>(allocationInfo.MapSize);
   std::vector<PageState>& pageStates = allocationInfo.PageStates;
-
-  // Calls onRun(firstPage, pageCount) for every run of consecutive pages in the accessed range
-  // accepted by matches.
-  auto forEachPageRun = [&](auto matches, auto onRun) {
-    size_t first = accessedBegin;
-    while (first < accessedEnd) {
-      if (!matches(pageStates[first])) {
-        ++first;
-        continue;
-      }
-      size_t last = first + 1;
-      while (last < accessedEnd && matches(pageStates[last])) {
-        ++last;
-      }
-      onRun(first, last - first);
-      first = last;
-    }
-  };
 
   auto isWritten = [](PageState state) { return state == PageState::Written; };
   auto isAccessed = [](PageState state) { return state != PageState::Protected; };
@@ -1337,25 +1419,38 @@ void MapTrackingService::ScheduleMemoryUpdate(GITSKey deviceMemoryKey) {
   // Written pages are made read-only before copying so concurrent writes fault and wait for the
   // lock instead of being lost.
   std::vector<MemoryRegions::Region> regions;
-  forEachPageRun(isWritten, [&](size_t firstPage, size_t pageCount) {
-    uint64_t offset = firstPage * m_PageSize;
-    int ret = mprotect(shadow + offset, pageCount * m_PageSize, PROT_READ);
-    GITS_ASSERT(ret != -1);
-    uint64_t size = std::min<uint64_t>(pageCount * m_PageSize, allocationInfo.MapSize - offset);
-    std::memcpy(static_cast<char*>(allocationInfo.MappedData) + offset, shadow + offset, size);
-    regions.push_back({offset, size, shadow + offset});
-  });
+  ForEachPageRun(pageStates, accessedBegin, accessedEnd, isWritten,
+                 [&](size_t firstPage, size_t pageCount) {
+                   const size_t runBegin = firstPage * m_PageSize;
+                   const size_t runSize = pageCount * m_PageSize;
+                   int ret = mprotect(pageBase + runBegin, runSize, PROT_READ);
+                   GITS_ASSERT(ret != -1);
+                   const size_t begin = std::max(runBegin, mapBegin);
+                   const size_t end = std::min(runBegin + runSize, mapEnd);
+                   if (!inPlace) {
+                     std::memcpy(static_cast<char*>(allocationInfo.MappedData) + begin,
+                                 pageBase + begin, end - begin);
+                   }
+                   regions.push_back({begin - mapBegin, end - begin, pageBase + begin});
+                 });
 
   if (!regions.empty() && allocationInfo.RecordUpdates) {
     RecordMappedDataMetaCommand(allocationInfo.DeviceKey, deviceMemoryKey, regions);
   }
 
-  forEachPageRun(isAccessed, [&](size_t firstPage, size_t pageCount) {
-    int ret = mprotect(shadow + firstPage * m_PageSize, pageCount * m_PageSize, PROT_NONE);
-    GITS_ASSERT(ret != -1);
-  });
-  std::fill(pageStates.begin() + accessedBegin, pageStates.begin() + accessedEnd,
-            PageState::Protected);
+  if (inPlace) {
+    std::replace(pageStates.begin() + accessedBegin, pageStates.begin() + accessedEnd,
+                 PageState::Written, PageState::Read);
+  } else {
+    ForEachPageRun(pageStates, accessedBegin, accessedEnd, isAccessed,
+                   [&](size_t firstPage, size_t pageCount) {
+                     int ret = mprotect(pageBase + firstPage * m_PageSize, pageCount * m_PageSize,
+                                        PROT_NONE);
+                     GITS_ASSERT(ret != -1);
+                   });
+    std::fill(pageStates.begin() + accessedBegin, pageStates.begin() + accessedEnd,
+              PageState::Protected);
+  }
   allocationInfo.AccessedBegin = 0;
   allocationInfo.AccessedEnd = 0;
 #endif
@@ -1500,27 +1595,52 @@ void MapTrackingService::RecordMappedDataMetaCommand(
   m_Recorder.Record(command.m_Key, new MappedDataMetaSerializer(command));
 }
 
+void MapTrackingService::MarkAccessed(AllocationInfo& allocationInfo, size_t pageIndex) {
+  if (allocationInfo.AccessedBegin == allocationInfo.AccessedEnd) {
+    allocationInfo.AccessedBegin = pageIndex;
+    allocationInfo.AccessedEnd = pageIndex + 1;
+  } else {
+    allocationInfo.AccessedBegin = std::min(allocationInfo.AccessedBegin, pageIndex);
+    allocationInfo.AccessedEnd = std::max(allocationInfo.AccessedEnd, pageIndex + 1);
+  }
+}
+
 #ifdef GITS_PLATFORM_LINUX
 bool MapTrackingService::HandleAddress(void* address, bool isWrite) {
   uintptr_t addr = reinterpret_cast<uintptr_t>(address);
   uintptr_t pageAddr = addr - (addr % m_PageSize);
 
   std::lock_guard<std::mutex> lock(m_Mutex);
-  // The last shadow starting at or below the address is the only one that can contain it.
-  auto it = m_ShadowAllocations.upper_bound(addr);
-  if (it == m_ShadowAllocations.begin()) {
+  // The last mapping starting at or below the address is the only one that can contain it.
+  auto it = m_TrackedMappings.upper_bound(addr);
+  if (it == m_TrackedMappings.begin()) {
     return false;
   }
   --it;
-  uintptr_t shadowBegin = it->first;
+  uintptr_t mappingBegin = it->first;
   AllocationInfo& alloc = *it->second;
-  if (pageAddr >= shadowBegin + alloc.MapSize) {
+  uintptr_t pageOffset = pageAddr - mappingBegin;
+  size_t pageIndex = pageOffset / m_PageSize;
+  if (pageIndex >= alloc.PageStates.size()) {
     return false;
   }
-
-  uintptr_t pageOffset = pageAddr - shadowBegin;
-  size_t pageIndex = pageOffset / m_PageSize;
   PageState& state = alloc.PageStates[pageIndex];
+
+  if (alloc.Tracking == MemoryTracking::InPlace) {
+    // The pages are readable, so a read fault is not ours.
+    if (!isWrite) {
+      return false;
+    }
+    // Another thread may have unprotected the page meanwhile.
+    if (state != PageState::Written) {
+      int ret = mprotect(reinterpret_cast<void*>(pageAddr), m_PageSize, PROT_READ | PROT_WRITE);
+      GITS_ASSERT(ret != -1);
+      state = PageState::Written;
+      MarkAccessed(alloc, pageIndex);
+    }
+    return true;
+  }
+
   // Another thread may have unprotected the page while this one waited for the lock.
   if (state == PageState::Written || (!isWrite && state == PageState::Read)) {
     return true;
@@ -1539,16 +1659,65 @@ bool MapTrackingService::HandleAddress(void* address, bool isWrite) {
     GITS_ASSERT(ret != -1);
     state = PageState::Read;
   }
-
-  if (alloc.AccessedBegin == alloc.AccessedEnd) {
-    alloc.AccessedBegin = pageIndex;
-    alloc.AccessedEnd = pageIndex + 1;
-  } else {
-    alloc.AccessedBegin = std::min(alloc.AccessedBegin, pageIndex);
-    alloc.AccessedEnd = std::max(alloc.AccessedEnd, pageIndex + 1);
-  }
+  MarkAccessed(alloc, pageIndex);
   return true;
 }
+
+// Caller holds m_Mutex.
+MemoryTracking MapTrackingService::SelectTracking(GITSKey deviceKey,
+                                                  uint32_t memoryTypeIndex,
+                                                  const VkMemoryAllocateInfo& allocateInfo) {
+  // Imported host pages may hold other application data.
+  if (getPNextStructure(allocateInfo.pNext,
+                        VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) != nullptr) {
+    return MemoryTracking::Default;
+  }
+  auto deviceIt = m_Devices.find(deviceKey);
+  if (deviceIt == m_Devices.end()) {
+    return MemoryTracking::Default;
+  }
+  const VkMemoryPropertyFlags propertyFlags = MemoryTypePropertyFlags(deviceKey, memoryTypeIndex);
+  const bool inPlace =
+      deviceIt->second.IsIntegrated || isBitSet(propertyFlags, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+  return inPlace ? MemoryTracking::InPlace : MemoryTracking::Default;
+}
+
+char* MapTrackingService::DriverPageBase(const AllocationInfo& allocationInfo) const {
+  char* mapped = static_cast<char*>(allocationInfo.MappedData);
+  return mapped - reinterpret_cast<uintptr_t>(mapped) % m_PageSize;
+}
+
+size_t MapTrackingService::DriverPageCount(const AllocationInfo& allocationInfo) const {
+  const size_t mappedEnd = static_cast<char*>(allocationInfo.MappedData) -
+                           DriverPageBase(allocationInfo) + allocationInfo.MapSize;
+  return (mappedEnd + m_PageSize - 1) / m_PageSize;
+}
+
+// Caller holds m_Mutex. A shared page's faults can't be attributed, and a shadow copy into a
+// guarded page would fault under m_Mutex.
+void MapTrackingService::CheckPageSharing(GITSKey deviceMemoryKey,
+                                          const AllocationInfo& allocationInfo) const {
+  const bool inPlace = allocationInfo.Tracking == MemoryTracking::InPlace;
+  const auto pageRange = [this](const AllocationInfo& info) {
+    const auto begin = reinterpret_cast<uintptr_t>(DriverPageBase(info));
+    return std::pair<uintptr_t, uintptr_t>(begin, begin + DriverPageCount(info) * m_PageSize);
+  };
+  const auto [begin, end] = pageRange(allocationInfo);
+  for (const auto& [key, other] : m_Allocations) {
+    if (key == deviceMemoryKey || !other.IsMapped ||
+        (!inPlace && other.Tracking != MemoryTracking::InPlace)) {
+      continue;
+    }
+    const auto [otherBegin, otherEnd] = pageRange(other);
+    if (begin < otherEnd && otherBegin < end) {
+      std::ostringstream message;
+      message << "The driver's mappings of memory key=" << deviceMemoryKey << " and key=" << key
+              << " share a page, so writes to it cannot be attributed to either of them.";
+      GITS_ASSERT(false, message.str());
+    }
+  }
+}
+
 #endif
 
 } // namespace vulkan

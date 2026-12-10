@@ -47,6 +47,10 @@ public:
   void Post(vkGetPhysicalDeviceMemoryProperties2KHRCommand& command) override;
   void Post(vkCreateInstanceCommand& command) override;
   void Post(vkEnumeratePhysicalDevicesCommand& command) override;
+#ifdef GITS_PLATFORM_LINUX
+  void Pre(vkFreeMemoryCommand& command) override;
+  void Pre(vkDestroyDeviceCommand& command) override;
+#endif
   void Post(vkFreeMemoryCommand& command) override;
   void Pre(vkCreateDeviceCommand& command) override;
   void Post(vkCreateDeviceCommand& command) override;

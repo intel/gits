@@ -36,6 +36,8 @@ enum class MemoryTracking {
   // so neither replacing the backing store (device removed) nor write-protecting the mapping (the
   // driver hangs on its first GPU wait) is an option.
   ShadowWriteWatch,
+  // The mapped memory is write-protected; written pages are recorded. Linux.
+  InPlace,
   // Records the whole mapped range on every flush: correct, very slow, never silently lossy.
   FullRange,
   // Registered but never read back. Replays with stale contents - only useful for isolating the
@@ -55,7 +57,9 @@ public:
       HandleArgument<VkPhysicalDevice>& physicalDevice,
       const std::vector<const char*>& enabledExtensions);
   void StoreHostPointerImport(GITSKey deviceKey, VkDeviceSize alignment);
-  void StoreDevice(GITSKey deviceKey, GITSKey physicalDeviceKey, uint32_t deviceGroupSize);
+  void StoreDevice(GITSKey deviceKey,
+                   HandleArgument<VkPhysicalDevice>& physicalDevice,
+                   uint32_t deviceGroupSize);
   void StorePhysicalDeviceMemoryProperties(
       GITSKey physicalDeviceKey, const VkPhysicalDeviceMemoryProperties& memoryProperties);
   bool IsMemoryMappable(GITSKey deviceKey, uint32_t memoryTypeIndex);
@@ -86,6 +90,14 @@ public:
   void RemoveAllocationInfo(GITSKey deviceMemoryKey);
   void StoreData(GITSKey deviceMemoryKey, VkDeviceSize offset, VkDeviceSize size, void** ppData);
   void RemoveData(GITSKey deviceMemoryKey);
+#ifdef GITS_PLATFORM_LINUX
+  // Called before vkFreeMemory, while the mapping still exists; its address range may be reused by
+  // the next map. Writes since the last submit can never reach the GPU and are not recorded.
+  void RemoveFreedMapping(GITSKey deviceMemoryKey);
+  // Called before vkDestroyDevice for allocations the application never freed, whose mappings the
+  // driver releases with the device.
+  void RemoveDeviceAllocations(GITSKey deviceKey);
+#endif
   void SnapshotAllMapped();
   // Finds the mapped allocation whose application-visible range (shadow or driver mapping)
   // contains address. offset is relative to the allocation start, not to the mapping.
@@ -123,11 +135,12 @@ private:
                                    const std::vector<MemoryRegions::Region>& regions);
   VkMemoryPropertyFlags MemoryTypePropertyFlags(GITSKey deviceKey, uint32_t memoryTypeIndex) const;
 
-  // On Windows, writes are tracked by the write watch and Read pages are PAGE_READWRITE.
+  // On Windows, writes are tracked by the write watch and Read pages are PAGE_READWRITE. InPlace
+  // pages are never Protected.
   enum class PageState : uint8_t {
     Protected, // PROT_NONE or PAGE_NOACCESS, shadow content may be stale
-    Read,      // PROT_READ, refreshed from the mapped memory
-    Written    // PROT_READ | PROT_WRITE, must be flushed to the mapped memory
+    Read,      // PROT_READ, refreshed from the mapped memory or unwritten since the last update
+    Written    // PROT_READ | PROT_WRITE, must be flushed to the mapped memory or recorded
   };
 
   struct AllocationInfo {
@@ -166,6 +179,18 @@ private:
   };
 
   void ReleaseShadowMemory(AllocationInfo& allocationInfo);
+  void MarkAccessed(AllocationInfo& allocationInfo, size_t pageIndex);
+#ifdef GITS_PLATFORM_LINUX
+  void ReleaseMapping(AllocationInfo& allocationInfo);
+  void ReleaseFreedMapping(AllocationInfo& allocationInfo);
+  MemoryTracking SelectTracking(GITSKey deviceKey,
+                                uint32_t memoryTypeIndex,
+                                const VkMemoryAllocateInfo& allocateInfo);
+  char* DriverPageBase(const AllocationInfo& allocationInfo) const;
+  size_t DriverPageCount(const AllocationInfo& allocationInfo) const;
+  // Fails if an InPlace mapping shares a page with another mapping.
+  void CheckPageSharing(GITSKey deviceMemoryKey, const AllocationInfo& allocationInfo) const;
+#endif
 #ifdef GITS_PLATFORM_WINDOWS
   char* ShadowPageBase(const AllocationInfo& allocationInfo) const;
   void InvalidateShadowMemory(AllocationInfo& allocationInfo, VkDeviceSize begin, VkDeviceSize end);
@@ -213,15 +238,16 @@ private:
   struct DeviceInfo {
     GITSKey PhysicalDeviceKey{};
     uint32_t DeviceGroupSize{1};
+    bool IsIntegrated{false};
   };
   std::unordered_map<GITSKey, DeviceInfo> m_Devices;
   std::unordered_map<GITSKey, VkPhysicalDeviceMemoryProperties> m_PhysicalDeviceMemoryProperties;
   std::unordered_map<GITSKey, AllocationInfo> m_Allocations;
   // Modified under m_Mutex; read without it so that commands of other APIs check it cheaply.
   std::atomic<size_t> m_MappedExportedCount{0};
-  // Mapped allocations by shadow memory address. Points into m_Allocations, whose elements stay
-  // valid until erased.
-  std::map<uintptr_t, AllocationInfo*> m_ShadowAllocations;
+  // Mapped allocations by shadow memory address, or by the first page of an InPlace mapping. Points
+  // into m_Allocations, whose elements stay valid until erased.
+  std::map<uintptr_t, AllocationInfo*> m_TrackedMappings;
 #ifdef GITS_PLATFORM_LINUX
   bool m_SigsegvHandlerReplacedLogged{false};
 #endif
