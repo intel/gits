@@ -139,6 +139,10 @@ private:
     void* Replayed{};
     uint64_t Id{};
   };
+  using ByReplayed = std::map<uintptr_t, std::map<uint64_t, Allocation>::iterator>;
+  // The allocation that holds the byte at `replayed` in the replay, or the end of
+  // m_ByReplayed if none does.
+  ByReplayed::const_iterator FindReplayedLocked(uint64_t replayed) const;
 
   // Forgets `allocation`, also in m_ByReplayed. Returns the allocation after it.
   std::map<uint64_t, Allocation>::iterator EraseLocked(
@@ -147,7 +151,7 @@ private:
   std::mutex m_Mutex;
   std::map<uint64_t, Allocation> m_Allocations;
   // Each allocation of m_Allocations by the address at which it starts in the replay.
-  std::map<uintptr_t, std::map<uint64_t, Allocation>::iterator> m_ByReplayed;
+  ByReplayed m_ByReplayed;
   uint64_t m_LastId{};
 };
 

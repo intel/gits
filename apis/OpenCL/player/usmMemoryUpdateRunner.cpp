@@ -65,10 +65,10 @@ void UsmMemoryUpdateRunner::Run() {
     auto* replayed = static_cast<uint8_t*>(svm.Find(command.m_Address));
     for (auto& region : command.m_Regions) {
       auto& data = region.Data.Data;
-      uint8_t* destination = replayed != nullptr ? replayed + region.Offset : nullptr;
       if (data.empty()) {
         continue;
       }
+      uint8_t* destination = replayed != nullptr ? replayed + region.Offset : nullptr;
       if (destination == nullptr || svm.Find(command.m_Address + region.Offset + data.size() - 1) !=
                                         destination + data.size() - 1) {
         WarnOnce("The stream writes what the host wrote to host or shared memory of unified "

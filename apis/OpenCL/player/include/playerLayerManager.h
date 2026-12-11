@@ -47,6 +47,9 @@ public:
   }
 
 private:
+  // Owns `layer` and gives it the commands before the driver if `pre`, after it if `post`.
+  void AddLayer(std::unique_ptr<Layer> layer, bool pre, bool post);
+
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;

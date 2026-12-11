@@ -363,9 +363,10 @@ def runner_replay(command: Command, capture: CommandCapture,
     if command.name in WAITING_QUERIES:
         before.append(WAITING_QUERIES[command.name])
     if command.name in BUILD_COMMANDS:
-        program, result = (f'command.{member_name(name)}' for name in BUILD_COMMANDS[command.name])
-        result = (f'{result}.Value' if BUILD_COMMANDS[command.name][1] == RETURN
-                  else f'WrittenErrorCode({result})')
+        program_param, result_param = BUILD_COMMANDS[command.name]
+        program = f'command.{member_name(program_param)}'
+        result = f'command.{member_name(result_param)}'
+        result = f'{result}.Value' if result_param == RETURN else f'WrittenErrorCode({result})'
         options = BUILD_OPTION_COMMANDS.get(command.name)
         options = f'&command.{member_name(options)}' if options else 'nullptr'
         before.append(f'const cl_int recordedResult = {result};')
@@ -433,25 +434,17 @@ def generate_player_files(commands: list[Command], capture: dict[str, CommandCap
     if both:
         raise ValueError(f'Commands with hand-written runners are not replayed: '
                          f'{", ".join(both)}')
-    waiting = sorted(set(WAITING_QUERIES) & (set(custom_runners) | set(not_replayed)))
-    if waiting:
-        raise ValueError(f'Queries that wait have no generated runner: {", ".join(waiting)}')
-    builds = sorted(set(BUILD_COMMANDS) & (set(custom_runners) | set(not_replayed)))
-    if builds:
-        raise ValueError(f'Commands that build a program have no generated runner: '
-                         f'{", ".join(builds)}')
-    binaries = sorted(set(PROGRAM_BINARY_COMMANDS) & (set(custom_runners) | set(not_replayed)))
-    if binaries:
-        raise ValueError(f'Commands that give out or take program binaries have no generated '
-                         f'runner: {", ".join(binaries)}')
-    exports = sorted(set(HANDLE_EXPORTS) & (set(custom_runners) | set(not_replayed)))
-    if exports:
-        raise ValueError(f'Commands that export handles have no generated runner: '
-                         f'{", ".join(exports)}')
-    skippable = sorted(set(SKIPPABLE_COMMANDS) & (set(custom_runners) | set(not_replayed)))
-    if skippable:
-        raise ValueError(f'Commands that may be skipped have no generated runner: '
-                         f'{", ".join(skippable)}')
+    without_generated_runner = set(custom_runners) | set(not_replayed)
+    for names, description in ((WAITING_QUERIES, 'Queries that wait'),
+                               (BUILD_COMMANDS, 'Commands that build a program'),
+                               (PROGRAM_BINARY_COMMANDS,
+                                'Commands that give out or take program binaries'),
+                               (HANDLE_EXPORTS, 'Commands that export handles'),
+                               (SKIPPABLE_COMMANDS, 'Commands that may be skipped')):
+        ungenerated = sorted(set(names) & without_generated_runner)
+        if ungenerated:
+            raise ValueError(f'{description} have no generated runner: '
+                             f'{", ".join(ungenerated)}')
     generated = [command for command in enabled
                  if command.name not in custom_runners and command.name not in not_replayed]
     # The runner of a blocking call enqueues the command without blocking and finishes it

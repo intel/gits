@@ -282,7 +282,8 @@ class RealRegistryTest(unittest.TestCase):
         for name in ('clBuildProgram', 'clCompileProgram'):
             wrapper = wrapper_capture(self.registry.command(name), self.capture[name])
             self.assertLess(wrapper.before_call.index('UpdateHandle(manager, command.m_program);'),
-                            wrapper.before_call.index('ProgramBinariesBuilding(command.m_program);'),
+                            wrapper.before_call.index(
+                                'ProgramBinariesBuilding(command.m_program);'),
                             name)
             self.assertIn('ProgramBinariesBuilt(command.m_program, command.m_Return.Value);',
                           wrapper.after_call, name)

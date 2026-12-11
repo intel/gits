@@ -44,7 +44,7 @@ void RefuseUnrecordedGlObject(
                       "), which the OpenGL recorder of GITS did not record in the OpenGL "
                       "context of the OpenCL context. Record the application with the OpenGL "
                       "interceptor of GITS as well, from its start.",
-                  "is given to the trace and plugins as usual");
+                  GIVEN_TO_LAYERS_AS_USUAL);
 }
 
 } // namespace gits::opencl

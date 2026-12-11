@@ -48,6 +48,10 @@ void RefuseForStream(const std::string& command,
                      const std::string& reason,
                      const char* withoutStream);
 
+// What RefuseForStream says of a command whose call, without a stream, goes on as it would.
+inline constexpr const char* GIVEN_TO_LAYERS_AS_USUAL =
+    "is given to the trace and plugins as usual";
+
 // Runs `callable`, the body of the wrapper of `command`, and returns its result. A wrapper
 // is called through a C function pointer, which no C++ exception may leave.
 template <typename Callable>

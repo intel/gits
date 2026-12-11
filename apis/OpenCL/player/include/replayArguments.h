@@ -43,6 +43,12 @@ T* EmptyArray() {
   return &element;
 }
 
+// The address passed for the elements of `elements`: EmptyArray() if there are none.
+template <typename T>
+T* DataOrEmpty(std::vector<T>& elements) {
+  return elements.empty() ? EmptyArray<T>() : elements.data();
+}
+
 } // namespace detail
 
 // The objects the command takes.
@@ -131,7 +137,7 @@ T* InputPointer(ArrayArgument<T>& arg) {
   if (!arg.HasValue) {
     return nullptr;
   }
-  return arg.Data.empty() ? detail::EmptyArray<T>() : arg.Data.data();
+  return detail::DataOrEmpty(arg.Data);
 }
 
 template <typename T>
@@ -139,7 +145,7 @@ T* InputPointer(HandleArrayArgument<T>& arg) {
   if (!arg.HasValue) {
     return nullptr;
   }
-  return arg.Value.empty() ? detail::EmptyArray<T>() : arg.Value.data();
+  return detail::DataOrEmpty(arg.Value);
 }
 
 // The strings an array of arrays holds, each with the terminator it was captured with.
@@ -151,7 +157,7 @@ inline const char** InputPointer(ArrayOfArrays<char>& arg) {
   for (ArrayArgument<char>& string : arg.Value) {
     arg.Pointers.push_back(InputPointer(string));
   }
-  return arg.Pointers.empty() ? detail::EmptyArray<const char*>() : arg.Pointers.data();
+  return detail::DataOrEmpty(arg.Pointers);
 }
 
 // The properties with the objects of the replay (see UpdateHandle).
@@ -179,7 +185,7 @@ inline void* InputPointer(ExportedHandleArgument& arg) {
     return nullptr;
   }
   arg.Replayed.assign(arg.Size, uint8_t{0});
-  arg.Value = arg.Replayed.empty() ? detail::EmptyArray<uint8_t>() : arg.Replayed.data();
+  arg.Value = detail::DataOrEmpty(arg.Replayed);
   return arg.Value;
 }
 
@@ -199,7 +205,7 @@ inline const void* InputPointer(KernelArgValueArgument& arg) {
   if (!arg.HasValue) {
     return nullptr;
   }
-  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+  return detail::DataOrEmpty(arg.Data);
 }
 
 // The address in an allocation of the replay at the offset of the recorded one in the allocation
@@ -251,7 +257,7 @@ inline void* InputPointer(SvmOrHostPointerArgument& arg) {
   if (!arg.InHostMemory) {
     return SvmAddress(arg.Value);
   }
-  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+  return detail::DataOrEmpty(arg.Data);
 }
 
 // The addresses as SvmAddress gives them, or the bytes.
@@ -262,7 +268,7 @@ inline const void* InputPointer(KernelExecInfoArgument& arg) {
   if (arg.Pointers.HasValue) {
     return InputPointer(arg.Pointers);
   }
-  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+  return detail::DataOrEmpty(arg.Data);
 }
 
 // The options, with each directory they name with -I whose files the stream holds replaced by
@@ -286,14 +292,14 @@ public:
     if (!m_HasValue) {
       return nullptr;
     }
-    return m_Pointers.empty() ? detail::EmptyArray<const T*>() : m_Pointers.data();
+    return detail::DataOrEmpty(m_Pointers);
   }
 
   const size_t* Lengths() {
     if (!m_HasValue) {
       return nullptr;
     }
-    return m_Lengths.empty() ? detail::EmptyArray<size_t>() : m_Lengths.data();
+    return detail::DataOrEmpty(m_Lengths);
   }
 
 private:
@@ -348,7 +354,7 @@ T* OutputPointer(ArrayArgument<T>& arg, size_t capacity) {
     return nullptr;
   }
   arg.Data.assign(capacity, T{});
-  return arg.Data.empty() ? detail::EmptyArray<T>() : arg.Data.data();
+  return detail::DataOrEmpty(arg.Data);
 }
 
 inline void* OutputPointer(InfoQueryArgument& arg, size_t capacity) {
@@ -359,7 +365,7 @@ inline void* OutputPointer(InfoQueryArgument& arg, size_t capacity) {
     arg.Recorded = arg.Data;
   }
   arg.Data.assign(capacity, uint8_t{0});
-  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+  return detail::DataOrEmpty(arg.Data);
 }
 
 // The count of the elements of an array the command writes, as OutputPointer gives it.
@@ -391,7 +397,7 @@ T* OutputHandles(HandleArrayArgument<T>& arg, size_t capacity) {
     return nullptr;
   }
   arg.Value.assign(std::max(capacity, arg.Key.size()), nullptr);
-  return arg.Value.empty() ? detail::EmptyArray<T>() : arg.Value.data();
+  return detail::DataOrEmpty(arg.Value);
 }
 
 // What a command that failed wrote through a pointer it writes through only on success.

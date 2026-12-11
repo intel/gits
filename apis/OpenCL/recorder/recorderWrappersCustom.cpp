@@ -744,10 +744,10 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
       for (const auto& [address, id] : hostWritten) {
         ForgetUsmAllocation(reinterpret_cast<void*>(address), id);
       }
-    }
-    if (command.m_Return.Value == CL_SUCCESS && pfn_free_func == nullptr) {
-      svm.FreedWhenComplete(g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire),
-                            *completionEvent, std::move(allocations));
+      if (pfn_free_func == nullptr) {
+        svm.FreedWhenComplete(g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire),
+                              *completionEvent, std::move(allocations));
+      }
     }
     if (completion != nullptr) {
       g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire)(completion);
@@ -1254,78 +1254,58 @@ void RefuseForStream(const std::string& command,
 }
 
 void* GetCustomRecorderWrapper(const char* name) {
-  if (std::strcmp(name, "clSetKernelArg") == 0) {
-    return CheckedWrapper<decltype(&::clSetKernelArg)>(&Wrapper_clSetKernelArg);
-  }
-  if (std::strcmp(name, "clEnqueueMapBuffer") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueMapBuffer)>(&Wrapper_clEnqueueMapBuffer);
-  }
-  if (std::strcmp(name, "clEnqueueWriteImage") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueWriteImage)>(&Wrapper_clEnqueueWriteImage);
-  }
-  if (std::strcmp(name, "clEnqueueMapImage") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueMapImage)>(&Wrapper_clEnqueueMapImage);
-  }
-  if (std::strcmp(name, "clEnqueueUnmapMemObject") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueUnmapMemObject)>(&Wrapper_clEnqueueUnmapMemObject);
-  }
-  if (std::strcmp(name, "clSVMAlloc") == 0) {
-    return CheckedWrapper<decltype(&::clSVMAlloc)>(&Wrapper_clSVMAlloc);
-  }
-  if (std::strcmp(name, "clSVMFree") == 0) {
-    return CheckedWrapper<decltype(&::clSVMFree)>(&Wrapper_clSVMFree);
-  }
-  if (std::strcmp(name, "clEnqueueSVMFree") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueSVMFree)>(&Wrapper_clEnqueueSVMFree);
-  }
-  if (std::strcmp(name, "clEnqueueSVMMemcpy") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueSVMMemcpy)>(&Wrapper_clEnqueueSVMMemcpy);
-  }
-  if (std::strcmp(name, "clEnqueueSVMMap") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueSVMMap)>(&Wrapper_clEnqueueSVMMap);
-  }
-  if (std::strcmp(name, "clCreateBuffer") == 0) {
-    return CheckedWrapper<decltype(&::clCreateBuffer)>(&Wrapper_clCreateBuffer);
-  }
-  if (std::strcmp(name, "clCreateBufferWithProperties") == 0) {
-    return CheckedWrapper<decltype(&::clCreateBufferWithProperties)>(
-        &Wrapper_clCreateBufferWithProperties);
-  }
-  if (std::strcmp(name, "clCreateBufferWithPropertiesINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clCreateBufferWithPropertiesINTEL)>(
-        &Wrapper_clCreateBufferWithPropertiesINTEL);
-  }
-  if (std::strcmp(name, "clEnqueueSVMUnmap") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueSVMUnmap)>(&Wrapper_clEnqueueSVMUnmap);
-  }
-  if (std::strcmp(name, "clDeviceMemAllocINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clDeviceMemAllocINTEL)>(&Wrapper_clDeviceMemAllocINTEL);
-  }
-  if (std::strcmp(name, "clHostMemAllocINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clHostMemAllocINTEL)>(&Wrapper_clHostMemAllocINTEL);
-  }
-  if (std::strcmp(name, "clSharedMemAllocINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clSharedMemAllocINTEL)>(&Wrapper_clSharedMemAllocINTEL);
-  }
-  if (std::strcmp(name, "clMemFreeINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clMemFreeINTEL)>(&Wrapper_clMemFreeINTEL);
-  }
-  if (std::strcmp(name, "clMemBlockingFreeINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clMemBlockingFreeINTEL)>(&Wrapper_clMemBlockingFreeINTEL);
-  }
-  if (std::strcmp(name, "clEnqueueMemcpyINTEL") == 0) {
-    return CheckedWrapper<decltype(&::clEnqueueMemcpyINTEL)>(&Wrapper_clEnqueueMemcpyINTEL);
-  }
-  if (std::strcmp(name, "clSetEventCallback") == 0) {
-    return CheckedWrapper<decltype(&::clSetEventCallback)>(&Wrapper_clSetEventCallback);
-  }
-  if (std::strcmp(name, "clGetExtensionFunctionAddress") == 0) {
-    return CheckedWrapper<decltype(&::clGetExtensionFunctionAddress)>(
-        &Wrapper_clGetExtensionFunctionAddress);
-  }
-  if (std::strcmp(name, "clGetExtensionFunctionAddressForPlatform") == 0) {
-    return CheckedWrapper<decltype(&::clGetExtensionFunctionAddressForPlatform)>(
-        &Wrapper_clGetExtensionFunctionAddressForPlatform);
+  struct WrapperEntry {
+    const char* Name;
+    void* Wrapper;
+  };
+  static const WrapperEntry entries[] = {
+      {"clSetKernelArg", CheckedWrapper<decltype(&::clSetKernelArg)>(&Wrapper_clSetKernelArg)},
+      {"clEnqueueMapBuffer",
+       CheckedWrapper<decltype(&::clEnqueueMapBuffer)>(&Wrapper_clEnqueueMapBuffer)},
+      {"clEnqueueWriteImage",
+       CheckedWrapper<decltype(&::clEnqueueWriteImage)>(&Wrapper_clEnqueueWriteImage)},
+      {"clEnqueueMapImage",
+       CheckedWrapper<decltype(&::clEnqueueMapImage)>(&Wrapper_clEnqueueMapImage)},
+      {"clEnqueueUnmapMemObject",
+       CheckedWrapper<decltype(&::clEnqueueUnmapMemObject)>(&Wrapper_clEnqueueUnmapMemObject)},
+      {"clSVMAlloc", CheckedWrapper<decltype(&::clSVMAlloc)>(&Wrapper_clSVMAlloc)},
+      {"clSVMFree", CheckedWrapper<decltype(&::clSVMFree)>(&Wrapper_clSVMFree)},
+      {"clEnqueueSVMFree",
+       CheckedWrapper<decltype(&::clEnqueueSVMFree)>(&Wrapper_clEnqueueSVMFree)},
+      {"clEnqueueSVMMemcpy",
+       CheckedWrapper<decltype(&::clEnqueueSVMMemcpy)>(&Wrapper_clEnqueueSVMMemcpy)},
+      {"clEnqueueSVMMap", CheckedWrapper<decltype(&::clEnqueueSVMMap)>(&Wrapper_clEnqueueSVMMap)},
+      {"clCreateBuffer", CheckedWrapper<decltype(&::clCreateBuffer)>(&Wrapper_clCreateBuffer)},
+      {"clCreateBufferWithProperties", CheckedWrapper<decltype(&::clCreateBufferWithProperties)>(
+                                           &Wrapper_clCreateBufferWithProperties)},
+      {"clCreateBufferWithPropertiesINTEL",
+       CheckedWrapper<decltype(&::clCreateBufferWithPropertiesINTEL)>(
+           &Wrapper_clCreateBufferWithPropertiesINTEL)},
+      {"clEnqueueSVMUnmap",
+       CheckedWrapper<decltype(&::clEnqueueSVMUnmap)>(&Wrapper_clEnqueueSVMUnmap)},
+      {"clDeviceMemAllocINTEL",
+       CheckedWrapper<decltype(&::clDeviceMemAllocINTEL)>(&Wrapper_clDeviceMemAllocINTEL)},
+      {"clHostMemAllocINTEL",
+       CheckedWrapper<decltype(&::clHostMemAllocINTEL)>(&Wrapper_clHostMemAllocINTEL)},
+      {"clSharedMemAllocINTEL",
+       CheckedWrapper<decltype(&::clSharedMemAllocINTEL)>(&Wrapper_clSharedMemAllocINTEL)},
+      {"clMemFreeINTEL", CheckedWrapper<decltype(&::clMemFreeINTEL)>(&Wrapper_clMemFreeINTEL)},
+      {"clMemBlockingFreeINTEL",
+       CheckedWrapper<decltype(&::clMemBlockingFreeINTEL)>(&Wrapper_clMemBlockingFreeINTEL)},
+      {"clEnqueueMemcpyINTEL",
+       CheckedWrapper<decltype(&::clEnqueueMemcpyINTEL)>(&Wrapper_clEnqueueMemcpyINTEL)},
+      {"clSetEventCallback",
+       CheckedWrapper<decltype(&::clSetEventCallback)>(&Wrapper_clSetEventCallback)},
+      {"clGetExtensionFunctionAddress", CheckedWrapper<decltype(&::clGetExtensionFunctionAddress)>(
+                                            &Wrapper_clGetExtensionFunctionAddress)},
+      {"clGetExtensionFunctionAddressForPlatform",
+       CheckedWrapper<decltype(&::clGetExtensionFunctionAddressForPlatform)>(
+           &Wrapper_clGetExtensionFunctionAddressForPlatform)},
+  };
+  for (const WrapperEntry& entry : entries) {
+    if (std::strcmp(name, entry.Name) == 0) {
+      return entry.Wrapper;
+    }
   }
   return nullptr;
 }

@@ -365,6 +365,9 @@ private:
   // Drops the `commands` that a poll found ended, adding the keys of the events of those with a
   // callback to `callbackKeys` and releasing the others.
   void DropEndedLocked(std::vector<PendingCommand>& commands, std::vector<uint64_t>& callbackKeys);
+  // Drops and releases the `commands` of `queue`, for which a marker stands from now on; returns
+  // whether one of them had a callback.
+  bool DropQueueLocked(std::vector<PendingCommand>& commands, cl_command_queue queue);
   // The command of `event`, for which the service took a reference, may write `allocations`.
   // A marker the service enqueued stands for the earlier commands of `queue`.
   void WrittenLocked(const std::vector<Allocations::iterator>& allocations,
@@ -372,8 +375,8 @@ private:
                      GITSKey queueKey,
                      cl_event event,
                      bool marker);
-  // The events of the commands pending for or reading `allocations`, or any allocation, that no poll
-  // found ended yet, each with a use that keeps it until Poll.
+  // The events of the commands pending for or reading `allocations`, or any allocation, that
+  // no poll found ended yet, each with a use that keeps it until Poll.
   std::vector<cl_event> PinLocked(const std::vector<Allocations::iterator>& allocations);
   std::vector<cl_event> PinAllLocked();
   // Asks the driver without the lock whether the commands of the `pinned` events ended; returns

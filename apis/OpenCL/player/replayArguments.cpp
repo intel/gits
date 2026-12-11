@@ -453,8 +453,7 @@ const void** InputPointer(SvmPointerArrayArgument& arg) {
   for (const uint64_t recorded : arg.Value) {
     arg.Replayed.push_back(SvmAddress(recorded));
   }
-  return const_cast<const void**>(arg.Replayed.empty() ? detail::EmptyArray<void*>()
-                                                       : arg.Replayed.data());
+  return const_cast<const void**>(detail::DataOrEmpty(arg.Replayed));
 }
 
 void* InputPointer(AddressArgument& arg) {

@@ -22,6 +22,21 @@
 
 namespace gits::opencl {
 
+// Lays a command written by hand out for the stream when it is constructed.
+template <typename CommandT, CommandId ID>
+class CustomCommandSerializer : public stream::CommandSerializer {
+public:
+  explicit CustomCommandSerializer(const CommandT& command) {
+    m_DataSize = GetSize(command);
+    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
+    Encode(command, m_Data.get());
+  }
+
+  unsigned Id() const override {
+    return static_cast<unsigned>(ID);
+  }
+};
+
 // Stands in a stream for a call of a command that is not enabled for capture. A stream
 // has one for each such call, at the position of the call, and holds the name of the
 // command and none of its arguments.
@@ -61,18 +76,8 @@ inline void Decode(const char* src, UnsupportedCommand& command) {
   command.m_Name.assign(src + offset, static_cast<size_t>(length));
 }
 
-class UnsupportedCommandSerializer : public stream::CommandSerializer {
-public:
-  explicit UnsupportedCommandSerializer(const UnsupportedCommand& command) {
-    m_DataSize = GetSize(command);
-    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
-    Encode(command, m_Data.get());
-  }
-
-  unsigned Id() const override {
-    return static_cast<unsigned>(CommandId::ID_META_UNSUPPORTED_COMMAND);
-  }
-};
+using UnsupportedCommandSerializer =
+    CustomCommandSerializer<UnsupportedCommand, CommandId::ID_META_UNSUPPORTED_COMMAND>;
 
 // Marks where a blocking call of an enqueue returned: a read, write, copy or map whose
 // blocking_read, blocking_write, blocking_copy or blocking_map is not CL_FALSE. The enqueue
@@ -114,18 +119,8 @@ inline void Decode(const char* src, BlockingCallReturnedCommand& command) {
   Decode(src, offset, command.m_CallKey);
 }
 
-class BlockingCallReturnedCommandSerializer : public stream::CommandSerializer {
-public:
-  explicit BlockingCallReturnedCommandSerializer(const BlockingCallReturnedCommand& command) {
-    m_DataSize = GetSize(command);
-    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
-    Encode(command, m_Data.get());
-  }
-
-  unsigned Id() const override {
-    return static_cast<unsigned>(CommandId::ID_META_BLOCKING_CALL_RETURNED);
-  }
-};
+using BlockingCallReturnedCommandSerializer =
+    CustomCommandSerializer<BlockingCallReturnedCommand, CommandId::ID_META_BLOCKING_CALL_RETURNED>;
 
 // An event of a command that may write host or shared memory of cl_intel_unified_shared_memory,
 // which GITS holds in the recorder and in the player until no UsmMemoryUpdateCommand waits for it
@@ -174,18 +169,8 @@ inline void Decode(const char* src, UsmWriterEventCommand& command) {
   Decode(src, offset, command.m_Event);
 }
 
-class UsmWriterEventCommandSerializer : public stream::CommandSerializer {
-public:
-  explicit UsmWriterEventCommandSerializer(const UsmWriterEventCommand& command) {
-    m_DataSize = GetSize(command);
-    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
-    Encode(command, m_Data.get());
-  }
-
-  unsigned Id() const override {
-    return static_cast<unsigned>(CommandId::ID_META_USM_WRITER_EVENT);
-  }
-};
+using UsmWriterEventCommandSerializer =
+    CustomCommandSerializer<UsmWriterEventCommand, CommandId::ID_META_USM_WRITER_EVENT>;
 
 // What the host wrote to an allocation of host or shared memory of
 // cl_intel_unified_shared_memory, which it writes without a command, since the memory was last
@@ -233,8 +218,7 @@ inline void Encode(const UsmMemoryUpdateCommand& command, char* dest) {
   Encode(dest, offset, command.m_Key);
   Encode(dest, offset, command.m_ThreadId);
   Encode(dest, offset, command.m_Address);
-  Encode(dest, offset, static_cast<uint64_t>(command.m_WriterEvents.size()));
-  EncodeElements(dest, offset, command.m_WriterEvents);
+  EncodeCounted(dest, offset, command.m_WriterEvents);
   Encode(dest, offset, static_cast<uint64_t>(command.m_Regions.size()));
   for (const auto& region : command.m_Regions) {
     Encode(dest, offset, region.Offset);
@@ -260,18 +244,8 @@ inline void Decode(const char* src, UsmMemoryUpdateCommand& command) {
   }
 }
 
-class UsmMemoryUpdateCommandSerializer : public stream::CommandSerializer {
-public:
-  explicit UsmMemoryUpdateCommandSerializer(const UsmMemoryUpdateCommand& command) {
-    m_DataSize = GetSize(command);
-    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
-    Encode(command, m_Data.get());
-  }
-
-  unsigned Id() const override {
-    return static_cast<unsigned>(CommandId::ID_META_USM_MEMORY_UPDATE);
-  }
-};
+using UsmMemoryUpdateCommandSerializer =
+    CustomCommandSerializer<UsmMemoryUpdateCommand, CommandId::ID_META_USM_MEMORY_UPDATE>;
 
 // The contents of a buffer, which the state restore of a subcapture writes: the bytes the buffer
 // held when the range started, with the addresses of shared virtual memory and of unified shared
@@ -317,17 +291,7 @@ inline void Decode(const char* src, BufferContentsCommand& command) {
   Decode(src, offset, command.m_Data);
 }
 
-class BufferContentsCommandSerializer : public stream::CommandSerializer {
-public:
-  explicit BufferContentsCommandSerializer(const BufferContentsCommand& command) {
-    m_DataSize = GetSize(command);
-    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
-    Encode(command, m_Data.get());
-  }
-
-  unsigned Id() const override {
-    return static_cast<unsigned>(CommandId::ID_META_BUFFER_CONTENTS);
-  }
-};
+using BufferContentsCommandSerializer =
+    CustomCommandSerializer<BufferContentsCommand, CommandId::ID_META_BUFFER_CONTENTS>;
 
 } // namespace gits::opencl

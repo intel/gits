@@ -596,20 +596,8 @@ bool UsmMemoryService::ReadByCommandAt(uint64_t address,
   }
   const uint64_t kept = KeepLocked(queueKey, marker ? nullptr : event, 1);
   auto& readers = allocations[0]->second.Readers;
-  bool callback = false;
   // As for WrittenLocked, the marker stands for the earlier readers of the queue.
-  if (marker) {
-    for (auto it = readers.begin(); it != readers.end();) {
-      if (it->Queue == queue) {
-        callback = callback || it->Callback;
-        DropLocked(it->Event);
-        ReleaseKeptLocked(it->Kept);
-        it = readers.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
+  const bool callback = marker && DropQueueLocked(readers, queue);
   readers.push_back({queue, kept, event, callback});
   return true;
 }
@@ -830,21 +818,25 @@ void UsmMemoryService::WrittenLocked(const std::vector<Allocations::iterator>& a
   const uint64_t kept = KeepLocked(queueKey, marker ? nullptr : event, allocations.size());
   for (const auto allocation : allocations) {
     auto& pending = allocation->second.Pending;
-    bool callback = false;
-    if (marker) {
-      for (auto it = pending.begin(); it != pending.end();) {
-        if (it->Queue == queue) {
-          callback = callback || it->Callback;
-          DropLocked(it->Event);
-          ReleaseKeptLocked(it->Kept);
-          it = pending.erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
+    const bool callback = marker && DropQueueLocked(pending, queue);
     pending.push_back({queue, kept, event, callback});
   }
+}
+
+bool UsmMemoryService::DropQueueLocked(std::vector<PendingCommand>& commands,
+                                       cl_command_queue queue) {
+  bool callback = false;
+  for (auto it = commands.begin(); it != commands.end();) {
+    if (it->Queue == queue) {
+      callback = callback || it->Callback;
+      DropLocked(it->Event);
+      ReleaseKeptLocked(it->Kept);
+      it = commands.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return callback;
 }
 
 std::vector<cl_event> UsmMemoryService::PinLocked(

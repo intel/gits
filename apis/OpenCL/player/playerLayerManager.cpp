@@ -40,9 +40,7 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
   if (cfg.common.player.execute) {
     auto logClErrorLayer = std::make_unique<LogClErrorLayer>();
     m_LogClErrorLayer = logClErrorLayer.get();
-    m_PreLayers.push_back(logClErrorLayer.get());
-    m_PostLayers.push_back(logClErrorLayer.get());
-    m_LayersOwner.push_back(std::move(logClErrorLayer));
+    AddLayer(std::move(logClErrorLayer), true, true);
   }
 
   const auto& subcapture = cfg.common.player.subcapture;
@@ -64,23 +62,14 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
             ? std::make_unique<SubcaptureLayer>(*launches, subcapture.opencl.launches, pendingCalls)
             : std::make_unique<SubcaptureLayer>(*frames, subcapture.frames, pendingCalls);
     m_SubcaptureLayer = subcaptureLayer.get();
-    m_PreLayers.push_back(subcaptureLayer.get());
-    m_PostLayers.push_back(subcaptureLayer.get());
-    m_LayersOwner.push_back(std::move(subcaptureLayer));
+    AddLayer(std::move(subcaptureLayer), true, true);
   }
 
   m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
   const bool tracesPreCalls = m_TraceLayerGroup->TracesPreCalls();
   const bool tracesPostCalls = m_TraceLayerGroup->TracesPostCalls();
   if (tracesPreCalls || tracesPostCalls) {
-    auto traceLayer = m_TraceLayerGroup->CreateLayer();
-    if (tracesPreCalls) {
-      m_PreLayers.push_back(traceLayer.get());
-    }
-    if (tracesPostCalls) {
-      m_PostLayers.push_back(traceLayer.get());
-    }
-    m_LayersOwner.push_back(std::move(traceLayer));
+    AddLayer(m_TraceLayerGroup->CreateLayer(), tracesPreCalls, tracesPostCalls);
   }
 
   m_PluginService = std::make_unique<PluginService>();
@@ -93,6 +82,16 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
       m_PostLayers.push_back(layer);
     }
   }
+}
+
+void PlayerLayerManager::AddLayer(std::unique_ptr<Layer> layer, bool pre, bool post) {
+  if (pre) {
+    m_PreLayers.push_back(layer.get());
+  }
+  if (post) {
+    m_PostLayers.push_back(layer.get());
+  }
+  m_LayersOwner.push_back(std::move(layer));
 }
 
 uint64_t PlayerLayerManager::Shutdown() {

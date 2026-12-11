@@ -131,7 +131,7 @@ inline void HoldIncludeDirectories(const char* command, BuildOptionsArgument& op
     RefuseForStream(command,
                     std::string(command) + " takes headers from the include directory " +
                         option.Path + ", whose files a stream cannot hold: " + failure + ".",
-                    "is given to the trace and plugins as usual");
+                    GIVEN_TO_LAYERS_AS_USUAL);
   }
 }
 

@@ -69,6 +69,20 @@ void DecodeElements(const char* src, uint64_t& offset, std::vector<T>& elements,
   }
 }
 
+// A count, then that many elements.
+template <typename T>
+void EncodeCounted(char* dest, uint64_t& offset, const std::vector<T>& elements) {
+  Encode(dest, offset, static_cast<uint64_t>(elements.size()));
+  EncodeElements(dest, offset, elements);
+}
+
+template <typename T>
+void DecodeCounted(const char* src, uint64_t& offset, std::vector<T>& elements) {
+  uint64_t count{};
+  Decode(src, offset, count);
+  DecodeElements(src, offset, elements, count);
+}
+
 // The byte that says whether a pointer had a value.
 inline void EncodeHasValue(char* dest, uint64_t& offset, bool hasValue) {
   Encode(dest, offset, static_cast<uint8_t>(hasValue ? 1 : 0));
@@ -153,8 +167,7 @@ void Encode(char* dest, uint64_t& offset, const ArrayArgument<T>& arg) {
   if (!arg.HasValue) {
     return;
   }
-  Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
-  EncodeElements(dest, offset, arg.Data);
+  EncodeCounted(dest, offset, arg.Data);
 }
 
 template <typename T>
@@ -164,9 +177,7 @@ void Decode(const char* src, uint64_t& offset, ArrayArgument<T>& arg) {
   if (!arg.HasValue) {
     return;
   }
-  uint64_t count{};
-  Decode(src, offset, count);
-  DecodeElements(src, offset, arg.Data, count);
+  DecodeCounted(src, offset, arg.Data);
 }
 
 // HandleArrayArgument: the count, then the keys.
@@ -186,8 +197,7 @@ void Encode(char* dest, uint64_t& offset, const HandleArrayArgument<T>& arg) {
   if (!arg.HasValue) {
     return;
   }
-  Encode(dest, offset, static_cast<uint64_t>(arg.Key.size()));
-  EncodeElements(dest, offset, arg.Key);
+  EncodeCounted(dest, offset, arg.Key);
 }
 
 template <typename T>
@@ -198,10 +208,8 @@ void Decode(const char* src, uint64_t& offset, HandleArrayArgument<T>& arg) {
   if (!arg.HasValue) {
     return;
   }
-  uint64_t count{};
-  Decode(src, offset, count);
-  DecodeElements(src, offset, arg.Key, count);
-  arg.Value.assign(static_cast<size_t>(count), T{});
+  DecodeCounted(src, offset, arg.Key);
+  arg.Value.assign(arg.Key.size(), T{});
 }
 
 // ArrayOfArrays: the count, then each array as an ArrayArgument.
@@ -428,8 +436,7 @@ void Encode(char* dest, uint64_t& offset, const PropertiesArgument<Kind>& arg) {
   for (const size_t place : arg.Places(PropertyValue::UnsupportedHandle)) {
     elements[place] = 0;
   }
-  Encode(dest, offset, static_cast<uint64_t>(elements.size()));
-  EncodeElements(dest, offset, elements);
+  EncodeCounted(dest, offset, elements);
 }
 
 template <typename Kind>
@@ -441,9 +448,7 @@ void Decode(const char* src, uint64_t& offset, PropertiesArgument<Kind>& arg) {
   if (!arg.HasValue) {
     return;
   }
-  uint64_t count{};
-  Decode(src, offset, count);
-  DecodeElements(src, offset, arg.Value, count);
+  DecodeCounted(src, offset, arg.Value);
   // The keys stay in the places of the devices: a zero there would end a list of devices.
   for (const size_t place : arg.DevicePlaces()) {
     arg.DeviceKeys.push_back(static_cast<GITSKey>(arg.Value[place]));
@@ -490,8 +495,7 @@ inline void Encode(char* dest, uint64_t& offset, const MappedPointerArgument& ar
   Encode(dest, offset, arg.Value);
   EncodeHasValue(dest, offset, arg.HasData);
   if (arg.HasData) {
-    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
-    EncodeElements(dest, offset, arg.Data);
+    EncodeCounted(dest, offset, arg.Data);
   }
 }
 
@@ -500,9 +504,7 @@ inline void Decode(const char* src, uint64_t& offset, MappedPointerArgument& arg
   Decode(src, offset, arg.Value);
   arg.HasData = DecodeHasValue(src, offset);
   if (arg.HasData) {
-    uint64_t count{};
-    Decode(src, offset, count);
-    DecodeElements(src, offset, arg.Data, count);
+    DecodeCounted(src, offset, arg.Data);
   }
 }
 
@@ -530,8 +532,7 @@ inline uint64_t GetSize(const SvmPointerArrayArgument& arg) {
 inline void Encode(char* dest, uint64_t& offset, const SvmPointerArrayArgument& arg) {
   EncodeHasValue(dest, offset, arg.HasValue);
   if (arg.HasValue) {
-    Encode(dest, offset, static_cast<uint64_t>(arg.Value.size()));
-    EncodeElements(dest, offset, arg.Value);
+    EncodeCounted(dest, offset, arg.Value);
   }
 }
 
@@ -540,9 +541,7 @@ inline void Decode(const char* src, uint64_t& offset, SvmPointerArrayArgument& a
   arg.Replayed.clear();
   arg.HasValue = DecodeHasValue(src, offset);
   if (arg.HasValue) {
-    uint64_t count{};
-    Decode(src, offset, count);
-    DecodeElements(src, offset, arg.Value, count);
+    DecodeCounted(src, offset, arg.Value);
   }
 }
 
@@ -556,17 +555,14 @@ inline uint64_t GetSize(const SvmOrHostPointerArgument& arg) {
 inline void Encode(char* dest, uint64_t& offset, const SvmOrHostPointerArgument& arg) {
   Encode(dest, offset, arg.Value);
   EncodeHasValue(dest, offset, arg.InHostMemory);
-  Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
-  EncodeElements(dest, offset, arg.Data);
+  EncodeCounted(dest, offset, arg.Data);
 }
 
 inline void Decode(const char* src, uint64_t& offset, SvmOrHostPointerArgument& arg) {
   arg.Data.clear();
   Decode(src, offset, arg.Value);
   arg.InHostMemory = DecodeHasValue(src, offset);
-  uint64_t count{};
-  Decode(src, offset, count);
-  DecodeElements(src, offset, arg.Data, count);
+  DecodeCounted(src, offset, arg.Data);
 }
 
 // KernelExecInfoArgument: whether there is a value, then Pointers as SvmPointerArrayArgument
@@ -581,8 +577,7 @@ inline void Encode(char* dest, uint64_t& offset, const KernelExecInfoArgument& a
   EncodeHasValue(dest, offset, arg.HasValue);
   if (arg.HasValue) {
     Encode(dest, offset, arg.Pointers);
-    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
-    EncodeElements(dest, offset, arg.Data);
+    EncodeCounted(dest, offset, arg.Data);
   }
 }
 
@@ -592,9 +587,7 @@ inline void Decode(const char* src, uint64_t& offset, KernelExecInfoArgument& ar
   arg.HasValue = DecodeHasValue(src, offset);
   if (arg.HasValue) {
     Decode(src, offset, arg.Pointers);
-    uint64_t count{};
-    Decode(src, offset, count);
-    DecodeElements(src, offset, arg.Data, count);
+    DecodeCounted(src, offset, arg.Data);
   }
 }
 
@@ -630,8 +623,7 @@ inline void Encode(char* dest, uint64_t& offset, const BuildOptionsArgument& arg
       Encode(dest, offset, static_cast<uint64_t>(file.Name.size()));
       std::memcpy(dest + offset, file.Name.data(), file.Name.size());
       offset += file.Name.size();
-      Encode(dest, offset, static_cast<uint64_t>(file.Data.size()));
-      EncodeElements(dest, offset, file.Data);
+      EncodeCounted(dest, offset, file.Data);
     }
   }
 }
@@ -656,8 +648,7 @@ inline void Decode(const char* src, uint64_t& offset, BuildOptionsArgument& arg)
       Decode(src, offset, count);
       file.Name.assign(src + offset, ElementBytes(count, sizeof(char)));
       offset += count;
-      Decode(src, offset, count);
-      DecodeElements(src, offset, file.Data, count);
+      DecodeCounted(src, offset, file.Data);
     }
   }
 }
@@ -842,12 +833,10 @@ inline void Encode(char* dest, uint64_t& offset, const InfoQueryArgument& arg) {
   Encode(dest, offset, static_cast<uint8_t>(arg.ContentType));
   switch (arg.ContentType) {
   case InfoQueryArgument::Content::Data:
-    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
-    EncodeElements(dest, offset, arg.Data);
+    EncodeCounted(dest, offset, arg.Data);
     break;
   case InfoQueryArgument::Content::Handles:
-    Encode(dest, offset, static_cast<uint64_t>(arg.Keys.size()));
-    EncodeElements(dest, offset, arg.Keys);
+    EncodeCounted(dest, offset, arg.Keys);
     break;
   case InfoQueryArgument::Content::ContextProperties:
     EncodeContextProperties(dest, offset, arg.GetElements<cl_context_properties>(), arg.KeyAt(0),
@@ -943,8 +932,7 @@ inline void Encode(char* dest, uint64_t& offset, const KernelArgValueArgument& a
   }
   Encode(dest, offset, static_cast<uint8_t>(arg.ContentType));
   if (arg.ContentType == KernelArgValueArgument::Content::Data) {
-    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
-    EncodeElements(dest, offset, arg.Data);
+    EncodeCounted(dest, offset, arg.Data);
   } else {
     Encode(dest, offset, arg.Key);
   }
@@ -961,9 +949,7 @@ inline void Decode(const char* src, uint64_t& offset, KernelArgValueArgument& ar
   arg.ContentType = DecodeContentType(src, offset, KernelArgValueArgument::Content::Sampler,
                                       "the value of a kernel argument");
   if (arg.ContentType == KernelArgValueArgument::Content::Data) {
-    uint64_t count{};
-    Decode(src, offset, count);
-    DecodeElements(src, offset, arg.Data, count);
+    DecodeCounted(src, offset, arg.Data);
   } else {
     Decode(src, offset, arg.Key);
     arg.Data.assign(sizeof(void*), uint8_t{0});

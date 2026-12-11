@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cwctype>
 #include <filesystem>
 #include <optional>
@@ -124,16 +125,10 @@ struct IncludeDirectoryPlace {
 inline std::vector<std::optional<IncludeDirectoryPlace>> PlaceIncludeDirectories(
     const std::vector<std::string>& paths, const std::vector<bool>& held) {
   const auto same = [](const std::wstring& a, const std::wstring& b) {
-    if (a.size() != b.size()) {
-      return false;
-    }
-    for (size_t i = 0; i < a.size(); ++i) {
-      if (std::towlower(a[i]) != std::towlower(b[i])) {
-        return false;
-      }
-    }
-    return true;
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [](wchar_t x, wchar_t y) { return std::towlower(x) == std::towlower(y); });
   };
+  const auto isHeld = [&](size_t i) { return i < held.size() && held[i]; };
   // The beginning of a path, its root or the ".." it begins with, and the names after it. A
   // lexically normal path has ".." only at its beginning.
   struct Split {
@@ -160,7 +155,7 @@ inline std::vector<std::optional<IncludeDirectoryPlace>> PlaceIncludeDirectories
   std::vector<size_t> firsts;
   std::vector<size_t> shared;
   for (size_t i = 0; i < paths.size(); ++i) {
-    if (i >= held.size() || !held[i]) {
+    if (!isHeld(i)) {
       continue;
     }
     size_t group = 0;
@@ -182,7 +177,7 @@ inline std::vector<std::optional<IncludeDirectoryPlace>> PlaceIncludeDirectories
   }
   std::vector<std::optional<IncludeDirectoryPlace>> places(paths.size());
   for (size_t i = 0; i < paths.size(); ++i) {
-    if (i >= held.size() || !held[i]) {
+    if (!isHeld(i)) {
       continue;
     }
     std::filesystem::path relative;

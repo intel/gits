@@ -95,8 +95,7 @@ inline std::string InteropContextRefusal(const cl_context_properties* properties
 inline void UpdateHandle(CaptureManager& manager, ContextPropertiesArgument& arg) {
   const std::string refusal = InteropContextRefusal(arg.Value.data(), arg.Value.size());
   if (!refusal.empty()) {
-    RefuseForStream("the command that creates the context", refusal,
-                    "is given to the trace and plugins as usual");
+    RefuseForStream("the command that creates the context", refusal, GIVEN_TO_LAYERS_AS_USUAL);
   }
   arg.PlatformKey = GetHandleKey(manager, arg.GetPlatform());
   arg.GlContextKey =

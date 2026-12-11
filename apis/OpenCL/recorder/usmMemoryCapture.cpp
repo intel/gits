@@ -191,7 +191,7 @@ void WarnOfConcurrentAccess(cl_context context,
             "(OpenCL.Recorder.UsmHostWritesOnly). Set to false, the option records each page "
             "the host wrote whole, with what a device wrote to it, which can hide the results "
             "of the replay, and not what the host writes while kernels run.",
-            "is given to the trace and plugins as usual");
+            GIVEN_TO_LAYERS_AS_USUAL);
       }
       warned.store(true, std::memory_order_release);
       WarnOnce("A device lets the host use host or shared memory of "
@@ -218,7 +218,7 @@ void RefuseWithoutMarker(const char* command) {
                       " to tell when the command, which may use host or shared memory of "
                       "cl_intel_unified_shared_memory, ended. Record the stream on a system "
                       "with more resources.",
-                  "is given to the trace and plugins as usual");
+                  GIVEN_TO_LAYERS_AS_USUAL);
 }
 
 // Follows what kernels reach, the commands that may write host and shared memory or read it
@@ -495,7 +495,7 @@ void WatchUsmAccesses() {
                       "The OpenCL recorder could not register a handler of the faults of "
                       "accesses to shared memory of cl_intel_unified_shared_memory, through "
                       "which it learns that the driver moved the memory back to the host.",
-                      "is given to the trace and plugins as usual");
+                      GIVEN_TO_LAYERS_AS_USUAL);
     }
   });
 }
@@ -532,7 +532,7 @@ void CaptureUsmOfMemObject(const char* command, cl_mem_flags flags, const void* 
                         "and kernels write it through the object, so a stream cannot hold what "
                         "either wrote. The OpenCL recorder does not support memory objects that "
                         "use such memory.",
-                    "is given to the trace and plugins as usual");
+                    GIVEN_TO_LAYERS_AS_USUAL);
     return;
   }
   CaptureUsmAt(hostPtr);
@@ -571,7 +571,7 @@ void CheckSvmAllocation(cl_svm_mem_flags flags) {
         "(OpenCL.Recorder.UsmHostWritesOnly). Set to false, the option records each page the "
         "host wrote whole, with what a device wrote to it, which can hide the results of the "
         "replay, and not what the host writes while kernels run.",
-        "is given to the trace and plugins as usual");
+        GIVEN_TO_LAYERS_AS_USUAL);
   } else if (RecordingEnabled()) {
     WarnOnce("clSVMAlloc asks for fine-grained shared virtual memory with atomics "
              "(CL_MEM_SVM_ATOMICS), which the host may use while a kernel uses it. The OpenCL "

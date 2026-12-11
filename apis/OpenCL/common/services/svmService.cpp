@@ -15,6 +15,17 @@
 
 namespace gits::opencl {
 
+namespace {
+
+constexpr size_t WORD = sizeof(uint64_t);
+
+// The offset of the first word aligned as an address in memory that starts at `address`.
+size_t FirstAlignedWord(uintptr_t address) {
+  return (WORD - address % WORD) % WORD;
+}
+
+} // namespace
+
 SvmService& SvmService::Get() {
   static SvmService* instance = new SvmService();
   return *instance;
@@ -107,16 +118,10 @@ size_t SvmService::TranslateAddresses(uint8_t* data,
                                       size_t* ambiguous) {
   const std::lock_guard lock(m_Mutex);
   const auto target = reinterpret_cast<uintptr_t>(destination);
-  auto holding = m_ByReplayed.upper_bound(target);
-  if (holding == m_ByReplayed.begin()) {
+  if (FindReplayedLocked(target) == m_ByReplayed.end()) {
     return 0;
   }
-  --holding;
-  if (target - holding->first >= holding->second->second.Size) {
-    return 0;
-  }
-  constexpr size_t WORD = sizeof(uint64_t);
-  return TranslateWordsLocked(data, size, (WORD - target % WORD) % WORD, ambiguous);
+  return TranslateWordsLocked(data, size, FirstAlignedWord(target), ambiguous);
 }
 
 size_t SvmService::TranslateValueAddresses(uint8_t* data, size_t size, size_t* ambiguous) {
@@ -132,7 +137,6 @@ size_t SvmService::TranslateWordsLocked(uint8_t* data,
                                         size_t first,
                                         size_t* ambiguous) const {
   size_t translated = 0;
-  constexpr size_t WORD = sizeof(uint64_t);
   for (size_t offset = first; offset + WORD <= size; offset += WORD) {
     uint64_t word{};
     std::memcpy(&word, data + offset, WORD);
@@ -158,27 +162,16 @@ size_t SvmService::RecordedAddresses(uint8_t* data,
   if (m_ByReplayed.empty()) {
     return 0;
   }
-  // The allocation that holds `address` in the replay, or that ends at it if `end`.
-  const auto find = [&](uint64_t address, bool end) {
-    const uint64_t byte = address - (end ? 1 : 0);
-    auto it = m_ByReplayed.upper_bound(byte);
-    if (it == m_ByReplayed.begin()) {
-      return none;
-    }
-    --it;
-    return byte - it->first < it->second->second.Size ? it : none;
-  };
   size_t changed = 0;
-  constexpr size_t WORD = sizeof(uint64_t);
   const auto start = reinterpret_cast<uintptr_t>(source);
-  for (size_t offset = (WORD - start % WORD) % WORD; offset + WORD <= size; offset += WORD) {
+  for (size_t offset = FirstAlignedWord(start); offset + WORD <= size; offset += WORD) {
     uint64_t word{};
     std::memcpy(&word, data + offset, WORD);
     if (word == 0) {
       continue;
     }
-    const auto holding = find(word, false);
-    const auto ending = find(word, true);
+    const auto holding = FindReplayedLocked(word);
+    const auto ending = FindReplayedLocked(word - 1);
     const auto allocation = holding != none ? holding : ending;
     if (allocation == none) {
       continue;
@@ -194,6 +187,15 @@ size_t SvmService::RecordedAddresses(uint8_t* data,
     }
   }
   return changed;
+}
+
+SvmService::ByReplayed::const_iterator SvmService::FindReplayedLocked(uint64_t replayed) const {
+  auto it = m_ByReplayed.upper_bound(replayed);
+  if (it == m_ByReplayed.begin()) {
+    return m_ByReplayed.end();
+  }
+  --it;
+  return replayed - it->first < it->second->second.Size ? it : m_ByReplayed.end();
 }
 
 void* SvmService::FindLocked(uint64_t recorded) const {

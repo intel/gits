@@ -180,8 +180,25 @@ cl_event* EventOf(HandleArrayArgument<cl_event>& event, cl_bool blocking, cl_eve
   return event.HasValue || blocking == CL_FALSE ? OutputHandles(event, 1) : &own;
 }
 
+// The event an enqueue that returned `result` wrote, which `command` names.
+void UpdateEnqueuedEvent(const char* command, cl_int result, HandleArrayArgument<cl_event>& event) {
+  if (result == CL_SUCCESS) {
+    UpdateCreatedHandles(command, event);
+  } else {
+    DiscardOutput(event);
+  }
+}
+
 // What a runner gave the driver with an enqueue, besides the arguments its command holds.
 struct EnqueuedMemory {
+  // Memory of the player of `size` bytes, at least one, for the memory of the host the command
+  // fills, all of which the layers see once a blocking call completed.
+  void* FillHost(size_t size) {
+    Filled.resize(std::max<size_t>(size, 1));
+    Exposed = Filled.size();
+    return Filled.data();
+  }
+
   // The memory of the host the command fills, of which the layers see `Exposed` bytes once a
   // blocking call completed (Command::m_HostMemory).
   std::vector<uint8_t> Filled;
@@ -360,6 +377,38 @@ private:
 CallbackFrees& GetCallbackFrees() {
   static CallbackFrees frees;
   return frees;
+}
+
+// Warns that the map `command` of the object `memObject` returned no address in the replay, if
+// it returned one when the stream was recorded (`recorded`).
+void WarnMapFailed(const char* command, GITSKey memObject, uint64_t recorded) {
+  if (recorded != 0) {
+    LOG_WARNING << command << ": the map of the object O" << memObject
+                << " returned no address in the replay, but succeeded in the stream. The "
+                   "commands that unmap the region lose the data written to it.";
+  }
+}
+
+// After `command`, an allocation `name`, allocated `allocated` in the replay: the memory the
+// stream names, `command.m_Return`, is that memory (see SvmService). Memory the application did
+// not get when it was recorded is freed again with `freeMemory`. Memory the recorder takes for
+// zero pages is zeroed if `zero` (ZeroPages).
+template <typename CommandT, typename FreeMemory>
+void KeepAllocated(
+    const char* name, CommandT& command, void* allocated, bool zero, FreeMemory freeMemory) {
+  if (command.m_Return.Value == 0) {
+    if (allocated != nullptr) {
+      freeMemory(command.m_context.Value, allocated);
+    }
+  } else if (allocated != nullptr) {
+    if (zero) {
+      ZeroPages(allocated, static_cast<size_t>(command.m_size.Value));
+    }
+    SvmService::Get().Allocated(command.m_Return.Value, command.m_size.Value, allocated);
+  } else {
+    LOG_WARNING << name << " allocated no memory in the replay, but " << command.m_size.Value
+                << " bytes when it was recorded. The commands that use the memory fail.";
+  }
 }
 
 // The memory of the replay that `buffer` uses, if the buffer was created with
@@ -621,23 +670,13 @@ void clEnqueueReadBufferRunner::Run() {
   EnqueuedMemory memory;
   cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
-    void* ptr = nullptr;
-    if (command.m_ptr.InHostMemory) {
-      memory.Filled.resize(std::max<size_t>(command.m_size.Value, 1));
-      memory.Exposed = memory.Filled.size();
-      ptr = memory.Filled.data();
-    } else {
-      ptr = SvmAddress(command.m_ptr.Value);
-    }
+    void* ptr = command.m_ptr.InHostMemory ? memory.FillHost(command.m_size.Value)
+                                           : SvmAddress(command.m_ptr.Value);
     command.m_Return.Value = g_DispatchTable.clEnqueueReadBuffer.load(std::memory_order_acquire)(
         command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
         command.m_offset.Value, command.m_size.Value, ptr, command.m_num_events_in_wait_list.Value,
         InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueReadBuffer", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueReadBuffer", command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               std::move(memory));
@@ -670,11 +709,7 @@ void clEnqueueWriteBufferRunner::Run() {
         command.m_offset.Value, command.m_size.Value, InputPointer(command.m_ptr),
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
         EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueWriteBuffer", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueWriteBuffer", command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               {.Read = &command.m_ptr.Data});
@@ -704,11 +739,7 @@ void clEnqueueFillBufferRunner::Run() {
         command.m_pattern_size.Value, command.m_offset.Value, command.m_size.Value,
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
         OutputHandles(command.m_event, 1));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueFillBuffer", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueFillBuffer", command.m_Return.Value, command.m_event);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -731,21 +762,20 @@ bool Coordinates(const ArrayArgument<uint64_t>& arg, size_t (&coordinates)[N]) {
   return true;
 }
 
-// The memory a read of a region of an image fills: as many bytes as the region takes. The
-// stream holds no size, so the player asks the driver for the size of a pixel, as the recorder
-// did. A read of an image the driver does not know gets one byte: the command fails.
-std::vector<uint8_t> MemoryOfImageRead(cl_mem image,
-                                       const ArrayArgument<uint64_t>& region,
-                                       size_t rowPitch,
-                                       size_t slicePitch) {
+// The bytes a read of a region of an image fills: as many as the region takes. The stream holds
+// no size, so the player asks the driver for the size of a pixel, as the recorder did. A read of
+// an image the driver does not know gets zero, for which FillHost gives one byte: the command
+// fails.
+size_t ImageReadBytes(cl_mem image,
+                      const ArrayArgument<uint64_t>& region,
+                      size_t rowPitch,
+                      size_t slicePitch) {
   size_t extent[3]{};
   ImageProperties properties;
-  size_t bytes = 0;
-  if (Coordinates(region, extent) && QueryImageProperties(image, properties)) {
-    bytes =
-        ImageEnqueueExtent(properties.ElementSize, properties.Type, extent, rowPitch, slicePitch);
+  if (!Coordinates(region, extent) || !QueryImageProperties(image, properties)) {
+    return 0;
   }
-  return std::vector<uint8_t>(std::max<size_t>(bytes, 1));
+  return ImageEnqueueExtent(properties.ElementSize, properties.Type, extent, rowPitch, slicePitch);
 }
 
 // The pitch a map wrote, or zero if there is none.
@@ -788,10 +818,8 @@ void clEnqueueReadImageRunner::Run() {
   if (manager.ExecuteCommands()) {
     void* ptr = nullptr;
     if (command.m_ptr.InHostMemory) {
-      memory.Filled = MemoryOfImageRead(command.m_image.Value, command.m_region,
-                                        command.m_row_pitch.Value, command.m_slice_pitch.Value);
-      memory.Exposed = memory.Filled.size();
-      ptr = memory.Filled.data();
+      ptr = memory.FillHost(ImageReadBytes(command.m_image.Value, command.m_region,
+                                           command.m_row_pitch.Value, command.m_slice_pitch.Value));
     } else {
       ptr = SvmAddress(command.m_ptr.Value);
     }
@@ -803,11 +831,7 @@ void clEnqueueReadImageRunner::Run() {
         Coordinates(command.m_region, region) ? region : nullptr, command.m_row_pitch.Value,
         command.m_slice_pitch.Value, ptr, command.m_num_events_in_wait_list.Value,
         InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueReadImage", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueReadImage", command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               std::move(memory));
@@ -839,11 +863,7 @@ void clEnqueueWriteImageRunner::Run() {
         command.m_input_slice_pitch.Value, InputPointer(command.m_ptr),
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
         EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueWriteImage", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueWriteImage", command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               {.Read = &command.m_ptr.Data});
@@ -879,9 +899,7 @@ void clEnqueueReadBufferRectRunner::Run() {
                                ? HostRectBytes(hostOrigin, region, command.m_host_row_pitch.Value,
                                                command.m_host_slice_pitch.Value)
                                : 0;
-      memory.Filled.resize(std::max<size_t>(bytes, 1));
-      memory.Exposed = memory.Filled.size();
-      ptr = memory.Filled.data();
+      ptr = memory.FillHost(bytes);
     } else {
       ptr = SvmAddress(command.m_ptr.Value);
     }
@@ -894,11 +912,7 @@ void clEnqueueReadBufferRectRunner::Run() {
             command.m_buffer_slice_pitch.Value, command.m_host_row_pitch.Value,
             command.m_host_slice_pitch.Value, ptr, command.m_num_events_in_wait_list.Value,
             InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueReadBufferRect", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueReadBufferRect", command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               std::move(memory));
@@ -957,11 +971,7 @@ void clEnqueueWriteBufferRectRunner::Run() {
             command.m_host_slice_pitch.Value, InputPointer(command.m_ptr),
             command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
             EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueWriteBufferRect", command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent("clEnqueueWriteBufferRect", command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               {.Read = &command.m_ptr.Data});
@@ -1024,11 +1034,7 @@ void clEnqueueMapImageRunner::Run() {
       manager.GetHostMemoryService().Mapped(command.m_image.Key, command.m_Return.Value,
                                             mappedRegion);
     } else {
-      if (command.m_Return.Value != 0) {
-        LOG_WARNING << "clEnqueueMapImage: the map of the object O" << command.m_image.Key
-                    << " returned no address in the replay, but succeeded in the stream. The "
-                       "commands that unmap the region lose the data written to it.";
-      }
+      WarnMapFailed("clEnqueueMapImage", command.m_image.Key, command.m_Return.Value);
       DiscardOutput(command.m_event);
       DiscardOutput(command.m_image_row_pitch);
       DiscardOutput(command.m_image_slice_pitch);
@@ -1073,11 +1079,7 @@ void clEnqueueMapBufferRunner::Run() {
       manager.GetHostMemoryService().Mapped(command.m_buffer.Key, command.m_Return.Value,
                                             MappedRegion{mapped});
     } else {
-      if (command.m_Return.Value != 0) {
-        LOG_WARNING << "clEnqueueMapBuffer: the map of the object O" << command.m_buffer.Key
-                    << " returned no address in the replay, but succeeded in the stream. The "
-                       "commands that unmap the region lose the data written to it.";
-      }
+      WarnMapFailed("clEnqueueMapBuffer", command.m_buffer.Key, command.m_Return.Value);
       DiscardOutput(command.m_event);
     }
   }
@@ -1145,21 +1147,10 @@ void clSVMAllocRunner::Run() {
     void* allocated = g_DispatchTable.clSVMAlloc.load(std::memory_order_acquire)(
         command.m_context.Value, command.m_flags.Value, command.m_size.Value,
         command.m_alignment.Value);
-    if (command.m_Return.Value == 0) {
-      if (allocated != nullptr) {
-        g_DispatchTable.clSVMFree.load(std::memory_order_acquire)(command.m_context.Value,
-                                                                  allocated);
-      }
-    } else if (allocated != nullptr) {
-      // Fine-grained memory, which the recorder takes for zero pages.
-      if ((command.m_flags.Value & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0) {
-        ZeroPages(allocated, static_cast<size_t>(command.m_size.Value));
-      }
-      SvmService::Get().Allocated(command.m_Return.Value, command.m_size.Value, allocated);
-    } else {
-      LOG_WARNING << "clSVMAlloc allocated no memory in the replay, but " << command.m_size.Value
-                  << " bytes when it was recorded. The commands that use the memory fail.";
-    }
+    // Fine-grained memory is what the recorder takes for zero pages.
+    KeepAllocated("clSVMAlloc", command, allocated,
+                  (command.m_flags.Value & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0,
+                  g_DispatchTable.clSVMFree.load(std::memory_order_acquire));
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -1203,21 +1194,8 @@ void RunUsmAlloc(const char* name, CommandT& command, bool zero, Allocate alloca
     layer->Pre(command);
   }
   if (manager.ExecuteCommands()) {
-    void* allocated = allocate();
-    if (command.m_Return.Value == 0) {
-      if (allocated != nullptr) {
-        g_DispatchTable.clMemFreeINTEL.load(std::memory_order_acquire)(command.m_context.Value,
-                                                                       allocated);
-      }
-    } else if (allocated != nullptr) {
-      if (zero) {
-        ZeroPages(allocated, static_cast<size_t>(command.m_size.Value));
-      }
-      SvmService::Get().Allocated(command.m_Return.Value, command.m_size.Value, allocated);
-    } else {
-      LOG_WARNING << name << " allocated no memory in the replay, but " << command.m_size.Value
-                  << " bytes when it was recorded. The commands that use the memory fail.";
-    }
+    KeepAllocated(name, command, allocate(), zero,
+                  g_DispatchTable.clMemFreeINTEL.load(std::memory_order_acquire));
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -1483,11 +1461,7 @@ void RunFill(const char* name,
         command.m_command_queue.Value, filled, InputPointer(command.m_pattern),
         command.m_pattern_size.Value, command.m_size.Value, command.m_num_events_in_wait_list.Value,
         InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles(name, command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent(name, command.m_Return.Value, command.m_event);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -1553,11 +1527,7 @@ void RunCopy(const char* name, CommandT& command, cl_bool blocking, RealFunction
         command.m_command_queue.Value, NonBlocking(blocking), dst, InputPointer(source),
         command.m_size.Value, command.m_num_events_in_wait_list.Value,
         InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
-    if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles(name, command.m_event);
-    } else {
-      DiscardOutput(command.m_event);
-    }
+    UpdateEnqueuedEvent(name, command.m_Return.Value, command.m_event);
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               std::move(memory));

@@ -198,7 +198,7 @@ bool Check(const char* command, const char* name, Object object, const void* poi
                     UnknownUsm(command, "that " + std::string(name) +
                                             " is not memory that a device allocated, which the "
                                             "host cannot read."),
-                    "is given to the trace and plugins as usual");
+                    GIVEN_TO_LAYERS_AS_USUAL);
     return true;
   }
   if (*getMemAllocInfo == nullptr) {
@@ -275,7 +275,7 @@ bool SupportsSystemSvm(const char* command, cl_context context) {
                         " supports fine-grained system shared virtual memory, so the recorder "
                         "cannot check that the addresses it passes are in memory a stream can "
                         "hold.",
-                    "is given to the trace and plugins as usual");
+                    GIVEN_TO_LAYERS_AS_USUAL);
     return false;
   }
   if (contextKey != 0) {
@@ -309,7 +309,7 @@ void CheckSystemSvm(const char* command, Object object, const void* pointer) {
                                         "memory that clSVMAlloc allocated, is in unified shared "
                                         "memory or in " +
                                             std::string(SYSTEM_SVM_REASON)),
-                    "is given to the trace and plugins as usual");
+                    GIVEN_TO_LAYERS_AS_USUAL);
     return;
   }
   if (*getMemAllocInfo != nullptr) {
@@ -327,7 +327,7 @@ void CheckSystemSvm(const char* command, Object object, const void* pointer) {
                       "system shared virtual memory "
                       "(CL_DEVICE_SVM_FINE_GRAIN_SYSTEM). The address may be in " +
                       std::string(SYSTEM_SVM_REASON),
-                  "is given to the trace and plugins as usual");
+                  GIVEN_TO_LAYERS_AS_USUAL);
 }
 
 } // namespace
@@ -391,7 +391,7 @@ void CheckKernelExecInfo(cl_kernel kernel,
                   "clSetKernelExecInfo lets a kernel use fine-grained system shared virtual "
                   "memory (CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM), which is " +
                       std::string(SYSTEM_SVM_REASON),
-                  "is given to the trace and plugins as usual");
+                  GIVEN_TO_LAYERS_AS_USUAL);
 }
 
 void LocateAddress(SvmOrHostPointerArgument& arg, const void* address, size_t bytesRead) {

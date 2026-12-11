@@ -15,21 +15,30 @@
 
 namespace gits::opencl {
 
+// The value of the first property `name` in a list of context properties, or 0 if the list is
+// null or has no such property. The list is read as by PlatformOfContextProperties.
+inline cl_context_properties ContextPropertyValue(const cl_context_properties* properties,
+                                                  cl_context_properties name,
+                                                  size_t count) noexcept {
+  if (properties == nullptr) {
+    return 0;
+  }
+  for (size_t i = 0; i + 1 < count && properties[i] != 0; i += 2) {
+    if (properties[i] == name) {
+      return properties[i + 1];
+    }
+  }
+  return 0;
+}
+
 // The platform that CL_CONTEXT_PLATFORM names in a list of context properties, or null if
 // the list is null or names none. The list holds names and values and ends with the name
 // zero. No more than `count` of its elements are read: a list an application passes has
 // only its terminator, a list held as a copy also has a size.
 inline cl_platform_id PlatformOfContextProperties(const cl_context_properties* properties,
                                                   size_t count = SIZE_MAX) noexcept {
-  if (properties == nullptr) {
-    return nullptr;
-  }
-  for (size_t i = 0; i + 1 < count && properties[i] != 0; i += 2) {
-    if (properties[i] == CL_CONTEXT_PLATFORM) {
-      return reinterpret_cast<cl_platform_id>(properties[i + 1]);
-    }
-  }
-  return nullptr;
+  return reinterpret_cast<cl_platform_id>(
+      ContextPropertyValue(properties, CL_CONTEXT_PLATFORM, count));
 }
 
 // Whether the element at `index` of a list of context properties is the value of
@@ -42,15 +51,7 @@ inline bool IsContextPlatformValue(const cl_context_properties* properties, size
 // names none. The list is read as by PlatformOfContextProperties.
 inline const void* GlContextOfContextProperties(const cl_context_properties* properties,
                                                 size_t count = SIZE_MAX) noexcept {
-  if (properties == nullptr) {
-    return nullptr;
-  }
-  for (size_t i = 0; i + 1 < count && properties[i] != 0; i += 2) {
-    if (properties[i] == CL_GL_CONTEXT_KHR) {
-      return reinterpret_cast<const void*>(properties[i + 1]);
-    }
-  }
-  return nullptr;
+  return reinterpret_cast<const void*>(ContextPropertyValue(properties, CL_GL_CONTEXT_KHR, count));
 }
 
 // Whether the element at `index` of a list of context properties is the value of

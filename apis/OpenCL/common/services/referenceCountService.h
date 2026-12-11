@@ -63,6 +63,9 @@ private:
   ReferenceCountService() = default;
   ~ReferenceCountService() = default;
 
+  // Release, with m_Mutex held.
+  bool ReleaseLocked(GITSKey key);
+
   std::mutex m_Mutex;
   std::unordered_map<GITSKey, uint32_t> m_Counts;
   std::unordered_map<GITSKey, GITSKey> m_Parents;

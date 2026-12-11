@@ -36,7 +36,7 @@ void RefuseUnexportedHandle(const char* command, const char* name, uint64_t prop
             "a recorded command exported.";
     reason = text.str();
   }
-  RefuseForStream(command, reason, "is given to the trace and plugins as usual");
+  RefuseForStream(command, reason, GIVEN_TO_LAYERS_AS_USUAL);
 }
 
 void RecordExportedHandle(const HandleArgument<cl_semaphore_khr>& semaphore,

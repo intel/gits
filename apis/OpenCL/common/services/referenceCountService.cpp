@@ -30,12 +30,7 @@ void ReferenceCountService::Retain(GITSKey key) {
 
 bool ReferenceCountService::Release(GITSKey key) {
   const std::lock_guard lock(m_Mutex);
-  const auto it = m_Counts.find(key);
-  if (it == m_Counts.end() || --it->second != 0) {
-    return false;
-  }
-  m_Counts.erase(it);
-  return true;
+  return ReleaseLocked(key);
 }
 
 bool ReferenceCountService::IsCounted(GITSKey key) {
@@ -61,12 +56,16 @@ GITSKey ReferenceCountService::ReleaseParent(GITSKey key) {
   }
   const GITSKey parent = link->second;
   m_Parents.erase(link);
-  const auto it = m_Counts.find(parent);
+  return ReleaseLocked(parent) ? parent : 0;
+}
+
+bool ReferenceCountService::ReleaseLocked(GITSKey key) {
+  const auto it = m_Counts.find(key);
   if (it == m_Counts.end() || --it->second != 0) {
-    return 0;
+    return false;
   }
   m_Counts.erase(it);
-  return parent;
+  return true;
 }
 
 } // namespace gits::opencl

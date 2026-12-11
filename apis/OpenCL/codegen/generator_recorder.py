@@ -342,6 +342,7 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
     in USM_CAPTURE_POINTS, `handle_export` its statement in HANDLE_EXPORTS."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
+    succeeded = success_condition(capture.return_value)
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
     counted = []  # What runs first after the call (located_bytes).
     if system_svm_check is not None:
@@ -370,7 +371,6 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
             gl_object = argument.gl_object
             before.append(f'UpdateGlObject({member}, GlObject::{gl_object.kind.value}, '
                           f'{gl_object.context});')
-            succeeded = success_condition(capture.return_value)
             if succeeded is None:
                 raise ValueError(f'{command.name} takes an object of OpenGL and does not '
                                  f'report whether it succeeded')
@@ -382,7 +382,6 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
                 before.append(f'UpdateHandle(manager, {member});')
             if metadata.external_handles:
                 # The latest export before the command is found by the key of the command.
-                succeeded = success_condition(capture.return_value)
                 if succeeded is None or waits:
                     raise ValueError(f'{command.name} takes external handles, and does not '
                                      f'report whether it succeeded or has no key before the '
@@ -395,8 +394,7 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
                     raise ValueError(f'{command.name}: a generated wrapper needs the bytes '
                                      f'{name} reads (bytes_read)')
                 located, checked = located_bytes(command.name, name, member,
-                                                 metadata.bytes_read,
-                                                 success_condition(capture.return_value))
+                                                 metadata.bytes_read, succeeded)
                 before.extend(located)
                 counted.extend(checked)
             continue
@@ -450,7 +448,6 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
         after.append(f'{_handle_update(value.role)}(manager, command.{member_name(RETURN)});')
-    succeeded = success_condition(value)
     if after_success and succeeded is None:
         raise ValueError(f'{command.name} writes through its parameters and does not '
                          f'report whether it succeeded')
@@ -508,26 +505,19 @@ def generate_recorder_files(
         raise ValueError(f'Commands whose hand-written wrappers record them are not '
                          f'enabled for capture: {", ".join(not_enabled)}')
     recorded = {command.name for command in wrappers if command.enabled}
-    not_recorded = sorted(waiting_commands - recorded)
-    if not_recorded:
-        raise ValueError(f'Waiting commands without a generated wrapper that records them: '
-                         f'{", ".join(not_recorded)}')
-    not_recorded = sorted(set(binary_queries) - recorded)
-    if not_recorded:
-        raise ValueError(f'Queries of program binaries without a generated wrapper that records '
-                         f'them: {", ".join(not_recorded)}')
-    not_recorded = sorted(set(system_svm_checks) - recorded)
-    if not_recorded:
-        raise ValueError(f'Checks of system shared virtual memory without a generated wrapper '
-                         f'that records the command: {", ".join(not_recorded)}')
-    not_recorded = sorted(set(usm_capture_points) - recorded)
-    if not_recorded:
-        raise ValueError(f'Capture points of unified shared memory without a generated wrapper '
-                         f'that records the command: {", ".join(not_recorded)}')
-    not_recorded = sorted(set(handle_exports) - recorded)
-    if not_recorded:
-        raise ValueError(f'Exports of handles without a generated wrapper that records the '
-                         f'command: {", ".join(not_recorded)}')
+    for names, description in (
+            (waiting_commands, 'Waiting commands without a generated wrapper that records them'),
+            (binary_queries,
+             'Queries of program binaries without a generated wrapper that records them'),
+            (system_svm_checks, 'Checks of system shared virtual memory without a generated '
+                                'wrapper that records the command'),
+            (usm_capture_points, 'Capture points of unified shared memory without a generated '
+                                 'wrapper that records the command'),
+            (handle_exports,
+             'Exports of handles without a generated wrapper that records the command')):
+        not_recorded = sorted(set(names) - recorded)
+        if not_recorded:
+            raise ValueError(f'{description}: {", ".join(not_recorded)}')
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
                commands=wrappers,
