@@ -1,0 +1,250 @@
+# OpenCL Backend
+
+This directory contains the work-in-progress OpenCL backend. So far it intercepts the OpenCL calls
+of an application, logs them and forwards them to the real OpenCL library. It does not record or
+replay a stream yet; see [Not implemented yet](#not-implemented-yet).
+
+The backend is built by default (`WITH_OPENCL`) on Windows x64, the only platform it supports so
+far.
+
+Files ending in `Auto` are generated. Edit the corresponding Mako template or Python generator in
+`codegen/` and regenerate instead of editing generated output.
+
+## Layout
+
+| Folder             | Contents |
+| ------------------ | -------- |
+| `codegen/`         | The code generator: Python modules, Mako templates, the supplementary registry and the generator tests. |
+| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, and `contextProperties.h`, which finds the platform in a list of context properties. |
+| `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
+| `recorder/`        | The OpenCL recorder, a static library linked into the GITS recorder library (`gitsRecorder`). |
+| `interceptor/`     | The interceptor, an `OpenCL.dll` that an application loads in place of the real one. |
+| `layer/`           | The layer, a library that the real `OpenCL.dll` loads and passes the calls of the application through. |
+
+## How a call reaches the driver
+
+1. A call of the application arrives at the recorder's wrapper of the command in one of three
+   ways:
+    - through an export of the interceptor, a generated trampoline that forwards to the wrapper,
+    - through the layer: the real OpenCL library, the ICD loader, calls the function the layer
+      gave it for the command, which is the wrapper,
+    - directly, when the application calls a function it obtained from
+      `clGetExtensionFunctionAddress` or `clGetExtensionFunctionAddressForPlatform`, which is
+      the wrapper as well.
+2. The wrapper logs the name of the command and calls the real function through the dispatch
+   table.
+3. The dispatch table holds one real function per command. The first call of a command asks for
+   the real function where the calls of the process come in. The interceptor answers with the
+   export of the ICD loader. The layer answers with the function the loader gave it for the
+   command, which belongs to the next layer or to the loader itself. Either way the loader
+   sends the call to the driver that owns the objects passed in.
+4. The loader has the core API and a few Khronos extensions only, as its exports and in the
+   table it gives to a layer. Every other function exists once per driver, as the pointer the
+   driver returns for its name. The dispatch table keeps these per driver and sends a call to
+   the function of the driver that owns the object the command is called with, identified by the
+   ICD dispatch pointer every OpenCL object starts with. A call with a null object, or with an
+   object of a driver the function was not obtained from, fails with an OpenCL error and reaches
+   no driver.
+
+## Recorder, interceptor and layer
+
+The calls of an application enter GITS through one of two libraries:
+
+- The **interceptor** is an `OpenCL.dll` that the application loads in place of the real one.
+- The **layer** is a layer of the Khronos ICD loader (the `cl_loader_layers` extension): the real
+  `OpenCL.dll` loads it when it is told to and sends every call through it. The application keeps
+  using the real library. It is an OpenCL layer, as `apis/Vulkan/layer` is a Vulkan layer, and
+  not a GITS layer in the sense of `common/layer_interface`.
+
+The recorder owns everything that does not depend on how the calls came in:
+
+- the dispatch table and the routing by driver (`common/dispatch/`, linked into the recorder),
+- the wrappers of all intercepted commands,
+- the handling of the two extension function lookups: which pointer the application gets, and
+  which driver a returned function is bound to,
+- logging and configuration, which the GITS recorder library sets up when it is loaded.
+
+The interceptor and the layer each receive the calls, load the recorder, and give it the source
+of real functions. Their interface to the recorder is `recorder/include/recorderInterface.h`:
+
+- `GITSRecorderOpenCL()`, exported by the GITS recorder library, returns the `IRecorder`.
+- `IRecorder::SetRealFunctionLookup()` hands the recorder a function that returns the real function
+  of a command by name, together with the name the log refers to the caller by. The recorder
+  forwards to the functions of the first such source for as long as the process runs, and
+  its answer tells a later caller so.
+- `IRecorder::GetWrapper()` returns the recorder's wrapper of a command by name.
+- `IRecorder::LogInfo()` and `IRecorder::LogWarning()` write to the GITS log, which only the
+  recorder library has.
+
+Each of them loads the recorder itself, with the loader the other backends use (`CGitsLoader`),
+which is compiled into both libraries as it is into the Vulkan interceptor and layer. The few
+functions that load the recorder and report a failure are in `recorder/include/recorderLoader.h`,
+a header both include. The loader reads `gits_config.yml` from the directory of the library that
+loads the recorder, or from `GITS_CONFIG_DIR` if that is set, and loads `gitsRecorder` from the
+`InstallationPath` given there. The interceptor or the layer and the recorder library then stay
+loaded until the process ends. If loading fails, the failure is reported on the standard error
+stream and to an attached debugger, and the process ends.
+
+### Interceptor
+
+The interceptor (`interceptor/interceptorCustom.cpp`) loads the recorder on the first OpenCL
+call. It then opens `OpenCL.dll` of the Windows system directory and gives the recorder a lookup
+of its exports.
+
+### Layer
+
+The layer (`layer/layerCustom.cpp`) implements the four entry points of `cl_loader_layers`, which
+are its only exports. An ICD loader that is told about the layer asks for its description with
+`clGetLayerInfo` and initializes it with `clInitLayer` or `clInitLayerWithProperties`, depending
+on the version of the loader.
+
+- **Dispatch table.** The loader passes its ICD dispatch table, the `cl_icd_dispatch` of
+  `CL/cl_icd.h`, and the number of its entries. The layer loads the recorder, gives it a lookup
+  into a copy of that table, and returns a table that holds the recorder's wrapper wherever the
+  loader has a function. The two extension function lookups are entries of the table, so every
+  other function reaches the application as a wrapper too, as it does with the interceptor.
+- **Tables of different sizes.** The table of the loader can be shorter or longer than the one
+  GITS was built with. The layer forwards the entries both have and returns null for the rest of
+  its own; the loader calls its own function wherever a layer returns null. Calls to entries
+  that only the loader has are not observed, and the log has a warning that says how many there
+  are.
+- **Members of the table.** The registry declares the table as an opaque type, so its members
+  and their order come from the header. The generated `layer/layerDispatchAuto.h` makes the
+  compiler look for a member of the table for every intercepted command. The build fails if a
+  member does not have the type of its command, and if the header has a member that is not an
+  intercepted command.
+- **Unloading.** The layer keeps the loader that initialized it loaded, so it is initialized once
+  per process and `clDeinitLayer`, which a loader calls before it is unloaded, has nothing to
+  undo. If another OpenCL library in the process initializes the layer again, it gets a table
+  without functions; GITS does not observe the calls made through that library, and the log has
+  a warning.
+
+### Interceptor and layer in one process
+
+The recorder forwards to the real functions of whichever of the two gives it a source of real
+functions first. It tells the other one that another source is in use and logs a warning that
+names both. Each call is still handled once:
+
+- A layer that comes second returns a table without functions to the loader. The calls it
+  would receive may have been through the recorder already, on their way from the interceptor
+  to the OpenCL library, and the layer cannot tell which. The calls are observed once, through
+  the interceptor; calls that reach that OpenCL library in another way are not observed.
+- An interceptor that comes second forwards its calls to the recorder as it always does: they
+  come from the application, so the recorder has not handled them yet. The recorder sends
+  them to the real functions it has from the library that came first.
+
+It is different if the two are configured with different copies of the GITS recorder library.
+The copy that is asked first claims the OpenCL calls of the process, and the other copy refuses
+its caller, so that no call is handled by two recorders. A refused layer returns a table
+without functions. A refused interceptor has no recorder to forward its calls to: it reports
+that on the standard error stream and ends the process.
+
+## Code generation
+
+The `OpenCL_codegen` target runs `codegen/generator.py` when the backend is built. Everything is
+derived from the registry on each run; the repository keeps no transcription of it.
+
+Inputs:
+
+- `third_party/OpenCL-Docs/xml/cl.xml`, the Khronos OpenCL XML registry. The OpenCL-Docs
+  repository is fetched when CMake configures the project, at the commit pinned in
+  `third_party/dependencies.yaml`.
+- `codegen/supplementary_cl.xml`, a registry in the schema of `cl.xml` that describes driver
+  functions the Khronos registry lacks. The generator always merges it.
+- Further supplementary registries passed with `--supplementary-xml`.
+
+
+The generated code is compiled against the Khronos headers in `third_party/OpenCL-Headers`,
+fetched and pinned the same way.
+
+Outputs:
+
+| File                                     | Contents |
+| ---------------------------------------- | -------- |
+| `common/types/clSupplementaryAuto.h`     | C declarations of what the supplementary registries add. |
+| `common/dispatch/clDispatchAuto.h/.cpp`  | The dispatch table, the resolution of real functions and the generated routes by driver. |
+| `recorder/recorderWrappersAuto.cpp`      | The recorder's wrappers and their lookup by name. |
+| `interceptor/interceptorAuto.cpp/.def`   | The interceptor's trampolines and its export list. |
+| `layer/layerDispatchAuto.h`              | The search for the members of the ICD dispatch table among the intercepted commands. |
+| `layer/layerAuto.def`                    | The export list of the layer: its entry points. |
+
+The generator prints a summary of what it covered: the number of commands, the excluded ones with
+the reason, what the recorder, the interceptor and the layer each get, and how the commands are
+routed.
+
+Run the generator tests from `codegen/`:
+
+```
+python -m unittest discover -s tests
+```
+
+## Commands
+
+Every command of the merged registry is intercepted unless its extension is excluded. For each
+intercepted command the generator needs a route to the driver, and stops with an error if it has
+none.
+
+- **Excluding.** `codegen/command_exclusion.py` lists the extensions whose commands are not
+  intercepted, each with the reason. These are `cl_khr_icd` and `cl_loader_layers`: entry points
+  that a driver or a layer implements for the ICD loader, which applications do not call and
+  which a stand-in for the OpenCL library must not export.
+- **Entry points of the layer.** The commands of `cl_loader_layers` are what the layer exports.
+  They are written by hand, and `LAYER_ENTRY_POINTS` in `codegen/generator_cl_layer.py` names
+  them. The generator stops if the registry and that list differ.
+- **Routing.** `codegen/command_routing.py` states which object selects the driver of a command.
+  By default it is the first object the command takes by value. `CUSTOM_DRIVER_KEYS` names the
+  object for commands that take it in another way, `LIBRARY_COMMANDS` lists the commands that
+  belong to the OpenCL library as a whole, and `DISPATCH_CUSTOM_COMMANDS` lists the commands
+  whose driver cannot be told from their arguments; their routes are written by hand in
+  `common/dispatch/clDispatchCustom.cpp`.
+- **Enabling for capture.** `codegen/command_support.py` is the one place that states which
+  commands GITS captures: add the name to `ENABLED_COMMANDS` together with the metadata its
+  capture needs. It lists none yet.
+- **Adding a function the Khronos registry lacks.** Describe it in `codegen/supplementary_cl.xml`,
+  following the rules in the comment at the top of that file: declare its types and constants
+  before use, and require the command from an extension of the same file. The generator then
+  treats it like any other command. A supplementary registry may not redefine anything `cl.xml`
+  defines; once Khronos registers an entry, remove it from the supplementary registry. Describe a
+  function only from public sources of its driver, and give the source in the registry.
+- **Hand-written wrappers.** `CUSTOM_WRAPPER_COMMANDS` in `codegen/generator_recorder.py` lists the
+  commands whose wrappers are written by hand in `recorder/recorderWrappersCustom.cpp`. So far
+  these are the two extension function lookups.
+
+## Driver functions without a wrapper
+
+A driver can return a function for a name that no registry describes. The recorder has no wrapper
+for it and cannot observe its calls. The two extension function lookups give such a function to
+the application as the real library returned it, so the application behaves as it does without
+GITS, and log a warning once per name that names the function and says that its calls will not
+be observed. The same applies to the excluded commands. A lookup for no platform in particular
+returns what the real library returned for that same lookup.
+
+To have GITS observe such a function, describe it in the supplementary registry.
+
+## Trying it out
+
+Installing GITS places the interceptor, `OpenCL.dll`, in `Recorder/FilesToCopyOCL` and the layer,
+`ClLayer_opencl_GITS_recorder.dll`, in `Recorder/OpenCLLayer`, each with a default
+`gits_config.yml`. Use one of them:
+
+- **Interceptor.** Copy both files of `Recorder/FilesToCopyOCL` next to the executable of the
+  application.
+- **Layer.** Set the environment variable `OPENCL_LAYERS` to the full path of the layer library
+  before the application starts. Installing GITS does not register the layer.
+
+The [OpenCL overview](../../docs/documentation/OpenCL/Overview.md) has the details. The log,
+`gits_<process id>.log`, is written next to the configuration file and says through which of the
+two the calls arrive. Every intercepted call is logged at the `TRACE` level, which
+`Common.Shared.LogLevel` in `gits_config.yml` selects.
+
+## Not implemented yet
+
+- Recording. There are no encoders, no serialization, no state tracking and no stream writing,
+  and no command is enabled for capture. The recorder logs and forwards regardless of
+  `Common.Recorder.Enabled`.
+- Replay: there is no OpenCL player, CCode or subcapture.
+- Configuration options specific to OpenCL. The path of the real OpenCL library is not
+  configurable.
+- Shutdown. The recorder stays loaded until the process ends and has nothing to flush or close.
+- Registration of the layer when GITS is installed.
+- Platforms other than Windows x64.

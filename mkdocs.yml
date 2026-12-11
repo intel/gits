@@ -109,6 +109,8 @@ nav:
       - OpenGL:
         - 'documentation/OpenGL/Plugins.md'
         - 'documentation/OpenGL/ResourceDumping.md'
+      - OpenCL:
+        - 'documentation/OpenCL/Overview.md'
   - Development:
     - 'development/project.md'
     - 'development/codebase-map.md'

@@ -25,8 +25,12 @@ The **Recorder** is split into multiple folders one per supported API:
 | :simple-opengl: OpenGL             | `FilesToCopyOGL`          | `OpenGL`            |
 | :simple-vulkan: Vulkan             | `FilesToCopyVulkan`       | `Vulkan`            |
 | :simple-vulkan: Vulkan Layer       | `VulkanLayer`             | `VulkanLayer`       |
+| :octicons-cpu-24: OpenCL           | `FilesToCopyOCL`          | ---                 |
+| :octicons-cpu-24: OpenCL Layer     | `OpenCLLayer`             | ---                 |
 
-The **OpenGL** backend is new and experimental. Streams recorded with the removed OpenGLLegacy, VulkanLegacy, OpenCL and Level Zero backends can only be replayed with an older GITS release. OpenGL ES applications were recorded with OpenGLLegacy and can no longer be recorded.
+The **OpenGL** backend is new and experimental. Streams recorded with the removed OpenGLLegacy, VulkanLegacy, OpenCLLegacy and Level Zero backends can only be replayed with an older GITS release. OpenGL ES applications were recorded with OpenGLLegacy and can no longer be recorded.
+
+The new **OpenCL** backend is work in progress: it intercepts and logs the calls of an application but does not record a stream yet. See the [OpenCL overview](documentation/OpenCL/Overview.md).
 
 --8<-- "recorder_steps.md"
 
@@ -40,6 +44,12 @@ For information on how to adjust parameters please see the [configuration sectio
   ``` bash
   export VK_LAYER_PATH=<install>/Recorder/VulkanLayer
   export VK_INSTANCE_LAYERS=VK_LAYER_INTEL_vulkan_GITS_recorder
+  ```
+
+- **Windows**: the OpenCL layer is not registered at install time, because a registered OpenCL layer is loaded into every application that uses OpenCL. Point the OpenCL ICD loader at the layer before starting the application (see the [OpenCL overview](documentation/OpenCL/Overview.md#method-1-opencl-layer)):
+
+  ``` bat
+  set OPENCL_LAYERS=<install>\Recorder\OpenCLLayer\ClLayer_opencl_GITS_recorder.dll
   ```
 
 # Playback
