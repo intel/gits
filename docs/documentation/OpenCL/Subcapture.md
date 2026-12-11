@@ -6,8 +6,8 @@ title: Subcapture
 # Subcapture (OpenCL)
 
 Subcapture trims a stream with OpenCL commands only down to a range of kernel launches, and a
-stream that OpenCL shares with OpenGL or Vulkan down to a range of frames of that API. It
-produces a new stream that holds the state the range starts with, the commands of the range,
+stream that OpenCL shares with OpenGL or Vulkan down to a range of frames of that API or a range
+of kernel launches. It produces a new stream that holds the state the range starts with, the commands of the range,
 and what completes their work, so that it replays the launches of the range as the full stream
 does. The trimming happens while `gitsPlayer.exe` replays the full stream, driven by the shared
 `Common.Player.Subcapture` options, as for [Vulkan](../Vulkan/Subcapture.md).
@@ -15,16 +15,16 @@ does. The trimming happens while `gitsPlayer.exe` replays the full stream, drive
 ## Options
 
 - `Common.Player.Subcapture.Enabled` switches subcapture on.
-- `Common.Player.Subcapture.OpenCL.Launches` is the range of a stream with OpenCL only: a launch
-  (`5`) or an inclusive range (`3-6`). Launch *N* is the *N*-th `clEnqueueNDRangeKernel` of the
+- `Common.Player.Subcapture.OpenCL.Launches` is a range of launches: a launch (`5`) or an
+  inclusive range (`3-6`). Launch *N* is the *N*-th `clEnqueueNDRangeKernel` of the
   stream, across all queues and threads, as the `Dump` plugin numbers them; `clEnqueueTask` is
   not a launch, and a range holds it with the other commands. A stream with OpenCL only has no
   frames, so `Common.Player.Subcapture.Frames` stays empty.
-- `Common.Player.Subcapture.Frames` is the range of a stream shared with OpenGL or Vulkan, in
-  the frames of that API (see [Streams shared with OpenGL or Vulkan](#streams-shared-with-opengl-or-vulkan));
-  `Launches` stays empty there.
+- `Common.Player.Subcapture.Frames` is a range of a stream shared with OpenGL or Vulkan, in
+  the frames of that API (see [Streams shared with OpenGL or Vulkan](#streams-shared-with-opengl-or-vulkan)).
+  Such a stream takes either `Frames` or `Launches`, not both.
 - `Common.Player.SubcapturePath` is the directory of the new stream; `%r%` in it is
-  `launches-<range>`, or `frames-<range>` for a shared stream.
+  `launches-<range>`, or `frames-<range>` for a range of frames.
 - `Common.Player.Subcapture.CompressionType` is the compression of the new stream.
 - `Common.Player.Subcapture.Optimize`, on by default, decides how many runs a range takes (below).
 
@@ -113,13 +113,24 @@ range and the end of its last frame belong to the range.
 Compare as for a stream with OpenCL only, with the launches of the frames of the range in the
 `Kernels` of the `Dump` plugin for the full stream.
 
+### Ranges of launches
+
+`Common.Player.Subcapture.OpenCL.Launches` cuts a shared stream as a stream with OpenCL only, so
+that work of OpenGL or Vulkan that never ends a frame, such as a unit that never swaps buffers,
+can be cut too. The state restore of all APIs comes before the first command of the first
+launch of the range, in the middle of a frame of the other API, and the new stream ends after
+the last launch of the range for all APIs; a range from launch 1 starts at the first command of
+the stream. Frames that the other API ends inside the range are in the new stream, but end
+neither the range nor the new stream. It takes two runs, as a range of frames does, and the
+analysis files are `<stream directory name>_launches-<range>_<api>_analysis.yml`.
+
 ## Where it stops
 
 The player stops with an error, and writes no stream, rather than write one that replays
 differently:
 
-- `Launches` set on a stream with OpenCL and another API, `Frames` empty or not a range there,
-  and `Frames` set on a stream with OpenCL only;
+- `Launches` and `Frames` both set, or neither of them a range, on a stream with OpenCL and
+  another API, and `Frames` set on a stream with OpenCL only;
 - `Launches` empty or not a range on a stream with OpenCL only, and `Common.Player.Execute`
   off;
 - with the frame loop on (`Common.Player.Loop`) and for a stream in the legacy format, whose

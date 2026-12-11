@@ -1076,8 +1076,7 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   too, for a stream recorded before. Without a stream the command is captured for the trace
   and plugins, with a warning once. See [Sharing with OpenGL](#sharing-with-opengl).
 - CCode.
-- Subcapture of streams shared with OpenGL or Vulkan by ranges of launches, and of ranges
-  that start after a semaphore exported its payload to another API; see the
+- Subcapture of ranges that start after a semaphore exported its payload to another API; see the
   [OpenCL subcapture](../../docs/documentation/OpenCL/Subcapture.md).
 - Names in a trace: enumerants, flags and error codes are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the
