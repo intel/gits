@@ -195,10 +195,12 @@ std::string ColorComponentTypeName(GLenum type) {
     return "GL_SIGNED_NORMALIZED";
   case GL_UNSIGNED_NORMALIZED:
     return "GL_UNSIGNED_NORMALIZED";
+  default: {
+    std::ostringstream name;
+    name << "0x" << std::uppercase << std::hex << type;
+    return name.str();
   }
-  std::ostringstream name;
-  name << "0x" << std::uppercase << std::hex << type;
-  return name.str();
+  }
 }
 
 class ScopedDrawReadback {
