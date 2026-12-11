@@ -66,9 +66,13 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
 % if cmd.enabled:
 <% capture = captures[cmd.name] %>\
     CaptureManager& manager = CaptureManager::Get();
+% if capture.key_after_call:
+    ${cmd.name}Command command(${capture.constructor_arguments});
+% else:
     const uint64_t key = manager.CreateCommandKey();
     ${cmd.name}Command command(${capture.constructor_arguments});
     command.m_Key = key;
+% endif
 % for line in capture.before_call:
     ${line}
 % endfor
@@ -79,6 +83,9 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
     realFunction(${capture.call_arguments});
 % else:
     command.m_Return.Value = realFunction(${capture.call_arguments});
+% endif
+% if capture.key_after_call:
+    command.m_Key = manager.CreateCommandKey();
 % endif
 % for line in capture.after_call:
     ${line}

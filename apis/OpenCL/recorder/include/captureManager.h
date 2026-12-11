@@ -47,8 +47,10 @@ public:
 
   // The position of a command in the stream. A wrapper reserves it before it calls the
   // driver, so that the commands of different threads are in the stream in the order in
-  // which the application made them. Every key must reach RecordCommand or
-  // RecordUnsupportedCommand, because the stream is written in the order of the keys.
+  // which the application made them. A command that waits for other commands reserves it
+  // when the driver returned, after the commands other threads made while it waited (see
+  // WAITING_COMMANDS in codegen/generator_recorder.py). Every key must reach RecordCommand
+  // or RecordUnsupportedCommand, because the stream is written in the order of the keys.
   [[nodiscard]] uint64_t CreateCommandKey() {
     return m_Recorder ? stream::RecordingSession::Get().CreateCommandKey()
                       : m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;

@@ -89,7 +89,8 @@ again. The layout of the commands in a stream may still change.
 - The recorder and the player trace a command with the same code, the layer in
   `layers/trace`. Print an argument only from what a stream holds of it, never a handle or
   anything else that differs between the process that recorded and the one that plays, so
-  that both write the same line.
+  that both write the same line. Only the line the recorder writes before the driver of a
+  command that takes its key where it returned has the key 0 (see Trace in `README.md`).
 - The stream reader decodes on threads of its own, where nothing can be reported: a runner
   keeps an exception of a decoder and throws it when it is run (`CommandRunnerBase`).
 - With `Common.Player.Execute`, a runner calls the driver with the arguments of the stream

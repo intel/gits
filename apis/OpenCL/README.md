@@ -408,7 +408,10 @@ by the same code in the recorder and in the player: `TraceLayer` is generated
 (`traceLayerAuto.h/.cpp`), `printArguments.h` prints the argument classes, and
 `TraceLayerGroup` opens the files, which all backends share (`common/fastOutput`). An
 argument is printed from what the stream holds of it, so the trace of a recorded call and the
-trace of the same command played from the stream are the same line. The options under
+trace of the same command played from the stream are the same line. The exception is the line
+before the driver of a command that takes its place in the stream where it returned
+(`WAITING_COMMANDS` in `codegen/generator_recorder.py`): the recorder writes it before the
+command has its key, with the key 0. The options under
 `Common.Shared.Trace` select the calls traced before the driver, after it or both, the way
 the files are flushed, and timestamps; `Common.Player.OutputTracePath` names the directory.
 Without it the files are written to the current directory, named after the stream by the

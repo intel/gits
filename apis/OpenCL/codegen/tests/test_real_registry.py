@@ -31,7 +31,7 @@ from command_routing import (
 from command_ids import command_id_name
 from handle_metadata import HandleRole
 from command_support import (
-    STREAM_TYPES,
+     STREAM_TYPES,
     ArgumentKind,
     Unsupported,
     resolve_command_support,
@@ -47,7 +47,8 @@ from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
 from generator_player import (COMMANDS_WITHOUT_CALLBACK, CUSTOM_RUNNER_COMMANDS,
                               generate_player_files, runner_replay)
-from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, generated_wrapper_commands,
+from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, WAITING_COMMANDS,
+                                generate_recorder_files, generated_wrapper_commands,
                                 wrapper_capture)
 from generator_types import type_declaration
 from intermediates import Platform, TypeCategory
@@ -220,6 +221,19 @@ class RealRegistryTest(unittest.TestCase):
         self.assertTrue(unmap.enabled)
         mapped = next(argument for argument in unmap.arguments if argument.name == 'mapped_ptr')
         self.assertEqual((mapped.kind, mapped.type), (ArgumentKind.CUSTOM, 'MappedPointerArgument'))
+
+    def test_waiting_commands_take_their_key_when_they_returned(self):
+        for name in WAITING_COMMANDS:
+            capture = wrapper_capture(self.registry.command(name), self.capture[name], True)
+            self.assertTrue(capture.key_after_call, name)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+        for name in WAITING_COMMANDS:
+            start = wrappers.index(f'Wrapper_{name}(')
+            wrapper = wrappers[start:wrappers.index('\n}\n', start)]
+            self.assertLess(wrapper.index('realFunction('),
+                            wrapper.index('command.m_Key = manager.CreateCommandKey();'), name)
 
     def test_origins_regions_and_colours_have_the_count_the_command_fixes(self):
         expected = {

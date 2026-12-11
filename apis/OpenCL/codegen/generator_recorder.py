@@ -50,6 +50,13 @@ CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
     'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject', 'clEnqueueMapImage',
     'clEnqueueWriteImage'})
 
+# Commands that wait in the calling thread for commands to complete, which may take a
+# command another thread makes meanwhile, such as the one that sets the status of a user
+# event. The stream holds such a command where it returned, after what other threads did
+# while it waited: the player executes the stream in order and would otherwise wait for a
+# command it has not reached.
+WAITING_COMMANDS: frozenset[str] = frozenset({'clWaitForEvents', 'clFinish'})
+
 
 def generated_wrapper_commands(
         commands: list[Command],
@@ -82,6 +89,9 @@ class WrapperCapture:
     after_failure: tuple[str, ...]
     # Statements that run if `succeeded`, after the command was given to the layers.
     after_layers: tuple[str, ...]
+    # Whether the command takes its place in the stream when the driver returned rather
+    # than before the call; the layers before the call see no key then.
+    key_after_call: bool = False
 
 
 def _handle_update(role: HandleRole | None) -> str:
@@ -111,8 +121,10 @@ def _info_query_update(capture: CommandCapture, member: str) -> list[str]:
     return lines
 
 
-def wrapper_capture(command: Command, capture: CommandCapture) -> WrapperCapture:
-    """What the wrapper of the enabled `command` does to capture it."""
+def wrapper_capture(command: Command, capture: CommandCapture,
+                    waits: bool = False) -> WrapperCapture:
+    """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
+    is one of WAITING_COMMANDS."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
@@ -193,19 +205,23 @@ def wrapper_capture(command: Command, capture: CommandCapture) -> WrapperCapture
         after_call=tuple(after),
         after_success=tuple(after_success),
         after_failure=tuple(after_failure),
-        after_layers=tuple(after_layers))
+        after_layers=tuple(after_layers),
+        key_after_call=waits)
 
 
 def generate_recorder_files(
         commands: list[Command], capture: dict[str, CommandCapture], output_dir: Path,
         custom_wrappers: frozenset[str] = CUSTOM_WRAPPER_COMMANDS,
         custom_wrappers_of_enabled: frozenset[str] = CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
+        waiting_commands: frozenset[str] = WAITING_COMMANDS,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
 
     `custom_wrappers` are the commands whose wrappers are written by hand,
     `custom_wrappers_of_enabled` those of them whose wrappers need their command enabled.
+    `waiting_commands` are the commands that take their place in the stream when they
+    returned, which need a generated wrapper and their command enabled.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -216,10 +232,16 @@ def generate_recorder_files(
     if not_enabled:
         raise ValueError(f'Commands whose hand-written wrappers record them are not '
                          f'enabled for capture: {", ".join(not_enabled)}')
+    recorded = {command.name for command in wrappers if command.enabled}
+    not_recorded = sorted(waiting_commands - recorded)
+    if not_recorded:
+        raise ValueError(f'Waiting commands without a generated wrapper that records them: '
+                         f'{", ".join(not_recorded)}')
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
                commands=wrappers,
-               captures={command.name: wrapper_capture(command, capture[command.name])
+               captures={command.name: wrapper_capture(command, capture[command.name],
+                                                       command.name in waiting_commands)
                          for command in wrappers if command.enabled})
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):

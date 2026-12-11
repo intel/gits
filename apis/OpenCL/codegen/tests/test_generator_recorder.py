@@ -135,7 +135,8 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         cls.commands = cls.selection.intercepted
         cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
         generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
-                                cls.custom_wrappers, frozenset({'clUnloadCompiler'}))
+                                cls.custom_wrappers, frozenset({'clUnloadCompiler'}),
+                                frozenset({'clEnqueueWriteBuffer'}))
         cls.files = {path.name: path.read_text()
                      for path in Path(cls.directory.name).rglob('*Auto.*')}
         cls.enabled = [c.name for c in cls.commands if c.enabled]
@@ -208,6 +209,22 @@ real_param_value_size_ret));
 }
 """, self.files['recorderWrappersAuto.cpp'])
 
+    def test_wrapper_of_a_waiting_command_takes_its_key_when_the_driver_returned(self):
+        wrappers = self.files['recorderWrappersAuto.cpp']
+        start = wrappers.index('Wrapper_clEnqueueWriteBuffer(')
+        wrapper = wrappers[start:wrappers.index('\n}\n', start)]
+        self.assertNotIn('const uint64_t key', wrapper)
+        self.assertIn("""\
+    clEnqueueWriteBufferCommand command(GetCurrentThreadId(), command_queue, buffer, size, \
+ptr, num_events_in_wait_list, event_wait_list);
+    UpdateHandle(manager, command.m_command_queue);
+""", wrapper)
+        self.assertIn("""\
+    command.m_Return.Value = realFunction(command_queue, buffer, size, ptr, \
+num_events_in_wait_list, event_wait_list, event);
+    command.m_Key = manager.CreateCommandKey();
+""", wrapper)
+
     def test_wrapper_of_a_release_counts_the_reference_if_the_command_succeeded(self):
         self.assertIn("""\
     UpdateReleasedHandle(manager, command.m_context);
@@ -274,6 +291,15 @@ real_param_value_size_ret));
             with self.assertRaisesRegex(ValueError, 'not among the commands'):
                 generate_recorder_files(self.commands, self.capture, Path(directory),
                                         CUSTOM_WRAPPER_COMMANDS, frozenset({'clUnloadCompiler'}))
+            self.assertEqual(list(Path(directory).rglob('*')), [])
+
+    def test_waiting_command_needs_a_generated_wrapper_that_records_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('clSVMAlloc', 'clUnloadCompiler', 'clDoesNotExist'):
+                with self.assertRaisesRegex(ValueError, f'that records them: {name}'):
+                    generate_recorder_files(self.commands, self.capture, Path(directory),
+                                            self.custom_wrappers, frozenset(),
+                                            frozenset({name}))
             self.assertEqual(list(Path(directory).rglob('*')), [])
 
 
