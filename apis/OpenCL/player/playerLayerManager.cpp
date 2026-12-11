@@ -14,6 +14,7 @@
 #include "logClErrorLayer.h"
 #include "makePluginDriver.h"
 #include "memoryZeroingLayer.h"
+#include "platformSelection.h"
 #include "pluginService.h"
 #include "programSubstitutionLayer.h"
 #include "replayArguments.h"
@@ -44,6 +45,7 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
     auto logClErrorLayer = std::make_unique<LogClErrorLayer>();
     m_LogClErrorLayer = logClErrorLayer.get();
     AddLayer(std::move(logClErrorLayer), true, true);
+    AddLayer(std::make_unique<PlatformSelectionLayer>(), true, false);
     if (cfg.opencl.player.zeroMemoryAfterCreation) {
       AddLayer(std::make_unique<MemoryZeroingLayer>(
                    "OpenCL.Player.ZeroMemoryAfterCreation",

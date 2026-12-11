@@ -499,9 +499,10 @@ void UpdateFoundHandles(const char* command, HandleArrayArgument<T>& arg) {
   UpdateOutputHandles(command, arg);
 }
 
-// The platforms or devices the command found. With OpenCL.Player.PlatformOverride or
-// OpenCL.Player.DeviceOverride enabled, each one of the stream is the platform or device the
-// option selects (see platformSelection.h).
+// The platforms or devices the command found. Each platform of the stream is the platform
+// the rule of platformChoice.h or OpenCL.Player.PlatformOverride selects, and with
+// OpenCL.Player.DeviceOverride enabled, each device the one it selects (see
+// platformSelection.h).
 void UpdateFoundHandles(const char* command, HandleArrayArgument<cl_platform_id>& arg);
 void UpdateFoundHandles(const char* command, HandleArrayArgument<cl_device_id>& arg);
 

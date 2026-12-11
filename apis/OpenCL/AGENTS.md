@@ -112,11 +112,14 @@ again. The layout of the commands in a stream may still change.
   from the system directory, never a library by name, and fails if there is none.
 - An object of the stream is the object the command that returned it returned in the replay
   (`HandleMapService`). Platforms and devices are mapped by their place in what the commands
-  returned. Do not map an object of the stream onto another object when the replay has none
-  in its place, and do not pass a null handle in place of an object that has no handle: the
-  command that takes it throws. Another platform or device is used only where
-  `OpenCL.Player.PlatformOverride` or `OpenCL.Player.DeviceOverride` selects it
-  (`platformSelection.h`); a selection the replay cannot satisfy throws.
+  returned. The one exception is a platform in a place the replay lacks, which is the first
+  platform with a GPU device, or the last platform without one, with a warning
+  (`platformChoice.h`). Do not map any other object of the stream onto another object when
+  the replay has none in its place, and do not pass a null handle in place of an object that
+  has no handle: the command that takes it throws. Another platform or device is used only
+  where `OpenCL.Player.PlatformOverride` or `OpenCL.Player.DeviceOverride` selects it
+  (`platformSelection.h`), which comes before the place; a selection the replay cannot
+  satisfy throws.
 - A command the player cannot give to a driver throws when the player executes commands
   (`NOT_REPLAYED_COMMANDS`). Do not skip it, and do not make a run that skipped commands look
   like a replay.

@@ -24,6 +24,7 @@ add_library(OpenCL_player STATIC
   include/hostMemoryService.h
   include/logClErrorLayer.h
   include/openCLCommandFactory.h
+  include/platformChoice.h
   include/platformSelection.h
   include/playerLayerManager.h
   include/playerManager.h
@@ -107,6 +108,15 @@ target_link_libraries(OpenCL_replay_arguments_test PRIVATE
   log
 )
 set_target_properties(OpenCL_replay_arguments_test PROPERTIES FOLDER OpenCL)
+
+# Checks which platform of the replay each platform of a stream is replayed on without
+# OpenCL.Player.PlatformOverride, without an OpenCL driver.
+add_executable(OpenCL_platform_choice_test
+  tests/platformChoiceTest.cpp
+)
+target_include_directories(OpenCL_platform_choice_test PRIVATE include)
+target_link_libraries(OpenCL_platform_choice_test PRIVATE OpenCL_layer_interface)
+set_target_properties(OpenCL_platform_choice_test PROPERTIES FOLDER OpenCL)
 
 # Checks what the player gives the driver with OpenCL.Player.ProgramSubstitution, and when it
 # stops, without an OpenCL driver.

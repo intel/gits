@@ -9,8 +9,36 @@
 #pragma once
 
 #include "clTypes.h"
+#include "layerAuto.h"
+
+#include <set>
+#include <string>
 
 namespace gits::opencl {
+
+// Without OpenCL.Player.PlatformOverride, every platform of the stream is replayed on the
+// platform platformChoice.h gives, and the devices of a platform are those clGetDeviceIDs
+// returns there, by their place.
+
+// For a player that executes commands: warns once per platform or device whose name the stream
+// holds and differs in the replay.
+class PlatformSelectionLayer : public Layer {
+public:
+  PlatformSelectionLayer();
+
+  void Pre(clGetPlatformInfoCommand& command) override;
+  void Pre(clGetDeviceInfoCommand& command) override;
+
+private:
+  void CheckName(GITSKey key,
+                 const char* kind,
+                 const InfoQueryArgument& recorded,
+                 cl_int recordedReturn,
+                 const std::string& replayed);
+
+  // The platforms and devices whose names were compared.
+  std::set<GITSKey> m_Checked;
+};
 
 // The platform and the device of the replay that OpenCL.Player.PlatformOverride and
 // OpenCL.Player.DeviceOverride select, for a player that executes commands. Each function

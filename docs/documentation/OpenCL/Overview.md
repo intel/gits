@@ -106,9 +106,16 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   file name without a directory is taken from the Windows system directory, a path with a
   directory as it is.
 - The platforms and devices of the stream are those the replay finds in the same places of
-  the lists the application got; the player warns about a platform or device the replay does
-  not find, and the commands that use it fail. To replay on another platform or device, select
-  it:
+  the lists the application got. A platform in a place the replay lacks is the first
+  platform of the replay with a GPU device, as the legacy OpenCL player chose, or the last
+  platform if none has one, with a warning. The player warns about a device the replay does
+  not find, and the commands that use it fail. On Windows the order of the platforms depends
+  on the executable, so the same place may hold another GPU in the player than in the
+  application; the player warns if the name of a platform or device that the stream holds
+  differs in the replay. In streams that share objects with OpenGL or Vulkan, the OpenCL
+  device must be the one the other API replays on; use `OpenCL.Player.PlatformOverride` and
+  `OpenCL.Player.DeviceOverride` if it differs, which the warning about the device name
+  shows when the stream holds it. To replay on another platform or device, select it:
     - `OpenCL.Player.PlatformOverride`: with `Enabled`, every platform of the stream is the
       platform at `Index` among those whose `CL_PLATFORM_VENDOR` contains `Vendor`, in any
       case, or among all platforms if `Vendor` is empty.
@@ -322,7 +329,7 @@ player logs to the console. See [Plugins](Plugins.md) for the plugins named belo
 | No log is written | The calls do not reach GITS. With the layer, `OPENCL_LAYERS` does not name the full path of `ClLayer_opencl_GITS_recorder.dll`, the `OpenCL.dll` of the application is not an ICD loader that supports layers, or the process runs elevated (see [Method 1](#method-1-opencl-layer)). With the interceptor, the files of `Recorder/FilesToCopyOCL` are not in the directory of the executable. |
 | A log, but no `stream.gits` | `Common.Recorder.Enabled` is `false`, or the recorder stopped with an error, which the log has; see [Where the recording stops](#where-the-recording-stops) and the sections on sharing with OpenGL and Vulkan. |
 | `Unsupported OpenCL command, recorded by name only and not replayed: <name>` | The stream holds that command by its name only, and the replay does not run it, so what follows it in the replay may differ. |
-| The player warns that it does not find a platform or a device of the stream, and commands fail | The system of the replay has other platforms or devices; select one with `OpenCL.Player.PlatformOverride` or `OpenCL.Player.DeviceOverride` (see [Replaying a stream](#replaying-a-stream)). |
+| The player warns that it does not find a platform or a device of the stream, or that the stream was recorded on another platform or device, and commands fail | The system of the replay has other platforms or devices, or lists them in another order; select one with `OpenCL.Player.PlatformOverride` or `OpenCL.Player.DeviceOverride` (see [Replaying a stream](#replaying-a-stream)). |
 | Commands fail in the replay with other error codes than in the recording, and the player exits with a failure | The driver or the device of the replay differs. The log lists the commands; a build that fails has its build log. Try another build option with `BuildOptions`, or another source with `DumpPrograms` and `OpenCL.Player.ProgramSubstitution`. |
 | The replay computes other results | Record and replay with `Dump` (`Kernels: '+'`, `Reads: true`) and compare the files (see [Dump](Plugins.md#dump)); the first entry that differs names the launch or the read to look at. |
 | The replay hangs | Skip ranges of launches with `LaunchOverride` to find the launch that hangs. |

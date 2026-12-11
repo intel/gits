@@ -12,6 +12,7 @@
 #include "configurator.h"
 #include "handleMapService.h"
 #include "log.h"
+#include "platformChoice.h"
 #include "queryText.h"
 #include "replayArguments.h"
 
@@ -19,6 +20,7 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -73,30 +75,81 @@ std::vector<cl_device_id> Devices(cl_platform_id platform) {
   return devices;
 }
 
+// The platforms of the replay, and the types of the devices of each, which the player
+// enumerates once.
+struct ReplayPlatforms {
+  std::vector<cl_platform_id> Platforms;
+  std::vector<cl_device_type> Types;
+  // The platforms with their names, vendors and devices, a line each.
+  std::string List;
+};
+
+const ReplayPlatforms& GetReplayPlatforms() {
+  static const ReplayPlatforms replay = [] {
+    const auto getDeviceInfo = g_DispatchTable.clGetDeviceInfo.load(std::memory_order_acquire);
+    ReplayPlatforms platforms;
+    platforms.Platforms = Platforms();
+    std::ostringstream list;
+    for (size_t i = 0; i < platforms.Platforms.size(); ++i) {
+      cl_device_type types = 0;
+      list << "\n  " << i << ": " << PlatformText(platforms.Platforms[i], CL_PLATFORM_NAME) << " ("
+           << PlatformText(platforms.Platforms[i], CL_PLATFORM_VENDOR) << "):";
+      for (cl_device_id device : Devices(platforms.Platforms[i])) {
+        cl_device_type type = 0;
+        if (getDeviceInfo(device, CL_DEVICE_TYPE, sizeof(type), &type, nullptr) == CL_SUCCESS) {
+          types |= type;
+        }
+        list << " " << DeviceText(device, CL_DEVICE_NAME) << ";";
+      }
+      platforms.Types.push_back(types);
+    }
+    platforms.List = platforms.Platforms.empty() ? " none" : list.str();
+    return platforms;
+  }();
+  return replay;
+}
+
+// Warns once that the platform at `place` of the stream, which the replay lacks, is replayed on
+// the platform `replayed` (see DefaultPlatform).
+void WarnOfMissingPlatform(size_t place, size_t replayed) {
+  static bool warned = false;
+  if (warned) {
+    return;
+  }
+  warned = true;
+  const ReplayPlatforms& replay = GetReplayPlatforms();
+  LOG_WARNING << "clGetPlatformIDs: the replay has no platform at the place " << place
+              << " of the stream, which is replayed on the platform " << replayed << ", "
+              << PlatformText(replay.Platforms[replayed], CL_PLATFORM_NAME)
+              << (PlatformWithDevice(replay.Types, CL_DEVICE_TYPE_GPU) == replayed
+                      ? ", the first with a GPU device."
+                      : ", the last one.")
+              << " Set OpenCL.Player.PlatformOverride to replay on another platform. The "
+                 "platforms of the replay:"
+              << replay.List;
+}
+
 cl_platform_id FindPlatform() {
   const auto& option = Configurator::Get().opencl.player.platformOverride;
   const std::string vendor = Lowercase(option.vendor);
-  const std::vector<cl_platform_id> platforms = Platforms();
-  std::ostringstream list;
+  const ReplayPlatforms& replay = GetReplayPlatforms();
   cl_platform_id selected = nullptr;
   uint32_t matching = 0;
-  for (size_t i = 0; i < platforms.size(); ++i) {
-    const std::string platformVendor = PlatformText(platforms[i], CL_PLATFORM_VENDOR);
-    list << "\n  " << i << ": " << PlatformText(platforms[i], CL_PLATFORM_NAME) << " ("
-         << platformVendor << ")";
-    if (Lowercase(platformVendor).find(vendor) != std::string::npos && matching++ == option.index) {
-      selected = platforms[i];
+  for (cl_platform_id platform : replay.Platforms) {
+    if (Lowercase(PlatformText(platform, CL_PLATFORM_VENDOR)).find(vendor) != std::string::npos &&
+        matching++ == option.index) {
+      selected = platform;
     }
   }
   const std::string what = "platform " + std::to_string(option.index) +
                            (vendor.empty() ? "" : " of the vendor \"" + option.vendor + "\"");
   if (selected == nullptr) {
     throw std::runtime_error("OpenCL.Player.PlatformOverride: the replay has no " + what +
-                             ". Its platforms:" + (platforms.empty() ? " none" : list.str()));
+                             ". Its platforms:" + replay.List);
   }
   LOG_INFO << "OpenCL.Player.PlatformOverride: every platform of the stream is " << what << ", "
            << PlatformText(selected, CL_PLATFORM_NAME)
-           << ". The platforms of the replay:" << list.str();
+           << ". The platforms of the replay:" << replay.List;
   return selected;
 }
 
@@ -162,11 +215,66 @@ cl_device_id SelectDevice(cl_platform_id platform) {
 }
 
 void UpdateFoundHandles(const char* command, HandleArrayArgument<cl_platform_id>& arg) {
-  if (!Configurator::Get().opencl.player.platformOverride.enabled) {
-    UpdateOutputHandles(command, arg);
+  if (Configurator::Get().opencl.player.platformOverride.enabled) {
+    SetHandleOfEveryKey(arg, SelectPlatform());
     return;
   }
-  SetHandleOfEveryKey(arg, SelectPlatform());
+  const ReplayPlatforms& replay = GetReplayPlatforms();
+  for (size_t i = 0; i < arg.Key.size(); ++i) {
+    if (arg.Key[i] == 0) {
+      continue;
+    }
+    const std::optional<size_t> place = DefaultPlatform(replay.Types, i);
+    if (!place) {
+      WarnNoObjectReturned(command, arg.Key[i]);
+      continue;
+    }
+    HandleMapService::Get().SetHandle(arg.Key[i], replay.Platforms[*place]);
+    if (*place != i) {
+      WarnOfMissingPlatform(i, *place);
+    }
+  }
+}
+
+PlatformSelectionLayer::PlatformSelectionLayer() : Layer("PlatformSelection") {}
+
+void PlatformSelectionLayer::Pre(clGetPlatformInfoCommand& command) {
+  if (command.m_param_name.Value == CL_PLATFORM_NAME) {
+    CheckName(command.m_platform.Key, "platform", command.m_param_value, command.m_Return.Value,
+              PlatformText(command.m_platform.Value, CL_PLATFORM_NAME));
+  }
+}
+
+void PlatformSelectionLayer::Pre(clGetDeviceInfoCommand& command) {
+  if (command.m_param_name.Value == CL_DEVICE_NAME) {
+    CheckName(command.m_device.Key, "device", command.m_param_value, command.m_Return.Value,
+              DeviceText(command.m_device.Value, CL_DEVICE_NAME));
+  }
+}
+
+void PlatformSelectionLayer::CheckName(GITSKey key,
+                                       const char* kind,
+                                       const InfoQueryArgument& recorded,
+                                       cl_int recordedReturn,
+                                       const std::string& replayed) {
+  if (key == 0 || recordedReturn != CL_SUCCESS || !recorded.HasValue || replayed.empty() ||
+      m_Checked.count(key) != 0) {
+    return;
+  }
+  const std::string name(reinterpret_cast<const char*>(recorded.Data.data()),
+                         std::find(recorded.Data.begin(), recorded.Data.end(), uint8_t{0}) -
+                             recorded.Data.begin());
+  if (name.empty()) {
+    return;
+  }
+  m_Checked.insert(key);
+  if (name != replayed) {
+    LOG_WARNING << "The stream was recorded on the " << kind << " \"" << name
+                << "\", but the replay runs its commands on the " << kind << " \"" << replayed
+                << "\" (object O" << key
+                << "). Set OpenCL.Player.PlatformOverride and OpenCL.Player.DeviceOverride to "
+                   "replay on another platform or device.";
+  }
 }
 
 void UpdateFoundHandles(const char* command, HandleArrayArgument<cl_device_id>& arg) {

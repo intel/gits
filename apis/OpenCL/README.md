@@ -732,6 +732,7 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     backend can only be replayed with an older GITS release.
 - **Tests.** `OpenCL_svm_service_test` checks the allocations and the translation of addresses,
   `OpenCL_replay_arguments_test` which values of kernel arguments are translated,
+  `OpenCL_platform_choice_test` which platform each platform of a stream is replayed on,
   `OpenCL_recorder_services_test` the pages and bytes the host wrote, the reach of kernels, the
   writer events and the memory limit, `OpenCL_recorder_wrappers_test` the refusal of
   `clSVMAlloc` with atomics, and `OpenCL_dump_layer_test` the reads of the Dump plugin. They need
@@ -926,18 +927,22 @@ backends. The factory creates a runner for each command of the stream from its i
 - **Objects.** An object of the stream has the handle of the object that the command which
   returned it returned in the player (`HandleMapService`, `SetHandle` and `GetHandle`). A
   command maps what it created or wrote; a command that takes an object no command returned
-  throws, which ends the playback. Platforms and devices are mapped by their place in what
-  `clGetPlatformIDs` and `clGetDeviceIDs` returned, as the Vulkan player maps physical
-  devices by their place in what `vkEnumeratePhysicalDevices` returned. A place for which
-  the replay returned no object gets a warning and no handle, so the commands that use it
-  fail instead of running on another platform or device; the Vulkan player maps such a
-  device onto the first one. Another platform or device is used only where the configuration
-  selects it (`platformSelection.h`): with `OpenCL.Player.PlatformOverride`, every platform
-  of the stream is the platform at `Index` among those of `Vendor`, as
-  `DirectX.Player.AdapterOverride` selects an adapter; with `OpenCL.Player.DeviceOverride`,
-  every device `clGetDeviceIDs` returned is the device at `Index` of its platform. The
-  player stops with an error that lists what the replay has if there is no such platform
-  or device.
+  throws, which ends the playback. Platforms are mapped by their place in what
+  `clGetPlatformIDs` returned (`platformChoice.h`, `platformSelection.h`). A place the replay
+  lacks is the first platform of the replay with a GPU device, as the legacy OpenCL player
+  chose, or the last platform if none has one, with a warning that lists the platforms of
+  the replay. The devices of a platform are those `clGetDeviceIDs` returns there, by their
+  place; a place for which the replay returned no object gets a warning and no handle, so
+  the commands that use it fail. The order of the platforms depends on the executable on
+  Windows, so the same place may hold another GPU in the player than in the application;
+  the player warns once per platform or device whose name (`CL_PLATFORM_NAME`,
+  `CL_DEVICE_NAME`) the stream holds and differs in the replay. Another platform or device
+  is used where the configuration selects it: with
+  `OpenCL.Player.PlatformOverride`, every platform of the stream is the platform at `Index`
+  among those of `Vendor`, as `DirectX.Player.AdapterOverride` selects an adapter; with
+  `OpenCL.Player.DeviceOverride`, every device `clGetDeviceIDs` returned is the device at
+  `Index` of its platform. The player stops with an error that lists what the replay has if
+  there is no such platform or device.
 - **Memory the driver uses later.** A runner and its command are destroyed once the stream
   reader ran them, but a non-blocking read or write uses its memory until it completed, and
   a buffer created with `CL_MEM_USE_HOST_PTR` uses its memory for as long as it exists. The
@@ -1159,9 +1164,6 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   members of structures, which are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the
   `OpenCL.dll` of the Windows system directory.
-- A page of the OpenCL options in the generated configuration reference
-  (`docs/configuration`): the generator writes pages for Common, DirectX, OpenGL and Vulkan
-  only. `Common.Player.LibCL` is on the page of Common.
 - Closing the stream before the process exits. The recorder stays loaded until the process
   ends.
 - Registration of the layer when GITS is installed.
