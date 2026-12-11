@@ -48,6 +48,10 @@ public:
 % endfor
  {}
 
+  const char* GetName() const override {
+    return "${cmd.name}";
+  }
+
 % for member in members[cmd.name]:
   ${member.type} ${member.name};
 % endfor

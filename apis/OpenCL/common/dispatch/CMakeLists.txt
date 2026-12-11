@@ -20,6 +20,7 @@ add_library(OpenCL_dispatch OBJECT
   driverRouting.h
   driverRouting.cpp
   imageQuery.h
+  makePluginDriver.h
   realFunctions.h
 )
 add_dependencies(OpenCL_dispatch OpenCL_codegen)

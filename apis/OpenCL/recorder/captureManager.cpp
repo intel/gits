@@ -11,7 +11,9 @@
 #include "commandsCustom.h"
 #include "configurator.h"
 #include "encoderLayerAuto.h"
+#include "makePluginDriver.h"
 #include "messageBus.h"
+#include "pluginService.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 
@@ -22,15 +24,20 @@ bool RecordingEnabled() {
   return enabled;
 }
 
+bool CaptureActive() {
+  static const bool active = RecordingEnabled() ||
+                             Configurator::Get().common.shared.trace.enabled ||
+                             !Configurator::Get().common.recorder.plugins.empty();
+  return active;
+}
+
 CaptureManager& CaptureManager::Get() {
   static CaptureManager* instance = new CaptureManager();
   return *instance;
 }
 
-CaptureManager::CaptureManager()
-    : m_Recorder(stream::RecordingSession::Get().GetOrderingRecorder()),
-      m_TraceLayerGroup(std::make_unique<TraceLayerGroup>()),
-      m_EncoderLayer(std::make_unique<EncoderLayer>(*this)) {
+CaptureManager::CaptureManager() {
+  m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
   const bool tracesPreCalls = m_TraceLayerGroup->TracesPreCalls();
   const bool tracesPostCalls = m_TraceLayerGroup->TracesPostCalls();
   if (tracesPreCalls || tracesPostCalls) {
@@ -42,16 +49,32 @@ CaptureManager::CaptureManager()
   if (tracesPostCalls) {
     m_PostLayers.push_back(m_TraceLayer.get());
   }
-  m_PostLayers.push_back(m_EncoderLayer.get());
   // The manager is never destroyed, so the trace files are flushed when the process exits.
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
                               [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
+  // The layer that writes the stream is there only when a stream is recorded.
+  if (RecordingEnabled()) {
+    m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
+    m_EncoderLayer = std::make_unique<EncoderLayer>(*this);
+  }
+  if (m_EncoderLayer) {
+    m_PostLayers.push_back(m_EncoderLayer.get());
+  }
+  // The plugin layers follow the encoder, as in the other backends.
+  m_PluginService = std::make_unique<PluginService>();
+  m_PluginService->LoadPlugins(MakePluginDriverFunctions());
+  for (const auto& plugin : m_PluginService->GetPlugins()) {
+    if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
+      m_PreLayers.push_back(layer);
+      m_PostLayers.push_back(layer);
+    }
+  }
 }
 
 CaptureManager::~CaptureManager() = default;
 
 void CaptureManager::RecordCommand(const Command& command, stream::CommandSerializer* serializer) {
-  m_Recorder.Record(command.m_Key, serializer);
+  m_Recorder->Record(command.m_Key, serializer);
 }
 
 void CaptureManager::RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId) {

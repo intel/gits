@@ -152,7 +152,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         self.assertIn("""\
     LogCommandName("clGetContextInfo");
     const auto realFunction = g_DispatchTable.clGetContextInfo.load(std::memory_order_acquire);
-    if (!RecordingEnabled()) {
+    if (!CaptureActive()) {
       return realFunction(context, param_name, param_value_size, param_value, \
 param_value_size_ret);
     }

@@ -31,6 +31,10 @@ public:
   UnsupportedCommand(uint32_t threadId, std::string name)
       : Command(CommandId::ID_META_UNSUPPORTED_COMMAND, threadId), m_Name(std::move(name)) {}
 
+  const char* GetName() const override {
+    return m_Name.c_str();
+  }
+
   // Name of the command, in the stream as its length followed by its characters.
   std::string m_Name;
 };

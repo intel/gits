@@ -27,6 +27,17 @@ namespace gits::opencl {
 
 namespace {
 
+// A blocking read that succeeded has filled the memory when the layers get the command; the
+// layers may look at it until the runner returns.
+template <typename CommandT>
+void ExposeRead(CommandT& command, const std::vector<uint8_t>& memory, cl_bool blocking) {
+  if (command.m_Return.Value == CL_SUCCESS && blocking == CL_TRUE && command.m_ptr.Value != 0 &&
+      !memory.empty()) {
+    command.m_HostMemory = memory.data();
+    command.m_HostMemorySize = memory.size();
+  }
+}
+
 // A buffer or an image created with CL_MEM_USE_HOST_PTR uses the memory it was created with
 // for as long as it exists.
 template <typename CommandT>
@@ -226,6 +237,7 @@ void clEnqueueReadBufferRunner::Run() {
     } else {
       DiscardOutput(command.m_event);
     }
+    ExposeRead(command, memory, command.m_blocking_read.Value);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -334,6 +346,7 @@ void clEnqueueReadImageRunner::Run() {
     } else {
       DiscardOutput(command.m_event);
     }
+    ExposeRead(command, memory, command.m_blocking_read.Value);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -418,6 +431,7 @@ void clEnqueueReadBufferRectRunner::Run() {
     } else {
       DiscardOutput(command.m_event);
     }
+    ExposeRead(command, memory, command.m_blocking_read.Value);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);

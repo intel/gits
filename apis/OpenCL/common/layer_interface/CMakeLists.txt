@@ -31,6 +31,7 @@ add_library(OpenCL_layer_interface STATIC
   command.h
   commandsCustom.h
   imageSize.h
+  pluginDriver.h
   layerBase.h
 )
 

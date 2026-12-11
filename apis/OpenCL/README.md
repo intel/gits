@@ -415,6 +415,14 @@ Without it the files are written to the current directory, named after the strea
 player and after the application by the recorder. The recorder also flushes the files when the
 application exits.
 
+Layers need no stream. When `Common.Recorder.Enabled` is off, the recorder still gives the
+commands to the layers that are enabled: the trace, and the plugins named in
+`Common.Recorder.Plugins` or `Common.Player.Plugins`. Otherwise it only forwards the calls. A
+plugin is `plugin.dll` in `Plugins/OpenCL/<name>/` of the installation (sources in
+`plugins/OpenCL/`), as in the OpenGL backend; the library of a plugin that is not named is
+not opened. The `Statistics` plugin counts the commands and writes them to `statistics.yml`:
+the player when it exits, the recorder into the dump directory when the application exits.
+
 ## Player
 
 `player/` is linked into the GITS player library. `playerLib/streamPlayer.cpp` registers

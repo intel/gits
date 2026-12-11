@@ -169,14 +169,14 @@ void* LookUpExtensionFunction(const char* command,
                               cl_platform_id platform,
                               GetRealFunction getRealFunction) {
   LogCommandName(command);
-  const uint64_t key = RecordingEnabled() ? CaptureManager::Get().CreateCommandKey() : 0;
+  const uint64_t key = CaptureActive() ? CaptureManager::Get().CreateCommandKey() : 0;
   void* realFunction = getRealFunction();
   // If the real library does not have this function, report that faithfully.
   void* function = nullptr;
   if (realFunction != nullptr && name != nullptr) {
     function = FunctionForApplication(name, realFunction, platform);
   }
-  if (RecordingEnabled()) {
+  if (CaptureActive()) {
     ReportUnsupportedCommand(command, key);
   }
   return function;
@@ -328,7 +328,7 @@ cl_int CL_API_CALL Wrapper_clSetKernelArg(cl_kernel kernel,
   return CallOrDie("clSetKernelArg", [&] {
     LogCommandName("clSetKernelArg");
     const auto realFunction = g_DispatchTable.clSetKernelArg.load(std::memory_order_acquire);
-    if (!RecordingEnabled()) {
+    if (!CaptureActive()) {
       return realFunction(kernel, arg_index, arg_size, arg_value);
     }
     CaptureManager& manager = CaptureManager::Get();
@@ -412,7 +412,7 @@ void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
   return CallOrDie("clEnqueueMapBuffer", [&] {
     LogCommandName("clEnqueueMapBuffer");
     const auto realFunction = g_DispatchTable.clEnqueueMapBuffer.load(std::memory_order_acquire);
-    if (!RecordingEnabled()) {
+    if (!CaptureActive()) {
       return realFunction(command_queue, buffer, blocking_map, map_flags, offset, size,
                           num_events_in_wait_list, event_wait_list, event, errcode_ret);
     }
@@ -578,7 +578,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queu
     LogCommandName("clEnqueueUnmapMemObject");
     const auto realFunction =
         g_DispatchTable.clEnqueueUnmapMemObject.load(std::memory_order_acquire);
-    if (!RecordingEnabled()) {
+    if (!CaptureActive()) {
       return realFunction(command_queue, memobj, mapped_ptr, num_events_in_wait_list,
                           event_wait_list, event);
     }

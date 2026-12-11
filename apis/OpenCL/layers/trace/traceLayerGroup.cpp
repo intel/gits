@@ -16,7 +16,20 @@
 #include <filesystem>
 #include <mutex>
 
+#include <windows.h>
+
 namespace gits::opencl {
+
+namespace {
+
+std::filesystem::path ProcessExecutableName() {
+  wchar_t path[MAX_PATH];
+  const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+  return length == 0 ? std::filesystem::path("opencl_application")
+                     : std::filesystem::path(path).filename();
+}
+
+} // namespace
 
 TraceLayerGroup::TraceLayerGroup() {
   const auto& config = Configurator::Get().common;
@@ -36,6 +49,10 @@ TraceLayerGroup::TraceLayerGroup() {
     name = config.player.streamDir.filename();
   } else {
     name = stream::StreamHeader::Get().GetApplicationName();
+    if (name.empty()) {
+      // The header has the name only when a stream is recorded.
+      name = ProcessExecutableName();
+    }
     name.replace_extension();
   }
 

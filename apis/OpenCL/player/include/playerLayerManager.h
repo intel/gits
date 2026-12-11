@@ -14,6 +14,7 @@
 namespace gits::opencl {
 
 class Layer;
+class PluginService;
 class TraceLayerGroup;
 
 // Owns the layers of the player and the order in which the runners give them the commands.
@@ -40,6 +41,7 @@ private:
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
+  std::unique_ptr<PluginService> m_PluginService;
 };
 
 } // namespace gits::opencl

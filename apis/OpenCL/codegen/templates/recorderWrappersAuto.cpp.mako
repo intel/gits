@@ -17,8 +17,9 @@ ${AUTO_GENERATED_HEADER}
 // clDispatchAuto.h), whose members are always callable: a member holds the real function,
 // a route to the function of the driver a call is for, or a thunk that resolves either.
 //
-// When a stream is recorded, a wrapper reserves the position of its call in the stream
-// before it calls the driver and records the call after the driver returned.
+// When a stream is recorded, or a layer that needs none is enabled (see captureManager.h),
+// a wrapper reserves the position of its call before it calls the driver and gives the call
+// to the layers after the driver returned; with a stream, the last layer records it.
 //
 // The wrapper of a command that is enabled for capture (see codegen/command_support.py)
 // records the command with its arguments. It copies what the command reads into the
@@ -59,7 +60,7 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
   return CallOrDie("${cmd.name}", [&] {
     LogCommandName("${cmd.name}");
     const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
-    if (!RecordingEnabled()) {
+    if (!CaptureActive()) {
       return realFunction(${param_names(cmd)});
     }
 % if cmd.enabled:

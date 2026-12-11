@@ -21,14 +21,22 @@
 
 namespace gits::opencl {
 
+class PluginService;
 class TraceLayerGroup;
 
 // Whether the configuration asks for a stream (Common.Recorder.Enabled). Without one the
 // recorder forwards the calls of the application and records nothing.
 bool RecordingEnabled();
 
-// Gives the commands of the application to the stream. Its construction opens the stream,
-// so it is for use only when RecordingEnabled().
+// Whether the wrappers give the commands of the application to the layers of the capture
+// manager: when a stream is recorded, and when a layer that needs none is enabled: the trace
+// (Common.Shared.Trace) or a plugin (Common.Recorder.Plugins). Otherwise a wrapper only
+// forwards the call. Without a stream the encoder, the layer that writes one, is not there.
+bool CaptureActive();
+
+// Gives the commands of the application to the layers, the last of which writes them to the
+// stream when one is recorded. Its construction opens the stream then, so it is for use only
+// when CaptureActive().
 class CaptureManager {
 public:
   // Constructed by the first call that asks for it and never destroyed: the stream is
@@ -42,13 +50,14 @@ public:
   // which the application made them. Every key must reach RecordCommand or
   // RecordUnsupportedCommand, because the stream is written in the order of the keys.
   [[nodiscard]] uint64_t CreateCommandKey() {
-    return stream::RecordingSession::Get().CreateCommandKey();
+    return m_Recorder ? stream::RecordingSession::Get().CreateCommandKey()
+                      : m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
   }
 
   // The layers a wrapper gives its command to before it calls the driver and after the
   // driver returned. The last one after the driver writes the command to the stream;
   // before it comes the layer that traces the command, if the configuration asks for a
-  // trace (Common.Shared.Trace).
+  // trace (Common.Shared.Trace). Without a stream there is no last layer.
   const std::vector<Layer*>& GetPreLayers() const {
     return m_PreLayers;
   }
@@ -75,12 +84,15 @@ private:
   CaptureManager();
   ~CaptureManager();
 
-  stream::OrderingRecorder& m_Recorder;
+  // Null when no stream is recorded.
+  stream::OrderingRecorder* m_Recorder{};
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<Layer> m_TraceLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
+  std::unique_ptr<PluginService> m_PluginService;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
+  std::atomic<uint64_t> m_CommandKey{0};
   std::atomic<GITSKey> m_HandleUniqueKey{0};
 };
 

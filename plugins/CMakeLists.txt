@@ -49,6 +49,10 @@ if(BUILD_VULKAN_PLUGINS)
   add_subdirectory(Vulkan/statistics)
 endif()
 
+if(BUILD_OPENCL_PLUGINS)
+  add_subdirectory(OpenCL/statistics)
+endif()
+
 if(BUILD_OPENGL_PLUGINS)
   add_subdirectory(OpenGL/benchmark)
   add_subdirectory(OpenGL/statistics)

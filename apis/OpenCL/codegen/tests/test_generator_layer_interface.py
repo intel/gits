@@ -177,6 +177,10 @@ void* user_data), void* user_data)
         m_pfn_notify(reinterpret_cast<uintptr_t>(pfn_notify)),
         m_user_data(reinterpret_cast<uintptr_t>(user_data)) {}
 
+  const char* GetName() const override {
+    return "clCreateContext";
+  }
+
   ArrayArgument<cl_uint> m_properties;
   PointerArgument m_pfn_notify;
   PointerArgument m_user_data;

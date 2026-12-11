@@ -30,6 +30,9 @@ namespace gits {
 class CGits;
 class MessageBus;
 struct Configuration;
+namespace opencl {
+struct PluginDriverFunctions;
+} // namespace opencl
 namespace vulkan {
 class DispatchTablesHolder;
 struct VkDeviceLevelDispatchTable;
@@ -70,6 +73,11 @@ struct IPluginContext {
   // GITS, so the recorder does not record them. Functions beyond OpenGL 1.1 and core WGL need a
   // current context.
   void* (*glGetRealFunction)(const char* name) = nullptr;
+  // OpenCL: the functions of the driver a plugin may call. Calls through them bypass GITS, so
+  // the recorder does not record them. Null for the other APIs.
+  const gits::opencl::PluginDriverFunctions* clDriver = nullptr;
+  // True in the player, false in the recorder.
+  bool isPlayer = false;
 };
 
 class IPlugin {

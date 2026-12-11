@@ -94,7 +94,7 @@ public:
       LOG_INFO << "OpenCL calls reach the GITS recorder through the " << caller << ".";
       if (!RecordingEnabled()) {
         LOG_INFO << "No stream is recorded. OpenCL calls are forwarded to the real OpenCL "
-                 << "functions.";
+                 << "functions" << (CaptureActive() ? ", through the enabled layers." : ".");
       }
       return LookupResult::Accepted;
     } catch (...) {
