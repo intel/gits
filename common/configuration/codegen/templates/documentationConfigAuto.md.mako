@@ -27,6 +27,12 @@ def get_group_by_name(group, name):
                 return res
     return None
 
+def get_top_level_group(data, name):
+    for option in data.options:
+        if option.type == 'Group' and option.name == name:
+            return option
+    return get_group_by_name(data, name)
+
 def get_enum_values(type, enums):
     enum = [enum for enum in enums if enum.name == type]
     if len(enum) != 1:
@@ -109,4 +115,4 @@ ${render_group(subgroup, indentation+1)}
 
 </%def>
 
-${render_group(get_group_by_name(data, meta_data[0]), 1)}
+${render_group(get_top_level_group(data, meta_data[0]), 1)}
