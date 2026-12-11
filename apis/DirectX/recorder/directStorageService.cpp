@@ -93,9 +93,21 @@ void DirectStorageService::EnqueueRequests(IDStorageQueue3EnqueueRequestsCommand
 void DirectStorageService::StoreRequestData(const DSTORAGE_REQUEST& request,
                                             ObjectKey fileKey,
                                             UINT64& newOffsetOut) {
-  if ((request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) ||
-      (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY) ||
-      (request.Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY)) {
+  if (request.Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY) {
+    return;
+  }
+  if (request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) {
+    if (!m_CustomCompressionLogged.exchange(true)) {
+      LOG_WARNING << "DirectStorage - Custom compression requests are not supported. Their "
+                     "destination resources will be missing data on replay.";
+    }
+    return;
+  }
+  if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY) {
+    if (!m_MemorySourceLogged.exchange(true)) {
+      LOG_WARNING << "DirectStorage - Memory source requests are not supported. Their "
+                     "destination resources will be missing data on replay.";
+    }
     return;
   }
   GITS_ASSERT(fileKey != ObjectKey{});

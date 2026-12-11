@@ -71,6 +71,8 @@ private:
   std::mutex m_QueueStatesMutex{};
   std::unordered_map<ObjectKey, std::unique_ptr<QueueState>> m_QueueStates{};
   std::atomic<bool> m_AutoSubmitLogged{};
+  std::atomic<bool> m_CustomCompressionLogged{};
+  std::atomic<bool> m_MemorySourceLogged{};
 };
 
 } // namespace DirectX

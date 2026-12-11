@@ -89,12 +89,29 @@ void DirectStorageLayer::Pre(IDStorageFactoryOpenFileCommand& c) {
 }
 
 bool DirectStorageLayer::IsRequestSupported(const DSTORAGE_REQUEST& request) {
-  // Custom compression is not supported
-  // Memory source is not supported
   // Memory destination data is not captured
-  return !(request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) &&
-         request.Options.SourceType != DSTORAGE_REQUEST_SOURCE_MEMORY &&
-         request.Options.DestinationType != DSTORAGE_REQUEST_DESTINATION_MEMORY;
+  if (request.Options.DestinationType == DSTORAGE_REQUEST_DESTINATION_MEMORY) {
+    return false;
+  }
+  if (request.Options.CompressionFormat & DSTORAGE_CUSTOM_COMPRESSION_0) {
+    static bool logged = false;
+    if (!logged) {
+      LOG_WARNING << "DirectStorage - Skipping custom compression requests. Their destination "
+                     "resources will be missing data.";
+      logged = true;
+    }
+    return false;
+  }
+  if (request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY) {
+    static bool logged = false;
+    if (!logged) {
+      LOG_WARNING << "DirectStorage - Skipping memory source requests. Their destination "
+                     "resources will be missing data.";
+      logged = true;
+    }
+    return false;
+  }
+  return true;
 }
 
 void DirectStorageLayer::PrepareRequest(DSTORAGE_REQUEST& request, UINT64 newOffset) {
