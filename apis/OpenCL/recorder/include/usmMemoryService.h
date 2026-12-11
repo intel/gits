@@ -52,7 +52,8 @@ struct UsmDriver {
 
 // Keeps the host and shared memory of cl_intel_unified_shared_memory (USM) that was allocated and
 // not freed since, which the host writes without a command, and finds what the host wrote to it
-// before the commands through which a device may read or write it.
+// before the commands through which a device may read or write it. Fine-grained shared virtual
+// memory (CL_MEM_SVM_FINE_GRAIN_BUFFER), which needs no map either, is kept as shared memory.
 //
 // For each allocation the service keeps the hash of each page as it was last known, and the
 // commands that may write it and that it has not seen ended ("pending"). The pages of a new
@@ -156,8 +157,8 @@ public:
   // (see above). An allocation of the bytes before is forgotten, as in SvmService.
   void Allocated(uint64_t address, size_t size, bool shared);
 
-  // Memory of the stream of another kind, such as device memory or shared virtual memory, was
-  // allocated at the `size` bytes at `address` (see above). Allocated calls it too.
+  // Memory of the stream of another kind, such as device memory or coarse-grained shared virtual
+  // memory, was allocated at the `size` bytes at `address` (see above). Allocated calls it too.
   void Placed(uint64_t address, size_t size);
 
   // The memory at `address` was freed. No-op for an address at which no allocation starts.

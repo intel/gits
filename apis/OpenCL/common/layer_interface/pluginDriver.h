@@ -31,6 +31,7 @@ struct PluginDriverFunctions {
   decltype(&::clRetainEvent) clRetainEvent{};
   decltype(&::clReleaseEvent) clReleaseEvent{};
   decltype(&::clFlush) clFlush{};
+  decltype(&::clEnqueueSVMMemcpy) clEnqueueSVMMemcpy{};
   clGetMemAllocInfoINTEL_fn clGetMemAllocInfoINTEL{};
   clEnqueueMemcpyINTEL_fn clEnqueueMemcpyINTEL{};
   // Not of the driver, and only from the player: gives each 8-byte word of the `size` bytes at

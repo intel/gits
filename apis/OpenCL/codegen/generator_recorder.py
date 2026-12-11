@@ -48,10 +48,10 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     # The size of the memory is that of a region of the image, which takes the size of a pixel
     # of the format of the image that the wrapper asks the driver for.
     'clEnqueueWriteImage',
-    # The application writes to fine-grained shared virtual memory without a map, which no
-    # command shows; a recording stops at such an allocation with an error.
     # The recorder keeps the shared virtual memory the application allocated and has not
-    # freed, which tells an address in it from one in the memory of the host.
+    # freed, which tells an address in it from one in the memory of the host. The application
+    # writes to fine-grained memory without a map, which no command shows, so the recorder
+    # keeps it as shared memory of USM, or stops at an allocation with atomics with an error.
     'clSVMAlloc',
     'clSVMFree',
     'clEnqueueSVMFree',

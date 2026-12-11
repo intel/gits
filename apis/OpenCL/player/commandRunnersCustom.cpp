@@ -238,7 +238,7 @@ void WarnUnknownSvmFree(const char* command) {
   const std::string message =
       std::string(command) +
       " is given an address in no shared virtual memory that clSVMAlloc allocated in the "
-      "stream, such as fine-grained memory or memory allocated before the recording started; "
+      "stream, such as memory allocated before the recording started; "
       "the replay does not free it.";
   WarnOnce(message.c_str());
 }
@@ -997,6 +997,10 @@ void clSVMAllocRunner::Run() {
                                                                   allocated);
       }
     } else if (allocated != nullptr) {
+      // Fine-grained memory, which the recorder takes for zero pages.
+      if ((command.m_flags.Value & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0) {
+        ZeroPages(allocated, static_cast<size_t>(command.m_size.Value));
+      }
       SvmService::Get().Allocated(command.m_Return.Value, command.m_size.Value, allocated);
     } else {
       LOG_WARNING << "clSVMAlloc allocated no memory in the replay, but " << command.m_size.Value

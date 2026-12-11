@@ -53,10 +53,13 @@ struct DumpConfig {
 //  - Kernel: after a launch of a kernel selected by `Kernels` that succeeded, each memory
 //    object that is an argument of the kernel, read from the driver, and the whole allocation
 //    of unified shared memory (USM) of each argument set with clSetKernelArgMemPointerINTEL and
-//    of each address set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, named by the address the
-//    stream holds and the offset of the address in it. The player gives the words of the bytes
-//    that are addresses of its memory the addresses of the stream, as the recorder saw them,
-//    unless OpenCL.Player.TranslateStoredSvmAddresses is off. The reads do not block:
+//    of each address set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, and so the allocation of
+//    fine-grained shared virtual memory (CL_MEM_SVM_FINE_GRAIN_BUFFER) of each argument set
+//    with clSetKernelArgSVMPointer and of each address set with CL_KERNEL_EXEC_INFO_SVM_PTRS,
+//    named by the address the stream holds and the offset of the address in it. The player
+//    gives the words of the bytes that are addresses of its memory the addresses of the
+//    stream, as the recorder saw them, unless OpenCL.Player.TranslateStoredSvmAddresses is
+//    off. The reads do not block:
 //    they are enqueued after the launch, and the entries are written once they completed, which
 //    the layer checks after each command, so a launch that waits for the application, such as
 //    for a user event, does not block it. On an out-of-order queue, the objects are read only
@@ -88,10 +91,12 @@ public:
   // learns that commands ended (see WaitForReleasedReads). The recorder stops where the layer
   // would have to wait in an event callback of the application, which may not block.
   void Pre(clReleaseMemObjectCommand& command) override;
-  // A read of the layer may still read USM the application frees, so the free waits for the
-  // reads of the allocation (see WaitForUsmReads).
+  // A read of the layer may still read USM or fine-grained shared virtual memory the application
+  // frees, so the free waits for the reads of the allocation (see WaitForUsmReads).
   void Pre(clMemFreeINTELCommand& command) override;
   void Pre(clMemBlockingFreeINTELCommand& command) override;
+  void Pre(clSVMFreeCommand& command) override;
+  void Pre(clEnqueueSVMFreeCommand& command) override;
   // The application wrote the memory after the launches that use it had ended, while the player
   // writes it at once, so the reads of the allocation complete first and see what they left.
   void Pre(UsmMemoryUpdateCommand& command) override;
@@ -112,6 +117,9 @@ public:
 
   void Post(Command& command) override;
 
+  void Post(clSVMAllocCommand& command) override;
+  void Post(clSVMFreeCommand& command) override;
+  void Post(clEnqueueSVMFreeCommand& command) override;
   void Post(clCreateKernelCommand& command) override;
   void Post(clCreateKernelsInProgramCommand& command) override;
   void Post(clCloneKernelCommand& command) override;
@@ -145,11 +153,12 @@ private:
     // What is read of an image.
     bool IsImage{false};
     size_t Region[3]{};
-    // The allocation of USM that is read, the offset of the argument in it, and where the
-    // allocation starts in the stream.
+    // The allocation of USM or of fine-grained shared virtual memory (`Svm`) that is read, the
+    // offset of the argument in it, and where the allocation starts in the stream.
     const void* UsmBase{};
     uint64_t UsmOffset{};
     uint64_t UsmAllocation{};
+    bool Svm{false};
   };
 
   struct ArgumentRead {
@@ -160,7 +169,8 @@ private:
     ObjectContents Contents;
     uint64_t Usm{};
     const void* UsmAddress{};
-    bool ExecInfo{false};
+    // For an address of a list of clSetKernelExecInfo, what the entry calls the list.
+    const char* ExecInfo{};
   };
 
   // The reads after a launch, which are written as entries once all of them completed.
@@ -214,17 +224,37 @@ private:
   // The argument at `index` is no object, such as an address in shared virtual memory or in
   // unified shared memory.
   void ForgetArgument(cl_kernel kernel, cl_uint index);
+  // Forgets what the kernel had set. The mutex is held.
+  void ForgetKernel(cl_kernel kernel);
   // Allocates the bytes of a read of the object, or sets why it is not read.
   void PrepareRead(cl_mem object, ObjectContents& contents);
   // Allocates the bytes of a read of the whole allocation of USM of `address`.
   void PrepareUsmRead(cl_context context, const void* address, ObjectContents& contents);
+  // Allocates the bytes of a read of the whole allocation of fine-grained shared virtual memory
+  // of `size` bytes that `address` is `offset` bytes into.
+  void PrepareSvmRead(const void* address,
+                      uint64_t offset,
+                      uint64_t size,
+                      ObjectContents& contents);
+  // The start and the size in the stream of the allocation of fine-grained shared virtual
+  // memory the byte at `address` of the stream is in, if any.
+  std::optional<std::pair<uint64_t, uint64_t>> FineGrainedSvmAt(uint64_t address);
+  // The argument `usm` of the stream, at `address` in this process, if it is in fine-grained
+  // shared virtual memory, which is read as USM is.
+  std::optional<KernelArgument> FineGrainedSvmArgument(uint64_t usm, const void* address);
   // Whether one of the reads of the launch reads the allocation of USM that starts at
   // `allocation` in the stream.
   static bool ReadsUsm(const PendingLaunch& launch, uint64_t allocation);
   // Waits, with no limit, for the reads of the allocation of USM that starts at `allocation` in
   // the stream, before `command` frees or writes it, and warns while it waits. The application
   // frees or writes the memory once the launches that use it ended, or the driver waits for them.
-  void WaitForUsmReads(uint64_t allocation, const char* command);
+  // For a command enqueued to `queue`, whose key is `queueKey`, the reads on that queue precede
+  // it, and it waits for those on the other queues through a barrier enqueued to `queue`; it
+  // blocks only if the driver refuses the barrier.
+  void WaitForUsmReads(uint64_t allocation,
+                       const char* command,
+                       cl_command_queue queue = nullptr,
+                       GITSKey queueKey = 0);
   // In the player, gives the words of the bytes read that are addresses in the memory of the
   // replay the addresses of the stream, which the recorder dumped. Marks the object as not
   // compared if a word may be either of two addresses of the stream, and returns how many may.
@@ -333,8 +363,12 @@ private:
   std::ofstream m_File;
   // The memory objects set as arguments of each kernel, by argument index.
   std::map<cl_kernel, std::map<cl_uint, KernelArgument>> m_KernelArguments;
-  // The addresses of USM set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL of each kernel.
+  // The addresses of USM set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL of each kernel, and those
+  // of fine-grained shared virtual memory set with CL_KERNEL_EXEC_INFO_SVM_PTRS.
   std::map<cl_kernel, std::vector<KernelArgument>> m_KernelUsmPointers;
+  std::map<cl_kernel, std::vector<KernelArgument>> m_KernelSvmPointers;
+  // The allocations of fine-grained shared virtual memory, the size by the start in the stream.
+  std::map<uint64_t, uint64_t> m_FineGrainedSvm;
   uint64_t m_Launches{0};
   std::atomic<bool> m_WarnedNonBlocking{false};
   std::atomic<bool> m_WarnedAllocationRead{false};

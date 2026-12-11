@@ -235,6 +235,24 @@ cl_int CL_API_CALL FakeMemcpy(cl_command_queue,
   return CL_SUCCESS;
 }
 
+// Allocations of fine-grained and of coarse-grained shared virtual memory, and the copies out of
+// shared virtual memory.
+uint8_t g_FineSvm[16];
+uint8_t g_CoarseSvm[8];
+int g_SvmCopies = 0;
+
+cl_int CL_API_CALL FakeSvmMemcpy(cl_command_queue queue,
+                                 cl_bool blocking,
+                                 void* destination,
+                                 const void* source,
+                                 size_t size,
+                                 cl_uint waitCount,
+                                 const cl_event* waitList,
+                                 cl_event* event) {
+  ++g_SvmCopies;
+  return FakeMemcpy(queue, blocking, destination, source, size, waitCount, waitList, event);
+}
+
 // The address of the replay that the player maps back, and the address of the stream it gets.
 constexpr uint64_t REPLAYED_ADDRESS = 0x1111;
 constexpr uint64_t STREAM_ADDRESS = 0x2222;
@@ -435,6 +453,7 @@ PluginDriverFunctions FakeDriver(bool isPlayer) {
   driver.clFlush = &FakeFlush;
   driver.clGetMemAllocInfoINTEL = &FakeGetMemAllocInfo;
   driver.clEnqueueMemcpyINTEL = &FakeMemcpy;
+  driver.clEnqueueSVMMemcpy = &FakeSvmMemcpy;
   if (isPlayer) {
     driver.StreamAddresses = &FakeStreamAddresses;
   }
@@ -506,6 +525,7 @@ struct Fixture {
     g_QueueProperties = 0;
     g_NewReadStatus = CL_COMPLETE;
     g_Events.clear();
+    g_SvmCopies = 0;
     path =
         (std::filesystem::temp_directory_path() / (std::string("gits_dump_test_") + name)).string();
     config.Output = path;
@@ -1343,6 +1363,130 @@ void TestUsmExecInfo() {
   Check("an empty list replaces the addresses", Lines(fixture.path).size() == 2);
 }
 
+std::string StreamAddress(const void* address) {
+  char text[19];
+  std::snprintf(text, sizeof(text), "0x%016llx",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(address)));
+  return text;
+}
+
+void TestFineGrainedSvm() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("svm_fine.yml", config);
+  for (size_t i = 0; i < sizeof(g_FineSvm); ++i) {
+    g_FineSvm[i] = static_cast<uint8_t>(i);
+  }
+  clSVMAllocCommand fine(1, FAKE_CONTEXT, CL_MEM_SVM_FINE_GRAIN_BUFFER, sizeof(g_FineSvm), 0);
+  fine.m_Return.Value = reinterpret_cast<uintptr_t>(g_FineSvm);
+  fixture.layer->Post(fine);
+  clSVMAllocCommand coarse(1, FAKE_CONTEXT, CL_MEM_READ_WRITE, sizeof(g_CoarseSvm), 0);
+  coarse.m_Return.Value = reinterpret_cast<uintptr_t>(g_CoarseSvm);
+  fixture.layer->Post(coarse);
+
+  clSetKernelArgSVMPointerCommand argument(1, Kernel(0), 0, g_FineSvm + 3);
+  argument.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(argument);
+  clSetKernelArgSVMPointerCommand coarseArgument(1, Kernel(0), 1, g_CoarseSvm);
+  coarseArgument.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(coarseArgument);
+  fixture.Launch(Kernel(0), 5);
+  auto lines = Lines(fixture.path);
+  Check("an argument in fine-grained SVM is read as its whole allocation, and one in "
+        "coarse-grained SVM is not read",
+        lines.size() == 1 &&
+            Has(lines[0], "Arg: 0, Object: " + StreamAddress(g_FineSvm + 3) +
+                              ", Offset: 3, Type: FineGrainedSVM, Size: 16") &&
+            Has(lines[0],
+                "Hash: " + Hex(std::vector<uint8_t>(std::begin(g_FineSvm), std::end(g_FineSvm)))) &&
+            g_SvmCopies == 1 && g_BlockingReads == 0);
+
+  const void* listed[] = {g_CoarseSvm, g_FineSvm + 8};
+  clSetKernelExecInfoCommand pointers(1, Kernel(1), CL_KERNEL_EXEC_INFO_SVM_PTRS, sizeof(listed),
+                                      listed);
+  pointers.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(pointers);
+  clCloneKernelCommand clone(1, Kernel(1));
+  clone.m_Return.Value = Kernel(2);
+  fixture.layer->Post(clone);
+  fixture.Launch(Kernel(2), 6);
+  lines = Lines(fixture.path);
+  Check("an address in fine-grained SVM set with CL_KERNEL_EXEC_INFO_SVM_PTRS is read as its "
+        "allocation, also for a cloned kernel",
+        lines.size() == 2 &&
+            Has(lines[1], "Arg: SvmExecInfo0, Object: " + StreamAddress(g_FineSvm + 8) +
+                              ", Offset: 8, Type: FineGrainedSVM, Size: 16") &&
+            g_SvmCopies == 2);
+
+  g_NewReadStatus = CL_SUBMITTED;
+  fixture.Launch(Kernel(0), 7);
+  g_QueriesUntilComplete = 1;
+  clSVMFreeCommand free(1, FAKE_CONTEXT, g_FineSvm);
+  fixture.layer->Pre(free);
+  lines = Lines(fixture.path);
+  Check("clSVMFree waits for the reads of the allocation in flight",
+        lines.size() == 3 && Has(lines[2], "Key: 7") && Has(lines[2], "Hash"));
+  g_NewReadStatus = CL_COMPLETE;
+  fixture.layer->Post(free);
+  fixture.layer->Post(argument);
+  fixture.Launch(Kernel(0), 8);
+  Check("an address in freed memory is no longer read", Lines(fixture.path).size() == 3);
+}
+
+// clEnqueueSVMFree of memory whose reads did not complete, after a launch that waits for a user
+// event the application sets after the free.
+void TestEnqueuedSvmFree() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("svm_enqueued_free.yml", config);
+  clSVMAllocCommand fine(1, FAKE_CONTEXT, CL_MEM_SVM_FINE_GRAIN_BUFFER, sizeof(g_FineSvm), 0);
+  fine.m_Return.Value = reinterpret_cast<uintptr_t>(g_FineSvm);
+  fixture.layer->Post(fine);
+  clSetKernelArgSVMPointerCommand argument(1, Kernel(0), 0, g_FineSvm);
+  argument.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(argument);
+  g_NewReadStatus = CL_QUEUED;
+  fixture.Launch(Kernel(0), 5);
+  void* pointers[] = {g_FineSvm};
+  clEnqueueSVMFreeCommand sameQueue(1, Queue(0), 1, pointers, nullptr, nullptr, 0, nullptr);
+  sameQueue.m_command_queue.Key = 1000;
+  fixture.layer->Pre(sameQueue);
+  Check("a free enqueued to the queue of the reads neither waits nor enqueues a barrier",
+        Lines(fixture.path).empty() && g_Barriers == 0);
+  clEnqueueSVMFreeCommand otherQueue(1, Queue(1), 1, pointers, nullptr, nullptr, 0, nullptr);
+  otherQueue.m_command_queue.Key = 1001;
+  fixture.layer->Pre(otherQueue);
+  Check("a free enqueued to another queue waits for the reads through a barrier",
+        Lines(fixture.path).empty() && g_Barriers == 1 && g_BarrierWaitList.size() == 1 &&
+            g_Events.count(g_BarrierWaitList[0]) == 1 && g_BarrierWaitList[0] != g_LastMarker);
+  g_BarrierResult = CL_INVALID_VALUE;
+  g_QueriesUntilComplete = 1;
+  fixture.layer->Pre(otherQueue);
+  Check("a free whose barrier the driver refuses waits for the reads",
+        Lines(fixture.path).size() == 1 && Has(Lines(fixture.path)[0], "Key: 5,"));
+}
+
+void TestFineGrainedSvmInPlayer() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("svm_fine_player.yml", config, true);
+  clSVMAllocCommand fine(1, FAKE_CONTEXT, CL_MEM_SVM_FINE_GRAIN_BUFFER, sizeof(g_FineSvm), 0);
+  fine.m_Return.Value = 0x7000;
+  fixture.layer->Post(fine);
+  clSetKernelArgSVMPointerCommand argument(1, Kernel(0), 0, nullptr);
+  argument.m_arg_value.Value = 0x7004;
+  argument.m_arg_value.Replayed = g_FineSvm + 4;
+  argument.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(argument);
+  fixture.Launch(Kernel(0), 5);
+  const auto lines = Lines(fixture.path);
+  Check("the player names fine-grained SVM by the address of the stream and reads the "
+        "allocation of the replay",
+        lines.size() == 1 &&
+            Has(lines[0], "Object: 0x0000000000007004, Offset: 4, Type: FineGrainedSVM") &&
+            g_SvmCopies == 1);
+}
+
 void TestStreamAddressesInPlayer() {
   DumpConfig config;
   config.Kernels = "+";
@@ -1637,6 +1781,9 @@ int main() {
   gits::opencl::TestImageArgument();
   gits::opencl::TestUsmArgument();
   gits::opencl::TestUsmExecInfo();
+  gits::opencl::TestFineGrainedSvm();
+  gits::opencl::TestEnqueuedSvmFree();
+  gits::opencl::TestFineGrainedSvmInPlayer();
   gits::opencl::TestStreamAddressesInPlayer();
   gits::opencl::TestReads();
   gits::opencl::TestMapReads();

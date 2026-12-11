@@ -50,8 +50,8 @@
 //
 // clSVMAlloc, clEnqueueSVMMap and clEnqueueSVMUnmap: the application reaches coarse-grained
 // shared virtual memory through maps, recorded as those of memory objects. It writes to
-// fine-grained shared virtual memory without a command, which a stream cannot hold, so a
-// recording stops at such an allocation with an error (see RefuseForStream).
+// fine-grained shared virtual memory without a command, which the recorder keeps as shared
+// memory of USM (see usmMemoryCapture.h); an unmap of it holds no data.
 //
 // clSVMAlloc, clSVMFree and clEnqueueSVMFree also keep the coarse-grained shared virtual memory
 // that was allocated and not freed since (see svmService.h). A free forgets only the
@@ -646,14 +646,7 @@ void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
     if (!CaptureActive()) {
       return realFunction(context, flags, size, alignment);
     }
-    if ((flags & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0) {
-      RefuseForStream(
-          "clSVMAlloc",
-          "clSVMAlloc asks for fine-grained shared virtual memory (CL_MEM_SVM_FINE_GRAIN_BUFFER), "
-          "which the application writes to without a command, so a stream cannot hold what it "
-          "wrote. The OpenCL recorder does not support fine-grained shared virtual memory.",
-          "is given to the trace and plugins as usual");
-    }
+    CheckSvmAllocation(flags);
     CaptureManager& manager = CaptureManager::Get();
     clSVMAllocCommand command(GetCurrentThreadId(), context, flags, size, alignment);
     UpdateHandle(manager, command.m_context);
@@ -667,7 +660,7 @@ void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
     command.m_Key = manager.CreateCommandKey();
     command.m_Return.Value = reinterpret_cast<uintptr_t>(allocated);
     if (allocated != nullptr) {
-      KeepSvmAllocation(allocated, size);
+      KeepSvmAllocation(allocated, size, flags);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
@@ -693,6 +686,8 @@ void CL_API_CALL Wrapper_clSVMFree(cl_context context, void* svm_pointer) noexce
     }
     auto& svm = SvmService::Get();
     const uint64_t allocation = svm.AllocationAt(command.m_svm_pointer.Value);
+    // The free cannot fail, and the memory is gone once it returns.
+    ForgetUsmAllocation(svm_pointer, UsmAllocationAt(svm_pointer));
     realFunction(context, svm_pointer);
     svm.Freed(command.m_svm_pointer.Value, allocation);
     for (Layer* layer : manager.GetPostLayers()) {
@@ -731,8 +726,10 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
     }
     auto& svm = SvmService::Get();
     SvmService::Allocations allocations;
+    SvmService::Allocations hostWritten;
     for (const uint64_t address : command.m_svm_pointers.Value) {
       allocations.emplace_back(address, svm.AllocationAt(address));
+      hostWritten.emplace_back(address, UsmAllocationAt(reinterpret_cast<void*>(address)));
     }
     // Without a callback the driver frees the memory when the command completed, which its
     // event tells; the recorder makes one where the application asks for none.
@@ -742,6 +739,12 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
         realFunction(command_queue, num_svm_pointers, svm_pointers, pfn_free_func, user_data,
                      num_events_in_wait_list, event_wait_list, completionEvent);
     CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      // The application writes no memory it gave to the free.
+      for (const auto& [address, id] : hostWritten) {
+        ForgetUsmAllocation(reinterpret_cast<void*>(address), id);
+      }
+    }
     if (command.m_Return.Value == CL_SUCCESS && pfn_free_func == nullptr) {
       svm.FreedWhenComplete(g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire),
                             *completionEvent, std::move(allocations));
@@ -970,7 +973,9 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMUnmap(cl_command_queue command_queue,
     CheckSystemSvmPointer("clEnqueueSVMUnmap", command_queue, svm_ptr);
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_event_wait_list);
-    CaptureWrittenRegion(nullptr, svm_ptr, command.m_svm_ptr);
+    if (!KeepsHostWritesAt(svm_ptr)) {
+      CaptureWrittenRegion(nullptr, svm_ptr, command.m_svm_ptr);
+    }
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
     }

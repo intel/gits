@@ -163,6 +163,14 @@ FakeGetCommandQueueInfo(cl_command_queue, cl_command_queue_info, size_t, void*, 
   return CL_INVALID_COMMAND_QUEUE;
 }
 
+// The allocations of shared virtual memory the fake driver made, each at an address of its own.
+unsigned g_SvmAllocations = 0;
+uint8_t g_SvmMemory[64];
+
+void* CL_API_CALL FakeSvmAlloc(cl_context, cl_svm_mem_flags, size_t, cl_uint) {
+  return g_SvmMemory + 16 * g_SvmAllocations++;
+}
+
 template <typename Function>
 Function Wrapper(const char* name) {
   return reinterpret_cast<Function>(FindRecorderWrapper(name));
@@ -216,6 +224,7 @@ void InstallFakes() {
   g_DispatchTable.clEnqueueWriteBufferRect.store(&FakeEnqueueWriteBufferRect);
   g_DispatchTable.clGetContextInfo.store(&FakeGetContextInfo);
   g_DispatchTable.clGetCommandQueueInfo.store(&FakeGetCommandQueueInfo);
+  g_DispatchTable.clSVMAlloc.store(&FakeSvmAlloc);
 }
 
 // Memory the application does not give, with dimensions whose size does not fit into memory:
@@ -261,6 +270,25 @@ void TestMemoryOfUncountedSizeReachesTheDriver() {
                           "count the bytes it read through ptr"));
 }
 
+// Fine-grained shared virtual memory is kept as shared memory of USM. With atomics the host may
+// write it while a kernel uses it, which OpenCL.Recorder.UsmHostWritesOnly, on by default,
+// refuses; without a stream, that logs a warning.
+void TestFineGrainedSvmAllocation() {
+  const auto allocate = Wrapper<decltype(&::clSVMAlloc)>("clSVMAlloc");
+  const cl_svm_mem_flags fine = CL_MEM_READ_WRITE | CL_MEM_SVM_FINE_GRAIN_BUFFER;
+  Check("fine-grained SVM reaches the driver",
+        allocate(CONTEXT, fine, 16, 0) == g_SvmMemory && g_SvmAllocations == 1);
+  Check("fine-grained SVM without atomics is not refused",
+        !g_Warnings.Logged("CL_MEM_SVM_ATOMICS"));
+  Check("fine-grained SVM with atomics reaches the driver",
+        allocate(CONTEXT, fine | CL_MEM_SVM_ATOMICS, 16, 0) == g_SvmMemory + 16 &&
+            g_SvmAllocations == 2);
+  Check("fine-grained SVM with atomics is refused",
+        g_Warnings.Logged("clSVMAlloc asks for fine-grained shared virtual memory with atomics "
+                          "(CL_MEM_SVM_ATOMICS)") &&
+            g_Warnings.Logged("No stream is recorded, so clSVMAlloc is given to the trace"));
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -278,6 +306,7 @@ int main() {
   TestImagesWithoutMemoryReachTheDriver();
   TestRectangleWithoutMemoryReachesTheDriver();
   TestMemoryOfUncountedSizeReachesTheDriver();
+  TestFineGrainedSvmAllocation();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

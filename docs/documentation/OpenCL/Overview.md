@@ -88,17 +88,8 @@ Use this method when the ICD loader does not support layers.
 Extension functions that GITS does not know are passed to the application unmodified; GITS
 does not see calls to them and names each one in a warning.
 
-!!! note "Host and shared memory of cl_intel_unified_shared_memory"
-    The application writes such memory without a command, so the recorder compares it with
-    what it last knew before each command that uses it. With
-    `OpenCL.Recorder.UsmHostWritesOnly` (the default) the stream holds only the bytes the host
-    wrote: the recorder copies the memory a device wrote once it learns that the commands
-    ended, so the replay keeps what its own device computes. The copies take memory: the
-    recording stops with an error if they would take more than half the memory of the system,
-    and on a device that lets the host write the memory while a kernel uses it. Record such
-    applications on a system with more memory. Set to `false`, the option records each page of
-    4096 bytes the host wrote whole, with what a device wrote to it; the replay then writes the
-    recorded values over the results of its own commands, which can hide them.
+Memory that kernels use by its address, shared virtual memory and unified shared memory, is
+described [below](#shared-virtual-memory-and-unified-shared-memory).
 
 # Replaying a stream
 
@@ -132,13 +123,9 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   is built before the commands after the build use it.
 - `Common.Player.Execute` set to `false` makes the player read the stream without calling a
   driver, which shows what a stream holds on a system without an OpenCL driver.
-- Shared virtual memory is allocated at other addresses in the replay. Before the player
-  writes data of the stream to such memory, it replaces each 8-byte aligned word that is an
-  address in shared virtual memory of the stream by the address in the replay, so that
-  kernels that follow addresses stored in memory find their data. A number with the bytes of
-  such an address is replaced too. `OpenCL.Player.TranslateStoredSvmAddresses` set to
-  `false` writes the data as recorded: use it only for data whose numbers look like such
-  addresses, because kernels that follow stored addresses then read wrong memory.
+- Shared virtual memory and unified shared memory are allocated at other addresses in the
+  replay, and the player translates the addresses stored in them (see
+  [Addresses in memory](#addresses-in-memory)).
 - `Common.Shared.Trace.Enabled` switches the trace on. The file,
   `<stream directory name>_tracefile.txt`, is written to the current directory or to the one
   that `Common.Player.OutputTracePath` names. A replay traces what the driver returned, so the
@@ -163,3 +150,108 @@ The recorder writes the same trace of the calls of an application, in the same f
 `Common.Shared.Trace.Enabled` is set in the `gits_config.yml` it reads. The file is named
 after the application and written to the current directory of the application, or to the
 directory that `Common.Player.OutputTracePath` names.
+
+# Shared virtual memory and unified shared memory
+
+Kernels may use memory by its address: shared virtual memory (SVM) that `clSVMAlloc` allocates,
+and the unified shared memory (USM) of the `cl_intel_unified_shared_memory` extension.
+
+| Memory | How the application writes it | What the stream holds |
+|--------|-------------------------------|-----------------------|
+| Coarse-grained SVM | through maps and commands | the regions mapped for writing, at the unmap |
+| Device USM (`clDeviceMemAllocINTEL`) | through commands only | the commands |
+| Host and shared USM | without a command | what the host wrote, before each command |
+| Fine-grained buffer SVM | without a command or a map | as for shared USM |
+| Fine-grained system SVM | any memory of the host, without a command | not recorded: it stops |
+
+The stream holds the allocations with the addresses the driver returned, and every address in
+such memory as the address; the player passes the address at the same offset in the allocation
+of the replay. What a device writes is not in the stream, because the device of the replay
+writes it again. Host and shared USM and fine-grained SVM are filled with zeros when they are
+allocated, in the recording and in the replay, so both start from the same contents.
+
+## What the host wrote
+
+The application writes host and shared USM and fine-grained SVM without a command. Before each
+command that may read such memory, such as a kernel launch, a read, a write or a copy, the
+recorder compares the pages of 4096 bytes the command reaches with what it last knew, and
+records those that changed. A kernel reaches the memory of its arguments, the addresses listed
+with `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or `CL_KERNEL_EXEC_INFO_SVM_PTRS`, and all host or all
+shared memory when indirect access to it is set. Once the recorder learns that the commands that
+use the memory ended, at `clFinish`, `clWaitForEvents`, a blocking command, a query of an event,
+or an event callback of the application, it takes what a device wrote as the new state.
+
+`OpenCL.Recorder.UsmHostWritesOnly`, on by default, makes the stream hold only the bytes the
+host wrote: the recorder keeps a copy of the memory a device wrote at those points, so the
+replay keeps what its own device computes next to them. The copies take time at those points,
+about two to three times as long as comparing the memory alone, and memory: the recording stops
+with an error if they would take more than half the physical memory. Record such applications on
+a system with more memory. Set to `false`, the option records each page the host wrote whole,
+with what a device wrote to it; the replay then writes the recorded values over the results of
+its own commands, which can hide them.
+
+## Addresses in memory
+
+Memory gets other addresses in the replay, and the application may store addresses in memory.
+Before the player writes data of the stream to SVM or USM, it replaces each 8-byte aligned word
+that is an address in an allocation of the stream by the address in the replay, so that kernels
+that follow addresses stored in memory find their data. A number with the bytes of such an
+address is replaced too. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false` writes the
+data as recorded: use it only for data whose numbers look like such addresses, because kernels
+that follow stored addresses then read wrong memory.
+
+## Where the recording stops
+
+The recorder stops with an error rather than record a stream that replays differently. With no
+stream recorded (`Common.Recorder.Enabled` set to `false`), it logs a warning instead. It stops:
+
+- where a command reads memory of the host that is device USM, which it cannot read;
+- with `OpenCL.Recorder.UsmHostWritesOnly`, at an allocation of host or shared USM on a device
+  that lets the host write it while a kernel uses it, and at a `clSVMAlloc` of fine-grained
+  memory with `CL_MEM_SVM_ATOMICS`, because what the host writes while a kernel runs cannot be
+  told from what the kernel writes. With the option set to `false` these get a warning, and
+  what the host writes while kernels run is not recorded;
+- with `OpenCL.Recorder.UsmHostWritesOnly`, where the copies would take more than half the
+  physical memory, and where the recorder cannot copy shared memory that the driver moves back
+  to the host because another thread keeps it busy;
+- where the driver refuses a marker that the recorder enqueues to learn when a command that may
+  write such memory ended;
+- at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host or shared USM or in
+  fine-grained SVM, which commands and the host both write;
+- on a device with fine-grained system SVM (`CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`), where the
+  application lets kernels use any memory of the host, or passes an address in no allocation of
+  SVM or USM to a kernel or a command that takes such addresses.
+
+## Comparing data with the Dump plugin
+
+The `Dump` plugin writes a hash of the memory kernels used, in the recording and in the replay,
+so the two can be compared. It reads a kernel argument in USM, or in fine-grained SVM, and each
+address of `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or, in fine-grained SVM, of
+`CL_KERNEL_EXEC_INFO_SVM_PTRS`, as the whole allocation that holds it. Coarse-grained SVM is not
+read, and a kernel that reaches memory only through the indirect access flags reads nothing more.
+In the replay, the plugin gives the addresses it reads back the addresses of the stream before
+it hashes them.
+
+The options are in `Plugins/OpenCL/dump/config.yml`: `Output`, `Kernels` (the launches to read,
+such as `+` or `1-7,14`), `Reads`, `OmitReadOnly`, `RawData` and `MaxPendingBytes`. An entry that
+was not read says why in `Skipped:`: `OutOfOrderNoEvent` or `OutOfOrderWaitList` for a launch on
+an out-of-order queue, `MemoryLimit` or `OutOfHostMemory` for an object that did not fit,
+`AmbiguousAddress` for memory with a word that may be either of two addresses of the stream, and
+`NotCompleteAtExit` for reads that did not complete within 5 seconds of the exit, at which the
+plugin logs an error.
+
+## Known limits
+
+- A kernel that reaches memory only through an address stored in other memory, with neither the
+  lists of `clSetKernelExecInfo` nor the indirect access flags naming it, may read data of the
+  host older than the recording had: what the host wrote there is recorded before the next
+  command that names the memory.
+- What the host writes while kernels run, on devices with concurrent access or to fine-grained
+  SVM with atomics, is not recorded.
+- Fine-grained system SVM is not recorded.
+- Numbers that look like addresses are translated too, and addresses stored in another form,
+  such as offsets, are not.
+- Streams recorded by earlier builds of this backend end where those builds stopped at memory
+  they did not support yet, and a stream whose layout an earlier build wrote differently stops
+  the replay with `The stream is damaged or was recorded by another version of GITS`. Record the
+  application again.

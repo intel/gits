@@ -33,6 +33,10 @@ const char* const SKIPPED_OUT_OF_HOST_MEMORY = "OutOfHostMemory";
 const char* const SKIPPED_MEMORY_LIMIT = "MemoryLimit";
 const char* const SKIPPED_AMBIGUOUS_ADDRESS = "AmbiguousAddress";
 const char* const SKIPPED_NOT_COMPLETE_AT_EXIT = "NotCompleteAtExit";
+// What the entries call the lists of CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and
+// CL_KERNEL_EXEC_INFO_SVM_PTRS.
+const char* const EXEC_INFO_USM = "ExecInfo";
+const char* const EXEC_INFO_SVM = "SvmExecInfo";
 // How often a wait for the reads of memory the application releases, frees or writes warns that
 // it waits.
 constexpr std::chrono::seconds RELEASE_WARNING_INTERVAL{5};
@@ -123,6 +127,31 @@ void DefaultPitches(size_t rowBytes, size_t rows, size_t& rowPitch, size_t& slic
   }
 }
 
+// What `map` holds of `source` goes to `target`, which holds nothing if `source` held nothing.
+template <typename Map>
+void CopyOrErase(Map& map, typename Map::key_type source, typename Map::key_type target) {
+  const auto found = map.find(source);
+  if (found != map.end()) {
+    map[target] = found->second;
+  } else {
+    map.erase(target);
+  }
+}
+
+// What `map` holds of `key`, or nothing.
+template <typename Map>
+typename Map::mapped_type ValueOf(const Map& map, typename Map::key_type key) {
+  const auto found = map.find(key);
+  return found != map.end() ? found->second : typename Map::mapped_type{};
+}
+
+// What the entry of a kernel launch calls the argument: its index, after the name of the list
+// it is in if it came from one.
+template <typename Read>
+std::string ArgumentName(const Read& read) {
+  return (read.ExecInfo != nullptr ? read.ExecInfo : "") + std::to_string(read.Index);
+}
+
 } // namespace
 
 DumpLayer::DumpLayer(const DumpConfig& config, const PluginDriverFunctions& driver, bool isPlayer)
@@ -170,16 +199,14 @@ void DumpLayer::Post(clCreateKernelCommand& command) {
   Poll();
   const std::lock_guard lock(m_Mutex);
   // A new kernel starts without arguments, whatever an earlier kernel at its address had.
-  m_KernelArguments.erase(command.m_Return.Value);
-  m_KernelUsmPointers.erase(command.m_Return.Value);
+  ForgetKernel(command.m_Return.Value);
 }
 
 void DumpLayer::Post(clCreateKernelsInProgramCommand& command) {
   Poll();
   const std::lock_guard lock(m_Mutex);
   for (const cl_kernel kernel : command.m_kernels.Value) {
-    m_KernelArguments.erase(kernel);
-    m_KernelUsmPointers.erase(kernel);
+    ForgetKernel(kernel);
   }
 }
 
@@ -189,25 +216,18 @@ void DumpLayer::Post(clCloneKernelCommand& command) {
   if (command.m_Return.Value == nullptr) {
     return;
   }
-  const auto source = m_KernelArguments.find(command.m_source_kernel.Value);
-  if (source != m_KernelArguments.end()) {
-    m_KernelArguments[command.m_Return.Value] = source->second;
-  } else {
-    m_KernelArguments.erase(command.m_Return.Value);
-  }
-  const auto pointers = m_KernelUsmPointers.find(command.m_source_kernel.Value);
-  if (pointers != m_KernelUsmPointers.end()) {
-    m_KernelUsmPointers[command.m_Return.Value] = pointers->second;
-  } else {
-    m_KernelUsmPointers.erase(command.m_Return.Value);
-  }
+  CopyOrErase(m_KernelArguments, command.m_source_kernel.Value, command.m_Return.Value);
+  CopyOrErase(m_KernelUsmPointers, command.m_source_kernel.Value, command.m_Return.Value);
+  CopyOrErase(m_KernelSvmPointers, command.m_source_kernel.Value, command.m_Return.Value);
 }
 
 void DumpLayer::Post(clSetKernelExecInfoCommand& command) {
   Poll();
   const auto& pointers = command.m_param_value.Pointers;
+  const cl_kernel_exec_info name = command.m_param_name.Value;
+  const bool svm = name == CL_KERNEL_EXEC_INFO_SVM_PTRS;
   if (command.m_Return.Value != CL_SUCCESS ||
-      command.m_param_name.Value != CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL) {
+      (name != CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL && !svm)) {
     return;
   }
   // Each setting replaces the list before.
@@ -218,16 +238,66 @@ void DumpLayer::Post(clSetKernelExecInfoCommand& command) {
                                ? reinterpret_cast<const void*>(static_cast<uintptr_t>(address))
                            : i < pointers.Replayed.size() ? pointers.Replayed[i]
                                                           : nullptr;
-    if (address != 0 && replayed != nullptr) {
+    if (address == 0 || replayed == nullptr) {
+      continue;
+    }
+    if (!svm) {
       usm.push_back({nullptr, 0, address, replayed});
+    } else if (const auto argument = FineGrainedSvmArgument(address, replayed)) {
+      usm.push_back(*argument);
     }
   }
   const std::lock_guard lock(m_Mutex);
+  auto& lists = svm ? m_KernelSvmPointers : m_KernelUsmPointers;
   if (usm.empty()) {
-    m_KernelUsmPointers.erase(command.m_kernel.Value);
+    lists.erase(command.m_kernel.Value);
   } else {
-    m_KernelUsmPointers[command.m_kernel.Value] = std::move(usm);
+    lists[command.m_kernel.Value] = std::move(usm);
   }
+}
+
+void DumpLayer::Post(clSVMAllocCommand& command) {
+  if (command.m_Return.Value == 0 || (command.m_flags.Value & CL_MEM_SVM_FINE_GRAIN_BUFFER) == 0) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  m_FineGrainedSvm[command.m_Return.Value] = command.m_size.Value;
+}
+
+void DumpLayer::Post(clSVMFreeCommand& command) {
+  const std::lock_guard lock(m_Mutex);
+  m_FineGrainedSvm.erase(command.m_svm_pointer.Value);
+}
+
+void DumpLayer::Post(clEnqueueSVMFreeCommand& command) {
+  if (command.m_Return.Value != CL_SUCCESS) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  for (const uint64_t address : command.m_svm_pointers.Value) {
+    m_FineGrainedSvm.erase(address);
+  }
+}
+
+std::optional<std::pair<uint64_t, uint64_t>> DumpLayer::FineGrainedSvmAt(uint64_t address) {
+  const std::lock_guard lock(m_Mutex);
+  auto found = m_FineGrainedSvm.upper_bound(address);
+  if (found == m_FineGrainedSvm.begin()) {
+    return std::nullopt;
+  }
+  --found;
+  if (address - found->first >= found->second) {
+    return std::nullopt;
+  }
+  return *found;
+}
+
+std::optional<DumpLayer::KernelArgument> DumpLayer::FineGrainedSvmArgument(uint64_t usm,
+                                                                           const void* address) {
+  if (usm == 0 || address == nullptr || !FineGrainedSvmAt(usm)) {
+    return std::nullopt;
+  }
+  return KernelArgument{nullptr, 0, usm, address};
 }
 
 void DumpLayer::Post(clSetKernelArgCommand& command) {
@@ -248,9 +318,19 @@ void DumpLayer::Post(clSetKernelArgCommand& command) {
 
 void DumpLayer::Post(clSetKernelArgSVMPointerCommand& command) {
   Poll();
-  if (command.m_Return.Value == CL_SUCCESS) {
-    ForgetArgument(command.m_kernel.Value, command.m_arg_index.Value);
+  if (command.m_Return.Value != CL_SUCCESS) {
+    return;
   }
+  const uint64_t svm = command.m_arg_value.Value;
+  const void* address = m_IsPlayer ? command.m_arg_value.Replayed
+                                   : reinterpret_cast<const void*>(static_cast<uintptr_t>(svm));
+  const auto argument = FineGrainedSvmArgument(svm, address);
+  if (!argument) {
+    ForgetArgument(command.m_kernel.Value, command.m_arg_index.Value);
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  m_KernelArguments[command.m_kernel.Value][command.m_arg_index.Value] = *argument;
 }
 
 void DumpLayer::Post(clSetKernelArgMemPointerINTELCommand& command) {
@@ -267,6 +347,12 @@ void DumpLayer::Post(clSetKernelArgMemPointerINTELCommand& command) {
   }
   const std::lock_guard lock(m_Mutex);
   m_KernelArguments[command.m_kernel.Value][command.m_arg_index.Value] = {nullptr, 0, usm, address};
+}
+
+void DumpLayer::ForgetKernel(cl_kernel kernel) {
+  m_KernelArguments.erase(kernel);
+  m_KernelUsmPointers.erase(kernel);
+  m_KernelSvmPointers.erase(kernel);
 }
 
 void DumpLayer::ForgetArgument(cl_kernel kernel, cl_uint index) {
@@ -434,12 +520,34 @@ void DumpLayer::PrepareUsmRead(cl_context context, const void* address, ObjectCo
   Reserve(size, contents);
 }
 
+void DumpLayer::PrepareSvmRead(const void* address,
+                               uint64_t offset,
+                               uint64_t size,
+                               ObjectContents& contents) {
+  contents.Type = "FineGrainedSVM";
+  contents.Svm = true;
+  contents.UsmBase = static_cast<const uint8_t*>(address) - offset;
+  contents.UsmOffset = offset;
+  Reserve(size, contents);
+}
+
 void DumpLayer::Pre(clMemFreeINTELCommand& command) {
   WaitForUsmReads(command.m_ptr.Value, "clMemFreeINTEL");
 }
 
 void DumpLayer::Pre(clMemBlockingFreeINTELCommand& command) {
   WaitForUsmReads(command.m_ptr.Value, "clMemBlockingFreeINTEL");
+}
+
+void DumpLayer::Pre(clSVMFreeCommand& command) {
+  WaitForUsmReads(command.m_svm_pointer.Value, "clSVMFree");
+}
+
+void DumpLayer::Pre(clEnqueueSVMFreeCommand& command) {
+  for (const uint64_t address : command.m_svm_pointers.Value) {
+    WaitForUsmReads(address, "clEnqueueSVMFree", command.m_command_queue.Value,
+                    command.m_command_queue.Key);
+  }
 }
 
 void DumpLayer::Pre(UsmMemoryUpdateCommand& command) {
@@ -452,7 +560,10 @@ bool DumpLayer::ReadsUsm(const PendingLaunch& launch, uint64_t allocation) {
   });
 }
 
-void DumpLayer::WaitForUsmReads(uint64_t allocation, const char* command) {
+void DumpLayer::WaitForUsmReads(uint64_t allocation,
+                                const char* command,
+                                cl_command_queue queue,
+                                GITSKey queueKey) {
   // A command that the driver calls back for while this thread checks the reads cannot wait for
   // the queues the thread claimed.
   if (allocation == 0 || g_Polling || !m_HasPending.load(std::memory_order_acquire)) {
@@ -462,49 +573,80 @@ void DumpLayer::WaitForUsmReads(uint64_t allocation, const char* command) {
   const auto start = std::chrono::steady_clock::now();
   auto nextWarning = start + RELEASE_WARNING_INTERVAL;
   bool flushed = false;
+  // The launches whose reads the commands enqueued to `queue` from now on wait for.
+  std::set<uint64_t> ordered;
+  const auto waitsFor = [&](GITSKey key, const PendingLaunch& launch) {
+    // The reads on the queue of the command precede it, and so do those on an out-of-order queue,
+    // through the barrier after them (see Launched).
+    const bool sameQueue = queue != nullptr && key == queueKey && launch.Error == CL_SUCCESS;
+    return ReadsUsm(launch, allocation) && !sameQueue && ordered.count(launch.Launch) == 0;
+  };
   while (true) {
     bool othersClaimed = false;
     std::vector<GITSKey> queues;
     std::vector<std::pair<GITSKey, PendingLaunch*>> reading;
     {
       const std::lock_guard lock(m_PendingMutex);
-      for (auto& [key, queue] : m_Pending) {
+      for (auto& [key, pendingQueue] : m_Pending) {
         const bool reads =
-            std::any_of(queue.Launches.begin(), queue.Launches.end(),
-                        [&](const auto& launch) { return ReadsUsm(*launch, allocation); });
+            std::any_of(pendingQueue.Launches.begin(), pendingQueue.Launches.end(),
+                        [&, key = key](const auto& launch) { return waitsFor(key, *launch); });
         if (!reads) {
           continue;
         }
-        if (queue.Claimed) {
+        if (pendingQueue.Claimed) {
           othersClaimed = true;
           continue;
         }
-        queue.Claimed = true;
+        pendingQueue.Claimed = true;
         queues.push_back(key);
-        for (const auto& launch : queue.Launches) {
-          if (ReadsUsm(*launch, allocation)) {
+        for (const auto& launch : pendingQueue.Launches) {
+          if (waitsFor(key, *launch)) {
             reading.emplace_back(key, launch.get());
           }
         }
       }
     }
     std::vector<std::unique_ptr<QueueClaim>> claims;
-    for (const GITSKey queue : queues) {
-      claims.push_back(std::make_unique<QueueClaim>(*this, queue));
+    for (const GITSKey key : queues) {
+      claims.push_back(std::make_unique<QueueClaim>(*this, key));
     }
-    std::string waiting;
+    std::vector<const PendingLaunch*> incomplete;
     for (const auto& [key, launch] : reading) {
       if (HasCompleted(*launch)) {
         Retire(*launch);
         Remove(key, launch);
       } else {
-        waiting += (waiting.empty() ? "" : ", ") + std::to_string(launch->Launch);
+        incomplete.push_back(launch);
       }
     }
-    if (!waiting.empty() && !flushed) {
+    if (!incomplete.empty() && !flushed) {
       // The application may have left the reads unflushed.
       Flush(queues);
       flushed = true;
+    }
+    if (queue != nullptr && !incomplete.empty()) {
+      // The command waits for the reads on the other queues through a barrier before it, rather
+      // than by blocking the application, whose launches may wait for it to set a user event.
+      std::vector<cl_event> events;
+      for (const PendingLaunch* launch : incomplete) {
+        for (size_t i = launch->Completed; i < launch->Reads.size(); ++i) {
+          if (launch->Reads[i].Contents.Event != nullptr) {
+            events.push_back(launch->Reads[i].Contents.Event);
+          }
+        }
+      }
+      if (m_Driver.clEnqueueBarrierWithWaitList(queue, static_cast<cl_uint>(events.size()),
+                                                events.data(), nullptr) == CL_SUCCESS) {
+        for (const PendingLaunch* launch : incomplete) {
+          ordered.insert(launch->Launch);
+        }
+        incomplete.clear();
+      }
+    }
+    std::string waiting;
+    for (const PendingLaunch* launch : incomplete) {
+      waiting += (waiting.empty() ? "" : ", ") + std::to_string(launch->Launch);
     }
     claims.clear();
     if (waiting.empty() && !othersClaimed) {
@@ -514,7 +656,7 @@ void DumpLayer::WaitForUsmReads(uint64_t allocation, const char* command) {
     if (!waiting.empty() && now >= nextWarning) {
       LOG_WARNING << "Dump - waiting "
                   << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
-                  << " s for the reads after launches " << waiting << " of the USM at "
+                  << " s for the reads after launches " << waiting << " of the allocation at "
                   << Hex(allocation) << " before " << command;
       nextWarning = now + RELEASE_WARNING_INTERVAL;
     }
@@ -554,6 +696,12 @@ void DumpLayer::EnqueueRead(cl_command_queue queue,
   if (contents.Error != CL_SUCCESS || contents.Skipped != nullptr || contents.Bytes.empty()) {
     return;
   }
+  if (contents.Svm) {
+    contents.Error =
+        m_Driver.clEnqueueSVMMemcpy(queue, CL_FALSE, contents.Bytes.data(), contents.UsmBase,
+                                    contents.Bytes.size(), 1, &after, &contents.Event);
+    return;
+  }
   if (contents.UsmBase != nullptr) {
     contents.Error =
         m_Driver.clEnqueueMemcpyINTEL(queue, CL_FALSE, contents.Bytes.data(), contents.UsmBase,
@@ -577,6 +725,7 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
   uint64_t launch = 0;
   std::map<cl_uint, KernelArgument> arguments;
   std::vector<KernelArgument> usmPointers;
+  std::vector<KernelArgument> svmPointers;
   {
     const std::lock_guard lock(m_Mutex);
     // A failed launch takes a number too, so that the numbers of a recording and its replay
@@ -585,15 +734,10 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
     if (command.m_Return.Value != CL_SUCCESS || !m_Kernels[static_cast<size_t>(launch)]) {
       return;
     }
-    const auto found = m_KernelArguments.find(kernel);
-    if (found != m_KernelArguments.end()) {
-      arguments = found->second;
-    }
-    const auto pointers = m_KernelUsmPointers.find(kernel);
-    if (pointers != m_KernelUsmPointers.end()) {
-      usmPointers = pointers->second;
-    }
-    if (arguments.empty() && usmPointers.empty()) {
+    arguments = ValueOf(m_KernelArguments, kernel);
+    usmPointers = ValueOf(m_KernelUsmPointers, kernel);
+    svmPointers = ValueOf(m_KernelSvmPointers, kernel);
+    if (arguments.empty() && usmPointers.empty() && svmPointers.empty()) {
       return;
     }
   }
@@ -621,8 +765,17 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
                               {},
                               usmPointers[i].Usm,
                               usmPointers[i].UsmAddress,
-                              true});
+                              EXEC_INFO_USM});
     anyUsm = true;
+  }
+  for (size_t i = 0; i < svmPointers.size(); ++i) {
+    pending->Reads.push_back({static_cast<cl_uint>(i),
+                              nullptr,
+                              0,
+                              {},
+                              svmPointers[i].Usm,
+                              svmPointers[i].UsmAddress,
+                              EXEC_INFO_SVM});
   }
   if (pending->Reads.empty()) {
     return;
@@ -668,11 +821,14 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
   }
   bool anyRead = false;
   for (ArgumentRead& read : pending->Reads) {
-    if (read.Handle == nullptr) {
+    if (read.Handle != nullptr) {
+      PrepareRead(read.Handle, read.Contents);
+    } else if (const auto svm = FineGrainedSvmAt(read.Usm)) {
+      PrepareSvmRead(read.UsmAddress, read.Usm - svm->first, svm->second, read.Contents);
+      read.Contents.UsmAllocation = svm->first;
+    } else {
       PrepareUsmRead(context, read.UsmAddress, read.Contents);
       read.Contents.UsmAllocation = read.Usm - read.Contents.UsmOffset;
-    } else {
-      PrepareRead(read.Handle, read.Contents);
     }
     pending->Bytes += read.Contents.Bytes.size();
     anyRead = anyRead || !read.Contents.Bytes.empty();
@@ -766,8 +922,7 @@ void DumpLayer::Retire(PendingLaunch& launch) {
     for (ArgumentRead& read : launch.Reads) {
       const size_t ambiguous = MapToStreamAddresses(read.Contents);
       if (ambiguous != 0) {
-        Ambiguous(ambiguous, std::string("argument ") + (read.ExecInfo ? "ExecInfo" : "") +
-                                 std::to_string(read.Index) + " of kernel launch " +
+        Ambiguous(ambiguous, "argument " + ArgumentName(read) + " of kernel launch " +
                                  std::to_string(launch.Launch));
       }
     }
@@ -786,20 +941,14 @@ void DumpLayer::WriteLaunch(const PendingLaunch& launch) {
   std::vector<std::pair<std::string, const std::vector<uint8_t>*>> rawFiles;
   for (const ArgumentRead& read : launch.Reads) {
     const ObjectContents& contents = read.Contents;
-    std::string line =
-        "- {Kind: Kernel, Key: " + std::to_string(launch.Key) +
-        ", Launch: " + std::to_string(launch.Launch) + ", Kernel: " + launch.Name +
-        ", Arg: " + (read.ExecInfo ? "ExecInfo" : "") + std::to_string(read.Index) +
-        ", Object: " + (read.Handle != nullptr ? Object(read.Object) : Hex(read.Usm));
+    std::string line = "- {Kind: Kernel, Key: " + std::to_string(launch.Key) +
+                       ", Launch: " + std::to_string(launch.Launch) + ", Kernel: " + launch.Name +
+                       ", Arg: " + ArgumentName(read) + ", Object: " +
+                       (read.Handle != nullptr ? Object(read.Object) : Hex(read.Usm));
     if (contents.UsmBase != nullptr) {
       line += ", Offset: " + std::to_string(contents.UsmOffset);
     }
-    const char* skipped = nullptr;
-    if (launch.Skipped != nullptr) {
-      skipped = launch.Skipped;
-    } else if (contents.Skipped != nullptr) {
-      skipped = contents.Skipped;
-    }
+    const char* skipped = launch.Skipped != nullptr ? launch.Skipped : contents.Skipped;
     const cl_int error = launch.Error != CL_SUCCESS ? launch.Error : contents.Error;
     if (skipped != nullptr) {
       line += std::string(", Skipped: ") + skipped + "}";
@@ -814,8 +963,11 @@ void DumpLayer::WriteLaunch(const PendingLaunch& launch) {
       line += ", Type: " + contents.Type + ", Size: " + std::to_string(contents.Bytes.size()) +
               ", Hash: " + Hex(XXH3_64bits(contents.Bytes.data(), contents.Bytes.size())) + "}";
       if (m_Config.RawData) {
-        rawFiles.emplace_back("K" + std::to_string(launch.Key) + (read.ExecInfo ? "_E" : "_A") +
-                                  std::to_string(read.Index) + ".bin",
+        const char* list = read.ExecInfo == nullptr         ? "_A"
+                           : read.ExecInfo == EXEC_INFO_SVM ? "_S"
+                                                            : "_E";
+        rawFiles.emplace_back("K" + std::to_string(launch.Key) + list + std::to_string(read.Index) +
+                                  ".bin",
                               &contents.Bytes);
       }
     }

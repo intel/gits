@@ -1161,14 +1161,15 @@ Configuration:
             Default: true
             Description:
               Record only the bytes the host wrote to host and shared memory of
-              cl_intel_unified_shared_memory. The recorder copies the memory a device may have
-              written once it learns that the commands ended, and compares what the host wrote
-              against the copies. The recording stops with an error if the copies would take
-              more than half the memory of the system, or if a device lets the host write the
-              memory while a kernel uses it. When false, each page the host wrote is recorded
-              whole, with what a device wrote to it, which the replay then writes over the
-              results of its own commands and can hide them; no copies are made and the
-              recording does not stop for these reasons.
+              cl_intel_unified_shared_memory and to fine-grained shared virtual memory. The
+              recorder copies the memory a device may have written once it learns that the
+              commands ended, and compares what the host wrote against the copies. The recording
+              stops with an error if the copies would take more than half the memory of the
+              system, if a device lets the host write USM while a kernel uses it, or if
+              fine-grained shared virtual memory is allocated with CL_MEM_SVM_ATOMICS. When
+              false, each page the host wrote is recorded whole, with what a device wrote to it,
+              which the replay then writes over the results of its own commands and can hide
+              them; no copies are made and the recording does not stop for these reasons.
   - Name: Vulkan
     Type: Group
     Options:

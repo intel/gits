@@ -402,100 +402,8 @@ it is by default. Otherwise it forwards the calls and records nothing.
   `clEnqueueMapImage` is mapped like a buffer: the wrapper remembers the region, whose size
   comes from the pitches the driver returned, and the unmap of a region mapped for writing
   records it.
-- **Host pointers into shared virtual memory.** The memory a read fills, the memory a write or
-  an image reads, and the pattern of `clEnqueueFillBuffer` may be shared virtual memory that
-  `clSVMAlloc` allocated, as may that of `clEnqueueSVMMemcpy` and `clCreateBuffer`. The stream
-  holds such an address as the address, and the bytes only of memory of the host
-  (`SvmOrHostPointerArgument`, `LocateAddress` in `recorder/include/hostMemoryCheck.h`). The
-  player passes the address at the same offset in its own allocation, so a read fills that
-  allocation and a write reads it. The `Dump` plugin does not record reads into shared virtual
-  memory yet.
-- **Device memory of unified shared memory.** Memory that a device allocated through
-  `cl_intel_unified_shared_memory` (`clDeviceMemAllocINTEL`) is reached by commands only, as
-  coarse-grained shared virtual memory is, and the recorder keeps it in the same way
-  (`SvmService`): the stream holds an address in it as the address, which the player passes at
-  the same offset in the allocation of the replay, and the commands of the extension that take
-  such addresses are recorded with them. `clMemBlockingFreeINTEL`, which waits for the commands
-  that use the memory, takes its place in the stream where it returned. Memory of the host a
-  command reads, such as that of `clEnqueueWriteBuffer`, a pattern of a fill or the memory of
-  `clCreateBuffer` with `CL_MEM_COPY_HOST_PTR`, may be device memory the recorder did not see
-  allocated. Before a wrapper copies it, it asks the driver of a device with the extension for
-  the type of the memory (`recorder/include/hostMemoryCheck.h`). When a stream is recorded,
-  such memory ends the application with an error that names the command and the parameter, as
-  any failure of a wrapper does, where reading it would crash the application; the player
-  reports such a stream as incomplete. Without a stream, for the trace or plugins only, the
-  command goes to the driver without being captured, with a warning once. The driver of a
-  platform without a device with the extension is not asked about the memory.
-- **Host and shared memory of unified shared memory.** The application writes memory of
-  `clHostMemAllocINTEL` and `clSharedMemAllocINTEL` without a command. Such memory is kept as
-  device memory is, and the recorder and the player both fill it with zeros when it is
-  allocated. While a stream is recorded, `UsmMemoryService` (`recorder/usmMemoryService.cpp`)
-  holds a hash of each page of 4096 bytes of the allocation. Before the key of a command that
-  reads such memory, the recorder compares the pages the command reaches and records those
-  that changed in a `UsmMemoryUpdateCommand`, which the player copies to its allocation
-  (`USM_CAPTURE_POINTS` in `codegen/generator_recorder.py`, `recorder/usmMemoryCapture.cpp`).
-  A kernel reaches the allocations of its arguments, those listed by
-  `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or `CL_KERNEL_EXEC_INFO_SVM_PTRS`, and every host or
-  shared allocation if indirect access to them is set. The memory of a read and a write, the
-  pattern of a fill, the source of a copy, and the memory of a buffer or image created with
-  `CL_MEM_COPY_HOST_PTR` are compared where the command reads them, as is memory that
-  `clEnqueueMigrateMemINTEL` or `clEnqueueMemAdviseINTEL` may move. The recorder changes no
-  protection of the memory of the driver. A driver may move a shared allocation to a device
-  when a command uses it, protect it from the host, and move it back when the host touches it,
-  in its handler of the fault. The recorder does not read memory the host cannot read, which
-  would move it: the host cannot have written it since. A vectored continue handler, which
-  runs after that of the driver and before the access that faulted, hashes the allocation
-  again, so what the device wrote is not recorded.
-  What a device wrote is not recorded: the player's device writes it again. The recorder holds
-  the event of each command that may write such memory, the application's or a marker it
-  enqueues (`clEnqueueMarkerWithWaitList`). A comparison skips the allocations that a running
-  command may write. The pages of an allocation are hashed again, without being recorded,
-  once its commands ended: at a wait, such as `clFinish`, `clWaitForEvents`, a blocking
-  command, `clMemBlockingFreeINTEL`, a query of the status of an event or of the end of its
-  command (`clGetEventProfilingInfo`), or when a comparison finds them ended. Memory of any
-  kind allocated where earlier memory was makes the next comparison of each allocation record
-  whole each aligned 8-byte word that holds an address of it, also if it did not change: the
-  player translated the word to the earlier memory, which had another address in the replay.
-  `OpenCL.Recorder.UsmHostWritesOnly`, on by default, also copies the pages that changed
-  there, and in the handler of the fault, and a comparison then records only the bytes that
-  differ from the copy, so the replay keeps what its device wrote next to them; bytes that
-  touch are merged. An 8-byte word, aligned in the allocation, that differs and held or holds
-  the address of memory the stream allocated is recorded whole, which the player translates
-  (`SvmService::TranslateAddresses`). The recorder reads the memory without its lock, as a
-  read may fault into the handler of a driver that waits for a thread that waits for the lock,
-  and reads it again if another thread hashed it meanwhile. The recorder gives the driver a
-  callback of its own for the application's callback of an event (`clSetEventCallback`),
-  which copies the memory before it calls the application's, so what the host writes in the
-  callback is told from what the device wrote on the same page. The
-  copies cost time at the sync points, about two to three times the hashing alone: measured
-  for an allocation a kernel wrote whole, 10-16 ms instead of 4-5 ms for 64 MB and 75-130 ms
-  instead of 30-35 ms for 512 MB of host memory on a UHD 770, and on a B580 165-215 ms instead
-  of 95-175 ms for 512 MB of shared memory at the fault after the driver moved it back. The
-  copies are kept in the memory of the process; the recording stops with an error, which
-  names the option and asks for a system with more memory, if they would take more than half
-  the physical memory, and if the handler of a fault cannot copy an allocation because another
-  thread keeps the recorder busy. With the option set to `false`, the recorder makes no
-  copies and follows no callback: a page the host wrote is recorded whole, with what a device
-  wrote to it, which the replay writes over the results of its own commands and can hide. If
-  the application set a callback of an event of such a queue, it may also have written the
-  memory when a command ended without waiting. Either way an update of memory such a
-  command wrote holds the events of the commands, which the player waits for before it copies
-  the update. Each such event is in the
-  stream as a `UsmWriterEventCommand` after its command, so that the player holds the same
-  event, the application's or a marker, with a reference of its own: the application may
-  release the event and the queue before the update, and the queue may get commands that wait
-  for later commands of the stream. A later `UsmWriterEventCommand` releases the event once no
-  update waits for it. A driver that refuses
-  the marker ends the recording with an error. The replay stops with an error where the driver
-  refuses the reference or the marker, where an update names an event the player does not hold,
-  and where the wait for one fails, rather than copy what the host wrote over memory the device
-  may still write. A device that reports concurrent access to such
-  memory ends the recording where such memory is allocated, because what the host writes while
-  a kernel writes the memory cannot be told from what the kernel wrote; with
-  `OpenCL.Recorder.UsmHostWritesOnly` set to `false` it gets a warning once instead, and such
-  writes are not recorded correctly. A buffer created with `CL_MEM_USE_HOST_PTR` in such memory ends
-  the recording, because its memory is written by commands and by the host without being
-  told apart.
+- **Shared virtual memory and unified shared memory.** See
+  [SVM and USM](#shared-virtual-memory-and-unified-shared-memory).
 - **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
   take, the counts of written elements, and the pages of unified shared memory the host wrote.
@@ -504,6 +412,190 @@ it is by default. Otherwise it forwards the calls and records nothing.
   (`common/layer_interface/commandsCustom.h`), which holds the name of the command. The
   recorder logs a warning once per name as well:
   `Unsupported OpenCL command, recorded by name only and not replayed: <name>`.
+
+## Shared virtual memory and unified shared memory
+
+Kernels may use memory by its address: shared virtual memory (SVM) that `clSVMAlloc` allocates,
+and the unified shared memory (USM) of `cl_intel_unified_shared_memory`. The recorder keeps the
+allocations that were made and not freed since (`SvmService`, `common/services/svmService.h`),
+which tells an address in them from one in other memory of the host, and records what the host
+wrote to the kinds it writes without a command (`UsmMemoryService`,
+`recorder/usmMemoryService.cpp`).
+
+- **Kinds.** The host reaches coarse-grained SVM (`clSVMAlloc` without
+  `CL_MEM_SVM_FINE_GRAIN_BUFFER`) through maps and commands, and device USM
+  (`clDeviceMemAllocINTEL`) through commands only, so the stream holds what it wrote in those
+  commands. It writes host USM (`clHostMemAllocINTEL`), shared USM (`clSharedMemAllocINTEL`) and
+  fine-grained buffer SVM (`clSVMAlloc` with `CL_MEM_SVM_FINE_GRAIN_BUFFER`) without a command
+  or a map; the recorder keeps fine-grained buffer SVM as shared USM, with or without
+  `CL_MEM_SVM_ATOMICS` (see Stops for atomics). Fine-grained system SVM, on a device that reports
+  `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`, is any memory of the host, which the recorder refuses.
+- **What the stream holds.** The allocations and the frees, with the addresses the driver
+  returned; an allocation takes its place where the driver returned, after the free of memory at
+  the same address that another thread made meanwhile, and so does `clMemBlockingFreeINTEL`. An
+  address in such memory is held as the address (`SvmPointerArgument`), which the player passes
+  at the same offset in the allocation of the replay. The memory of a read, a write or an image,
+  the pattern of a fill, and the memory of `clEnqueueSVMMemcpy` and `clCreateBuffer` may be SVM
+  or USM: the stream holds such an address as the address, and the bytes only of other memory of
+  the host (`SvmOrHostPointerArgument`, `LocateAddress` in `recorder/include/hostMemoryCheck.h`).
+  The unmap of coarse-grained SVM mapped for writing holds the region, as that of a buffer. What
+  the host wrote to host, shared and fine-grained memory is in a `UsmMemoryUpdateCommand` before
+  the command that reads it, and the events of the commands that may write such memory are in
+  `UsmWriterEventCommand`s. What a device wrote is not in the stream: the device of the replay
+  writes it again. The recorder takes the pages of a new host, shared or fine-grained allocation
+  for zero pages without touching them, so that it commits or moves no memory the application
+  does not use; the first capture point that reaches the allocation records the pages that are
+  not zero, such as memory the driver gave out again. The player zeroes the pages of such an
+  allocation that are not zero, so both start from the same contents; memory the driver zeroed
+  is only read. Coarse-grained SVM and device USM are not filled. A capture point reads every
+  page of the allocations it reaches, which commits them, so a recording needs the memory of
+  those allocations.
+- **Capture points.** While a stream is recorded, the recorder holds a hash of each page of 4096
+  bytes of each host, shared and fine-grained allocation. Before the key of a command that reads
+  such memory, it compares the pages the command reaches and records those that changed
+  (`USM_CAPTURE_POINTS` in `codegen/generator_recorder.py`, `recorder/usmMemoryCapture.cpp`). A
+  kernel reaches the allocations of its arguments (`clSetKernelArgMemPointerINTEL`,
+  `clSetKernelArgSVMPointer`), those listed with `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or
+  `CL_KERNEL_EXEC_INFO_SVM_PTRS`, and every host or every shared allocation, fine-grained SVM
+  among the shared ones, when indirect access to them is set
+  (`CL_KERNEL_EXEC_INFO_INDIRECT_HOST_ACCESS_INTEL`,
+  `CL_KERNEL_EXEC_INFO_INDIRECT_SHARED_ACCESS_INTEL`). The memory of a read and a write, the
+  pattern of a fill, the source of a copy, and the memory of a buffer or image created with
+  `CL_MEM_COPY_HOST_PTR` are compared where the command reads them, as is memory that
+  `clEnqueueMigrateMemINTEL` or `clEnqueueMemAdviseINTEL` may move. An unmap of fine-grained
+  memory holds no data, as the next command that reads the memory compares it.
+- **What a device wrote.** The recorder holds the event of each command that may write such
+  memory, the application's or a marker it enqueues (`clEnqueueMarkerWithWaitList`). A
+  comparison skips the allocations that a running command may write. The pages of an allocation
+  are hashed again, without being recorded, once its commands ended: at a wait, such as
+  `clFinish`, `clWaitForEvents`, a blocking command, `clMemBlockingFreeINTEL`, a query that finds
+  an event complete or failed, one that gets the end of its command (`clGetEventProfilingInfo`),
+  or when a comparison finds them ended. The recorder changes no protection of memory. A driver
+  may move a shared allocation to a device when a command uses it, protect it from the host, and
+  move it back in its handler of the fault when the host touches it. The recorder does not read
+  memory the host cannot read, which would move it: the host cannot have written it since. A
+  vectored continue handler, which runs after that of the driver and before the access that
+  faulted, hashes the allocation again, so what the device wrote is not recorded.
+- **Exact bytes the host wrote.** A page the host wrote may hold what a device wrote since the
+  last comparison. With `OpenCL.Recorder.UsmHostWritesOnly`, on by default, the recorder also
+  copies the pages that changed where it hashes them again, and in the handler of the fault; a
+  comparison then records only the bytes that differ from the copy, so the replay keeps what its
+  device wrote next to them; bytes that touch are merged. The recorder gives the driver a
+  callback of its own for the application's callback of an event (`clSetEventCallback`), which
+  copies the memory before it calls the application's, so what the host writes in the callback
+  is told from what the device wrote on the same page. The recorder reads the memory without its
+  lock, as a read may fault into the handler of a driver that waits for a thread that waits for
+  the lock, and reads it again if another thread hashed it meanwhile. The copies cost time at
+  the waits, about two to three times the hashing alone: measured for an allocation a kernel
+  wrote whole, 10-16 ms instead of 4-5 ms for 64 MB and 75-130 ms instead of 30-35 ms for 512 MB
+  of host memory on a UHD 770, and on a B580 165-215 ms instead of 95-175 ms for 512 MB of shared
+  memory at the fault after the driver moved it back. The copies are kept in the memory of the
+  process. With the option set to `false`, the recorder makes no copies and follows no callback:
+  a page the host wrote is recorded whole, with what a device wrote to it, which the replay
+  writes over the results of its own commands and can hide. A callback of an event may then also
+  have written the memory when a command ended without a wait.
+- **Writer events.** An update of memory that a command may have written holds the events of
+  such commands, which the player waits for before it copies the update. Each event is in the
+  stream as a `UsmWriterEventCommand` after its command, so that the player holds the same
+  event, the application's or a marker, with a reference of its own: the application may release
+  the event and the queue before the update, and the queue may get commands that wait for later
+  commands of the stream. A later `UsmWriterEventCommand` releases the event once no update
+  waits for it.
+- **Addresses in memory.** An allocation has another address in the replay, and memory may hold
+  addresses. Before the player writes data of the stream to SVM or USM, such as that of an
+  update, an unmap or a copy from memory of the host, it replaces each 8-byte word, aligned in
+  the allocation, whose value is an address in, or just after, an allocation of the stream that
+  was not freed by the address in the replay (`SvmService::TranslateAddresses`); the info log
+  says so once, and the debug log counts the words of each command. A word just after one
+  allocation that is the start of another, which do not adjoin in the replay, is taken for the
+  start, and a warning says so once. A word that changed and held
+  or holds such an address is recorded whole, and memory allocated where earlier memory was
+  makes the next comparison of each allocation record whole each aligned word that holds an
+  address of it, also if it did not change: the player translated the word to the earlier
+  memory, which had another address in the replay. `OpenCL.Player.TranslateStoredSvmAddresses`
+  set to `false` writes the data as recorded: addresses the application stored stay those of the
+  recording, and kernels that follow them read memory that is not allocated or holds other data.
+  Use it only for a stream whose data has numbers with the bytes of such addresses, which the
+  player otherwise changes.
+- **Stops.** When a stream is recorded, the recorder ends the application with an error that
+  names the command, the reason and the option where one applies, as any failure of a wrapper
+  does; the player reports such a stream as incomplete. Without a stream, for the trace and
+  plugins only, a refused command gets a warning once and goes to the driver. The recording
+  stops:
+  - where a command reads memory of the host that is device USM it did not see allocated, which
+    reading would crash the application; the driver of a platform without a device with the
+    extension is not asked about the memory;
+  - with `OpenCL.Recorder.UsmHostWritesOnly`, at `clHostMemAllocINTEL` or
+    `clSharedMemAllocINTEL` on a device that lets the host write the memory while a kernel uses
+    it (`CL_UNIFIED_SHARED_MEMORY_CONCURRENT_ACCESS_INTEL`), and at `clSVMAlloc` with
+    `CL_MEM_SVM_FINE_GRAIN_BUFFER` and `CL_MEM_SVM_ATOMICS`: what the host writes while a kernel
+    writes the memory cannot be told from what the kernel wrote. With the option set to `false`
+    these get a warning once, and what the host writes while kernels run is not recorded;
+  - with `OpenCL.Recorder.UsmHostWritesOnly`, where the copies would take more than half the
+    physical memory, and where the handler of a fault cannot copy an allocation because another
+    thread keeps the recorder busy; the error asks for a system with more memory;
+  - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host, shared or fine-grained
+    memory, which commands write through the object and the host writes without one;
+  - where the driver refuses a marker that follows a command that may write such memory;
+  - on a device that reports `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`, where the application sets
+    `CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM` to `CL_TRUE`, and where it passes an address in
+    no allocation of `clSVMAlloc` or of USM to `clSetKernelArgSVMPointer`,
+    `CL_KERNEL_EXEC_INFO_SVM_PTRS`, `clEnqueueSVMMemFill`, `clEnqueueSVMMap`,
+    `clEnqueueSVMUnmap`, `clSetKernelArgMemPointerINTEL`, `clEnqueueMemsetINTEL` or
+    `clEnqueueMemFillINTEL`: kernels may use any memory of the host, which the application
+    writes without a command.
+
+  The replay stops with an error where the driver refuses the reference to an event or the
+  marker, where an update names an event the player does not hold, and where the wait for one
+  fails, rather than copy what the host wrote over memory the device may still write.
+- **Dump plugin.** A kernel argument in USM of any kind, and each address set with
+  `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`, is read as the whole allocation that holds it (`Type:
+  DeviceUSM`, `HostUSM` or `SharedUSM`); its entry names the address the stream holds plus
+  `Offset`, the position of the address in the allocation, and the addresses of
+  `clSetKernelExecInfo` are `Arg: ExecInfo0`, `ExecInfo1`, and so on. So is a kernel argument in
+  fine-grained buffer SVM, set with `clSetKernelArgSVMPointer`, and each such address set with
+  `CL_KERNEL_EXEC_INFO_SVM_PTRS`, which is `Arg: SvmExecInfo0` and so on (`Type:
+  FineGrainedSVM`). Coarse-grained SVM is not read, nor is a read of the application into SVM.
+  The indirect access flags name no allocation, so a kernel that has only them reads nothing
+  more. `clMemFreeINTEL`, `clMemBlockingFreeINTEL`, `clSVMFree`, `clEnqueueSVMFree`, and the
+  player's writes of what the host wrote wait for the reads of the allocation with no limit, and
+  warn every five seconds while they wait: the application frees or writes the memory once the
+  launches that use it ended, or the driver waits for them. Before it hashes the bytes of a
+  kernel argument, or of a read of a buffer, the player gives each aligned 8-byte word that is an
+  address in SVM or USM of the replay, or at its end, the address of the stream, the inverse of
+  what it does to the data it writes; `OpenCL.Player.TranslateStoredSvmAddresses` turns both
+  off. A word just after one allocation of the replay that is the start of another, which do not
+  adjoin in the stream, may be either address of the stream, so its entry is not compared: it
+  says `Skipped: AmbiguousAddress`, and a warning names the first. The recorder hashes the bytes
+  as they are.
+- **Known limits.**
+  - Indirect access without lists: a kernel that reaches an allocation only through an address
+    stored in memory, with neither the lists of `clSetKernelExecInfo` nor the indirect access
+    flags naming it, gets no comparison of that allocation before it. What the host wrote there
+    since the last comparison is recorded before the next command that reaches the allocation,
+    after the kernel, so the kernel of the replay reads older data. Kernels on a device with
+    fine-grained system SVM that reach memory of the host only through stored addresses are not
+    detected.
+  - Concurrent access: on a device with concurrent access to host or shared USM, and for
+    fine-grained SVM with atomics, the recording stops with the default option, and with the
+    option set to `false` what the host writes while kernels run is not in the stream.
+  - Fine-grained system SVM is not recorded.
+  - An address is told from a number by its value only: a number with the bytes of an address
+    is translated too, and an address stored otherwise, as an offset or in a word that is not
+    aligned to 8 bytes, is not.
+  - With `OpenCL.Recorder.UsmHostWritesOnly`, the copies must fit into half the physical memory
+    of the recording system.
+  - Streams of earlier formats: earlier builds of this backend stopped a recording at the
+    commands of `cl_intel_unified_shared_memory`, later at host and shared USM and at
+    fine-grained SVM, so their streams end there; a stream whose commands an earlier build laid
+    out differently stops the replay with `The stream is damaged or was recorded by another
+    version of GITS`. Record such applications again. Streams of the removed older OpenCL
+    backend can only be replayed with an older GITS release.
+- **Tests.** `OpenCL_svm_service_test` checks the allocations and the translation of addresses,
+  `OpenCL_recorder_services_test` the pages and bytes the host wrote, the reach of kernels, the
+  writer events and the memory limit, `OpenCL_recorder_wrappers_test` the refusal of
+  `clSVMAlloc` with atomics, and `OpenCL_dump_layer_test` the reads of the Dump plugin. They need
+  no OpenCL driver.
 
 ## Trace
 
@@ -826,22 +918,8 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   does not fit is not read, and its entry says `Skipped: MemoryLimit`. The recorder signals the exit
   only on Windows, so elsewhere the entries of the last launches may be missing. `OmitReadOnly`
   leaves out objects created with `CL_MEM_READ_ONLY`; `RawData` writes the bytes next to the file.
-  A kernel argument in unified shared memory (USM), and each address set with
-  `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`, is read as the whole allocation that holds it; its entry
-  names the address the stream holds plus `Offset`, the position of the address in the
-  allocation, and the addresses of `clSetKernelExecInfo` are `Arg: ExecInfo0`, `ExecInfo1`, and
-  so on. The indirect access flags (`CL_KERNEL_EXEC_INFO_INDIRECT_*_ACCESS_INTEL`) name no
-  allocation, so a kernel that has only them reads nothing more. `clMemFreeINTEL`,
-  `clMemBlockingFreeINTEL`, and the player's writes of what the host wrote to USM wait for the reads
-  of that allocation with no limit, and warn every five seconds while they wait: the application
-  frees or writes the memory once the launches that use it ended, or the driver waits for them.
-  Memory may hold addresses, which differ between a recording and its replay: before it hashes
-  the bytes of a kernel argument, or of a read of a buffer (`Kind: Read`, not of an image), the
-  player gives each 8-byte word, aligned in the buffer or allocation, that is an address in
-  SVM or USM of the replay, or at its end, the address of the stream, the inverse of what it does
-  to the data it writes (see `OpenCL.Player.TranslateStoredSvmAddresses`, which turns both off).
-  A number that has the bytes of such an address changes too. The recorder hashes the bytes as
-  they are.
+  Arguments in shared virtual memory and unified shared memory are read as
+  [SVM and USM](#shared-virtual-memory-and-unified-shared-memory) describes.
   Entries are matched by the keys of the commands and objects, which a recording and its replay
   share. The plugin needs no stream, and works with `Common.Recorder.Enabled` off.
 
@@ -882,30 +960,6 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   ends.
 - Registration of the layer when GITS is installed.
 - Platforms other than Windows x64.
-- Fine-grained shared virtual memory (`clSVMAlloc` with `CL_MEM_SVM_FINE_GRAIN_BUFFER`): the
-  application writes to it without a command, so a stream cannot hold what it wrote. When a
-  stream is recorded, the recorder stops at such a `clSVMAlloc` with an error; without a
-  stream the command is captured for the trace and plugins, with a warning once. The same
-  holds for fine-grained system shared virtual memory, on a device that reports
-  `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`: the recorder stops where the application sets
-  `CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM` to `CL_TRUE`, and where it passes an address in
-  no allocation of `clSVMAlloc` or of USM to `clSetKernelArgSVMPointer`,
-  `CL_KERNEL_EXEC_INFO_SVM_PTRS`, `clEnqueueSVMMemFill`, `clEnqueueSVMMap`,
-  `clEnqueueSVMUnmap`, `clSetKernelArgMemPointerINTEL`, `clEnqueueMemsetINTEL` or
-  `clEnqueueMemFillINTEL`. A kernel on such a device that reaches memory of the host only through
-  addresses stored in memory is not detected.
-- Host and shared memory of unified shared memory on a device with concurrent access, and
-  buffers created with `CL_MEM_USE_HOST_PTR` in such memory (see Recording). With
-  `OpenCL.Recorder.UsmHostWritesOnly` the copies of such memory a device wrote must fit into
-  half the physical memory of the recording system.
-- Telling an address from a number in shared virtual memory. When the player writes data to
-  shared virtual memory or device memory of unified shared memory, every 8-byte aligned word
-  whose value is an address in, or just after, an allocation of the stream that was not freed
-  is replaced by the address in the replay, whether the application stored an address or a
-  number there (`SvmService::TranslateAddresses`). The info log says so once, and the debug log
-  counts the words of each command. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false` turns
-  this off: the player writes the data as recorded, so addresses the application stored in shared
-  virtual memory stay those of the recording, and kernels that follow them read memory that is not
-  allocated or holds other data. That helps only a stream whose data has numbers with the bytes of
-  such addresses, which the player otherwise changes. It also keeps the Dump plugin from giving the
-  addresses it reads back the addresses of the stream.
+- Fine-grained system shared virtual memory, host writes made while kernels run on memory
+  with concurrent access, and telling an address in memory from a number (see
+  [SVM and USM](#shared-virtual-memory-and-unified-shared-memory), Known limits).

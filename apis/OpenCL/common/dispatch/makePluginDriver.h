@@ -75,6 +75,7 @@ inline PluginDriverFunctions MakePluginDriverFunctions() {
   functions.clRetainEvent = g_DispatchTable.clRetainEvent.load(std::memory_order_acquire);
   functions.clReleaseEvent = g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire);
   functions.clFlush = g_DispatchTable.clFlush.load(std::memory_order_acquire);
+  functions.clEnqueueSVMMemcpy = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire);
   functions.clGetMemAllocInfoINTEL = &PluginGetMemAllocInfoINTEL;
   functions.clEnqueueMemcpyINTEL = &PluginEnqueueMemcpyINTEL;
   return functions;

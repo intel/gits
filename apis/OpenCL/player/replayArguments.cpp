@@ -318,8 +318,8 @@ void* SvmAddress(uint64_t recorded) {
                 << " is in no shared virtual memory that clSVMAlloc allocated in the stream, nor "
                    "in unified shared memory that clDeviceMemAllocINTEL, clHostMemAllocINTEL or "
                    "clSharedMemAllocINTEL allocated, and is passed as recorded (logged once per "
-                   "address). GITS does not record fine-grained shared virtual memory, or "
-                   "memory of the host that a device shares.";
+                   "address). GITS does not record fine-grained system shared virtual memory, "
+                   "or other memory of the host that a device shares.";
   }
   return reinterpret_cast<void*>(recorded);
 }

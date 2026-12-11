@@ -72,8 +72,9 @@ void UsmMemoryUpdateRunner::Run() {
       if (destination == nullptr || svm.Find(command.m_Address + region.Offset + data.size() - 1) !=
                                         destination + data.size() - 1) {
         WarnOnce("The stream writes what the host wrote to host or shared memory of unified "
-                 "shared memory to memory the replay did not allocate, or beyond its end; the "
-                 "data is lost, and the kernels that read it read other data.");
+                 "shared memory or to fine-grained shared virtual memory to memory the replay "
+                 "did not allocate, or beyond its end; the data is lost, and the kernels that "
+                 "read it read other data.");
         continue;
       }
       TranslateAddresses("UsmMemoryUpdateCommand", data, destination);
@@ -116,7 +117,8 @@ void UsmWriterEventRunner::Run() {
         throw std::runtime_error(
             "UsmWriterEventCommand " + std::to_string(command.m_Key) +
             ": the OpenCL driver refused a reference to the event of a command that may write "
-            "host or shared memory of cl_intel_unified_shared_memory (error " +
+            "host or shared memory of cl_intel_unified_shared_memory or fine-grained shared "
+            "virtual memory (error " +
             std::to_string(error) +
             "), so later updates of the memory cannot wait for the command.");
       }
