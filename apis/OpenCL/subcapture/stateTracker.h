@@ -10,6 +10,7 @@
 
 #include "arguments.h"
 #include "command.h"
+#include "crossApiObjects.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -93,9 +94,15 @@ public:
     // shares it; the exporting one holds its state.
     bool Signaled{};
     // The keys of the commands that exported the payload of a semaphore, and the key of the one
-    // whose export a semaphore imported, 0 for none.
+    // whose export a semaphore or a memory object imported, 0 for none.
     std::vector<GITSKey> Exports;
     GITSKey ImportedExport{};
+    // The object of OpenGL a memory object is made of; Api not set for none, Key 0 for one the
+    // OpenGL backend did not record.
+    stream::ObjectId GlObject{};
+    // The queue that acquired a memory object of OpenGL or of external memory and did not
+    // release it yet; 0 for none.
+    GITSKey AcquiredOn{};
     // Whether the object existed where the range starts (MarkRangeStart).
     bool BeforeRange{};
 
@@ -106,6 +113,8 @@ public:
     bool IsPipe() const {
       return CreatedBy == CommandId::ID_CLCREATEPIPE;
     }
+    // Whether another API owns the memory of a memory object, and restores its contents.
+    bool IsShared() const;
   };
 
   // Tracks `command`; `data` holds the `size` bytes the stream holds of it, which the state
@@ -141,6 +150,13 @@ public:
 
   // The memory objects of which regions are mapped.
   std::vector<GITSKey> Mapped() const;
+
+  // The memory objects acquired from OpenGL or as external memory and not released yet.
+  std::vector<GITSKey> Acquired() const;
+
+  // The object of OpenGL that `command` makes a memory object of; Api not set for a command
+  // that makes none.
+  static stream::ObjectId GlObjectOf(const Command& command);
 
   // The semaphore that holds the payload of the semaphore `key`: `key` itself, or the semaphore
   // of the stream whose export it imported; 0 for a payload that no semaphore of the stream

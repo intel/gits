@@ -67,6 +67,7 @@ void TestLaunchNumbers() {
 bool SettingsRefused(const SubcaptureSettings& settings, const std::string& option) {
   try {
     LaunchRangeToSubcapture(settings);
+    FrameRangeToSubcapture(settings);
   } catch (const std::invalid_argument& error) {
     return std::string(error.what()).find(option) != std::string::npos;
   }
@@ -85,12 +86,31 @@ void TestSettings() {
   Check("frames and launches together are refused",
         SettingsRefused({true, "1", "1", true, false}, "leave Frames empty"));
   Check("no range is refused", SettingsRefused({true, "", "", true, false}, "is empty"));
-  Check("launches of a stream with another API are refused",
-        SettingsRefused({true, "", "1", true, true}, "OpenCL only"));
-  Check("frames of a stream with another API are refused",
-        SettingsRefused({true, "1", "", true, true}, "recorded with one API"));
+  const SubcaptureSettings sharedLaunches{true, "", "3-4", true, true};
+  const std::optional<LaunchRange> launches = LaunchRangeToSubcapture(sharedLaunches);
+  Check("launches of a stream with another API are subcaptured, not by frames",
+        launches && launches->First == 3 && launches->Last == 4 &&
+            !FrameRangeToSubcapture(sharedLaunches));
+  Check("launches and frames of a stream with another API are refused",
+        SettingsRefused({true, "2", "1", true, true}, "set only one"));
+  Check("a stream with another API without a range is refused",
+        SettingsRefused({true, "", "", true, true}, "Subcapture.Frames, the range"));
+  Check("launches of a stream with another API without executing the commands are refused",
+        SettingsRefused({true, "", "1", false, true}, "Common.Player.Execute"));
   Check("a subcapture without executing the commands is refused",
-        SettingsRefused({true, "", "1", false, false}, "Common.Player.Execute"));
+        SettingsRefused({true, "", "1", false, false}, "Common.Player.Execute") &&
+            SettingsRefused({true, "2", "", false, true}, "Common.Player.Execute"));
+  Check("invalid frames are refused naming the option",
+        SettingsRefused({true, "3-2", "", true, true}, "Common.Player.Subcapture.Frames is"));
+
+  const SubcaptureSettings shared{true, "2-4", "", true, true};
+  const std::optional<FrameRange> frames = FrameRangeToSubcapture(shared);
+  Check("frames of a stream with another API are subcaptured",
+        !LaunchRangeToSubcapture(shared) && frames && frames->First == 2 && frames->Last == 4);
+  Check("a stream with OpenCL only has no frames to subcapture",
+        !FrameRangeToSubcapture({true, "", "2", true, false}));
+  Check("no frames are subcaptured when subcapture is off",
+        !FrameRangeToSubcapture({false, "2", "", true, true}));
 }
 
 } // namespace

@@ -136,6 +136,44 @@ bool Failed(const Command& command) {
   return error && *error != CL_SUCCESS;
 }
 
+template <typename T>
+GITSKey FirstExportKey(const T& properties) {
+  for (const GITSKey key : properties.ExportKeys) {
+    if (key != 0) {
+      return key;
+    }
+  }
+  return 0;
+}
+
+// The key of the export whose handle `command` imports a semaphore or memory from; 0 for none.
+GITSKey ImportedExportOf(const Command& command) {
+  switch (command.GetId()) {
+  case CommandId::ID_CLCREATESEMAPHOREWITHPROPERTIESKHR:
+    return FirstExportKey(
+        static_cast<const clCreateSemaphoreWithPropertiesKHRCommand&>(command).m_sema_props);
+  case CommandId::ID_CLCREATEBUFFERWITHPROPERTIES:
+    return FirstExportKey(
+        static_cast<const clCreateBufferWithPropertiesCommand&>(command).m_properties);
+  case CommandId::ID_CLCREATEIMAGEWITHPROPERTIES:
+    return FirstExportKey(
+        static_cast<const clCreateImageWithPropertiesCommand&>(command).m_properties);
+  case CommandId::ID_CLCREATEBUFFERWITHPROPERTIESINTEL:
+    return FirstExportKey(
+        static_cast<const clCreateBufferWithPropertiesINTELCommand&>(command).m_properties);
+  case CommandId::ID_CLCREATEIMAGEWITHPROPERTIESINTEL:
+    return FirstExportKey(
+        static_cast<const clCreateImageWithPropertiesINTELCommand&>(command).m_properties);
+  default:
+    return 0;
+  }
+}
+
+template <typename T>
+const HandleArrayArgument<cl_mem>& MemObjects(const Command& command) {
+  return static_cast<const T&>(command).m_mem_objects;
+}
+
 } // namespace
 
 void StateTracker::Track(const Command& command, const char* data, uint64_t size) {
@@ -190,12 +228,11 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
         break;
       }
       object.UserEvent = id == CommandId::ID_CLCREATEUSEREVENT;
-      if (id == CommandId::ID_CLCREATESEMAPHOREWITHPROPERTIESKHR) {
-        for (const GITSKey exportKey :
-             static_cast<const clCreateSemaphoreWithPropertiesKHRCommand&>(command)
-                 .m_sema_props.ExportKeys) {
-          object.ImportedExport = object.ImportedExport != 0 ? object.ImportedExport : exportKey;
-        }
+      object.GlObject = GlObjectOf(command);
+      object.ImportedExport = ImportedExportOf(command);
+      if (id == CommandId::ID_CLCREATEEVENTFROMGLSYNCKHR) {
+        // It completed once OpenGL finished; the state restore synthesizes it.
+        break;
       }
       if (!creation) {
         creation = keep();
@@ -246,7 +283,26 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
         }
       }
     };
+    auto setAcquired = [&](const HandleArrayArgument<cl_mem>& memory, bool acquired) {
+      for (const GITSKey key : memory.Key) {
+        if (const auto object = m_Objects.find(key); object != m_Objects.end()) {
+          object->second.AcquiredOn = acquired ? objects.First(ObjectRole::Lookup, QUEUE) : 0;
+        }
+      }
+    };
     switch (id) {
+    case CommandId::ID_CLENQUEUEACQUIREGLOBJECTS:
+      setAcquired(MemObjects<clEnqueueAcquireGLObjectsCommand>(command), true);
+      break;
+    case CommandId::ID_CLENQUEUERELEASEGLOBJECTS:
+      setAcquired(MemObjects<clEnqueueReleaseGLObjectsCommand>(command), false);
+      break;
+    case CommandId::ID_CLENQUEUEACQUIREEXTERNALMEMOBJECTSKHR:
+      setAcquired(MemObjects<clEnqueueAcquireExternalMemObjectsKHRCommand>(command), true);
+      break;
+    case CommandId::ID_CLENQUEUERELEASEEXTERNALMEMOBJECTSKHR:
+      setAcquired(MemObjects<clEnqueueReleaseExternalMemObjectsKHRCommand>(command), false);
+      break;
     case CommandId::ID_CLENQUEUESIGNALSEMAPHORESKHR:
       setPayloads(static_cast<const clEnqueueSignalSemaphoresKHRCommand&>(command).m_sema_objects,
                   true);
@@ -282,8 +338,10 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     return;
   }
 
+  // clGetGLContextInfoKHR returns the devices of an OpenGL context, as clGetDeviceIDs does.
   if (objects.Has(ObjectRole::Get) || id == CommandId::ID_CLGETEXTENSIONFUNCTIONADDRESS ||
-      id == CommandId::ID_CLGETEXTENSIONFUNCTIONADDRESSFORPLATFORM) {
+      id == CommandId::ID_CLGETEXTENSIONFUNCTIONADDRESSFORPLATFORM ||
+      id == CommandId::ID_CLGETGLCONTEXTINFOKHR) {
     m_Commands.push_back(keep());
     return;
   }
@@ -437,6 +495,11 @@ bool StateTracker::Object::IsImage() const {
   }
 }
 
+bool StateTracker::Object::IsShared() const {
+  return GlObject.Api != stream::StreamHeader::Api::API_NOT_SET ||
+         (Type == MEM && ImportedExport != 0);
+}
+
 std::vector<GITSKey> StateTracker::Uses(const Command& command) const {
   ObjectList objects;
   VisitObjects(command, objects);
@@ -576,6 +639,38 @@ const StateTracker::Object* StateTracker::Find(GITSKey key) const {
 std::vector<GITSKey> StateTracker::Live(size_t type) const {
   return SortedKeys(
       m_Objects, [type](const Object& object) { return object.Type == type && object.IsLive(); });
+}
+
+std::vector<GITSKey> StateTracker::Acquired() const {
+  return SortedKeys(m_Objects, [](const Object& object) { return object.AcquiredOn != 0; });
+}
+
+stream::ObjectId StateTracker::GlObjectOf(const Command& command) {
+  using stream::OpenGLObjectKind;
+  switch (command.GetId()) {
+  case CommandId::ID_CLCREATEFROMGLBUFFER:
+    return stream::MakeObjectId(
+        OpenGLObjectKind::Buffer,
+        static_cast<const clCreateFromGLBufferCommand&>(command).m_bufobj.Key);
+  case CommandId::ID_CLCREATEFROMGLTEXTURE:
+    return stream::MakeObjectId(
+        OpenGLObjectKind::Texture,
+        static_cast<const clCreateFromGLTextureCommand&>(command).m_texture.Key);
+  case CommandId::ID_CLCREATEFROMGLTEXTURE2D:
+    return stream::MakeObjectId(
+        OpenGLObjectKind::Texture,
+        static_cast<const clCreateFromGLTexture2DCommand&>(command).m_texture.Key);
+  case CommandId::ID_CLCREATEFROMGLTEXTURE3D:
+    return stream::MakeObjectId(
+        OpenGLObjectKind::Texture,
+        static_cast<const clCreateFromGLTexture3DCommand&>(command).m_texture.Key);
+  case CommandId::ID_CLCREATEFROMGLRENDERBUFFER:
+    return stream::MakeObjectId(
+        OpenGLObjectKind::Renderbuffer,
+        static_cast<const clCreateFromGLRenderbufferCommand&>(command).m_renderbuffer.Key);
+  default:
+    return {};
+  }
 }
 
 GITSKey StateTracker::PayloadOwner(GITSKey key) const {

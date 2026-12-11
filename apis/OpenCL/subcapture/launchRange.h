@@ -28,6 +28,17 @@ struct LaunchRange {
   }
 };
 
+// The frames a subcapture of a stream shared with another API keeps
+// (Common.Player.Subcapture.Frames): "N" or "N-M", numbered from 1, both ends included. The other
+// API ends the frames; OpenCL has none.
+struct FrameRange {
+  uint32_t First{};
+  uint32_t Last{};
+
+  // Throws std::invalid_argument, naming the option, for a text that is not such a range.
+  static FrameRange Parse(const std::string& text);
+};
+
 // What the subcapture of the OpenCL commands of a stream depends on.
 struct SubcaptureSettings {
   // Common.Player.Subcapture.Enabled, .Frames and .OpenCL.Launches.
@@ -40,9 +51,13 @@ struct SubcaptureSettings {
   bool OtherApis{};
 };
 
-// The range of launches to subcapture; none when subcapture is off. Throws
-// std::invalid_argument, naming the options, for a subcapture that cannot hold the OpenCL
-// commands of the stream as they replay.
+// The range of launches to subcapture; none when subcapture is off or a stream that holds the
+// commands of another API is cut by frames. Throws std::invalid_argument, naming the options,
+// for a subcapture that cannot hold the OpenCL commands of the stream as they replay.
 std::optional<LaunchRange> LaunchRangeToSubcapture(const SubcaptureSettings& settings);
+// The range of frames to subcapture in a stream that holds the commands of another API; none
+// when subcapture is off, the stream holds OpenCL only or it is cut by a range of launches.
+// Throws as LaunchRangeToSubcapture.
+std::optional<FrameRange> FrameRangeToSubcapture(const SubcaptureSettings& settings);
 
 } // namespace gits::opencl

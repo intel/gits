@@ -5,7 +5,8 @@ title: Subcapture
 
 # Subcapture (OpenCL)
 
-Subcapture trims a stream with OpenCL commands only down to a range of kernel launches. It
+Subcapture trims a stream with OpenCL commands only down to a range of kernel launches, and a
+stream that OpenCL shares with OpenGL or Vulkan down to a range of frames of that API. It
 produces a new stream that holds the state the range starts with, the commands of the range,
 and what completes their work, so that it replays the launches of the range as the full stream
 does. The trimming happens while `gitsPlayer.exe` replays the full stream, driven by the shared
@@ -14,13 +15,16 @@ does. The trimming happens while `gitsPlayer.exe` replays the full stream, drive
 ## Options
 
 - `Common.Player.Subcapture.Enabled` switches subcapture on.
-- `Common.Player.Subcapture.OpenCL.Launches` is the range: a launch (`5`) or an inclusive range
-  (`3-6`). Launch *N* is the *N*-th `clEnqueueNDRangeKernel` of the stream, across all queues
-  and threads, as the `Dump` plugin numbers them; `clEnqueueTask` is not a launch, and a range
-  holds it with the other commands. A stream with OpenCL only has no frames, so
-  `Common.Player.Subcapture.Frames` stays empty.
+- `Common.Player.Subcapture.OpenCL.Launches` is the range of a stream with OpenCL only: a launch
+  (`5`) or an inclusive range (`3-6`). Launch *N* is the *N*-th `clEnqueueNDRangeKernel` of the
+  stream, across all queues and threads, as the `Dump` plugin numbers them; `clEnqueueTask` is
+  not a launch, and a range holds it with the other commands. A stream with OpenCL only has no
+  frames, so `Common.Player.Subcapture.Frames` stays empty.
+- `Common.Player.Subcapture.Frames` is the range of a stream shared with OpenGL or Vulkan, in
+  the frames of that API (see [Streams shared with OpenGL or Vulkan](#streams-shared-with-opengl-or-vulkan));
+  `Launches` stays empty there.
 - `Common.Player.SubcapturePath` is the directory of the new stream; `%r%` in it is
-  `launches-<range>`.
+  `launches-<range>`, or `frames-<range>` for a shared stream.
 - `Common.Player.Subcapture.CompressionType` is the compression of the new stream.
 - `Common.Player.Subcapture.Optimize`, on by default, decides how many runs a range takes (below).
 
@@ -81,25 +85,60 @@ of the full stream. To compare, replay the full stream with the `Dump` plugin (`
 the range) and the new stream with `Kernels` set to `+`; the entries are those of the range,
 with launches counted from 1.
 
+## Streams shared with OpenGL or Vulkan
+
+A stream recorded with the OpenCL recorder and that of OpenGL or Vulkan is cut by the frames of
+the other API: `Common.Player.Subcapture.Frames` is the range, and the subcaptures of the APIs
+restore their state together, in one state restore that the new stream starts with. It takes
+two runs with the same options, whatever `Optimize` is: the first is the analysis pass of
+every API of the stream, and writes `<stream directory name>_frames-<range>_<api>_analysis.yml`
+for each in the current directory. The OpenCL commands between the end of the frame before the
+range and the end of its last frame belong to the range.
+
+- **Memory objects made of OpenGL buffers, textures and renderbuffers** are created again by
+  their commands, after the OpenGL state restore created the OpenGL objects. OpenCL tells OpenGL
+  that it needs them, so OpenGL restores their contents also when `Optimize` leaves out the
+  objects OpenGL itself uses; OpenCL does not restore the contents of shared objects. The
+  analysis file of OpenCL lists the OpenGL objects that the range first makes OpenCL objects of,
+  under `Imported`, so that OpenGL restores their contents too.
+- **Memory objects that import the memory of Vulkan** (`cl_khr_external_memory`) are created
+  again from the export that the Vulkan state restore makes; Vulkan restores their contents.
+- **Objects acquired by OpenCL when the range starts** are released before the state restore,
+  so that their API reads their contents, and acquired again on their queue at its end.
+- **Events created from OpenGL syncs** (`clCreateEventFromGLsyncKHR`) completed before the range
+  as far as OpenCL is concerned, and are completed user events in the new stream.
+- **Semaphores imported from another API** get their payload from the export that API restores,
+  signaled if it was signaled when the range starts.
+
+Compare as for a stream with OpenCL only, with the launches of the frames of the range in the
+`Kernels` of the `Dump` plugin for the full stream.
+
 ## Where it stops
 
 The player stops with an error, and writes no stream, rather than write one that replays
 differently:
 
-- `Launches` set, or subcapture enabled at all, on a stream with OpenCL and another API;
-- `Frames` set on a stream with OpenCL only, `Launches` empty or not a range, and
-  `Common.Player.Execute` off;
+- `Launches` set on a stream with OpenCL and another API, `Frames` empty or not a range there,
+  and `Frames` set on a stream with OpenCL only;
+- `Launches` empty or not a range on a stream with OpenCL only, and `Common.Player.Execute`
+  off;
+- with the frame loop on (`Common.Player.Loop`) and for a stream in the legacy format, whose
+  readers do not give the size of each command;
+- in a shared stream, at the start of the range, for a memory object made of an OpenGL object
+  that the OpenGL recorder did not record, that the application deleted before the range, or
+  whose contents the OpenGL state restore does not restore (a texture of a target it does not
+  handle; the error tells the target); for imported memory whose exporting object is gone or
+  whose contents the exporting API does not restore in full; for a semaphore whose import has
+  no export restored; and for a semaphore that exported its payload before the range;
 - at the start of a later range, while a command enqueued before it waits for a user event
   whose status was not set (the queues could not finish; the error names the command and the
   event), while a memory object the application released is still mapped, while a context
-  with memory to restore or a signaled semaphore has no queue, or for an image with mip
-  levels;
+  with memory to restore or a signaled semaphore has no queue, while an object is acquired by a
+  queue the application released, or for an image with mip levels;
 - at a command of a later range that uses a pipe created before the range, whose contents the
   host cannot read back;
 - at the exit, for a range past the last launch of the stream; the log names the number of
   launches.
-
-Subcapture of streams shared with OpenGL or Vulkan is not supported yet.
 
 
 

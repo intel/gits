@@ -13,6 +13,7 @@
 #include "commandId.h"
 #include "commandsCustom.h"
 #include "configurator.h"
+#include "crossApiObjects.h"
 #include "handleMapService.h"
 #include "handleTypeIndexAuto.h"
 #include "log.h"
@@ -211,7 +212,7 @@ void Check(cl_int result, const char* call, GITSKey key) {
   if (result != CL_SUCCESS) {
     throw std::runtime_error(
         std::string("Subcapture: ") + call + " returned " + std::to_string(result) +
-        " while the state restore read back the memory object " + std::to_string(key) + ".");
+        " in the state restore of the memory object " + std::to_string(key) + ".");
   }
 }
 
@@ -456,6 +457,96 @@ GITSKey SignalQueue(const StateTracker& tracker, GITSKey key) {
   return ContextQueue(tracker, tracker.Live(QUEUE), semaphore.Context);
 }
 
+const char* GlKindName(uint32_t kind) {
+  switch (static_cast<stream::OpenGLObjectKind>(kind)) {
+  case stream::OpenGLObjectKind::Buffer:
+    return "buffer";
+  case stream::OpenGLObjectKind::Texture:
+    return "texture";
+  default:
+    return "renderbuffer";
+  }
+}
+
+// Throws for a memory object made of an object of OpenGL that the OpenGL state restore does not
+// restore with its contents.
+void CheckGlObject(GITSKey key, const StateTracker::Object& object) {
+  const std::string made = "Subcapture: the memory object " + std::to_string(key) +
+                           " is made of the OpenGL " + GlKindName(object.GlObject.Kind) + " ";
+  if (object.GlObject.Key == 0) {
+    throw std::runtime_error(made + "that the recorder of OpenGL did not record, so the "
+                                    "subcapture cannot restore it.");
+  }
+  const std::string glObject = std::to_string(object.GlObject.Key);
+  if (const std::string* reason =
+          stream::SubcaptureSession::Get().ObjectNotRestored(object.GlObject)) {
+    throw std::runtime_error(made + glObject +
+                             ", which the subcapture does not restore: " + *reason + ".");
+  }
+  if (stream::CrossApiObjectRegistry::Get().GetReplayedObject(object.GlObject) == 0) {
+    throw std::runtime_error(
+        made + glObject +
+        ", which the OpenGL replay does not have where the range starts, as the application "
+        "deleted it, so the subcapture cannot restore it. Subcapture a range that starts "
+        "before the deletion.");
+  }
+}
+
+// Throws for a memory object made of imported memory whose contents the exporting API does not
+// restore; requires those it restores.
+void CheckImportedMemory(GITSKey key, const StateTracker::Object& object) {
+  auto& session = stream::SubcaptureSession::Get();
+  const std::string memory = "Subcapture: the memory object " + std::to_string(key) +
+                             " imports the memory that the command " +
+                             std::to_string(object.ImportedExport) + " exported";
+  if (!session.IsExportRestored(object.ImportedExport)) {
+    throw std::runtime_error(memory +
+                             ", and the subcapture does not export it again, as the object it "
+                             "was exported from was destroyed before the range. Subcapture a "
+                             "range that starts before that object is destroyed.");
+  }
+  if (const std::string* reason = session.ContentsNotRestored(object.ImportedExport)) {
+    throw std::runtime_error(memory + ", whose contents the subcapture cannot restore: " + *reason +
+                             ".");
+  }
+  const stream::RestoredContents* contents = session.GetRestoredContents(object.ImportedExport);
+  if (contents == nullptr) {
+    throw std::runtime_error(memory + ", and the subcapture does not restore its contents.");
+  }
+  cl_mem handle = HandleMapService::Get().GetHandle<cl_mem>(key);
+  const stream::ContentRange range =
+      MemInfo<cl_mem_object_type>(handle, CL_MEM_TYPE, key) == CL_MEM_OBJECT_BUFFER
+          ? stream::ContentRange{0, MemInfo<size_t>(handle, CL_MEM_SIZE, key)}
+          : stream::TextureRange(*contents, 0);
+  if (const std::vector<stream::ContentRange> gaps = stream::UnrestoredRanges(*contents, range);
+      !gaps.empty()) {
+    const stream::ContentRange& unrestored = gaps.front();
+    throw std::runtime_error(memory + ", at bytes " + std::to_string(range.Offset) + " to " +
+                             std::to_string(range.Offset + range.Size) +
+                             ", and the subcapture does not restore the contents of bytes " +
+                             std::to_string(unrestored.Offset) + " to " +
+                             std::to_string(unrestored.Offset + unrestored.Size) +
+                             ": no resource of the exporting API whose contents the subcapture "
+                             "reads back covers them.");
+  }
+  session.RequireContents(object.ImportedExport, range);
+}
+
+// Acquires the memory object `key` on `queue`.
+template <typename AcquireT>
+void WriteAcquire(Writer& writer, GITSKey queue, GITSKey key) {
+  AcquireT acquire;
+  acquire.m_command_queue.Key = queue;
+  if constexpr (requires { acquire.m_num_objects; }) {
+    acquire.m_num_objects.Value = 1;
+  } else {
+    acquire.m_num_mem_objects.Value = 1;
+  }
+  acquire.m_mem_objects.Key = {key};
+  acquire.m_mem_objects.HasValue = true;
+  writer.Write(acquire);
+}
+
 } // namespace
 
 void CheckRestorable(const StateTracker& tracker) {
@@ -487,6 +578,15 @@ void CheckRestorable(const StateTracker& tracker) {
           "the application unmapped them.");
     }
   }
+  for (const GITSKey key : tracker.Acquired()) {
+    if (!IsLive(tracker, tracker.Find(key)->AcquiredOn)) {
+      throw std::runtime_error(
+          "Subcapture: the range starts while the memory object " + std::to_string(key) +
+          " is acquired by the command queue " + std::to_string(tracker.Find(key)->AcquiredOn) +
+          ", which the application released, so the state restore cannot acquire it again. "
+          "Subcapture a range that starts where it is released.");
+    }
+  }
   for (const GITSKey key : SignaledSemaphores(tracker)) {
     if (SignalQueue(tracker, key) == 0) {
       throw std::runtime_error(
@@ -505,20 +605,68 @@ void CheckRestorable(const StateTracker& tracker) {
   }
 }
 
-void RestoreState(const StateTracker& tracker,
-                  uint32_t threadId,
-                  const std::function<bool(GITSKey)>& restoreContents) {
-  CheckRestorable(tracker);
+void CheckSharedRestorable(const StateTracker& tracker) {
+  const auto& session = stream::SubcaptureSession::Get();
   const StateTracker::RestorePlan plan = tracker.Plan();
+  std::vector<GITSKey> objects = plan.Live;
+  objects.insert(objects.end(), plan.Released.begin(), plan.Released.end());
+  std::sort(objects.begin(), objects.end());
+  for (const GITSKey key : objects) {
+    const StateTracker::Object& object = *tracker.Find(key);
+    if (object.GlObject.Api != stream::StreamHeader::Api::API_NOT_SET) {
+      CheckGlObject(key, object);
+    } else if (object.Type == MEM && object.ImportedExport != 0) {
+      CheckImportedMemory(key, object);
+    } else if (object.Type == SEMAPHORE && object.ImportedExport != 0 &&
+               tracker.PayloadOwner(key) == 0 && !session.IsExportRestored(object.ImportedExport)) {
+      throw std::runtime_error(
+          "Subcapture: the semaphore " + std::to_string(key) +
+          " imports the payload that the command " + std::to_string(object.ImportedExport) +
+          " exported, and the subcapture does not export it again, as the object it was "
+          "exported from was destroyed before the range. Subcapture a range that starts "
+          "before that object is destroyed.");
+    }
+    if (object.Type == SEMAPHORE && !object.Exports.empty()) {
+      throw std::runtime_error(
+          "Subcapture: the semaphore " + std::to_string(key) + " exported its payload with the " +
+          "command " + std::to_string(object.Exports.front()) +
+          " before the range, and the subcapture of a stream shared with another API does not "
+          "restore the imports of a payload OpenCL exported yet. Subcapture a range that "
+          "starts before the export.");
+    }
+  }
+}
+
+void CheckImportedRestorable(const std::set<stream::ObjectId>& objects) {
+  const auto& session = stream::SubcaptureSession::Get();
+  for (const stream::ObjectId& object : objects) {
+    if (const std::string* reason = session.ObjectNotRestored(object)) {
+      throw std::runtime_error("Subcapture: the range makes an OpenCL object of the OpenGL " +
+                               std::string(GlKindName(object.Kind)) + " " +
+                               std::to_string(object.Key) +
+                               ", which the subcapture does not restore: " + *reason + ".");
+    }
+  }
+}
+
+void PrepareRestoreState(const StateTracker& tracker) {
   auto& handles = HandleMapService::Get();
   const auto& dispatch = g_DispatchTable;
-
-  // The queue of each context the contents of its memory are restored on.
-  const std::vector<GITSKey> queues = tracker.Live(QUEUE);
-  auto queueOf = [&](GITSKey context) { return ContextQueue(tracker, queues, context); };
-
+  // The API that owns the memory reads it back while OpenCL has it released.
+  for (const GITSKey key : tracker.Acquired()) {
+    const StateTracker::Object& object = *tracker.Find(key);
+    cl_command_queue queue = handles.GetHandle<cl_command_queue>(object.AcquiredOn);
+    cl_mem memory = handles.GetHandle<cl_mem>(key);
+    const bool gl = object.GlObject.Api != stream::StreamHeader::Api::API_NOT_SET;
+    const cl_int result =
+        gl ? dispatch.clEnqueueReleaseGLObjects.load(std::memory_order_acquire)(queue, 1, &memory,
+                                                                                0, nullptr, nullptr)
+           : dispatch.clEnqueueReleaseExternalMemObjectsKHR.load(std::memory_order_acquire)(
+                 queue, 1, &memory, 0, nullptr, nullptr);
+    Check(result, gl ? "clEnqueueReleaseGLObjects" : "clEnqueueReleaseExternalMemObjectsKHR", key);
+  }
   // The work before the range completes before its results are read.
-  for (const GITSKey queue : queues) {
+  for (const GITSKey queue : tracker.Live(QUEUE)) {
     const cl_int result = dispatch.clFinish.load(std::memory_order_acquire)(
         handles.GetHandle<cl_command_queue>(queue));
     if (result != CL_SUCCESS) {
@@ -527,9 +675,24 @@ void RestoreState(const StateTracker& tracker,
                                " before the state restore.");
     }
   }
+}
+
+void RestoreState(const StateTracker& tracker,
+                  uint32_t threadId,
+                  const std::function<bool(GITSKey)>& restoreContents,
+                  bool markers) {
+  const StateTracker::RestorePlan plan = tracker.Plan();
+  auto& handles = HandleMapService::Get();
+  const auto& dispatch = g_DispatchTable;
+
+  // The queue of each context the contents of its memory are restored on.
+  const std::vector<GITSKey> queues = tracker.Live(QUEUE);
+  auto queueOf = [&](GITSKey context) { return ContextQueue(tracker, queues, context); };
 
   auto& session = stream::SubcaptureSession::Get();
-  session.Record(MarkerSerializer(stream::CommonCommandId::ID_INIT_START));
+  if (markers) {
+    session.Record(MarkerSerializer(stream::CommonCommandId::ID_INIT_START));
+  }
   for (const StreamCommandPtr& command : plan.Commands) {
     session.Record(StreamBytesSerializer(*command));
   }
@@ -584,7 +747,7 @@ void RestoreState(const StateTracker& tracker,
     // A sub-buffer, or an image of a buffer or of another image, is restored with the object
     // whose memory it shares. A pipe is empty when the range starts, or the range does not use
     // it (CheckUses).
-    if (object.Type != MEM || object.Parent != 0 || !restoreContents(key)) {
+    if (object.Type != MEM || object.Parent != 0 || object.IsShared() || !restoreContents(key)) {
       continue;
     }
     cl_mem memory = handles.GetHandle<cl_mem>(key);
@@ -652,6 +815,23 @@ void RestoreState(const StateTracker& tracker,
     writer.Write(signal);
     copied.insert(signal.m_command_queue.Key);
   }
+  for (const GITSKey key : tracker.Acquired()) {
+    const StateTracker::Object& object = *tracker.Find(key);
+    cl_command_queue queue = handles.GetHandle<cl_command_queue>(object.AcquiredOn);
+    cl_mem memory = handles.GetHandle<cl_mem>(key);
+    if (object.GlObject.Api != stream::StreamHeader::Api::API_NOT_SET) {
+      Check(dispatch.clEnqueueAcquireGLObjects.load(std::memory_order_acquire)(queue, 1, &memory, 0,
+                                                                               nullptr, nullptr),
+            "clEnqueueAcquireGLObjects", key);
+      WriteAcquire<clEnqueueAcquireGLObjectsCommand>(writer, object.AcquiredOn, key);
+    } else {
+      Check(dispatch.clEnqueueAcquireExternalMemObjectsKHR.load(std::memory_order_acquire)(
+                queue, 1, &memory, 0, nullptr, nullptr),
+            "clEnqueueAcquireExternalMemObjectsKHR", key);
+      WriteAcquire<clEnqueueAcquireExternalMemObjectsKHRCommand>(writer, object.AcquiredOn, key);
+    }
+    copied.insert(object.AcquiredOn);
+  }
   for (const GITSKey queue : copied) {
     writer.Finish(queue);
   }
@@ -685,7 +865,9 @@ void RestoreState(const StateTracker& tracker,
   for (auto key = plan.Released.rbegin(); key != plan.Released.rend(); ++key) {
     writer.Reference(tracker.Find(*key)->Type, *key, true);
   }
-  session.Record(MarkerSerializer(stream::CommonCommandId::ID_INIT_END));
+  if (markers) {
+    session.Record(MarkerSerializer(stream::CommonCommandId::ID_INIT_END));
+  }
 }
 
 void EndRange(const StateTracker& tracker,

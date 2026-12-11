@@ -45,23 +45,51 @@ void TestWriteAndRead(const std::filesystem::path& dir) {
   const std::string fileName = (dir / "written_analysis.yml").string();
   SubcaptureAnalysis analysis;
   analysis.Used = {7, 3, 12};
-  analysis.Write(fileName, "2-4");
+  analysis.Imported = {stream::MakeObjectId(stream::OpenGLObjectKind::Texture, 9),
+                       stream::MakeObjectId(stream::OpenGLObjectKind::Buffer, 42)};
+  analysis.Write(fileName, "launches-2-4");
   Check("a written analysis suits an optimized recording pass",
         stream::SubcaptureSession::IsAnalysisUsable(fileName, true));
-  Check("a written analysis has the objects it was given",
-        SubcaptureAnalysis::Read(fileName, "2-4").Used == analysis.Used);
-  Check("an analysis of other launches is not used", Throws(fileName, "2-5"));
+  const SubcaptureAnalysis read = SubcaptureAnalysis::Read(fileName, "launches-2-4");
+  Check("a written analysis has the objects it was given", read.Used == analysis.Used);
+  Check("a written analysis has the objects of other APIs the range imports",
+        read.Imported == analysis.Imported);
+  Check("an analysis of other launches is not used", Throws(fileName, "launches-2-5"));
+  Check("an analysis of launches is not one of frames", Throws(fileName, "frames-2-4"));
+
+  SubcaptureAnalysis none;
+  none.Write(fileName, "frames-3");
+  const SubcaptureAnalysis readNone = SubcaptureAnalysis::Read(fileName, "frames-3");
+  Check("an analysis without objects is read without any",
+        readNone.Used.empty() && readNone.Imported.empty());
+}
+
+void TestWithoutImported(const std::filesystem::path& dir) {
+  const std::string fileName = (dir / "without_imported_analysis.yml").string();
+  {
+    std::ofstream out(fileName);
+    out << "Optimize: true\nRange: frames-2-4\nUsed: [3, 7]\nComplete: true\n";
+  }
+  Check("an analysis without the objects of other APIs is not read",
+        Throws(fileName, "frames-2-4"));
+
+  {
+    std::ofstream out(fileName);
+    out << "Optimize: true\nRange: frames-2-4\nUsed: []\nImported: [{Api: 7, Kind: 3}]\n"
+           "Complete: true\n";
+  }
+  Check("an imported object without a key is not read", Throws(fileName, "frames-2-4"));
 }
 
 void TestIncomplete(const std::filesystem::path& dir) {
   const std::string fileName = (dir / "incomplete_analysis.yml").string();
   {
     std::ofstream out(fileName);
-    out << "Optimize: true\nLaunches: 2-4\nUsed: [3, 7]\n";
+    out << "Optimize: true\nRange: launches-2-4\nUsed: [3, 7]\n";
   }
   Check("an analysis without Complete is not usable",
         !stream::SubcaptureSession::IsAnalysisUsable(fileName, true));
-  Check("an analysis without Complete is not read", Throws(fileName, "2-4"));
+  Check("an analysis without Complete is not read", Throws(fileName, "launches-2-4"));
 }
 
 } // namespace
@@ -76,6 +104,7 @@ int main() {
   TestFileName();
   TestWriteAndRead(dir);
   TestIncomplete(dir);
+  TestWithoutImported(dir);
   std::filesystem::remove_all(dir);
   if (g_Failures != 0) {
     std::cout << g_Failures << " subcapture analysis test(s) failed" << std::endl;

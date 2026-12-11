@@ -46,10 +46,12 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
   }
 
   const auto& subcapture = cfg.common.player.subcapture;
-  const std::optional<LaunchRange> range =
-      LaunchRangeToSubcapture({subcapture.enabled, subcapture.frames, subcapture.opencl.launches,
-                               cfg.common.player.execute, stream::SubcaptureSession::IsShared()});
-  if (range) {
+  const SubcaptureSettings settings{subcapture.enabled, subcapture.frames,
+                                    subcapture.opencl.launches, cfg.common.player.execute,
+                                    stream::SubcaptureSession::IsShared()};
+  const std::optional<LaunchRange> launches = LaunchRangeToSubcapture(settings);
+  const std::optional<FrameRange> frames = FrameRangeToSubcapture(settings);
+  if (launches || frames) {
     auto pendingCalls = [&blockingCallService] {
       std::vector<std::pair<uint32_t, uint64_t>> calls;
       for (const BlockingCallService::Call& call : blockingCallService.PendingCalls()) {
@@ -58,7 +60,9 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
       return calls;
     };
     auto subcaptureLayer =
-        std::make_unique<SubcaptureLayer>(*range, subcapture.opencl.launches, pendingCalls);
+        launches
+            ? std::make_unique<SubcaptureLayer>(*launches, subcapture.opencl.launches, pendingCalls)
+            : std::make_unique<SubcaptureLayer>(*frames, subcapture.frames, pendingCalls);
     m_SubcaptureLayer = subcaptureLayer.get();
     m_PreLayers.push_back(subcaptureLayer.get());
     m_PostLayers.push_back(subcaptureLayer.get());

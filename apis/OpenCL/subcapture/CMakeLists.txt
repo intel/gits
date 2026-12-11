@@ -34,8 +34,8 @@ add_dependencies(OpenCL_subcapture OpenCL_codegen)
 target_include_directories(OpenCL_subcapture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(OpenCL_subcapture
-  PUBLIC OpenCL_layer_interface
-  PRIVATE OpenCL_dispatch OpenCL_services common configuration log stream yamlcpp
+  PUBLIC OpenCL_layer_interface configuration stream
+  PRIVATE OpenCL_dispatch OpenCL_services common log yamlcpp
 )
 
 set_target_properties(OpenCL_subcapture PROPERTIES FOLDER OpenCL)

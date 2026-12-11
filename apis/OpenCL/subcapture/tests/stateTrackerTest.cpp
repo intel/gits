@@ -147,6 +147,23 @@ void TestStart() {
   Check("a queue knows its context", stream.Tracker.Find(QUEUE)->Context == CONTEXT);
 }
 
+void TestGlContextDevices() {
+  Stream stream;
+  clGetPlatformIDsCommand platforms;
+  platforms.m_platforms.Key = {PLATFORM};
+  stream.Add(platforms);
+  clGetGLContextInfoKHRCommand devices;
+  devices.m_properties.PlatformKey = PLATFORM;
+  devices.m_param_name.Value = CL_CURRENT_DEVICE_FOR_GL_CONTEXT_KHR;
+  stream.Add(devices);
+  clCreateContextCommand context;
+  context.m_devices.Key = {DEVICE};
+  context.m_Return.Key = CONTEXT;
+  stream.Add(context);
+  Check("the query of the device of an OpenGL context is written again",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3}));
+}
+
 void TestReleasedObjects() {
   Stream stream;
   stream.Start();
@@ -476,6 +493,26 @@ void TestSemaphores() {
             std::find(plan.Live.begin(), plan.Live.end(), 501) != plan.Live.end());
 }
 
+void TestImportedMemory() {
+  Stream stream;
+  stream.Start();
+  clCreateBufferWithPropertiesINTELCommand buffer;
+  buffer.m_context.Key = CONTEXT;
+  buffer.m_properties.HasValue = true;
+  buffer.m_properties.ExportKeys = {0, 70};
+  buffer.m_Return.Key = 600;
+  stream.Add(buffer);
+  clCreateImageWithPropertiesINTELCommand image;
+  image.m_context.Key = CONTEXT;
+  image.m_properties.HasValue = true;
+  image.m_properties.ExportKeys = {71};
+  image.m_Return.Key = 601;
+  stream.Add(image);
+  Check("the Intel memory commands import the export they name",
+        stream.Tracker.Find(600)->ImportedExport == 70 &&
+            stream.Tracker.Find(601)->ImportedExport == 71);
+}
+
 void TestCompaction() {
   Stream stream;
   stream.Start();
@@ -497,6 +534,7 @@ void TestCompaction() {
 int main() {
   using namespace gits::opencl;
   TestStart();
+  TestGlContextDevices();
   TestReleasedObjects();
   TestKernelArguments();
   TestClone();
@@ -510,6 +548,7 @@ int main() {
   TestAllocations();
   TestReleasedContextOfAllocation();
   TestSemaphores();
+  TestImportedMemory();
   TestCompaction();
   if (g_Failures != 0) {
     std::cout << g_Failures << " state tracker test(s) failed" << std::endl;
