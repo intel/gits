@@ -33,6 +33,7 @@ from generator_dispatch import (
     unavailable_command_statements,
     unroutable_call_statements,
 )
+from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
 from generator_recorder import generated_wrapper_commands
 from generator_types import type_declaration
@@ -92,12 +93,28 @@ class RealRegistryTest(unittest.TestCase):
                          len(self.registry.commands))
 
     def test_summary_adds_up(self):
-        lines = summary_lines(self.registry, self.selection, self.routes)
+        entry_points = layer_entry_points(self.selection)
+        lines = summary_lines(self.registry, self.selection, self.routes, entry_points)
         self.assertIn(f'Excluded: 7 commands of {len(self.registry.commands)}.', lines)
         self.assertTrue(any(line.startswith(f'Recorder: {len(self.commands)} commands')
                             for line in lines))
         self.assertTrue(any(line.startswith(f'Interceptor: {len(self.commands)} trampolines')
                             for line in lines))
+        self.assertTrue(any(line.startswith('Layer: 4 entry points exported')
+                            for line in lines))
+
+    def test_layer_entry_points_are_the_commands_of_its_extension(self):
+        entry_points = {command.name for command in layer_entry_points(self.selection)}
+        self.assertEqual(entry_points, LAYER_ENTRY_POINTS)
+        self.assertLess(entry_points, LOADER_PLUMBING_COMMANDS)
+        self.assertFalse(entry_points & {command.name for command in self.commands})
+
+    def test_icd_dispatch_table_is_opaque_in_the_registry(self):
+        # The layer therefore takes the members of the table from CL/cl_icd.h when it is
+        # compiled (see layerDispatchAuto.h.mako).
+        table = self.registry.types['cl_icd_dispatch']
+        self.assertEqual(table.category, TypeCategory.OPAQUE_STRUCT)
+        self.assertEqual(table.members, ())
 
     def test_every_command_can_fail(self):
         check_thunk_local_names(self.commands)

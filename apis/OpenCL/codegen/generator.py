@@ -19,11 +19,12 @@ from pathlib import Path
 from command_exclusion import CommandSelection, select_commands
 from command_routing import CustomRoute, DriverKey, command_routes
 from command_support import apply_command_support
+from generator_cl_layer import generate_cl_layer_files, layer_entry_points
 from generator_dispatch import generate_dispatch_files
 from generator_interceptor import generate_interceptor_files, windows_export_commands
 from generator_recorder import generate_recorder_files, generated_wrapper_commands
 from generator_types import generate_types_files
-from intermediates import Platform, Registry
+from intermediates import Command, Platform, Registry
 from intermediates_creator import load_registry
 
 # Registry of what cl.xml lacks, merged with it on every run.
@@ -46,8 +47,10 @@ def _route_kind(route: DriverKey | CustomRoute | None) -> str:
 
 
 def summary_lines(registry: Registry, selection: CommandSelection,
-                  routes: dict[str, DriverKey | CustomRoute | None]) -> list[str]:
-    """Report what the registries contain and how much of it the generated code covers."""
+                  routes: dict[str, DriverKey | CustomRoute | None],
+                  entry_points: list[Command]) -> list[str]:
+    """Report what the registries contain and how much of it the generated code covers.
+    `entry_points` are the entry points of the layer."""
     khronos = [c for c in registry.commands if c.supplementary is None]
     core = [c for c in khronos if c.is_core]
     extensions = [e for e in registry.extensions if e.supplementary is None]
@@ -93,6 +96,11 @@ def summary_lines(registry: Registry, selection: CommandSelection,
         lines.append(f'  {_count(len(only), "command")} compile on {platform} only.')
     lines.append(f'Interceptor: {_count(len(intercepted), "trampoline")}, '
                  f'{len(windows_export_commands(intercepted))} exported on Windows.')
+    if not {c.name for c in entry_points} <= {c.name for c in excluded}:
+        raise ValueError('The entry points of the layer are not among the excluded commands')
+    lines.append(f'Layer: {_count(len(entry_points), "entry point")} exported, written by '
+                 f'hand; {_count(len(intercepted), "command")} matched against the members '
+                 f'of cl_icd_dispatch when the layer is compiled.')
 
     kinds = Counter(_route_kind(route) for route in routes.values())
     routed = kinds['parameter'] + kinds['rule'] + kinds['function']
@@ -129,7 +137,9 @@ def main() -> None:
     generate_dispatch_files(registry, selection.intercepted, routes, output_dir)
     generate_recorder_files(selection.intercepted, output_dir)
     generate_interceptor_files(selection.intercepted, output_dir)
-    print('\n'.join(summary_lines(registry, selection, routes)))
+    entry_points = layer_entry_points(selection)
+    generate_cl_layer_files(selection.intercepted, entry_points, output_dir)
+    print('\n'.join(summary_lines(registry, selection, routes, entry_points)))
 
 
 if __name__ == '__main__':

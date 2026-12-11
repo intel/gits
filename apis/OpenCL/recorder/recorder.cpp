@@ -12,39 +12,90 @@
 #include "realFunctions.h"
 #include "recorderWrappers.h"
 
+#include <windows.h>
+
 #include <atomic>
 #include <cstdlib>
+#include <mutex>
+#include <string>
 
 namespace gits::opencl {
 
 namespace {
 
-// Where the real functions come from. Null until the interceptor has set it.
+// Where the real functions come from. Null until the interceptor or the layer has set it.
 std::atomic<RealFunctionLookup> g_RealFunctionLookup{nullptr};
+
+// Makes this copy of the recorder library the one the OpenCL calls of the process reach.
+// An interceptor and a layer configured differently can load different copies of the
+// library, each with a recorder of its own, which cannot see one another. The first copy
+// to ask is told so through a named object, which the process holds until it ends.
+enum class ProcessClaim {
+  Claimed,
+  ClaimedByAnotherCopy,
+  // The named object could not be created; the error is logged.
+  Failed
+};
+
+ProcessClaim ClaimCallsOfProcess() {
+  const std::string name = "Local\\GITS_OpenCL_recorder_" + std::to_string(GetCurrentProcessId());
+  const HANDLE claim = CreateMutexA(nullptr, FALSE, name.c_str());
+  const DWORD error = GetLastError();
+  if (claim == nullptr) {
+    LOG_ERROR << "The OpenCL recorder could not create \"" << name << "\" (error " << error
+              << "), by which it tells whether another copy of the GITS "
+              << "recorder library handles the OpenCL calls of this process.";
+    return ProcessClaim::Failed;
+  }
+  if (error == ERROR_ALREADY_EXISTS) {
+    // The object belongs to the copy that was first; this one has no use for its handle.
+    CloseHandle(claim);
+    return ProcessClaim::ClaimedByAnotherCopy;
+  }
+  return ProcessClaim::Claimed;
+}
 
 class Recorder final : public IRecorder {
 public:
-  bool SetRealFunctionLookup(RealFunctionLookup lookup) noexcept override {
+  LookupResult SetRealFunctionLookup(const char* caller,
+                                     RealFunctionLookup lookup) noexcept override {
     try {
-      if (lookup == nullptr) {
-        LOG_ERROR << "The OpenCL recorder was given no source of real OpenCL functions.";
-        return false;
+      if (caller == nullptr || lookup == nullptr) {
+        LOG_ERROR << "The OpenCL recorder was given no source of real OpenCL functions, or "
+                     "no name of the library that gave it.";
+        return LookupResult::Refused;
       }
-      RealFunctionLookup current = nullptr;
-      if (g_RealFunctionLookup.compare_exchange_strong(current, lookup,
-                                                       std::memory_order_acq_rel)) {
-        LOG_INFO << "The OpenCL recorder does not record a stream yet. OpenCL calls are "
-                    "logged and forwarded to the real OpenCL functions.";
-        return true;
+      const std::lock_guard lock(m_CallerMutex);
+      if (g_RealFunctionLookup.load(std::memory_order_acquire) == lookup) {
+        return LookupResult::Accepted;
       }
-      if (current != lookup) {
-        LOG_ERROR << "The OpenCL recorder was given a second source of real OpenCL "
-                     "functions. It forwards to the functions of one source only.";
-        return false;
+      if (!m_Caller.empty()) {
+        LOG_WARNING << "The OpenCL calls of this process already reach the GITS recorder "
+                    << "through the " << m_Caller << ", and the recorder keeps forwarding "
+                    << "to the real OpenCL functions it has from there. It does not use "
+                    << "those of the " << caller << ". Enable either the interceptor or "
+                    << "the layer, not both.";
+        return LookupResult::AnotherInUse;
       }
-      return true;
+      const ProcessClaim claim = ClaimCallsOfProcess();
+      if (claim == ProcessClaim::Failed) {
+        return LookupResult::Refused;
+      }
+      if (claim == ProcessClaim::ClaimedByAnotherCopy) {
+        LOG_WARNING << "The OpenCL calls of this process already reach another copy of the "
+                    << "GITS recorder library. The " << caller << " of this copy was not "
+                    << "accepted, so that no call is handled twice. Enable either the "
+                    << "interceptor or the layer, not both.";
+        return LookupResult::Refused;
+      }
+      m_Caller = caller;
+      g_RealFunctionLookup.store(lookup, std::memory_order_release);
+      LOG_INFO << "OpenCL calls reach the GITS recorder through the " << caller
+               << ". The recorder does not record a stream yet: the calls are logged and "
+               << "forwarded to the real OpenCL functions.";
+      return LookupResult::Accepted;
     } catch (...) {
-      return false;
+      return LookupResult::Refused;
     }
   }
 
@@ -60,13 +111,31 @@ public:
       return nullptr;
     }
   }
+
+  void LogInfo(const char* message) noexcept override {
+    try {
+      LOG_INFO << message;
+    } catch (...) {
+    }
+  }
+
+  void LogWarning(const char* message) noexcept override {
+    try {
+      LOG_WARNING << message;
+    } catch (...) {
+    }
+  }
+
+private:
+  std::mutex m_CallerMutex;
+  std::string m_Caller; // The caller whose lookup was accepted; empty until there is one.
 };
 
 } // namespace
 
 void* dispatch::GetRealFunction(const char* name) {
   // Never null here: a call gets to the dispatch table through a wrapper, and the recorder
-  // hands out no wrapper before the interceptor has set the lookup.
+  // hands out no wrapper before the interceptor or the layer has set the lookup.
   return g_RealFunctionLookup.load(std::memory_order_acquire)(name);
 }
 

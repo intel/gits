@@ -15,6 +15,7 @@ source_group("Generated Files" FILES ${GENERATED_SRC})
 
 set(HAND_WRITTEN_SRC
   ../common/types/clTypes.h
+  ../recorder/include/recorderLoader.h
   interceptorExports.h
   interceptorCustom.h
   interceptorCustom.cpp

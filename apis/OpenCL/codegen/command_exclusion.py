@@ -6,25 +6,25 @@
 #
 # ===================== end_copyright_notice ==============================
 
-# Commands the generated code leaves out.
+# Commands the recorder does not intercept.
 #
 # The registry describes every entry point of the OpenCL ecosystem, including those that
 # libraries other than an application's OpenCL library implement. Such commands stay in
-# the intermediate representation; this module states which ones the generators skip, by
-# the extension that owns them, and why.
+# the intermediate representation; this module states which ones get no wrapper in the
+# recorder, by the extension that owns them, and why.
 
 from dataclasses import dataclass
 
 from intermediates import Command, Registry
 
-# Extensions whose commands are left out, each with the reason.
+# Extensions whose commands are not intercepted, each with the reason.
 EXCLUDED_EXTENSIONS: dict[str, str] = {
     'cl_khr_icd':
         'Entry points a driver implements for the ICD loader. Applications do not call '
         'them, and a library exporting them presents itself to a loader as a driver.',
     'cl_loader_layers':
         'Entry points a layer library implements for the ICD loader. Applications do not '
-        'call them, and a library exporting them presents itself to a loader as a layer.',
+        'call them. The OpenCL layer exports them (see generator_cl_layer.py).',
 }
 
 
@@ -34,7 +34,7 @@ class CommandExclusionError(Exception):
 
 @dataclass(frozen=True)
 class CommandSelection:
-    """The registry's commands, split into those the generators cover and those they skip."""
+    """The registry's commands, split into those the recorder intercepts and the others."""
 
     intercepted: list[Command]
     excluded: dict[str, list[Command]]  # Excluded extension -> its commands.

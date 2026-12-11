@@ -9,15 +9,13 @@
 #include "interceptorCustom.h"
 
 #include "dynamic_linker.h"
-#include "gitsLoader.h"
 #include "recorderInterface.h"
+#include "recorderLoader.h"
 
 #include <windows.h>
 
-#include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -25,18 +23,8 @@ namespace gits::opencl {
 
 namespace {
 
-// The recorder owns logging, and a failure here may be a failure to load it, so the
-// failure is reported on the standard error stream and to an attached debugger.
-[[noreturn]] void FatalError(const char* action, const char* details) noexcept {
-  try {
-    const std::string message =
-        std::string("GITS OpenCL interceptor: failure during ") + action + ": " + details + "\n";
-    std::cerr << message << std::flush;
-    OutputDebugStringA(message.c_str());
-  } catch (...) {
-  }
-  std::abort();
-}
+// The name the recorder's log and the reports of failures refer to this library by.
+constexpr char INTERCEPTOR[] = "interceptor";
 
 // The real OpenCL library. It stays loaded for as long as the process runs.
 dl::SharedObject g_RealLibrary = nullptr;
@@ -62,26 +50,31 @@ void* OPENCL_RECORDER_CALL FindRealFunction(const char* name) {
   return dl::load_symbol(g_RealLibrary, name);
 }
 
-IRecorder& LoadRecorder() {
-  // Never destroyed, which would unload the recorder: the application may call the
-  // wrappers the recorder returned to it for as long as the process runs.
-  auto* loader = new CGitsLoader("GITSRecorderOpenCL");
-  auto* recorder = static_cast<IRecorder*>(loader->GetRecorderWrapperPtr());
-  if (recorder == nullptr) {
-    throw std::runtime_error("The GITS recorder library returned no OpenCL recorder");
-  }
+IRecorder& AttachToRecorder() {
+  IRecorder& recorder = LoadRecorder();
   g_RealLibrary = OpenRealLibrary();
-  if (!recorder->SetRealFunctionLookup(&FindRealFunction)) {
-    throw std::runtime_error("The OpenCL recorder did not accept the real OpenCL library; "
-                             "the GITS log has the reason");
+  switch (recorder.SetRealFunctionLookup(INTERCEPTOR, &FindRealFunction)) {
+  case LookupResult::Accepted:
+    break;
+  case LookupResult::AnotherInUse:
+    // The calls arriving here come from the application, so the recorder has not handled
+    // them yet, whichever library its real functions come from.
+    recorder.LogWarning("The OpenCL interceptor forwards the calls it receives to the GITS "
+                        "recorder all the same. Each call is still handled once.");
+    break;
+  case LookupResult::Refused:
+    // Every exported command forwards to a wrapper of the recorder, so there is nothing
+    // the interceptor can do with the calls instead.
+    throw std::runtime_error("The OpenCL recorder did not accept the interceptor; the GITS "
+                             "log has the reason");
   }
-  return *recorder;
+  return recorder;
 }
 
 IRecorder& GetRecorder() {
   // Loaded on the first call rather than when this library is loaded: the Windows loader
   // lock is held then.
-  static IRecorder& recorder = LoadRecorder();
+  static IRecorder& recorder = AttachToRecorder();
   return recorder;
 }
 
@@ -91,13 +84,13 @@ void* GetRecorderWrapper(const char* name) noexcept {
   try {
     void* wrapper = GetRecorder().GetWrapper(name);
     if (wrapper == nullptr) {
-      FatalError("recorder wrapper lookup", name);
+      FatalLoaderError(INTERCEPTOR, "recorder wrapper lookup", name);
     }
     return wrapper;
   } catch (const std::exception& exception) {
-    FatalError("recorder loading", exception.what());
+    FatalLoaderError(INTERCEPTOR, "recorder loading", exception.what());
   } catch (...) {
-    FatalError("recorder loading", "Unknown error");
+    FatalLoaderError(INTERCEPTOR, "recorder loading", "Unknown error");
   }
 }
 

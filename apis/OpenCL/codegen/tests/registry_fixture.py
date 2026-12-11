@@ -296,8 +296,30 @@ SUPPLEMENTARY_WITH_TOKENS_XML = SUPPLEMENTARY_XML.replace("""    </commands>
                 <command name="clReleaseTokenTEST"/>
 """)
 
-# Rules standing in for those of command_exclusion.py and command_routing.py, which name
-# commands and extensions of the real registry.
+# The registry with an extension whose commands are the entry points of a layer.
+REGISTRY_WITH_LAYER_XML = REGISTRY_XML.replace("""    </commands>
+""", """        <command>
+            <proto><type>cl_int</type> <name>clGetLayerInfoTEST</name></proto>
+            <param><type>cl_uint</type> <name>param_name</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clInitLayerTEST</name></proto>
+            <param><type>cl_uint</type> <name>num_entries</name></param>
+            <param>const <type>cl_icd_dispatch</type>* <name>target_dispatch</name></param>
+        </command>
+    </commands>
+""").replace("""    <extensions>
+""", """    <extensions>
+        <extension name="cl_test_layer" revision="1.0.0" supported="opencl">
+            <require>
+                <command name="clGetLayerInfoTEST"/>
+                <command name="clInitLayerTEST"/>
+            </require>
+        </extension>
+""")
+
+# Rules standing in for those of command_exclusion.py, command_routing.py and
+# generator_cl_layer.py, which name commands and extensions of the real registry.
 EXCLUDED_EXTENSIONS = {'cl_khr_egl_image': 'Left out for the test.'}
 CUSTOM_DRIVER_KEYS = {'clWaitForQueuesTEST': FirstHandle(array='queues', count='num_queues')}
 LIBRARY_COMMANDS = {
@@ -310,6 +332,9 @@ INVALID_OBJECT_ERRORS = {
     'cl_context': 'CL_INVALID_CONTEXT',
 }
 NON_OPENCL_HANDLES = frozenset({'cl_token_test'})
+# For a registry built with REGISTRY_WITH_LAYER_XML.
+LAYER_EXTENSION = 'cl_test_layer'
+LAYER_ENTRY_POINTS = frozenset({'clGetLayerInfoTEST', 'clInitLayerTEST'})
 # For a registry built with SUPPLEMENTARY_WITH_TOKENS_XML.
 TOKEN_DISPATCH_CUSTOM_COMMANDS = {
     'clCreateTokenTEST': 'Returns a token.',
@@ -322,18 +347,25 @@ def parse_xml(xml_text: str = REGISTRY_XML) -> ET.Element:
 
 
 def build_test_registry(enabled_commands: frozenset[str] = frozenset(),
-                        supplementary_xml: str | None = None) -> Registry:
-    """Build the test registry, merged with `supplementary_xml` if given."""
+                        supplementary_xml: str | None = None,
+                        registry_xml: str = REGISTRY_XML) -> Registry:
+    """Build the test registry, or the one of `registry_xml`, merged with
+    `supplementary_xml` if given."""
     supplementary = []
     if supplementary_xml is not None:
         supplementary.append((SUPPLEMENTARY_NAME, parse_xml(supplementary_xml)))
-    registry = build_registry(parse_xml(), supplementary)
+    registry = build_registry(parse_xml(registry_xml), supplementary)
     apply_command_support(registry, enabled_commands)
     return registry
 
 
-def select_test_commands(registry: Registry) -> CommandSelection:
-    return select_commands(registry, EXCLUDED_EXTENSIONS)
+def select_test_commands(registry: Registry, with_layer: bool = False) -> CommandSelection:
+    """Select the commands of a registry, leaving out the entry points of the layer if
+    `with_layer` is set, for a registry built with REGISTRY_WITH_LAYER_XML."""
+    excluded = dict(EXCLUDED_EXTENSIONS)
+    if with_layer:
+        excluded[LAYER_EXTENSION] = 'Entry points of the layer.'
+    return select_commands(registry, excluded)
 
 
 def route_test_commands(registry: Registry, selection: CommandSelection,

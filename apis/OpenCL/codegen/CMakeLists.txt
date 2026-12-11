@@ -16,6 +16,7 @@ set(SCRIPTS_SRC
   command_routing.py
   command_support.py
   generator.py
+  generator_cl_layer.py
   generator_dispatch.py
   generator_helpers.py
   generator_interceptor.py
@@ -57,10 +58,15 @@ set(OPENCL_GENERATED_INTERCEPTOR_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def
 )
+set(OPENCL_GENERATED_LAYER_FILES
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/layer/layerDispatchAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/layer/layerAuto.def
+)
 
 add_custom_command(
   OUTPUT ${STAMP_FILE} ${OPENCL_GENERATED_TYPES_FILES} ${OPENCL_GENERATED_DISPATCH_FILES}
          ${OPENCL_GENERATED_RECORDER_FILES} ${OPENCL_GENERATED_INTERCEPTOR_FILES}
+         ${OPENCL_GENERATED_LAYER_FILES}
   COMMAND ${CMAKE_COMMAND} -E echo "Running OpenCL code generation script..."
   COMMAND ${Python3_EXECUTABLE} ${OPENCL_SCRIPTS_DIR}/generator.py
           --xml ${CL_XML_PATH} ${SUPPLEMENTARY_XML_ARGS}

@@ -11,8 +11,9 @@
 namespace gits::opencl {
 
 // Returns the recorder's wrapper of the command `name`, which a trampoline forwards its
-// calls to. The first call loads the recorder and makes it forward to the functions of
-// the real OpenCL library. Never returns null: a failure is reported and ends the process.
+// calls to. The first call loads the recorder and gives it the functions of the real
+// OpenCL library to forward to. Never returns null: a failure is reported and ends the
+// process.
 void* GetRecorderWrapper(const char* name) noexcept;
 
 } // namespace gits::opencl
