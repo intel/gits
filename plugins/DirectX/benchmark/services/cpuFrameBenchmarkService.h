@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <vector>
 
 namespace gits {
@@ -35,6 +36,7 @@ private:
 private:
   const BenchmarkConfig m_Cfg;
   gits::MessageBus& m_MsgBus;
+  std::mutex m_Mutex;
   unsigned m_FrameNumber{};
   bool m_Start{true};
   std::chrono::steady_clock::time_point m_PrevTimePoint{};
