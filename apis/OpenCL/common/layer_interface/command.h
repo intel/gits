@@ -48,9 +48,10 @@ public:
   uint32_t m_ThreadId{};
 
   // The memory a command that read through a pointer filled, in this process: the player's
-  // memory for a replayed read. Set only for a blocking read that succeeded, and only for the
-  // layers that get the command after the driver returned; the memory is gone afterwards. The
-  // recorder leaves it unset: the application's memory is at the address the command holds.
+  // memory for a replayed read, or the region a replayed map for reading returned. Set only for
+  // a blocking read or map that succeeded, and only for the layers that get the command after
+  // the driver returned; the memory is gone, or unmapped, afterwards. The recorder leaves it
+  // unset: the application's memory is at the address the command holds, or returned.
   const void* m_HostMemory{};
   uint64_t m_HostMemorySize{};
 };

@@ -9,11 +9,48 @@
 #pragma once
 
 #include "clDispatchAuto.h"
+#include "extensionFunctions.h"
 #include "pluginDriver.h"
 
 #include <atomic>
+#include <mutex>
 
 namespace gits::opencl {
+
+// The dispatch table reaches a function of an extension only for the drivers the application
+// obtained it from, so a plugin that calls one the application never looked up binds the
+// function of every platform first.
+inline void BindPluginExtensionFunctions() {
+  static std::once_flag bound;
+  std::call_once(bound, [] {
+    BindExtensionFunction("clGetMemAllocInfoINTEL", nullptr, nullptr);
+    BindExtensionFunction("clEnqueueMemcpyINTEL", nullptr, nullptr);
+  });
+}
+
+inline cl_int CL_API_CALL PluginGetMemAllocInfoINTEL(cl_context context,
+                                                     const void* ptr,
+                                                     cl_mem_info_intel name,
+                                                     size_t size,
+                                                     void* value,
+                                                     size_t* sizeRet) {
+  BindPluginExtensionFunctions();
+  return g_DispatchTable.clGetMemAllocInfoINTEL.load(std::memory_order_acquire)(
+      context, ptr, name, size, value, sizeRet);
+}
+
+inline cl_int CL_API_CALL PluginEnqueueMemcpyINTEL(cl_command_queue queue,
+                                                   cl_bool blocking,
+                                                   void* destination,
+                                                   const void* source,
+                                                   size_t size,
+                                                   cl_uint waitCount,
+                                                   const cl_event* waitList,
+                                                   cl_event* event) {
+  BindPluginExtensionFunctions();
+  return g_DispatchTable.clEnqueueMemcpyINTEL.load(std::memory_order_acquire)(
+      queue, blocking, destination, source, size, waitCount, waitList, event);
+}
 
 // The functions a plugin may call, taken from the dispatch table of this binary. A member of
 // the table is always callable: it holds the real function, a route to the driver of the
@@ -38,6 +75,8 @@ inline PluginDriverFunctions MakePluginDriverFunctions() {
   functions.clRetainEvent = g_DispatchTable.clRetainEvent.load(std::memory_order_acquire);
   functions.clReleaseEvent = g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire);
   functions.clFlush = g_DispatchTable.clFlush.load(std::memory_order_acquire);
+  functions.clGetMemAllocInfoINTEL = &PluginGetMemAllocInfoINTEL;
+  functions.clEnqueueMemcpyINTEL = &PluginEnqueueMemcpyINTEL;
   return functions;
 }
 

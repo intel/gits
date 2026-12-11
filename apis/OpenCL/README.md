@@ -788,7 +788,8 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
 
   One line is appended for each memory object that is an argument of a kernel after the launches
   `Kernels` selects (`-` none, `+` all, or a range such as `1-7,14`), and for each blocking read
-  of a buffer, an image or a rectangle of a buffer when `Reads` is on. Launch N is the N-th call
+  of a buffer, an image or a rectangle of a buffer, and each blocking map of a buffer or an image
+  for reading (`CL_MAP_READ`), when `Reads` is on. Launch N is the N-th call
   of `clEnqueueNDRangeKernel`, failed ones included, so that a recording and its replay number
   the launches alike when one fails in only one of them; only launches that succeeded are read.
   `clEnqueueTask` is neither numbered nor read. The plugin does not wait for a launch, which may
@@ -825,6 +826,22 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   does not fit is not read, and its entry says `Skipped: MemoryLimit`. The recorder signals the exit
   only on Windows, so elsewhere the entries of the last launches may be missing. `OmitReadOnly`
   leaves out objects created with `CL_MEM_READ_ONLY`; `RawData` writes the bytes next to the file.
+  A kernel argument in unified shared memory (USM), and each address set with
+  `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`, is read as the whole allocation that holds it; its entry
+  names the address the stream holds plus `Offset`, the position of the address in the
+  allocation, and the addresses of `clSetKernelExecInfo` are `Arg: ExecInfo0`, `ExecInfo1`, and
+  so on. The indirect access flags (`CL_KERNEL_EXEC_INFO_INDIRECT_*_ACCESS_INTEL`) name no
+  allocation, so a kernel that has only them reads nothing more. `clMemFreeINTEL`,
+  `clMemBlockingFreeINTEL`, and the player's writes of what the host wrote to USM wait for the reads
+  of that allocation with no limit, and warn every five seconds while they wait: the application
+  frees or writes the memory once the launches that use it ended, or the driver waits for them.
+  Memory may hold addresses, which differ between a recording and its replay: before it hashes
+  the bytes of a kernel argument, or of a read of a buffer (`Kind: Read`, not of an image), the
+  player gives each 8-byte word, aligned in the buffer or allocation, that is an address in
+  SVM or USM of the replay, or at its end, the address of the stream, the inverse of what it does
+  to the data it writes (see `OpenCL.Player.TranslateStoredSvmAddresses`, which turns both off).
+  A number that has the bytes of such an address changes too. The recorder hashes the bytes as
+  they are.
   Entries are matched by the keys of the commands and objects, which a recording and its replay
   share. The plugin needs no stream, and works with `Common.Recorder.Enabled` off.
 
@@ -890,4 +907,5 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   this off: the player writes the data as recorded, so addresses the application stored in shared
   virtual memory stay those of the recording, and kernels that follow them read memory that is not
   allocated or holds other data. That helps only a stream whose data has numbers with the bytes of
-  such addresses, which the player otherwise changes.
+  such addresses, which the player otherwise changes. It also keeps the Dump plugin from giving the
+  addresses it reads back the addresses of the stream.

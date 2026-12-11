@@ -13,6 +13,7 @@
 #include "logClErrorLayer.h"
 #include "makePluginDriver.h"
 #include "pluginService.h"
+#include "replayArguments.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 
@@ -51,7 +52,9 @@ void PlayerLayerManager::LoadLayers() {
   }
 
   m_PluginService = std::make_unique<PluginService>();
-  m_PluginService->LoadPlugins(MakePluginDriverFunctions());
+  PluginDriverFunctions functions = MakePluginDriverFunctions();
+  functions.StreamAddresses = &StreamAddresses;
+  m_PluginService->LoadPlugins(functions);
   for (const auto& plugin : m_PluginService->GetPlugins()) {
     if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
       m_PreLayers.push_back(layer);

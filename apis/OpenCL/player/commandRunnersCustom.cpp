@@ -120,6 +120,10 @@ struct EnqueuedMemory {
   std::optional<size_t> Exposed;
   // The memory of the host the command reads, which the command holds, if any.
   std::vector<uint8_t>* Read{};
+  // The region a map for reading returned, of which the layers see `MappedSize` bytes once a
+  // blocking call completed (Command::m_HostMemory).
+  const void* Mapped{};
+  uint64_t MappedSize{};
 };
 
 // Gives `command`, an enqueue the runner gave to the driver without blocking, to the Post of the
@@ -162,12 +166,16 @@ void PostEnqueue(PlayerManager& manager,
   // Moving a vector keeps the address of its elements, which the driver was given.
   auto call = std::make_shared<Call>(Call{std::move(command), std::move(memory.Filled)});
   const std::optional<size_t> exposed = memory.Exposed;
-  auto finish = [call, exposed](bool completed) {
+  auto finish = [call, exposed, mapped = memory.Mapped,
+                 mappedSize = memory.MappedSize](bool completed) {
     auto& manager = PlayerManager::Get();
     if (completed) {
       if (exposed && !call->Filled.empty()) {
         call->Command.m_HostMemory = call->Filled.data();
         call->Command.m_HostMemorySize = *exposed;
+      } else if (mapped != nullptr) {
+        call->Command.m_HostMemory = mapped;
+        call->Command.m_HostMemorySize = mappedSize;
       }
       manager.GetHostMemoryService().Waited();
     }
@@ -824,6 +832,7 @@ void clEnqueueMapImageRunner::Run() {
   const cl_bool blocking = command.m_blocking_map.Value;
   cl_event own = nullptr;
   bool succeeded = false;
+  EnqueuedMemory memory;
   if (manager.ExecuteCommands()) {
     size_t origin[4]{};
     size_t region[3]{};
@@ -852,6 +861,12 @@ void clEnqueueMapImageRunner::Run() {
         mappedRegion.Rows = array1D ? 1 : region[1];
         mappedRegion.Slices = array1D ? region[1] : region[2];
       }
+      if ((command.m_map_flags.Value & CL_MAP_READ) != 0 && mappedRegion.Rows != 0 &&
+          mappedRegion.Slices != 0) {
+        memory.Mapped = mapped;
+        memory.MappedSize = (mappedRegion.Slices - 1) * mappedRegion.SlicePitch +
+                            (mappedRegion.Rows - 1) * mappedRegion.RowPitch + mappedRegion.RowBytes;
+      }
       manager.GetHostMemoryService().Mapped(command.m_image.Key, command.m_Return.Value,
                                             mappedRegion);
     } else {
@@ -865,7 +880,7 @@ void clEnqueueMapImageRunner::Run() {
       DiscardOutput(command.m_image_slice_pitch);
     }
   }
-  PostEnqueue(manager, command, blocking, succeeded, own);
+  PostEnqueue(manager, command, blocking, succeeded, own, std::move(memory));
 }
 
 // The command keeps the address the map of the stream returned, which the unmap of the
@@ -887,6 +902,7 @@ void clEnqueueMapBufferRunner::Run() {
   const cl_bool blocking = command.m_blocking_map.Value;
   cl_event own = nullptr;
   bool succeeded = false;
+  EnqueuedMemory memory;
   if (manager.ExecuteCommands()) {
     void* mapped = g_DispatchTable.clEnqueueMapBuffer.load(std::memory_order_acquire)(
         command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
@@ -896,6 +912,10 @@ void clEnqueueMapBufferRunner::Run() {
     succeeded = mapped != nullptr;
     if (mapped != nullptr) {
       UpdateCreatedHandles("clEnqueueMapBuffer", command.m_event);
+      if ((command.m_map_flags.Value & CL_MAP_READ) != 0) {
+        memory.Mapped = mapped;
+        memory.MappedSize = command.m_size.Value;
+      }
       manager.GetHostMemoryService().Mapped(command.m_buffer.Key, command.m_Return.Value,
                                             MappedRegion{mapped});
     } else {
@@ -907,7 +927,7 @@ void clEnqueueMapBufferRunner::Run() {
       DiscardOutput(command.m_event);
     }
   }
-  PostEnqueue(manager, command, blocking, succeeded, own);
+  PostEnqueue(manager, command, blocking, succeeded, own, std::move(memory));
 }
 
 void clEnqueueUnmapMemObjectRunner::Run() {
@@ -1288,7 +1308,7 @@ namespace {
 template <typename CommandT, typename RealFunction>
 void RunFill(const char* name,
              CommandT& command,
-             const SvmPointerArgument& destination,
+             SvmPointerArgument& destination,
              RealFunction realFunction) {
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {

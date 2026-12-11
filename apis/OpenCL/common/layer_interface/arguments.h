@@ -288,6 +288,9 @@ struct MappedPointerArgument {
 // passes the address at the same offset in the allocation of the replay (see svmService.h).
 struct SvmPointerArgument {
   uint64_t Value{};
+  // The address in the memory of the replay, which the player passes to the command; null in
+  // the recorder.
+  void* Replayed{};
   SvmPointerArgument() {}
   explicit SvmPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
 };

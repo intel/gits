@@ -31,6 +31,15 @@ struct PluginDriverFunctions {
   decltype(&::clRetainEvent) clRetainEvent{};
   decltype(&::clReleaseEvent) clReleaseEvent{};
   decltype(&::clFlush) clFlush{};
+  clGetMemAllocInfoINTEL_fn clGetMemAllocInfoINTEL{};
+  clEnqueueMemcpyINTEL_fn clEnqueueMemcpyINTEL{};
+  // Not of the driver, and only from the player: gives each 8-byte word of the `size` bytes at
+  // `data`, aligned as one at `source`, that is an address in shared virtual or unified shared
+  // memory of the replay the address of the stream (see SvmService::RecordedAddresses), unless
+  // OpenCL.Player.TranslateStoredSvmAddresses is off. Returns how many words changed. Adds to
+  // `ambiguous` the words that are the start of one allocation and the end of another, which
+  // give different addresses of the stream: what they are in the stream is not known.
+  size_t (*StreamAddresses)(uint8_t* data, size_t size, const void* source, size_t* ambiguous){};
 };
 
 } // namespace gits::opencl

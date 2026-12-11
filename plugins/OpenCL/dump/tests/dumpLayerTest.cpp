@@ -195,8 +195,77 @@ FakeGetImageInfo(cl_mem object, cl_image_info name, size_t size, void* value, si
   }
 }
 
+// An allocation of device USM, and the context the kernels belong to.
+uint8_t g_Usm[8];
+const cl_context FAKE_CONTEXT = reinterpret_cast<cl_context>(&g_Usm[0]);
+
+cl_int CL_API_CALL FakeGetMemAllocInfo(cl_context context,
+                                       const void* ptr,
+                                       cl_mem_info_intel name,
+                                       size_t size,
+                                       void* value,
+                                       size_t* sizeRet) {
+  if (context != FAKE_CONTEXT) {
+    return CL_INVALID_CONTEXT;
+  }
+  const bool inside = ptr >= g_Usm && ptr < g_Usm + sizeof(g_Usm);
+  switch (name) {
+  case CL_MEM_ALLOC_TYPE_INTEL:
+    return Answer<cl_unified_shared_memory_type_intel>(
+        inside ? CL_MEM_TYPE_DEVICE_INTEL : CL_MEM_TYPE_UNKNOWN_INTEL, size, value, sizeRet);
+  case CL_MEM_ALLOC_BASE_PTR_INTEL:
+    return Answer<void*>(inside ? g_Usm : nullptr, size, value, sizeRet);
+  case CL_MEM_ALLOC_SIZE_INTEL:
+    return Answer<size_t>(inside ? sizeof(g_Usm) : 0, size, value, sizeRet);
+  default:
+    return CL_INVALID_VALUE;
+  }
+}
+
+cl_int CL_API_CALL FakeMemcpy(cl_command_queue,
+                              cl_bool blocking,
+                              void* destination,
+                              const void* source,
+                              size_t size,
+                              cl_uint waitCount,
+                              const cl_event* waitList,
+                              cl_event* event) {
+  std::memcpy(destination, source, size);
+  NewRead(blocking, waitCount, waitList, event);
+  return CL_SUCCESS;
+}
+
+// The address of the replay that the player maps back, and the address of the stream it gets.
+constexpr uint64_t REPLAYED_ADDRESS = 0x1111;
+constexpr uint64_t STREAM_ADDRESS = 0x2222;
+// An address of the replay that may be either of two addresses of the stream.
+constexpr uint64_t AMBIGUOUS_ADDRESS = 0x3333;
+
+// The positions of the data whose addresses the player mapped back, in their memory.
+std::vector<uintptr_t> g_StreamAddressSources;
+
+size_t FakeStreamAddresses(uint8_t* data, size_t size, const void* source, size_t* ambiguous) {
+  g_StreamAddressSources.push_back(reinterpret_cast<uintptr_t>(source));
+  size_t changed = 0;
+  for (size_t offset = 0; offset + sizeof(uint64_t) <= size; offset += sizeof(uint64_t)) {
+    uint64_t word{};
+    std::memcpy(&word, data + offset, sizeof(word));
+    if (word == AMBIGUOUS_ADDRESS) {
+      ++*ambiguous;
+    }
+    if (word == REPLAYED_ADDRESS) {
+      std::memcpy(data + offset, &STREAM_ADDRESS, sizeof(word));
+      ++changed;
+    }
+  }
+  return changed;
+}
+
 cl_int CL_API_CALL
 FakeGetKernelInfo(cl_kernel, cl_kernel_info name, size_t size, void* value, size_t* sizeRet) {
+  if (name == CL_KERNEL_CONTEXT) {
+    return Answer(FAKE_CONTEXT, size, value, sizeRet);
+  }
   if (name != CL_KERNEL_FUNCTION_NAME) {
     return CL_INVALID_VALUE;
   }
@@ -348,7 +417,7 @@ bool ApplicationEventsReleased() {
                      [](const auto& references) { return references.second == 0; });
 }
 
-PluginDriverFunctions FakeDriver() {
+PluginDriverFunctions FakeDriver(bool isPlayer) {
   PluginDriverFunctions driver;
   driver.clGetMemObjectInfo = &FakeGetMemObjectInfo;
   driver.clRetainMemObject = &FakeRetainMemObject;
@@ -364,6 +433,11 @@ PluginDriverFunctions FakeDriver() {
   driver.clRetainEvent = &FakeRetainEvent;
   driver.clReleaseEvent = &FakeReleaseEvent;
   driver.clFlush = &FakeFlush;
+  driver.clGetMemAllocInfoINTEL = &FakeGetMemAllocInfo;
+  driver.clEnqueueMemcpyINTEL = &FakeMemcpy;
+  if (isPlayer) {
+    driver.StreamAddresses = &FakeStreamAddresses;
+  }
   return driver;
 }
 
@@ -438,7 +512,7 @@ struct Fixture {
     if (config.Kernels.empty()) {
       config.Kernels = "-";
     }
-    layer = std::make_unique<DumpLayer>(config, FakeDriver(), isPlayer);
+    layer = std::make_unique<DumpLayer>(config, FakeDriver(isPlayer), isPlayer);
   }
 
   void SetObject(cl_kernel kernel, cl_uint index, cl_mem object, GITSKey key) {
@@ -1175,6 +1249,129 @@ void TestImageArgument() {
                                                      Has(lines[0], "Hash: " + Hex(image.Bytes)));
 }
 
+void TestUsmArgument() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("usm.yml", config);
+  for (size_t i = 0; i < sizeof(g_Usm); ++i) {
+    g_Usm[i] = static_cast<uint8_t>(i);
+  }
+  clSetKernelArgMemPointerINTELCommand usm(1, Kernel(0), 0, g_Usm + 2);
+  usm.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(usm);
+  char stream[19];
+  std::snprintf(stream, sizeof(stream), "0x%016llx",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_Usm + 2)));
+  fixture.Launch(Kernel(0), 5);
+  auto lines = Lines(fixture.path);
+  Check("the whole allocation is read, named by the address and the offset of the argument",
+        lines.size() == 1 &&
+            Has(lines[0], std::string("Arg: 0, Object: ") + stream +
+                              ", Offset: 2, Type: DeviceUSM, Size: 8") &&
+            Has(lines[0], "Hash: " + Hex(std::vector<uint8_t>(g_Usm, g_Usm + sizeof(g_Usm)))));
+  Check("the layer does not block in its reads of USM", g_BlockingReads == 0);
+
+  g_NewReadStatus = CL_SUBMITTED;
+  fixture.Launch(Kernel(0), 6);
+  Check("a read in flight writes nothing yet", Lines(fixture.path).size() == 1);
+  g_QueriesUntilComplete = 1;
+  clMemFreeINTELCommand other(1, FAKE_CONTEXT, &stream);
+  fixture.layer->Pre(other);
+  Check("a free of other memory does not wait", Lines(fixture.path).size() == 1);
+  clMemFreeINTELCommand free(1, FAKE_CONTEXT, g_Usm);
+  fixture.layer->Pre(free);
+  lines = Lines(fixture.path);
+  Check("a free of USM waits for the reads of the allocation in flight",
+        lines.size() == 2 && Has(lines[1], "Key: 6") && Has(lines[1], "Hash"));
+
+  g_NewReadStatus = CL_SUBMITTED;
+  fixture.Launch(Kernel(0), 8);
+  g_QueriesUntilComplete = 3;
+  UsmMemoryUpdateCommand update(1);
+  update.m_Address = reinterpret_cast<uintptr_t>(g_Usm);
+  fixture.layer->Pre(update);
+  lines = Lines(fixture.path);
+  Check("a write of what the host wrote waits for the reads of the allocation",
+        lines.size() == 3 && Has(lines[2], "Key: 8") && Has(lines[2], "Hash"));
+  g_NewReadStatus = CL_COMPLETE;
+
+  clSetKernelArgMemPointerINTELCommand outside(1, Kernel(0), 0, &stream);
+  outside.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(outside);
+  fixture.Launch(Kernel(0), 7);
+  lines = Lines(fixture.path);
+  Check("an address in no allocation is an entry without contents",
+        lines.size() == 4 && Has(lines[3], "Type: Other") && !Has(lines[3], "Hash"));
+}
+
+void TestUsmExecInfo() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("usm_exec_info.yml", config);
+  const cl_bool indirect = CL_TRUE;
+  clSetKernelExecInfoCommand flag(1, Kernel(0), CL_KERNEL_EXEC_INFO_INDIRECT_DEVICE_ACCESS_INTEL,
+                                  sizeof(indirect), &indirect);
+  flag.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(flag);
+  fixture.Launch(Kernel(0), 5);
+  Check("an indirect access flag alone reads nothing", Lines(fixture.path).empty());
+
+  const void* listed[] = {g_Usm + 4};
+  clSetKernelExecInfoCommand pointers(1, Kernel(0), CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL,
+                                      sizeof(listed), listed);
+  pointers.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(pointers);
+  fixture.Launch(Kernel(0), 6);
+  char stream[19];
+  std::snprintf(stream, sizeof(stream), "0x%016llx",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_Usm + 4)));
+  auto lines = Lines(fixture.path);
+  Check("an address set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL is read as its allocation",
+        lines.size() == 1 && Has(lines[0], std::string("Arg: ExecInfo0, Object: ") + stream +
+                                               ", Offset: 4, Type: DeviceUSM, Size: 8"));
+
+  clCloneKernelCommand clone(1, Kernel(0));
+  clone.m_Return.Value = Kernel(1);
+  fixture.layer->Post(clone);
+  fixture.Launch(Kernel(1), 7);
+  Check("a cloned kernel has the addresses of its source", Lines(fixture.path).size() == 2);
+
+  clSetKernelExecInfoCommand none(1, Kernel(0), CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, 0, nullptr);
+  none.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(none);
+  fixture.Launch(Kernel(0), 8);
+  Check("an empty list replaces the addresses", Lines(fixture.path).size() == 2);
+}
+
+void TestStreamAddressesInPlayer() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("usm_player.yml", config, true);
+  std::memset(g_Usm, 0, sizeof(g_Usm));
+  std::memcpy(g_Usm, &REPLAYED_ADDRESS, sizeof(REPLAYED_ADDRESS));
+  clSetKernelArgMemPointerINTELCommand usm(1, Kernel(0), 0, nullptr);
+  usm.m_arg_value.Value = 0x5000;
+  usm.m_arg_value.Replayed = g_Usm;
+  usm.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(usm);
+  fixture.Launch(Kernel(0), 5);
+  std::vector<uint8_t> expected(sizeof(g_Usm));
+  std::memcpy(expected.data(), &STREAM_ADDRESS, sizeof(STREAM_ADDRESS));
+  const auto lines = Lines(fixture.path);
+  Check("the player names the allocation by the address of the stream and hashes the "
+        "addresses of the stream",
+        lines.size() == 1 && Has(lines[0], "Object: 0x0000000000005000, Offset: 0") &&
+            Has(lines[0], "Hash: " + Hex(expected)));
+
+  std::memcpy(g_Usm, &AMBIGUOUS_ADDRESS, sizeof(AMBIGUOUS_ADDRESS));
+  fixture.Launch(Kernel(0), 6);
+  const auto ambiguous = Lines(fixture.path);
+  Check("an argument with a word that may be either of two addresses of the stream is not "
+        "compared",
+        ambiguous.size() == 2 && Has(ambiguous[1], "Key: 6,") &&
+            Has(ambiguous[1], "Offset: 0, Skipped: AmbiguousAddress}"));
+}
+
 void TestReads() {
   DumpConfig config;
   config.Reads = true;
@@ -1208,12 +1405,23 @@ void TestReads() {
     fixture.layer->Post(failed);
     Check("a read that does not block or failed is not recorded", Lines(fixture.path).size() == 1);
 
+    // Any value other than CL_FALSE blocks.
+    clEnqueueReadBufferCommand otherTrue(1, Queue(), Mem(0), 2, 0, 4,
+                                         const_cast<uint8_t*>(bytes.data()), 0, nullptr);
+    otherTrue.m_ptr.InHostMemory = true;
+    otherTrue.m_Key = 44;
+    otherTrue.m_Return.Value = CL_SUCCESS;
+    fixture.layer->Post(otherTrue);
+    const auto blocking = Lines(fixture.path);
+    Check("a read with a blocking value other than CL_TRUE is recorded",
+          blocking.size() == 2 && Has(blocking[1], "Kind: Read, Key: 44,"));
+
     clEnqueueReadBufferCommand intoAllocation(1, Queue(), Mem(0), CL_TRUE, 0, 4,
                                               const_cast<uint8_t*>(bytes.data()), 0, nullptr);
     intoAllocation.m_Return.Value = CL_SUCCESS;
     fixture.layer->Post(intoAllocation);
     Check("a read into an allocation the stream holds by address is not recorded",
-          Lines(fixture.path).size() == 1);
+          Lines(fixture.path).size() == 2);
   }
 
   {
@@ -1231,6 +1439,51 @@ void TestReads() {
     const auto lines = Lines(fixture.path);
     Check("the player reads the memory of the replayed command",
           lines.size() == 1 && Has(lines[0], "Hash: " + Hex(bytes)));
+
+    std::vector<uint8_t> words(16);
+    std::memcpy(words.data(), &REPLAYED_ADDRESS, sizeof(REPLAYED_ADDRESS));
+    clEnqueueReadBufferCommand addresses(1, Queue(), Mem(0), CL_TRUE, 8, words.size(), nullptr, 0,
+                                         nullptr);
+    addresses.m_ptr.Value = 0x1234;
+    addresses.m_ptr.InHostMemory = true;
+    addresses.m_Key = 42;
+    addresses.m_Return.Value = CL_SUCCESS;
+    addresses.m_HostMemory = words.data();
+    addresses.m_HostMemorySize = words.size();
+    g_StreamAddressSources.clear();
+    fixture.layer->Post(addresses);
+    std::vector<uint8_t> expected(words.size());
+    std::memcpy(expected.data(), &STREAM_ADDRESS, sizeof(STREAM_ADDRESS));
+    const auto mapped = Lines(fixture.path);
+    Check("the player hashes the addresses of the stream in a read of a buffer, aligned in it",
+          mapped.size() == 2 && Has(mapped[1], "Hash: " + Hex(expected)) &&
+              g_StreamAddressSources == std::vector<uintptr_t>{8} &&
+              words[0] == static_cast<uint8_t>(REPLAYED_ADDRESS));
+
+    const size_t bufferOrigin[3] = {8, 1, 0};
+    const size_t hostOrigin[3] = {0, 0, 0};
+    const size_t region[3] = {8, 2, 1};
+    clEnqueueReadBufferRectCommand rect(1, Queue(), Mem(0), CL_TRUE, bufferOrigin, hostOrigin,
+                                        region, 32, 0, 8, 0, nullptr, 0, nullptr);
+    rect.m_ptr.Value = 0x1234;
+    rect.m_ptr.InHostMemory = true;
+    rect.m_Return.Value = CL_SUCCESS;
+    rect.m_HostMemory = words.data();
+    rect.m_HostMemorySize = words.size();
+    g_StreamAddressSources.clear();
+    fixture.layer->Post(rect);
+    Check("the rows of a rectangle are aligned at their places in the buffer",
+          Lines(fixture.path).size() == 3 &&
+              g_StreamAddressSources == std::vector<uintptr_t>{40, 72});
+
+    std::memcpy(words.data() + 8, &AMBIGUOUS_ADDRESS, sizeof(AMBIGUOUS_ADDRESS));
+    addresses.m_Key = 43;
+    fixture.layer->Post(addresses);
+    const auto ambiguous = Lines(fixture.path);
+    Check("a read with a word that may be either of two addresses of the stream is not compared",
+          ambiguous.size() == 4 &&
+              Has(ambiguous[3], "Key: 43, Command: clEnqueueReadBuffer, Object: O") &&
+              Has(ambiguous[3], "Offset: 8, Skipped: AmbiguousAddress}"));
   }
 
   {
@@ -1254,6 +1507,90 @@ void TestReads() {
                                                    Has(lines[0], "Hash: " + Hex({1, 2, 3, 4})));
     Check("the padding around a rectangle is not part of the hash",
           lines.size() == 2 && Has(lines[1], "Hash: " + Hex({1, 2, 3, 4})));
+  }
+}
+
+void TestMapReads() {
+  DumpConfig config;
+  config.Reads = true;
+  std::vector<uint8_t> bytes = {5, 6, 7, 8};
+  const auto map = [&bytes](cl_bool blocking, cl_map_flags flags) {
+    clEnqueueMapBufferCommand command(1, Queue(), Mem(0), blocking, flags, 2, 4, 0, nullptr);
+    command.m_Key = 50;
+    command.m_buffer.Key = 12;
+    command.m_Return.Value = reinterpret_cast<uintptr_t>(bytes.data());
+    return command;
+  };
+
+  {
+    Fixture fixture("map_reads_recorder.yml", config, false);
+    auto read = map(CL_TRUE, CL_MAP_READ | CL_MAP_WRITE);
+    fixture.layer->Post(read);
+    const auto lines = Lines(fixture.path);
+    Check("the recorder reads the region a blocking map for reading returned",
+          lines.size() == 1 &&
+              Has(lines[0], "Kind: Read, Key: 50, Command: clEnqueueMapBuffer, "
+                            "Object: O12, Offset: 2, Size: 4") &&
+              Has(lines[0], "Hash: " + Hex(bytes)));
+
+    auto write = map(CL_TRUE, CL_MAP_WRITE);
+    fixture.layer->Post(write);
+    auto nonBlocking = map(CL_FALSE, CL_MAP_READ);
+    fixture.layer->Post(nonBlocking);
+    auto failed = map(CL_TRUE, CL_MAP_READ);
+    const cl_int error = CL_MAP_FAILURE;
+    failed.m_errcode_ret = ArrayArgument<cl_int>(&error, 1);
+    failed.m_Return.Value = 0;
+    fixture.layer->Post(failed);
+    Check("a map that is not for reading, does not block or failed is not recorded",
+          Lines(fixture.path).size() == 1);
+  }
+
+  {
+    Fixture fixture("map_reads_player.yml", config, true);
+    auto read = map(CL_TRUE, CL_MAP_READ);
+    fixture.layer->Post(read);
+    Check("the player has no region when the map did not complete", Lines(fixture.path).empty());
+    const std::vector<uint8_t> replayed = {1, 2, 3, 4};
+    read.m_HostMemory = replayed.data();
+    read.m_HostMemorySize = replayed.size();
+    fixture.layer->Post(read);
+    const auto lines = Lines(fixture.path);
+    Check("the player reads the region the replayed map returned",
+          lines.size() == 1 && Has(lines[0], "Hash: " + Hex(replayed)));
+  }
+
+  {
+    // A 2 x 2 image of 4-byte pixels mapped with rows 12 bytes apart: the padding does not count.
+    Fixture fixture("map_reads_image.yml", config, false);
+    FakeObject& image = g_Objects[Mem(1)];
+    image.Type = CL_MEM_OBJECT_IMAGE2D;
+    image.Width = 2;
+    image.Height = 2;
+    image.ElementSize = 4;
+    std::vector<uint8_t> mapped(24, 9);
+    std::vector<uint8_t> pixels;
+    for (size_t row = 0; row < 2; ++row) {
+      for (size_t i = 0; i < 8; ++i) {
+        mapped[row * 12 + i] = static_cast<uint8_t>(row * 8 + i);
+        pixels.push_back(static_cast<uint8_t>(row * 8 + i));
+      }
+    }
+    const size_t origin[3] = {0, 0, 0};
+    const size_t region[3] = {2, 2, 1};
+    clEnqueueMapImageCommand read(1, Queue(), Mem(1), CL_TRUE, CL_MAP_READ, origin, region, 0,
+                                  nullptr);
+    read.m_Key = 51;
+    read.m_image.Key = 13;
+    const uint64_t rowPitch = 12;
+    read.m_image_row_pitch = ArrayArgument<uint64_t>(&rowPitch, 1);
+    read.m_Return.Value = reinterpret_cast<uintptr_t>(mapped.data());
+    fixture.layer->Post(read);
+    const auto lines = Lines(fixture.path);
+    Check("a mapped region of an image is hashed by its rows",
+          lines.size() == 1 &&
+              Has(lines[0], "Command: clEnqueueMapImage, Object: O13, Offset: 0, Size: 16") &&
+              Has(lines[0], "Hash: " + Hex(pixels)));
   }
 }
 
@@ -1298,7 +1635,11 @@ int main() {
   gits::opencl::TestOmitReadOnly();
   gits::opencl::TestArgumentsOfKernels();
   gits::opencl::TestImageArgument();
+  gits::opencl::TestUsmArgument();
+  gits::opencl::TestUsmExecInfo();
+  gits::opencl::TestStreamAddressesInPlayer();
   gits::opencl::TestReads();
+  gits::opencl::TestMapReads();
   gits::opencl::TestRawData();
   if (gits::opencl::g_Failures != 0) {
     std::cout << gits::opencl::g_Failures << " checks failed" << std::endl;

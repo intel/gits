@@ -96,7 +96,23 @@ public:
   // address in memory of the stream, or at its end (FindIncludingEnd), gets the address in the
   // replay. A number that has the
   // bytes of such an address is taken for one. Returns how many words changed.
-  size_t TranslateAddresses(uint8_t* data, size_t size, const void* destination);
+  //
+  // A word that is the start of one allocation and the end of another, which do not adjoin in
+  // the replay, may be either address; it is taken for the start and counted in `ambiguous`.
+  size_t TranslateAddresses(uint8_t* data,
+                            size_t size,
+                            const void* destination,
+                            size_t* ambiguous = nullptr);
+
+  // The inverse of TranslateAddresses for the `size` bytes at `data`, read from `source`: each
+  // word as wide as an address and aligned as one at `source` that is an address in memory of
+  // the replay, or at its end, gets the address of the stream. Returns how many words changed.
+  // A word that is the start of one allocation and the end of another, which do not adjoin in
+  // the stream, is taken for the start and counted in `ambiguous`.
+  size_t RecordedAddresses(uint8_t* data,
+                           size_t size,
+                           const void* source,
+                           size_t* ambiguous = nullptr);
 
 private:
   SvmService() = default;
@@ -104,6 +120,9 @@ private:
 
   void* FindLocked(uint64_t recorded) const;
   void* FindIncludingEndLocked(uint64_t recorded) const;
+  // Whether `recorded` is the start of one allocation and the end of another that do not adjoin
+  // in the replay.
+  bool StartsOneAndEndsAnotherLocked(uint64_t recorded) const;
 
   // The callback of FreedWhenComplete, given the Allocations it made.
   static void CL_CALLBACK ForgetQueuedFree(cl_event event, cl_int status, void* queuedFree);

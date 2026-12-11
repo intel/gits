@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -50,13 +51,19 @@ struct DumpConfig {
 // YAML each:
 //
 //  - Kernel: after a launch of a kernel selected by `Kernels` that succeeded, each memory
-//    object that is an argument of the kernel, read from the driver. The reads do not block:
+//    object that is an argument of the kernel, read from the driver, and the whole allocation
+//    of unified shared memory (USM) of each argument set with clSetKernelArgMemPointerINTEL and
+//    of each address set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, named by the address the
+//    stream holds and the offset of the address in it. The player gives the words of the bytes
+//    that are addresses of its memory the addresses of the stream, as the recorder saw them,
+//    unless OpenCL.Player.TranslateStoredSvmAddresses is off. The reads do not block:
 //    they are enqueued after the launch, and the entries are written once they completed, which
 //    the layer checks after each command, so a launch that waits for the application, such as
 //    for a user event, does not block it. On an out-of-order queue, the objects are read only
 //    after a launch that has an event and waits for no events; the entries of the others say
 //    why they were skipped.
-//  - Read: what a blocking read of the application got.
+//  - Read: what a blocking read of the application got, or the region a blocking map of a
+//    buffer or an image for reading (CL_MAP_READ) returned, when the map returned.
 //
 // The recorder gives the layer the commands as the application makes them, the player as it
 // replays them from the stream; the keys of the commands and the objects are those of the
@@ -81,6 +88,13 @@ public:
   // learns that commands ended (see WaitForReleasedReads). The recorder stops where the layer
   // would have to wait in an event callback of the application, which may not block.
   void Pre(clReleaseMemObjectCommand& command) override;
+  // A read of the layer may still read USM the application frees, so the free waits for the
+  // reads of the allocation (see WaitForUsmReads).
+  void Pre(clMemFreeINTELCommand& command) override;
+  void Pre(clMemBlockingFreeINTELCommand& command) override;
+  // The application wrote the memory after the launches that use it had ended, while the player
+  // writes it at once, so the reads of the allocation complete first and see what they left.
+  void Pre(UsmMemoryUpdateCommand& command) override;
   void Post(clSetEventCallbackCommand& command) override;
   void Post(clFinishCommand& command) override;
   void Post(clWaitForEventsCommand& command) override;
@@ -104,15 +118,20 @@ public:
   void Post(clSetKernelArgCommand& command) override;
   void Post(clSetKernelArgSVMPointerCommand& command) override;
   void Post(clSetKernelArgMemPointerINTELCommand& command) override;
+  void Post(clSetKernelExecInfoCommand& command) override;
   void Post(clEnqueueNDRangeKernelCommand& command) override;
   void Post(clEnqueueReadBufferCommand& command) override;
   void Post(clEnqueueReadImageCommand& command) override;
   void Post(clEnqueueReadBufferRectCommand& command) override;
 
 private:
+  // A memory object, or an address in unified shared memory (USM): `Usm` as the stream holds
+  // it and `UsmAddress` in this process.
   struct KernelArgument {
     cl_mem Object{};
     GITSKey Key{};
+    uint64_t Usm{};
+    const void* UsmAddress{};
   };
 
   // A read enqueued from the driver: the bytes it fills and its event, the error code, or why
@@ -126,13 +145,22 @@ private:
     // What is read of an image.
     bool IsImage{false};
     size_t Region[3]{};
+    // The allocation of USM that is read, the offset of the argument in it, and where the
+    // allocation starts in the stream.
+    const void* UsmBase{};
+    uint64_t UsmOffset{};
+    uint64_t UsmAllocation{};
   };
 
   struct ArgumentRead {
+    // The index of the argument, or of the address in the list of clSetKernelExecInfo.
     cl_uint Index{};
     cl_mem Handle{};
     GITSKey Object{};
     ObjectContents Contents;
+    uint64_t Usm{};
+    const void* UsmAddress{};
+    bool ExecInfo{false};
   };
 
   // The reads after a launch, which are written as entries once all of them completed.
@@ -188,6 +216,22 @@ private:
   void ForgetArgument(cl_kernel kernel, cl_uint index);
   // Allocates the bytes of a read of the object, or sets why it is not read.
   void PrepareRead(cl_mem object, ObjectContents& contents);
+  // Allocates the bytes of a read of the whole allocation of USM of `address`.
+  void PrepareUsmRead(cl_context context, const void* address, ObjectContents& contents);
+  // Whether one of the reads of the launch reads the allocation of USM that starts at
+  // `allocation` in the stream.
+  static bool ReadsUsm(const PendingLaunch& launch, uint64_t allocation);
+  // Waits, with no limit, for the reads of the allocation of USM that starts at `allocation` in
+  // the stream, before `command` frees or writes it, and warns while it waits. The application
+  // frees or writes the memory once the launches that use it ended, or the driver waits for them.
+  void WaitForUsmReads(uint64_t allocation, const char* command);
+  // In the player, gives the words of the bytes read that are addresses in the memory of the
+  // replay the addresses of the stream, which the recorder dumped. Marks the object as not
+  // compared if a word may be either of two addresses of the stream, and returns how many may.
+  size_t MapToStreamAddresses(ObjectContents& contents);
+  // Counts an entry with words that may be either of two addresses of the stream, and warns of
+  // the first.
+  void Ambiguous(size_t words, const std::string& entry);
   // Enqueues the prepared read, which does not block and waits for `after`.
   void EnqueueRead(cl_command_queue queue, cl_mem object, cl_event after, ObjectContents& contents);
   // Counts `bytes` against MaxPendingBytes and allocates them in `contents`, or marks the object
@@ -229,9 +273,17 @@ private:
   void Retire(PendingLaunch& launch);
   void WriteLaunch(const PendingLaunch& launch);
 
+  // Where the rows of a read of a buffer were in the buffer, which aligns the words the player
+  // gives the addresses of the stream (see MapToStreamAddresses).
+  struct BufferRows {
+    uint64_t Offset{};
+    size_t RowPitch{};
+    size_t SlicePitch{};
+  };
   // The bytes of `rows` rows of `rowBytes` bytes, `rowPitch` apart, in `slices` slices,
   // `slicePitch` apart; the padding between the rows is not part of the contents. A pitch of
-  // zero means no padding.
+  // zero means no padding. The player maps the addresses in the rows of a buffer back, not
+  // those of an image.
   void RecordRead(uint64_t key,
                   const char* command,
                   GITSKey object,
@@ -241,7 +293,8 @@ private:
                   size_t slices,
                   size_t rowPitch,
                   size_t slicePitch,
-                  uint64_t offset);
+                  uint64_t offset,
+                  std::optional<BufferRows> buffer);
   // Whether a read blocks, so that its memory is filled; warns once of those that do not.
   bool IsBlockingRead(cl_bool blocking);
   // Whether a read fills memory of the host rather than shared virtual memory, which the stream
@@ -250,6 +303,19 @@ private:
   // The memory a read of the command filled and the layer records, or null if there is none.
   template <typename ReadCommand>
   const void* FilledReadMemory(const ReadCommand& command);
+  // The region a map for reading of the command returned and the layer records, or null if
+  // there is none.
+  template <typename MapCommand>
+  const void* MappedReadMemory(const MapCommand& command);
+  // Records `memory`, what a command read of `region` of the image `image`, whose rows and
+  // slices lie `rowPitch` and `slicePitch` apart.
+  void RecordImageRead(uint64_t key,
+                       const char* command,
+                       const HandleArgument<cl_mem>& image,
+                       const ArrayArgument<uint64_t>& region,
+                       const void* memory,
+                       size_t rowPitch,
+                       size_t slicePitch);
   // Append and WriteRaw are called with m_Mutex held.
   void Append(const std::string& line);
   void WriteRaw(const std::string& name, const std::vector<uint8_t>& bytes);
@@ -267,6 +333,8 @@ private:
   std::ofstream m_File;
   // The memory objects set as arguments of each kernel, by argument index.
   std::map<cl_kernel, std::map<cl_uint, KernelArgument>> m_KernelArguments;
+  // The addresses of USM set with CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL of each kernel.
+  std::map<cl_kernel, std::vector<KernelArgument>> m_KernelUsmPointers;
   uint64_t m_Launches{0};
   std::atomic<bool> m_WarnedNonBlocking{false};
   std::atomic<bool> m_WarnedAllocationRead{false};
@@ -291,6 +359,7 @@ private:
   std::atomic<uint64_t> m_SkippedObjects{0};
   std::atomic<bool> m_WarnedOutOfOrder{false};
   std::atomic<bool> m_WarnedMemory{false};
+  std::atomic<uint64_t> m_AmbiguousEntries{0};
 };
 
 } // namespace gits::opencl

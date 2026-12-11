@@ -14,8 +14,8 @@ Info:
 # GITS_PLUGIN_DUMP_KERNELS=+ (see docs/documentation/Plugins.md).
 Config:
   Output: 'opencl_dump.yml' # The file the entries are appended to.
-  Kernels: '-' # Launches of kernels after which the objects of their arguments are read: '-' none, '+' all, or a range such as '1-7,14'. Launch N is the N-th clEnqueueNDRangeKernel, failed ones included; only those that succeeded are read.
-  Reads: false # Record what blocking reads of the application got.
+  Kernels: '-' # Launches of kernels after which the objects of their arguments are read: '-' none, '+' all, or a range such as '1-7,14'. An argument in USM, or an address of CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, is read as its whole allocation. Launch N is the N-th clEnqueueNDRangeKernel, failed ones included; only those that succeeded are read.
+  Reads: false # Record what blocking reads and blocking maps for reading of the application got.
   OmitReadOnly: false # Leave out objects created with CL_MEM_READ_ONLY.
   RawData: false # Write the bytes to files next to the output as well.
   # The most bytes the reads after launches that did not complete yet may hold. An object that

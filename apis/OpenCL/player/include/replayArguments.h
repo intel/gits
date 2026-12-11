@@ -136,7 +136,8 @@ void* SvmAddress(uint64_t recorded);
 
 // Translates the addresses in the `size` bytes at `data`, which `command` writes to `destination`
 // (see SvmService::TranslateAddresses), and logs how many words changed: a word is taken for an
-// address by its value alone. OpenCL.Player.TranslateStoredSvmAddresses turns it off.
+// address by its value alone. A warning, once, tells of words that may be either the start of
+// one allocation or the end of another. OpenCL.Player.TranslateStoredSvmAddresses turns it off.
 void TranslateAddresses(const char* command, uint8_t* data, size_t size, const void* destination);
 
 inline void TranslateAddresses(const char* command,
@@ -145,8 +146,15 @@ inline void TranslateAddresses(const char* command,
   TranslateAddresses(command, data.data(), data.size(), destination);
 }
 
-inline void* InputPointer(const SvmPointerArgument& arg) {
-  return SvmAddress(arg.Value);
+// The inverse for the `size` bytes at `data`, read from `source`, which a plugin compares with
+// what the recorder read (see SvmService::RecordedAddresses); nothing changes when
+// OpenCL.Player.TranslateStoredSvmAddresses is off. Returns how many words changed and adds the
+// words that may be either of two addresses of the stream to `ambiguous`.
+size_t StreamAddresses(uint8_t* data, size_t size, const void* source, size_t* ambiguous);
+
+inline void* InputPointer(SvmPointerArgument& arg) {
+  arg.Replayed = SvmAddress(arg.Value);
+  return arg.Replayed;
 }
 
 // Each address as SvmAddress gives it.

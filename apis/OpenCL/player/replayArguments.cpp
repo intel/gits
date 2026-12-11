@@ -335,7 +335,23 @@ void TranslateAddresses(const char* command, uint8_t* data, size_t size, const v
     });
     return;
   }
-  const size_t translated = SvmService::Get().TranslateAddresses(data, size, destination);
+  size_t ambiguous = 0;
+  const size_t translated =
+      SvmService::Get().TranslateAddresses(data, size, destination, &ambiguous);
+  if (ambiguous != 0) {
+    static std::once_flag warned;
+    std::call_once(warned, [&] {
+      LOG_WARNING << command << ": " << ambiguous << " words of the data written to " << destination
+                  << " are both the start of shared virtual or unified shared memory of the "
+                     "stream and the end of other such memory, which do not adjoin in the "
+                     "replay. Each is taken for the start, so a kernel that takes it for the end "
+                     "of an array reads other memory (logged once; the debug log counts the "
+                     "words of each command).";
+    });
+    LOG_DEBUG << command << ": " << ambiguous << " words of the data written to " << destination
+              << " were taken for the start of memory that the end of other memory adjoins "
+                 "in the stream.";
+  }
   if (translated == 0) {
     return;
   }
@@ -349,6 +365,13 @@ void TranslateAddresses(const char* command, uint8_t* data, size_t size, const v
   LOG_DEBUG << command << ": " << translated << " words of the data written to " << destination
             << " were taken for addresses in shared virtual or unified shared memory of the "
                "stream.";
+}
+
+size_t StreamAddresses(uint8_t* data, size_t size, const void* source, size_t* ambiguous) {
+  if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
+    return 0;
+  }
+  return SvmService::Get().RecordedAddresses(data, size, source, ambiguous);
 }
 
 const void** InputPointer(SvmPointerArrayArgument& arg) {
@@ -369,6 +392,7 @@ void* InputPointer(AddressArgument& arg) {
   if (replayed == nullptr && arg.Value != 0) {
     replayed = &notAllocated;
   }
+  arg.Replayed = replayed;
   return replayed;
 }
 

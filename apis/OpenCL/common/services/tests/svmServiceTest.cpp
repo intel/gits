@@ -240,6 +240,74 @@ void TestTranslateAddresses() {
   svm.Freed(0xA000);
 }
 
+void TestRecordedAddresses() {
+  auto& svm = SvmService::Get();
+  svm.Allocated(0x4000, 0x100, Address(0x6000));
+  svm.Allocated(0xA000, 0x10, Address(0xA000));
+  // An address at an offset, a number, an address where both runs have it, the end, the
+  // address after it, and an address of the stream that is no address of the replay.
+  const uint64_t words[] = {0x6040, 7, 0xA008, 0x6100, 0x6101, 0x4040};
+  uint8_t data[sizeof(words)]{};
+  std::memcpy(data, words, sizeof(words));
+  Check("an address in memory of the replay gets the address of the stream",
+        svm.RecordedAddresses(data, sizeof(data), nullptr) == 2);
+  uint64_t recorded[6]{};
+  std::memcpy(recorded, data, sizeof(recorded));
+  Check("the addresses keep their offsets, also the end, the other words stay",
+        recorded[0] == 0x4040 && recorded[1] == 7 && recorded[2] == 0xA008 &&
+            recorded[3] == 0x4100 && recorded[4] == 0x6101 && recorded[5] == 0x4040);
+  uint8_t shifted[sizeof(words) + 4]{};
+  std::memcpy(shifted + 4, words, sizeof(words));
+  Check("words are aligned at the source",
+        svm.RecordedAddresses(shifted, sizeof(shifted), Address(0x6004)) == 2);
+  svm.Allocated(0xC000, 0x10, Address(0xF000));
+  uint64_t last = 0xF008;
+  Check("an address in the memory that starts last in the replay gets the address of the stream",
+        svm.RecordedAddresses(reinterpret_cast<uint8_t*>(&last), sizeof(last), nullptr) == 1 &&
+            last == 0xC008);
+  svm.Freed(0xC000);
+  svm.Freed(0x4000);
+  svm.Freed(0xA000);
+  std::memcpy(data, words, sizeof(words));
+  Check("nothing changes without memory", svm.RecordedAddresses(data, sizeof(data), nullptr) == 0);
+}
+
+// The end of one allocation that is the start of another may be either address.
+void TestAmbiguousEnds() {
+  auto& svm = SvmService::Get();
+  // Adjacent in the stream only, in both runs, and in the replay only.
+  svm.Allocated(0x4000, 0x100, Address(0x6000));
+  svm.Allocated(0x4100, 0x10, Address(0x9000));
+  svm.Allocated(0x5000, 0x10, Address(0x7000));
+  svm.Allocated(0x5010, 0x10, Address(0x7010));
+  svm.Allocated(0xE000, 0x10, Address(0xB000));
+  svm.Allocated(0xF000, 0x10, Address(0xB010));
+  const uint64_t streamWords[] = {0x4100, 0x4040, 0x5010};
+  uint8_t data[sizeof(streamWords)]{};
+  std::memcpy(data, streamWords, sizeof(streamWords));
+  size_t ambiguous = 0;
+  svm.TranslateAddresses(data, sizeof(data), Address(0x6000), &ambiguous);
+  uint64_t translated[3]{};
+  std::memcpy(translated, data, sizeof(translated));
+  Check("the end of memory of the stream that is the start of other memory, which do not "
+        "adjoin in the replay, is counted and taken for the start",
+        ambiguous == 1 && translated[0] == 0x9000 && translated[1] == 0x6040 &&
+            translated[2] == 0x7010);
+
+  const uint64_t replayWords[] = {0xB010, 0x6100, 0x7010};
+  std::memcpy(data, replayWords, sizeof(replayWords));
+  ambiguous = 0;
+  svm.RecordedAddresses(data, sizeof(data), nullptr, &ambiguous);
+  uint64_t recorded[3]{};
+  std::memcpy(recorded, data, sizeof(recorded));
+  Check("the end of memory of the replay that is the start of other memory, which do not "
+        "adjoin in the stream, is counted and taken for the start",
+        ambiguous == 1 && recorded[0] == 0xF000 && recorded[1] == 0x4100 && recorded[2] == 0x5010);
+  for (const uint64_t start : {0x4000, 0x4100, 0x5000, 0x5010, 0xE000, 0xF000}) {
+    svm.Freed(start);
+  }
+}
+
 } // namespace
 } // namespace gits::opencl
 
@@ -253,6 +321,8 @@ int main() {
   TestReplayedMemoryOfFreedAllocations();
   TestQueuedFree();
   TestTranslateAddresses();
+  TestRecordedAddresses();
+  TestAmbiguousEnds();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;
