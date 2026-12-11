@@ -51,6 +51,12 @@ public:
   const char* GetName() const override {
     return "${cmd.name}";
   }
+% if error_codes[cmd.name]:
+
+  std::optional<cl_int> GetErrorCode() const override {
+    return ${error_codes[cmd.name]};
+  }
+% endif
 
 % for member in members[cmd.name]:
   ${member.type} ${member.name};

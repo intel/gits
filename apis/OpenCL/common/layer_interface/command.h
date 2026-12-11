@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "clTypes.h"
 #include "commandIdsAuto.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace gits::opencl {
 
@@ -28,6 +30,13 @@ public:
 
   // The name of the command in the OpenCL API, for a layer that handles all commands alike.
   virtual const char* GetName() const = 0;
+
+  // The error code the command returned or wrote through errcode_ret, for a layer that
+  // handles all commands alike; none for a command that reports none, and where the
+  // application passed no pointer for it.
+  virtual std::optional<cl_int> GetErrorCode() const {
+    return std::nullopt;
+  }
 
 private:
   CommandId m_Id{};

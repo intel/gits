@@ -409,11 +409,20 @@ void WaitForEventStatus(const HandleArgument<cl_event>& event,
                         const InfoQueryArgument& recordedValue,
                         cl_int recordedResult);
 
-// Reports a build or compilation that returned `replayed` where the recording has `recorded`,
-// with the directories its options name with -I whose files the stream does not hold.
+// Reports a build, compilation or link of `program` that returned `replayed` where the
+// recording has `recorded`, with the build log the driver has for each device of the program
+// in the replay and the directories `options` name with -I whose files the stream does not
+// hold. A link has no such options: `options` is null.
 void ReportBuildResult(const char* command,
+                       cl_program program,
                        cl_int recorded,
                        cl_int replayed,
-                       const BuildOptionsArgument& options);
+                       const BuildOptionsArgument* options);
+
+// The error code a command wrote to `arg`; CL_SUCCESS where the application passed no pointer
+// for it, as the stream then holds no result of the command to compare with.
+inline cl_int WrittenErrorCode(const ArrayArgument<cl_int>& arg) {
+  return arg.HasValue && !arg.Data.empty() ? arg.Data[0] : CL_SUCCESS;
+}
 
 } // namespace gits::opencl

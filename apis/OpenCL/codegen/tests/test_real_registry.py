@@ -47,8 +47,9 @@ from generator_dispatch import (
 from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_helpers import blocking_param
 from generator_interceptor import windows_export_commands
-from generator_player import (COMMANDS_WITHOUT_CALLBACK, CUSTOM_RUNNER_COMMANDS,
-                              WAITING_QUERIES, generate_player_files, runner_replay)
+from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
+                              CUSTOM_RUNNER_COMMANDS, WAITING_QUERIES, generate_player_files,
+                              runner_replay)
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
                                 WAITING_COMMANDS, generate_recorder_files,
                                 generated_wrapper_commands, wrapper_capture)
@@ -576,11 +577,27 @@ class RealRegistryTest(unittest.TestCase):
             self.assertIn('InputPointer(command.m_options)', replay.call_arguments)
             self.assertEqual(replay.before_call[0],
                              'const cl_int recordedResult = command.m_Return.Value;')
-            self.assertIn(f'ReportBuildResult("{name}", recordedResult, command.m_Return.Value, '
-                          f'command.m_options);', replay.after_call)
+            self.assertIn(f'ReportBuildResult("{name}", command.m_program.Value, recordedResult, '
+                          f'command.m_Return.Value, &command.m_options);', replay.after_call)
         link = wrapper_capture(self.registry.command('clLinkProgram'),
                                self.capture['clLinkProgram'])
         self.assertFalse(any('HoldIncludeDirectories' in line for line in link.before_call))
+        # A link reports its result through the error code, after it took the program.
+        replay = runner_replay(self.registry.command('clLinkProgram'),
+                               self.capture['clLinkProgram'], pass_callbacks=False)
+        self.assertEqual(replay.before_call[0],
+                         'const cl_int recordedResult = WrittenErrorCode(command.m_errcode_ret);')
+        self.assertEqual(replay.after_call, (
+            'ReportBuildResult("clLinkProgram", command.m_Return.Value, recordedResult, '
+            'WrittenErrorCode(command.m_errcode_ret), nullptr);',
+            'UpdateCreatedHandle(command.m_Return);'))
+        self.assertEqual(set(BUILD_COMMANDS), {'clBuildProgram', 'clCompileProgram',
+                                               'clLinkProgram'})
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, 'build a program have no generated runner: '
+                                                    'clLinkProgram'):
+                generate_player_files(self.commands, self.capture, Path(directory),
+                                      {**CUSTOM_RUNNER_COMMANDS, 'clLinkProgram': 'test'})
 
     def test_platforms_and_devices_go_through_their_selection(self):
         def after_success(name: str):

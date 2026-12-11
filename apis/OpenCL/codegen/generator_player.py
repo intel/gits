@@ -116,6 +116,17 @@ WAITING_QUERIES: dict[str, str] = {
                       'command.m_param_value, command.m_Return.Value);',
 }
 
+# Commands that build a program, with the parameter that holds the program and the one that
+# holds the result. The player reports a result that differs from the recorded one with the
+# build log of the replay (ReportBuildResult). Of a link the application passed no pointer for
+# the error code, the stream holds no result; a link that returned no program is reported as
+# any command that created no object.
+BUILD_COMMANDS: dict[str, tuple[str, str]] = {
+    'clBuildProgram': ('program', RETURN),
+    'clCompileProgram': ('program', RETURN),
+    'clLinkProgram': (RETURN, 'errcode_ret'),
+}
+
 
 @dataclass(frozen=True, kw_only=True)
 class RunnerReplay:
@@ -274,11 +285,15 @@ def runner_replay(command: Command, capture: CommandCapture,
 
     if command.name in WAITING_QUERIES:
         before.append(WAITING_QUERIES[command.name])
-    if command.name in BUILD_OPTION_COMMANDS:
-        options = f'command.{member_name(BUILD_OPTION_COMMANDS[command.name])}'
-        before.append(f'const cl_int recordedResult = command.{member_name(RETURN)}.Value;')
-        after.append(f'ReportBuildResult("{command.name}", recordedResult, '
-                     f'command.{member_name(RETURN)}.Value, {options});')
+    if command.name in BUILD_COMMANDS:
+        program, result = (f'command.{member_name(name)}' for name in BUILD_COMMANDS[command.name])
+        result = (f'{result}.Value' if BUILD_COMMANDS[command.name][1] == RETURN
+                  else f'WrittenErrorCode({result})')
+        options = BUILD_OPTION_COMMANDS.get(command.name)
+        options = f'&command.{member_name(options)}' if options else 'nullptr'
+        before.append(f'const cl_int recordedResult = {result};')
+        after.append(f'ReportBuildResult("{command.name}", {program}.Value, recordedResult, '
+                     f'{result}, {options});')
 
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
@@ -329,6 +344,10 @@ def generate_player_files(commands: list[Command], capture: dict[str, CommandCap
     waiting = sorted(set(WAITING_QUERIES) & (set(custom_runners) | set(not_replayed)))
     if waiting:
         raise ValueError(f'Queries that wait have no generated runner: {", ".join(waiting)}')
+    builds = sorted(set(BUILD_COMMANDS) & (set(custom_runners) | set(not_replayed)))
+    if builds:
+        raise ValueError(f'Commands that build a program have no generated runner: '
+                         f'{", ".join(builds)}')
     generated = [command for command in enabled
                  if command.name not in custom_runners and command.name not in not_replayed]
     # The runner of a blocking call enqueues the command without blocking and finishes it

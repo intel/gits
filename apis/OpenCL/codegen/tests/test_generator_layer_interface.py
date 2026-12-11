@@ -20,6 +20,7 @@ from registry_fixture import (
 from generator_layer_interface import (
     command_members,
     constructor_params,
+    error_code,
     generate_handle_type_index,
     generate_layer_interface_files,
     handle_types,
@@ -134,6 +135,20 @@ class ConstructorParamsTest(LayerInterfaceTestCase):
                           'user_data'])
 
 
+class ErrorCodeTest(LayerInterfaceTestCase):
+    def error_code(self, name: str) -> str | None:
+        return error_code(self.registry.command(name), self.capture[name])
+
+    def test_error_code_is_the_return_value_or_what_the_command_wrote(self):
+        self.assertEqual(self.error_code('clReleaseContext'), 'm_Return.Value')
+        self.assertEqual(self.error_code('clCreateContext'),
+                         'm_errcode_ret.HasValue && !m_errcode_ret.Data.empty() '
+                         '? std::optional<cl_int>(m_errcode_ret.Data[0]) : std::nullopt')
+
+    def test_command_that_reports_no_error_has_no_error_code(self):
+        self.assertIsNone(self.error_code('clGetExtensionFunctionAddress'))
+
+
 class GeneratedFilesTest(LayerInterfaceTestCase):
     @classmethod
     def setUpClass(cls):
@@ -179,6 +194,11 @@ void* user_data), void* user_data)
 
   const char* GetName() const override {
     return "clCreateContext";
+  }
+
+  std::optional<cl_int> GetErrorCode() const override {
+    return m_errcode_ret.HasValue && !m_errcode_ret.Data.empty() \
+? std::optional<cl_int>(m_errcode_ret.Data[0]) : std::nullopt;
   }
 
   ArrayArgument<cl_uint> m_properties;

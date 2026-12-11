@@ -8,7 +8,9 @@
 
 #include "playerLayerManager.h"
 
+#include "configurator.h"
 #include "layerAuto.h"
+#include "logClErrorLayer.h"
 #include "makePluginDriver.h"
 #include "pluginService.h"
 #include "traceLayerAuto.h"
@@ -25,6 +27,15 @@ PlayerLayerManager::~PlayerLayerManager() {
 }
 
 void PlayerLayerManager::LoadLayers() {
+  // Without the driver the commands keep the error codes of the recording.
+  if (Configurator::Get().common.player.execute) {
+    auto logClErrorLayer = std::make_unique<LogClErrorLayer>();
+    m_LogClErrorLayer = logClErrorLayer.get();
+    m_PreLayers.push_back(logClErrorLayer.get());
+    m_PostLayers.push_back(logClErrorLayer.get());
+    m_LayersOwner.push_back(std::move(logClErrorLayer));
+  }
+
   m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
   const bool tracesPreCalls = m_TraceLayerGroup->TracesPreCalls();
   const bool tracesPostCalls = m_TraceLayerGroup->TracesPostCalls();
@@ -50,6 +61,10 @@ void PlayerLayerManager::LoadLayers() {
 }
 
 void PlayerLayerManager::Shutdown() {
+  if (m_LogClErrorLayer != nullptr) {
+    m_LogClErrorLayer->LogSummary();
+    m_LogClErrorLayer = nullptr;
+  }
   // The lists point into m_LayersOwner.
   m_PreLayers.clear();
   m_PostLayers.clear();

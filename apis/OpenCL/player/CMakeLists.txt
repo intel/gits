@@ -21,10 +21,12 @@ add_library(OpenCL_player STATIC
   include/blockingCallService.h
   include/commandRunnerBase.h
   include/hostMemoryService.h
+  include/logClErrorLayer.h
   include/openCLCommandFactory.h
   include/platformSelection.h
   include/playerLayerManager.h
   include/playerManager.h
+  include/queryText.h
   include/replayArguments.h
   include/unsupportedCommandRunner.h
   blockingCallReturnedRunner.cpp
@@ -32,6 +34,7 @@ add_library(OpenCL_player STATIC
   commandRunnerBase.cpp
   commandRunnersCustom.cpp
   hostMemoryService.cpp
+  logClErrorLayer.cpp
   platformSelection.cpp
   playerLayerManager.cpp
   playerManager.cpp

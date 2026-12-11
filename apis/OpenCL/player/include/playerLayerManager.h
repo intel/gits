@@ -14,6 +14,7 @@
 namespace gits::opencl {
 
 class Layer;
+class LogClErrorLayer;
 class PluginService;
 class TraceLayerGroup;
 
@@ -26,7 +27,8 @@ public:
   PlayerLayerManager& operator=(const PlayerLayerManager&) = delete;
 
   void LoadLayers();
-  // Ends the layers. The lists of layers are empty afterwards.
+  // Ends the layers, after it logged the commands that failed only in the replay. The lists
+  // of layers are empty afterwards.
   void Shutdown();
 
   const std::vector<Layer*>& GetPreLayers() const {
@@ -40,6 +42,7 @@ private:
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
+  LogClErrorLayer* m_LogClErrorLayer{}; // In m_LayersOwner.
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<PluginService> m_PluginService;
 };

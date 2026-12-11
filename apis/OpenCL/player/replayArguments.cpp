@@ -12,6 +12,7 @@
 #include "clDispatchAuto.h"
 #include "log.h"
 #include "playerManager.h"
+#include "queryText.h"
 #include "svmService.h"
 
 #include <process.h>
@@ -23,6 +24,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <unordered_set>
@@ -331,28 +333,61 @@ void WaitForEventStatus(const HandleArgument<cl_event>& event,
   }
 }
 
+namespace {
+
+void LogBuildLogs(const char* command, cl_program program) {
+  const auto getProgramInfo = g_DispatchTable.clGetProgramInfo.load(std::memory_order_acquire);
+  const auto getBuildInfo = g_DispatchTable.clGetProgramBuildInfo.load(std::memory_order_acquire);
+  const auto getDeviceInfo = g_DispatchTable.clGetDeviceInfo.load(std::memory_order_acquire);
+  cl_uint count = 0;
+  if (program == nullptr || getProgramInfo(program, CL_PROGRAM_NUM_DEVICES, sizeof(count), &count,
+                                           nullptr) != CL_SUCCESS) {
+    return;
+  }
+  std::vector<cl_device_id> devices(count);
+  if (count == 0 || getProgramInfo(program, CL_PROGRAM_DEVICES, count * sizeof(cl_device_id),
+                                   devices.data(), nullptr) != CL_SUCCESS) {
+    return;
+  }
+  for (const cl_device_id device : devices) {
+    const std::string log = QueryText(QueryTextEnd::TrimWhitespace, getBuildInfo, program, device,
+                                      CL_PROGRAM_BUILD_LOG);
+    if (!log.empty()) {
+      LOG_ERROR << "The build log of " << command << " in the replay for "
+                << QueryText(QueryTextEnd::TrimWhitespace, getDeviceInfo, device, CL_DEVICE_NAME)
+                << ":\n"
+                << log;
+    }
+  }
+}
+
+} // namespace
+
 void ReportBuildResult(const char* command,
+                       cl_program program,
                        cl_int recorded,
                        cl_int replayed,
-                       const BuildOptionsArgument& options) {
+                       const BuildOptionsArgument* options) {
   if (recorded == replayed) {
     return;
   }
   LOG_ERROR << command << " returned " << replayed << " in the replay and " << recorded
             << " when it was recorded; the commands that use its program will fail.";
   std::string notHeld;
-  const std::vector<IncludeDirectoryOption> named =
-      FindIncludeDirectories(options.HasValue ? options.Data.data() : nullptr);
-  for (size_t i = 0; i < named.size(); ++i) {
-    if (i < options.Directories.size() && options.Directories[i].HasValue) {
-      continue;
+  if (options != nullptr && options->HasValue) {
+    const std::vector<IncludeDirectoryOption> named = FindIncludeDirectories(options->Data.data());
+    for (size_t i = 0; i < named.size(); ++i) {
+      if (i < options->Directories.size() && options->Directories[i].HasValue) {
+        continue;
+      }
+      notHeld += (notHeld.empty() ? "" : ", ") + named[i].Path;
     }
-    notHeld += (notHeld.empty() ? "" : ", ") + named[i].Path;
   }
   if (!notHeld.empty()) {
     LOG_ERROR << "Its options name include directories whose files the stream does not hold ("
               << notHeld << "): they have to exist on this machine at the same paths.";
   }
+  LogBuildLogs(command, program);
 }
 
 } // namespace gits::opencl

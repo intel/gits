@@ -449,8 +449,8 @@ backends. The factory creates a runner for each command of the stream from its i
 
 - **Runners.** `commandRunnersAuto.h/.cpp` has a runner for each enabled command. It decodes
   the command with the generated coders and gives it to the layers of the player
-  (`PlayerManager`, `PlayerLayerManager`), of which there is one so far, the trace layer:
-  before the driver is called and after it returned, as the recorder does.
+  (`PlayerManager`, `PlayerLayerManager`): the layer that reports failures of the replay and
+  the trace layer, before the driver is called and after it returned, as the recorder does.
 - **Execution.** With `Common.Player.Execute` set to `true`, the default, a runner calls the
   driver between the two through the dispatch table, as the Vulkan player does. The player
   opens the OpenCL library of the system, the ICD loader, by its full path (`OpenCL.dll` in
@@ -502,6 +502,18 @@ backends. The factory creates a runner for each command of the stream from its i
   reason; without a stream it is named in a warning once. The player writes the files of each
   group to a new directory under the directory for temporary files, passes options that
   name that one instead (`BuildOptionsArgument`), and removes its directories when it exits.
+- **Failures in the replay.** A command that fails in the replay with an error code other than
+  the one it returned or wrote to `errcode_ret` when it was recorded is reported as an error,
+  `<key> <name> failed in the replay with <code>; it returned <code> when the stream was
+  recorded.`, and when the player exits as a summary with the count of such commands per name
+  and the key of the first (`LogClErrorLayer`), as the `LogVkError` and `LogDxError` layers
+  of the Vulkan and DirectX players report them. A command that fails as it did when it was
+  recorded, as in a test of invalid arguments, is not reported. The exit code of the player
+  stays that of a playback that completed. Without execution nothing is reported.
+- **Builds.** A `clBuildProgram`, `clCompileProgram` or `clLinkProgram` whose result in the
+  replay differs from the recorded one is reported as an error with the build log the driver
+  has for each device of the program (`BUILD_COMMANDS` in `generator_player.py`), and with the
+  include directories its options name whose files the stream does not hold.
 - **Objects.** An object of the stream has the handle of the object that the command which
   returned it returned in the player (`HandleMapService`, `SetHandle` and `GetHandle`). A
   command maps what it created or wrote; a command that takes an object no command returned

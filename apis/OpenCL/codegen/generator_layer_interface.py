@@ -108,6 +108,20 @@ def constructor_params(command: Command, capture: CommandCapture) -> list[Parame
     return [param for param in command.params if param.name in needed]
 
 
+def error_code(command: Command, capture: CommandCapture) -> str | None:
+    """The expression of the class of an enabled `command` for the error code the command
+    returned or wrote through errcode_ret (Command::GetErrorCode), or None if it reports
+    none."""
+    if command.return_value.type == 'cl_int' and capture.return_value is not None:
+        return f'{member_name(RETURN)}.Value'
+    if any(argument.name == 'errcode_ret' and argument.kind == ArgumentKind.ARRAY
+           for argument in capture.arguments):
+        member = member_name('errcode_ret')
+        return (f'{member}.HasValue && !{member}.Data.empty() '
+                f'? std::optional<cl_int>({member}.Data[0]) : std::nullopt')
+    return None
+
+
 def handle_types(registry: Registry) -> list[str]:
     """Return the names of the handle types of `registry`, in its order. A type that is
     another name of a handle type is not one of its own."""
@@ -149,6 +163,8 @@ def generate_layer_interface_files(commands: list[Command], capture: dict[str, C
         'constructor_params': {
             command.name: constructor_params(command, capture[command.name])
             for command in enabled},
+        'error_codes': {command.name: error_code(command, capture[command.name])
+                        for command in enabled},
         'command_id_name': command_id_name,
     }
     for name in ('commandsAuto.h', 'commandCodersAuto.h', 'commandCodersAuto.cpp',
