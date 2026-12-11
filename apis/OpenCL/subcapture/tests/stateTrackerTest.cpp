@@ -286,6 +286,73 @@ void TestMaps() {
   unmap.m_memobj.Key = buffer;
   stream.Add(unmap);
   Check("an unmapped buffer has no region", stream.Tracker.Find(buffer)->Maps == 0);
+  Check("an unmapped buffer is not mapped", stream.Tracker.Mapped().empty());
+  stream.Add(map);
+  Check("a mapped buffer is listed", stream.Tracker.Mapped() == std::vector<GITSKey>({buffer}));
+}
+
+void TestUses() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kernel = stream.Kernel(stream.Program()); // 5, 6, 7
+  const GITSKey buffer = stream.Buffer();                 // 8
+  clCreateSubBufferCommand sub;
+  sub.m_buffer.Key = buffer;
+  sub.m_Return.Key = 300;
+  stream.Add(sub);
+  const GITSKey other = stream.Buffer();
+  stream.SetArgument(kernel, 0, 300);
+  stream.SetArgument(kernel, 1, other);
+
+  clEnqueueNDRangeKernelCommand launch;
+  launch.m_command_queue.Key = QUEUE;
+  launch.m_kernel.Key = kernel;
+  launch.m_event.Key = {500};
+  Check("a launch uses its queue, its kernel, the objects of the arguments and the buffers of "
+        "the sub-buffers among them",
+        stream.Tracker.Uses(launch) == std::vector<GITSKey>({QUEUE, kernel, buffer, other, 300}));
+  stream.Add(launch);
+  Check("the event of a launch is in the context of its queue",
+        stream.Tracker.Find(500)->Context == CONTEXT);
+
+  clSetKernelArgCommand argument;
+  argument.m_kernel.Key = kernel;
+  argument.m_arg_index.Value = 2;
+  Check("a command that is not an enqueue uses only what it takes",
+        stream.Tracker.Uses(argument) == std::vector<GITSKey>({kernel}));
+}
+
+void TestRangeStart() {
+  Stream stream;
+  stream.Start();
+  clCreatePipeCommand pipe;
+  pipe.m_context.Key = CONTEXT;
+  pipe.m_Return.Key = 600;
+  stream.Add(pipe);
+  stream.Tracker.MarkRangeStart();
+  const GITSKey buffer = stream.Buffer();
+  Check("a pipe is a pipe", stream.Tracker.Find(600)->IsPipe());
+  Check("an object created before the range start is marked",
+        stream.Tracker.Find(600)->BeforeRange);
+  Check("an object created after the range start is not marked",
+        !stream.Tracker.Find(buffer)->BeforeRange);
+  Check("a buffer is neither an image nor a pipe",
+        !stream.Tracker.Find(buffer)->IsImage() && !stream.Tracker.Find(buffer)->IsPipe());
+}
+
+void TestAllocations() {
+  Stream stream;
+  stream.Start();
+  clSVMAllocCommand alloc;
+  alloc.m_context.Key = CONTEXT;
+  alloc.m_Return.Value = 0x1000;
+  stream.Add(alloc);
+  Check("an allocation is counted", stream.Tracker.SvmAllocations() == 1);
+  clSVMFreeCommand free;
+  free.m_context.Key = CONTEXT;
+  free.m_svm_pointer.Value = 0x1000;
+  stream.Add(free);
+  Check("a freed allocation is not counted", stream.Tracker.SvmAllocations() == 0);
 }
 
 void TestCompaction() {
@@ -316,6 +383,9 @@ int main() {
   TestUserEvents();
   TestFailedCommands();
   TestMaps();
+  TestUses();
+  TestRangeStart();
+  TestAllocations();
   TestCompaction();
   if (g_Failures != 0) {
     std::cout << g_Failures << " state tracker test(s) failed" << std::endl;

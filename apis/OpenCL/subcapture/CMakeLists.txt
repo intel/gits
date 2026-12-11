@@ -19,8 +19,12 @@ add_library(OpenCL_subcapture STATIC
   launchRange.h
   launchRange.cpp
   objectVisitor.h
+  stateRestorer.h
+  stateRestorer.cpp
   stateTracker.h
   stateTracker.cpp
+  subcaptureAnalysis.h
+  subcaptureAnalysis.cpp
   subcaptureLayer.h
   subcaptureLayer.cpp
 )
@@ -31,7 +35,7 @@ target_include_directories(OpenCL_subcapture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(OpenCL_subcapture
   PUBLIC OpenCL_layer_interface
-  PRIVATE common configuration log stream
+  PRIVATE OpenCL_dispatch OpenCL_services common configuration log stream yamlcpp
 )
 
 set_target_properties(OpenCL_subcapture PROPERTIES FOLDER OpenCL)
@@ -51,3 +55,13 @@ add_executable(OpenCL_state_tracker_test
 )
 target_link_libraries(OpenCL_state_tracker_test PRIVATE OpenCL_subcapture)
 set_target_properties(OpenCL_state_tracker_test PROPERTIES FOLDER OpenCL)
+
+# Checks the analysis file of a subcapture. It needs no OpenCL driver. Run the executable; it
+# prints failures and exits non-zero.
+add_executable(OpenCL_subcapture_analysis_test
+  tests/subcaptureAnalysisTest.cpp
+)
+target_link_libraries(OpenCL_subcapture_analysis_test
+  PRIVATE OpenCL_subcapture configuration stream
+)
+set_target_properties(OpenCL_subcapture_analysis_test PROPERTIES FOLDER OpenCL)

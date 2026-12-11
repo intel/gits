@@ -57,7 +57,8 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
       }
       return calls;
     };
-    auto subcaptureLayer = std::make_unique<SubcaptureLayer>(*range, pendingCalls);
+    auto subcaptureLayer =
+        std::make_unique<SubcaptureLayer>(*range, subcapture.opencl.launches, pendingCalls);
     m_SubcaptureLayer = subcaptureLayer.get();
     m_PreLayers.push_back(subcaptureLayer.get());
     m_PostLayers.push_back(subcaptureLayer.get());

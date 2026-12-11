@@ -286,7 +286,7 @@ Configuration:
                   - Name: launches
                     Type: std::string
                     Default: ""
-                    Description: Kernel launch range for subcapture of a stream with OpenCL only, e.g. '3' or '3-6'. Launch N is the N-th clEnqueueNDRangeKernel of the stream, across all queues and threads, as the OpenCL Dump plugin numbers them; clEnqueueTask is not a launch. A stream with OpenCL only has no frames, so Frames is not used for it. With Optimize off a single run records the subcapture; with Optimize on the first run analyzes the stream and the second records.
+                    Description: Kernel launch range for subcapture of a stream with OpenCL only, e.g. '3' or '3-6'. Launch N is the N-th clEnqueueNDRangeKernel of the stream, across all queues and threads, as the OpenCL Dump plugin numbers them; clEnqueueTask is not a launch. A stream with OpenCL only has no frames, so Frames is not used for it. A range from launch 1, or any range with Optimize off, takes a single run. A later range with Optimize on takes two; the first analyzes the stream, the second records it and restores the contents of only the memory objects the range uses.
           - Name: logToConsole
             Type: bool
             Default: true

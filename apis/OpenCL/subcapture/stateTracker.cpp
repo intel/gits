@@ -133,6 +133,7 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
   if (Failed(command)) {
     return;
   }
+  TrackAllocations(command);
   ObjectList objects;
   VisitObjects(command, objects);
   const CommandId id = command.GetId();
@@ -158,12 +159,17 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
       Object& object = m_Objects[entry.Key];
       object = Object{};
       object.Type = entry.Type;
+      object.CreatedBy = id;
+      object.CreatedAt = command.m_Key;
       object.References = 1;
       object.Context = objects.First(ObjectRole::Lookup, CONTEXT);
       object.Parent = objects.First(ObjectRole::Parent, MEM);
       if (enqueue) {
         // The event of an enqueued command, which the state restore synthesizes.
         object.Queue = objects.First(ObjectRole::Lookup, QUEUE);
+        if (const auto queue = m_Objects.find(object.Queue); queue != m_Objects.end()) {
+          object.Context = queue->second.Context;
+        }
         break;
       }
       object.UserEvent = id == CommandId::ID_CLCREATEUSEREVENT;
@@ -270,6 +276,103 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     }
     break;
   }
+}
+
+void StateTracker::TrackAllocations(const Command& command) {
+  auto allocated = [this](uint64_t address) {
+    if (address != 0) {
+      m_SvmAllocations.insert(address);
+    }
+  };
+  switch (command.GetId()) {
+  case CommandId::ID_CLSVMALLOC:
+    allocated(static_cast<const clSVMAllocCommand&>(command).m_Return.Value);
+    break;
+  case CommandId::ID_CLHOSTMEMALLOCINTEL:
+    allocated(static_cast<const clHostMemAllocINTELCommand&>(command).m_Return.Value);
+    break;
+  case CommandId::ID_CLDEVICEMEMALLOCINTEL:
+    allocated(static_cast<const clDeviceMemAllocINTELCommand&>(command).m_Return.Value);
+    break;
+  case CommandId::ID_CLSHAREDMEMALLOCINTEL:
+    allocated(static_cast<const clSharedMemAllocINTELCommand&>(command).m_Return.Value);
+    break;
+  case CommandId::ID_CLSVMFREE:
+    m_SvmAllocations.erase(static_cast<const clSVMFreeCommand&>(command).m_svm_pointer.Value);
+    break;
+  case CommandId::ID_CLMEMFREEINTEL:
+    m_SvmAllocations.erase(static_cast<const clMemFreeINTELCommand&>(command).m_ptr.Value);
+    break;
+  case CommandId::ID_CLMEMBLOCKINGFREEINTEL:
+    m_SvmAllocations.erase(static_cast<const clMemBlockingFreeINTELCommand&>(command).m_ptr.Value);
+    break;
+  default:
+    break;
+  }
+}
+
+bool StateTracker::Object::IsImage() const {
+  switch (CreatedBy) {
+  case CommandId::ID_CLCREATEIMAGE:
+  case CommandId::ID_CLCREATEIMAGEWITHPROPERTIES:
+  case CommandId::ID_CLCREATEIMAGE2D:
+  case CommandId::ID_CLCREATEIMAGE3D:
+  case CommandId::ID_CLCREATEIMAGEWITHPROPERTIESINTEL:
+    return true;
+  default:
+    return false;
+  }
+}
+
+std::vector<GITSKey> StateTracker::Uses(const Command& command) const {
+  ObjectList objects;
+  VisitObjects(command, objects);
+  std::vector<GITSKey> used;
+  std::unordered_set<GITSKey> seen;
+  auto use = [&](GITSKey key) {
+    if (seen.insert(key).second) {
+      used.push_back(key);
+    }
+  };
+  for (const GITSKey key : objects.Taken()) {
+    use(key);
+  }
+  const bool enqueue = objects.First(ObjectRole::Lookup, QUEUE) != 0;
+  for (size_t i = 0; i < used.size(); ++i) {
+    const auto object = m_Objects.find(used[i]);
+    if (object == m_Objects.end()) {
+      continue;
+    }
+    if (object->second.Parent != 0) {
+      use(object->second.Parent);
+    }
+    if (enqueue && object->second.Type == KERNEL) {
+      for (const auto& [index, argument] : object->second.Arguments) {
+        for (const GITSKey key : argument->Objects) {
+          use(key);
+        }
+      }
+    }
+  }
+  std::sort(used.begin(), used.end());
+  return used;
+}
+
+void StateTracker::MarkRangeStart() {
+  for (auto& [key, object] : m_Objects) {
+    object.BeforeRange = true;
+  }
+}
+
+std::vector<GITSKey> StateTracker::Mapped() const {
+  std::vector<GITSKey> keys;
+  for (const auto& [key, object] : m_Objects) {
+    if (object.Maps != 0) {
+      keys.push_back(key);
+    }
+  }
+  std::sort(keys.begin(), keys.end());
+  return keys;
 }
 
 void StateTracker::Release(GITSKey key) {

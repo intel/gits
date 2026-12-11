@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace gits::opencl {
@@ -52,11 +53,14 @@ public:
   struct Object {
     // The HandleTypeIndex of its type.
     size_t Type{};
+    // The command that created the object, and its key.
+    CommandId CreatedBy{};
+    GITSKey CreatedAt{};
     // The references the application holds; an object whose creation the stream does not
     // hold, such as a platform, is not counted.
     uint32_t References{};
-    // The context the object was created in, the queue an event was created by, the buffer a
-    // sub-buffer is part of; 0 for none.
+    // The context the object was created in, also for an event of an enqueued command, the
+    // queue that event was created by, the buffer a sub-buffer is part of; 0 for none.
     GITSKey Context{};
     GITSKey Queue{};
     GITSKey Parent{};
@@ -74,9 +78,15 @@ public:
     bool Waited{};
     // How many regions of a memory object are mapped.
     uint32_t Maps{};
+    // Whether the object existed where the range starts (MarkRangeStart).
+    bool BeforeRange{};
 
     bool IsLive() const {
       return References != 0;
+    }
+    bool IsImage() const;
+    bool IsPipe() const {
+      return CreatedBy == CommandId::ID_CLCREATEPIPE;
     }
   };
 
@@ -105,10 +115,24 @@ public:
   // restore cannot finish the queues.
   std::vector<GITSKey> PendingUserEvents() const;
 
+  // The objects `command` uses: those it takes, the buffers of the sub-buffers among them, and
+  // for an enqueue of a kernel the objects the arguments of the kernel take.
+  std::vector<GITSKey> Uses(const Command& command) const;
+  // Marks the objects that exist as BeforeRange.
+  void MarkRangeStart();
+
+  // The memory objects of which regions are mapped.
+  std::vector<GITSKey> Mapped() const;
+  // How many allocations of shared virtual memory and of unified shared memory were not freed.
+  size_t SvmAllocations() const {
+    return m_SvmAllocations.size();
+  }
+
   // How many objects are kept that the application released, for a test.
   size_t ReleasedCount() const;
 
 private:
+  void TrackAllocations(const Command& command);
   void Release(GITSKey key);
   // Forgets the objects the application released that no object it holds needs, once there
   // are as many as there are other objects.
@@ -121,6 +145,8 @@ private:
   // that found platforms and devices, and the lookups of extension functions.
   std::vector<StreamCommandPtr> m_Commands;
   size_t m_Released{};
+  // The addresses of the allocations, as the stream holds them.
+  std::unordered_set<uint64_t> m_SvmAllocations;
 };
 
 } // namespace gits::opencl

@@ -8,11 +8,9 @@
 
 #include "subcaptureLayer.h"
 
-#include "commandSerializersAuto.h"
-#include "commandsCustom.h"
 #include "configurator.h"
-#include "handleTypeIndexAuto.h"
 #include "log.h"
+#include "stateRestorer.h"
 #include "streamFile.h"
 #include "subcaptureSession.h"
 
@@ -42,7 +40,8 @@ private:
   CommandId m_Id;
 };
 
-// The key of the command whose bytes are `data`: the bytes of a command start with it.
+// The key of the command whose bytes are `data`: the bytes of a command start with it, and
+// then the thread that called it.
 GITSKey KeyOf(const char* data, uint64_t size) {
   GITSKey key = 0;
   if (size >= sizeof(key)) {
@@ -51,16 +50,35 @@ GITSKey KeyOf(const char* data, uint64_t size) {
   return key;
 }
 
+uint32_t ThreadOf(const char* data, uint64_t size) {
+  uint32_t threadId = 0;
+  if (size >= sizeof(GITSKey) + sizeof(threadId)) {
+    std::memcpy(&threadId, data + sizeof(GITSKey), sizeof(threadId));
+  }
+  return threadId;
+}
+
 } // namespace
 
-SubcaptureLayer::SubcaptureLayer(LaunchRange range, PendingCalls pendingCalls)
-    : Layer("Subcapture"), m_Range(range), m_PendingCalls(std::move(pendingCalls)) {
-  if (m_Range.First > 1) {
-    throw std::invalid_argument(
-        "Common.Player.Subcapture.OpenCL.Launches is '" +
-        Configurator::Get().common.player.subcapture.opencl.launches +
-        "'; a range of launches has to start at the first launch of the stream yet.");
+SubcaptureLayer::SubcaptureLayer(LaunchRange range,
+                                 const std::string& launches,
+                                 PendingCalls pendingCalls)
+    : Layer("Subcapture"),
+      m_Range(range),
+      m_Launches(launches),
+      m_PendingCalls(std::move(pendingCalls)) {
+  const auto& player = Configurator::Get().common.player;
+  if (!player.subcapture.optimize || m_Range.First == 1) {
+    return;
   }
+  m_AnalysisFile = SubcaptureAnalysis::FileName(player.streamDir, m_Launches);
+  if (stream::SubcaptureSession::IsAnalysisUsable(m_AnalysisFile, true)) {
+    m_Analysis = SubcaptureAnalysis::Read(m_AnalysisFile, m_Launches);
+    m_Optimized = true;
+    return;
+  }
+  m_AnalysisPass = true;
+  LOG_INFO << "SUBCAPTURE ANALYSIS. RUN AGAIN FOR SUBCAPTURE RECORDING.";
 }
 
 SubcaptureLayer::~SubcaptureLayer() = default;
@@ -78,28 +96,87 @@ void SubcaptureLayer::StreamCommand(CommandId id, const char* data, uint64_t siz
   m_Data = data;
   m_DataSize = size;
   m_DataKey = KeyOf(data, size);
-  const uint64_t launch = m_Launches.Count(id);
+  const uint64_t launch = m_LaunchCounter.Count(id);
   if (m_Stage == Stage::Before) {
-    Start();
+    // A range from the first launch holds the commands from the start of the stream.
+    if (m_Range.First > 1 && launch != m_Range.First) {
+      return;
+    }
+    Start(ThreadOf(data, size));
   }
   if (launch == m_Range.Last) {
     m_LastLaunchKey = m_DataKey;
   }
-  stream::SubcaptureSession::Get().Record(StreamBytesSerializer(id, data, size));
+  if (!m_AnalysisPass) {
+    stream::SubcaptureSession::Get().Record(StreamBytesSerializer(id, data, size));
+  }
 }
 
-void SubcaptureLayer::Start() {
+void SubcaptureLayer::Start(uint32_t threadId) {
+  m_Stage = Stage::InRange;
+  if (m_AnalysisPass) {
+    LOG_INFO << "OpenCL subcapture: analyzing launches " << m_Range.First << " to " << m_Range.Last;
+    DiscardOnThrow([this] { CheckRestorable(m_Tracker); });
+    m_Tracker.MarkRangeStart();
+    return;
+  }
   const auto& cfg = Configurator::Get();
   auto& session = stream::SubcaptureSession::Get();
   session.Open(cfg.common.player.subcapturePath, cfg.common.player.subcapture.compressionType);
-  m_Stage = Stage::Recording;
   LOG_INFO << "OpenCL subcapture: writing launches " << m_Range.First << " to " << m_Range.Last
            << " to " << session.GetPath().string();
+  if (m_Range.First > 1) {
+    LOG_INFO << "OpenCL subcapture: restoring the state launch " << m_Range.First << " starts with"
+             << (m_Optimized ? ", the contents of the memory objects it uses only" : "");
+    DiscardOnThrow([this, threadId] {
+      RestoreState(m_Tracker, threadId,
+                   [this](GITSKey key) { return !m_Optimized || m_Analysis.Used.contains(key); });
+    });
+    m_Tracker.MarkRangeStart();
+  }
+}
+
+void SubcaptureLayer::CheckUses(const Command& command) {
+  for (const GITSKey key : m_Tracker.Uses(command)) {
+    const StateTracker::Object* object = m_Tracker.Find(key);
+    if (object == nullptr || !object->BeforeRange) {
+      continue;
+    }
+    if (object->IsImage() || object->IsPipe()) {
+      Discard();
+      throw std::runtime_error(
+          std::string("Subcapture: ") + command.GetName() + " in the range uses the " +
+          (object->IsPipe() ? "pipe " : "image ") + std::to_string(key) +
+          ", which was created before the range. The state restore does not restore the "
+          "contents of " +
+          (object->IsPipe() ? "pipes, which the host cannot read back"
+                            : "images yet, so the subcapture would replay differently") +
+          ". Subcapture a range that starts before the object was created.");
+    }
+    if (m_AnalysisPass) {
+      m_Analysis.Used.insert(key);
+    }
+  }
+}
+
+void SubcaptureLayer::Discard() {
+  auto& session = stream::SubcaptureSession::Get();
+  if (!session.IsOpen()) {
+    Close();
+    return;
+  }
+  const std::filesystem::path path = session.GetPath();
+  Close();
+  std::error_code error;
+  std::filesystem::remove(path / STREAM_FILE_NAME, error);
 }
 
 void SubcaptureLayer::Pre(Command& command) {
   if (m_Stage == Stage::Done) {
     return;
+  }
+  if (m_Stage == Stage::InRange && m_Range.First > 1) {
+    CheckUses(command);
   }
   // A deferred call runs after StreamCommand was given the next command; its bytes are not
   // needed, as no deferred call gives an object its state.
@@ -108,31 +185,22 @@ void SubcaptureLayer::Pre(Command& command) {
 }
 
 void SubcaptureLayer::Post(Command& command) {
-  if (m_Stage == Stage::Recording && IsLaunch(command.GetId()) && m_LastLaunchKey != 0 &&
+  if (m_Stage == Stage::InRange && IsLaunch(command.GetId()) && m_LastLaunchKey != 0 &&
       command.m_Key == m_LastLaunchKey) {
     End(command);
   }
 }
 
 void SubcaptureLayer::End(const Command& launch) {
-  auto& session = stream::SubcaptureSession::Get();
-  // The calls of the range that return after it, then the work of the range on every queue,
-  // complete before the subcapture ends.
-  for (const auto& [threadId, key] : m_PendingCalls()) {
-    BlockingCallReturnedCommand returned(threadId, key);
-    returned.m_Key = session.CreateStateRestoreKey();
-    session.Record(BlockingCallReturnedCommandSerializer(returned));
+  if (m_AnalysisPass) {
+    m_Analysis.Write(m_AnalysisFile, m_Launches);
+    m_Stage = Stage::Done;
+    m_Data = nullptr;
+    LOG_INFO << "OpenCL subcapture: analysis written to '" << m_AnalysisFile
+             << "'. RUN AGAIN FOR SUBCAPTURE RECORDING.";
+    return;
   }
-  for (const GITSKey queue : m_Tracker.Live(HandleTypeIndex<cl_command_queue>())) {
-    clFinishCommand finish;
-    finish.m_Key = session.CreateStateRestoreKey();
-    finish.m_ThreadId = launch.m_ThreadId;
-    finish.m_command_queue.Key = queue;
-    session.Record(clFinishCommandSerializer(finish));
-    BlockingCallReturnedCommand returned(launch.m_ThreadId, finish.m_Key);
-    returned.m_Key = session.CreateStateRestoreKey();
-    session.Record(BlockingCallReturnedCommandSerializer(returned));
-  }
+  EndRange(m_Tracker, launch.m_ThreadId, m_PendingCalls());
   Close();
   LOG_INFO << "OpenCL subcapture: recording finished";
 }
@@ -147,16 +215,11 @@ void SubcaptureLayer::Finish() {
   if (m_Stage == Stage::Done) {
     return;
   }
-  const bool opened = m_Stage == Stage::Recording;
-  const std::filesystem::path path = stream::SubcaptureSession::Get().GetPath();
-  Close();
-  if (opened) {
-    std::error_code error;
-    std::filesystem::remove(path / STREAM_FILE_NAME, error);
-  }
-  LOG_ERROR << "OpenCL subcapture: the stream has " << m_Launches.Launches()
+  Discard();
+  LOG_ERROR << "OpenCL subcapture: the stream has " << m_LaunchCounter.Launches()
             << " kernel launches, but Common.Player.Subcapture.OpenCL.Launches ends at launch "
-            << m_Range.Last << ". No subcapture was written.";
+            << m_Range.Last << (m_AnalysisPass ? ". No analysis" : ". No subcapture")
+            << " was written.";
 }
 
 } // namespace gits::opencl
