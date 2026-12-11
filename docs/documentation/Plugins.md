@@ -60,7 +60,7 @@ Each list entry must match `IPlugin::getName()` / `Info.Name`. See [DirectX plug
 
 # Environment overrides
 
-Plugin settings in each folder’s `config.yml` can be overridden with environment variables without editing the install tree. This applies to **DirectX, Vulkan and OpenGL** plugins the same way.
+Plugin settings in each folder’s `config.yml` can be overridden with environment variables without editing the install tree. This applies to **DirectX, Vulkan, OpenGL and OpenCL** plugins the same way.
 
 Variables use the form `GITS_PLUGIN_<PLUGIN>_<KEY>=<value>`:
 
