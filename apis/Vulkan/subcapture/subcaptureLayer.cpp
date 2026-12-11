@@ -449,7 +449,8 @@ void SubcaptureLayer::DropSparseRangesBackedBy(uint64_t memoryKey) {
 void SubcaptureLayer::Post(vkFreeMemoryCommand& command) {
   // Before the AsBacking branch below: the pages are gone either way.
   DropSparseRangesBackedBy(command.m_memory.Key);
-  stream::SubcaptureSession::Get().RemoveExports(command.m_memory.Key);
+  stream::SubcaptureSession::Get().RemoveExports(
+      stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, command.m_memory.Key));
 
   // RestoreBlasChain needs the AS backing memory, so it is flagged Destroyed rather than
   // erased. Other memory is erased as before.
@@ -465,7 +466,9 @@ void SubcaptureLayer::Post(vkFreeMemoryCommand& command) {
 namespace {
 
 template <typename TCommand>
-void StoreExportCommand(StateTrackingService& stateTracking, const TCommand& command) {
+void StoreExportCommand(StateTrackingService& stateTracking,
+                        stream::VulkanObjectKind kind,
+                        const TCommand& command) {
   if (command.m_Return.Value != VK_SUCCESS || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
@@ -477,26 +480,27 @@ void StoreExportCommand(StateTrackingService& stateTracking, const TCommand& com
   exported.first = command.GetId();
   exported.second.resize(GetSize(command));
   Encode(command, exported.second.data());
-  stream::SubcaptureSession::Get().AddExport(command.m_Key, state->Key);
+  stream::SubcaptureSession::Get().AddExport(command.m_Key, stream::MakeObjectId(kind, state->Key));
 }
 
 } // namespace
 
 // The runner overwrites m_Return with the replay result, so the recorded one is read in Pre.
 void SubcaptureLayer::Pre(vkGetMemoryWin32HandleKHRCommand& command) {
-  StoreExportCommand(m_StateTracking, command);
+  StoreExportCommand(m_StateTracking, stream::VulkanObjectKind::DeviceMemory, command);
 }
 
 void SubcaptureLayer::Pre(vkGetSemaphoreWin32HandleKHRCommand& command) {
-  StoreExportCommand(m_StateTracking, command);
+  StoreExportCommand(m_StateTracking, stream::VulkanObjectKind::Semaphore, command);
   if (command.m_Return.Value != VK_SUCCESS || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
   auto* semaphore =
       m_StateTracking.GetState<SemaphoreState>(command.m_pGetWin32HandleInfo.HandleKeys[0]);
   if (semaphore && semaphore->IsBinary) {
-    stream::SubcaptureSession::Get().AddSemaphoreExport(command.m_Key, semaphore->Key,
-                                                        semaphore->IsSignaled);
+    stream::SubcaptureSession::Get().AddSemaphoreExport(
+        command.m_Key, stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, semaphore->Key),
+        semaphore->IsSignaled);
   }
 }
 #endif
@@ -857,7 +861,8 @@ void SubcaptureLayer::Post(vkCreateSemaphoreCommand& command) {
 }
 
 void SubcaptureLayer::Post(vkDestroySemaphoreCommand& command) {
-  stream::SubcaptureSession::Get().RemoveExports(command.m_semaphore.Key);
+  stream::SubcaptureSession::Get().RemoveExports(
+      stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, command.m_semaphore.Key));
   m_StateTracking.RemoveState(command.m_semaphore.Key);
 }
 

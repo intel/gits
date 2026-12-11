@@ -192,8 +192,9 @@ VkImageLayout RestoredLayout(const ImageState& image) {
   if (image.BoundMemoryKey == 0 || !IsReleasedToExternal(image)) {
     return image.CurrentLayout;
   }
-  const auto glLayout =
-      stream::SubcaptureSession::Get().GetHandBackLayout(image.BoundMemoryKey, image.MemoryOffset);
+  const auto glLayout = stream::SubcaptureSession::Get().GetHandBackLayout(
+      stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, image.BoundMemoryKey),
+      image.MemoryOffset);
   const auto layout = glLayout ? ImageLayoutFromGlLayout(*glLayout) : std::nullopt;
   return layout ? *layout : image.CurrentLayout;
 }
@@ -305,10 +306,11 @@ void StateTrackingService::ReportUnrestorableExportedContents() {
     }
   }
   for (auto& [key, restoredContents] : contents) {
+    const auto memory = stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, key);
     if (const auto reason = reasons.find(key); reason != reasons.end()) {
-      stream::SubcaptureSession::Get().SetContentsNotRestored(key, reason->second);
+      stream::SubcaptureSession::Get().SetContentsNotRestored(memory, reason->second);
     } else {
-      stream::SubcaptureSession::Get().SetRestoredContents(key, std::move(restoredContents));
+      stream::SubcaptureSession::Get().SetRestoredContents(memory, std::move(restoredContents));
     }
   }
 }
@@ -322,8 +324,9 @@ void StateTrackingService::ApplyHandBackLayouts() {
     if (!image.BoundMemoryKey || !IsReleasedToExternal(image)) {
       continue;
     }
-    const auto glLayout = stream::SubcaptureSession::Get().GetHandBackLayout(image.BoundMemoryKey,
-                                                                             image.MemoryOffset);
+    const auto glLayout = stream::SubcaptureSession::Get().GetHandBackLayout(
+        stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, image.BoundMemoryKey),
+        image.MemoryOffset);
     if (!glLayout) {
       continue;
     }
@@ -543,8 +546,10 @@ void StateTrackingService::RestoreState(bool writeMarkers) {
       // seeing it, so the session tracks the state of the shared payload.
       bool signaled = sem->IsSignaled;
       if (!sem->ExportCommands.empty()) {
-        signaled = stream::SubcaptureSession::Get().GetImportedSemaphoreSignaled(sem->Key).value_or(
-            signaled);
+        signaled = stream::SubcaptureSession::Get()
+                       .GetImportedSemaphoreSignaled(
+                           stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, sem->Key))
+                       .value_or(signaled);
       }
       if (sem->IsBinary && signaled) {
         semaphoresToSignal[sem->ParentKey].push_back(sem->Key);
@@ -6278,8 +6283,10 @@ void StateTrackingService::CheckReportedContentsRestored() const {
                               ? static_cast<const BufferState&>(*state->second).ContentRestored ||
                                     m_RestoredBufferContents.contains(reported.ResourceKey)
                               : static_cast<const ImageState&>(*state->second).ContentRestored;
-    if (restored || !stream::SubcaptureSession::Get().IsContentRequired(
-                        reported.MemoryKey, {reported.Offset, reported.Size})) {
+    if (restored ||
+        !stream::SubcaptureSession::Get().IsContentRequired(
+            stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, reported.MemoryKey),
+            {reported.Offset, reported.Size})) {
       continue;
     }
     throw std::runtime_error(

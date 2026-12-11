@@ -9,6 +9,7 @@
 #pragma once
 
 #include "commandSerializer.h"
+#include "crossApiObjects.h"
 #include "restoredContents.h"
 #include "streamHeader.h"
 #include "streamWriter.h"
@@ -102,44 +103,44 @@ public:
   void EndFrame(StreamHeader::Api api);
 
   // Exports that the other API may import, identified by the key of the exporting command, of the
-  // object `ownerKey`. The exporting API restores an export only while that object exists.
-  void AddExport(uint64_t exportKey, uint64_t ownerKey);
-  void RemoveExports(uint64_t ownerKey);
+  // object `owner`. The exporting API restores an export only while that object exists.
+  void AddExport(uint64_t exportKey, const ObjectId& owner);
+  void RemoveExports(const ObjectId& owner);
   bool IsExportRestored(uint64_t exportKey) const;
   // The exporting API reports in PrepareRestoreState the exported objects whose contents it cannot
   // restore. It restores first, so it is prepared before the importing API, which checks them.
-  void SetContentsNotRestored(uint64_t ownerKey, std::string reason);
+  void SetContentsNotRestored(const ObjectId& owner, std::string reason);
   // Why the contents of the object of export `exportKey` are not restored; nullptr when they are.
   const std::string* ContentsNotRestored(uint64_t exportKey) const;
   // The exporting API also reports, for each exported object it restores, which of its contents it
   // restores, as only the resources bound to it whose contents it reads back restore them.
-  void SetRestoredContents(uint64_t ownerKey, RestoredContents contents);
+  void SetRestoredContents(const ObjectId& owner, RestoredContents contents);
   // nullptr when the exporting API reported none for the object of export `exportKey`.
   const RestoredContents* GetRestoredContents(uint64_t exportKey) const;
   // The importing API reports in PrepareRestoreState the range of an object of export `exportKey`
   // that it relies on the exporting API to restore. The exporting API then fails its state restore
   // when it cannot restore a resource bound over that range.
   void RequireContents(uint64_t exportKey, ContentRange range);
-  bool IsContentRequired(uint64_t ownerKey, ContentRange range) const;
+  bool IsContentRequired(const ObjectId& owner, ContentRange range) const;
   // The layout in which the importing API hands an image back to the exporting API, identified by
   // the export of its object and its offset in that object. It is the OpenGL layout of
   // GL_EXT_semaphore that a semaphore signal names. The exporting API clears it when it releases
   // the image again, and reads it for an image released at the restore, whose layout it gives.
   void SetHandBackLayout(uint64_t exportKey, uint64_t offset, uint32_t layout);
-  void ClearHandBackLayout(uint64_t ownerKey, uint64_t offset);
-  std::optional<uint32_t> GetHandBackLayout(uint64_t ownerKey, uint64_t offset) const;
+  void ClearHandBackLayout(const ObjectId& owner, uint64_t offset);
+  std::optional<uint32_t> GetHandBackLayout(const ObjectId& owner, uint64_t offset) const;
 
   // Binary semaphores whose payload one API exports and the other imports, identified by the key
   // of the exporting command. Both APIs signal and wait on the shared payload, so only their
   // operations together give its state. It starts as the state of the semaphore at its first
   // export; then the exporting API reports the state of its semaphore, the importing API that of
   // its import.
-  void AddSemaphoreExport(uint64_t exportKey, uint64_t semaphoreKey, bool signaled);
+  void AddSemaphoreExport(uint64_t exportKey, const ObjectId& semaphore, bool signaled);
   void ImportSemaphore(uint64_t exportKey);
-  void SetSemaphoreSignaled(uint64_t semaphoreKey, bool signaled);
+  void SetSemaphoreSignaled(const ObjectId& semaphore, bool signaled);
   void SetImportedSemaphoreSignaled(uint64_t exportKey, bool signaled);
   // Returns nullopt for a semaphore that no other API imported.
-  std::optional<bool> GetImportedSemaphoreSignaled(uint64_t semaphoreKey) const;
+  std::optional<bool> GetImportedSemaphoreSignaled(const ObjectId& semaphore) const;
 
   static constexpr uint64_t STATE_RESTORE_KEY_MASK = uint64_t{1} << 63;
 
@@ -156,15 +157,15 @@ private:
     bool Imported{};
   };
   // The owner of each export, by export key.
-  std::unordered_map<uint64_t, uint64_t> m_Exports;
-  // The reason the contents are not restored, by owner key.
-  std::unordered_map<uint64_t, std::string> m_ContentsNotRestored;
-  // By owner key.
-  std::unordered_map<uint64_t, RestoredContents> m_RestoredContents;
-  // By owner key and offset.
-  std::map<std::pair<uint64_t, uint64_t>, uint32_t> m_HandBackLayouts;
-  std::unordered_map<uint64_t, uint64_t> m_SemaphoreExports;
-  std::unordered_map<uint64_t, SharedSemaphore> m_SharedSemaphores;
+  std::unordered_map<uint64_t, ObjectId> m_Exports;
+  // The reason the contents are not restored, by owner.
+  std::unordered_map<ObjectId, std::string, ObjectIdHash> m_ContentsNotRestored;
+  // By owner.
+  std::unordered_map<ObjectId, RestoredContents, ObjectIdHash> m_RestoredContents;
+  // By owner and offset.
+  std::map<std::pair<ObjectId, uint64_t>, uint32_t> m_HandBackLayouts;
+  std::unordered_map<uint64_t, ObjectId> m_SemaphoreExports;
+  std::unordered_map<ObjectId, SharedSemaphore, ObjectIdHash> m_SharedSemaphores;
 
   std::unique_ptr<StreamWriter> m_Writer;
   std::filesystem::path m_Path;

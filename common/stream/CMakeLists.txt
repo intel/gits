@@ -36,6 +36,7 @@ set(STREAM_SRC_HEADERS
   ${STREAM_HEADER_DIR}/commandId.h
   ${STREAM_HEADER_DIR}/streamCompressor.h
   ${STREAM_HEADER_DIR}/diskSpaceCheck.h
+  ${STREAM_HEADER_DIR}/crossApiObjects.h
   ${STREAM_HEADER_DIR}/externalHandleService.h
   ${STREAM_HEADER_DIR}/subcaptureSession.h
   ${STREAM_HEADER_DIR}/restoredContents.h
@@ -51,6 +52,7 @@ set(STREAM_SRC_SOURCES
   ${STREAM_SOURCE_DIR}/streamWriter.cpp
   ${STREAM_SOURCE_DIR}/streamCompressor.cpp
   ${STREAM_SOURCE_DIR}/diskSpaceCheck.cpp
+  ${STREAM_SOURCE_DIR}/crossApiObjects.cpp
   ${STREAM_SOURCE_DIR}/externalHandleService.cpp
   ${STREAM_SOURCE_DIR}/subcaptureSession.cpp
   ${STREAM_SOURCE_DIR}/removedApis.cpp
@@ -115,3 +117,12 @@ add_executable(stream_removed_apis_test
 )
 target_link_libraries(stream_removed_apis_test PRIVATE stream configuration log)
 set_target_properties(stream_removed_apis_test PROPERTIES FOLDER "common")
+
+# Host-only gate for the identities of objects across the APIs of a stream and the registry that
+# resolves the objects of one API for the commands of another. Run the executable; it prints
+# failures and exits non-zero.
+add_executable(stream_cross_api_objects_test
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/crossApiObjectsTest.cpp
+)
+target_link_libraries(stream_cross_api_objects_test PRIVATE stream configuration log)
+set_target_properties(stream_cross_api_objects_test PROPERTIES FOLDER "common")

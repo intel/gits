@@ -644,11 +644,13 @@ void ReplayCustomizationLayer::ClearHostVisibleMemory(vkAllocateMemoryCommand& c
 }
 
 void ReplayCustomizationLayer::Post(vkFreeMemoryCommand& command) {
-  stream::ExternalHandleService::Get().RemoveReplayedExports(command.m_memory.Key);
+  stream::ExternalHandleService::Get().RemoveReplayedExports(
+      stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, command.m_memory.Key));
 }
 
 void ReplayCustomizationLayer::Post(vkDestroySemaphoreCommand& command) {
-  stream::ExternalHandleService::Get().RemoveReplayedExports(command.m_semaphore.Key);
+  stream::ExternalHandleService::Get().RemoveReplayedExports(
+      stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, command.m_semaphore.Key));
 }
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
@@ -657,8 +659,10 @@ void ReplayCustomizationLayer::Post(vkGetMemoryWin32HandleKHRCommand& command) {
       command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
+  const auto owner = stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory,
+                                          command.m_pGetWin32HandleInfo.HandleKeys[0]);
   stream::ExternalHandleService::Get().AddReplayedExport(
-      command.m_pGetWin32HandleInfo.HandleKeys[0], command.m_Key, *command.m_pHandle.Value,
+      owner, command.m_Key, *command.m_pHandle.Value,
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 
@@ -667,8 +671,10 @@ void ReplayCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& command
       command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
+  const auto owner = stream::MakeObjectId(stream::VulkanObjectKind::Semaphore,
+                                          command.m_pGetWin32HandleInfo.HandleKeys[0]);
   stream::ExternalHandleService::Get().AddReplayedExport(
-      command.m_pGetWin32HandleInfo.HandleKeys[0], command.m_Key, *command.m_pHandle.Value,
+      owner, command.m_Key, *command.m_pHandle.Value,
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 #endif

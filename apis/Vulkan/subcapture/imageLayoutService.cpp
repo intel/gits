@@ -276,7 +276,9 @@ void ImageLayoutService::ApplyExternalOwner(uint64_t key, uint32_t family) {
     img->ExternalOwnerFamily = family;
     // A layout the external owner reported handing the image back in predates this release.
     if (IsExternalQueueFamily(family) && img->BoundMemoryKey) {
-      stream::SubcaptureSession::Get().ClearHandBackLayout(img->BoundMemoryKey, img->MemoryOffset);
+      stream::SubcaptureSession::Get().ClearHandBackLayout(
+          stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, img->BoundMemoryKey),
+          img->MemoryOffset);
     }
   } else if (auto* buffer = m_StateTracking.GetState<BufferState>(key)) {
     buffer->ExternalOwnerFamily = family;

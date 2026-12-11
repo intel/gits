@@ -83,9 +83,9 @@ bool IsLastHandle([[maybe_unused]] void* handle) {
 // A KMT handle names its object only while the object exists. An NT handle keeps the payload
 // alive after the object is destroyed, so its export is kept until it is closed.
 template <typename Exports>
-void RemoveExports(Exports& exports, uint64_t ownerKey) {
+void RemoveExports(Exports& exports, const ObjectId& owner) {
   auto removed = std::remove_if(exports.begin(), exports.end(), [&](auto& entry) {
-    if (entry.OwnerKey != ownerKey) {
+    if (entry.Owner != owner) {
       return false;
     }
     entry.OwnerDestroyed = true;
@@ -101,7 +101,7 @@ ExternalHandleService& ExternalHandleService::Get() {
   return *service;
 }
 
-void ExternalHandleService::AddRecordedExport(uint64_t ownerKey,
+void ExternalHandleService::AddRecordedExport(const ObjectId& owner,
                                               uint64_t exportKey,
                                               void* handle,
                                               bool ntHandle) {
@@ -121,12 +121,12 @@ void ExternalHandleService::AddRecordedExport(uint64_t ownerKey,
       return;
     }
   }
-  m_RecordedExports.push_back({ownerKey, exportKey, storedHandle, ntHandle});
+  m_RecordedExports.push_back({owner, exportKey, storedHandle, ntHandle});
 }
 
-void ExternalHandleService::RemoveRecordedExports(uint64_t ownerKey) {
+void ExternalHandleService::RemoveRecordedExports(const ObjectId& owner) {
   std::lock_guard lock(m_Mutex);
-  RemoveExports(m_RecordedExports, ownerKey);
+  RemoveExports(m_RecordedExports, owner);
   PruneRecordedExports();
 }
 
@@ -157,25 +157,34 @@ uint64_t ExternalHandleService::GetRecordedExportKey(void* handle, uint64_t impo
   std::lock_guard lock(m_Mutex);
   uint64_t exportKey = 0;
   for (const Export& entry : m_RecordedExports) {
-    if (entry.ExportKey < importKey && entry.ExportKey > exportKey &&
-        (entry.NtHandle ? IsSameObject(entry.Handle, handle) : entry.Handle == handle)) {
+    if (entry.ExportKey < importKey && entry.ExportKey > exportKey && IsExportOf(entry, handle)) {
       exportKey = entry.ExportKey;
     }
   }
   return exportKey;
 }
 
-void ExternalHandleService::AddReplayedExport(uint64_t ownerKey,
+bool ExternalHandleService::HasRecordedExport(void* handle) const {
+  std::lock_guard lock(m_Mutex);
+  return std::ranges::any_of(m_RecordedExports,
+                             [handle](const Export& entry) { return IsExportOf(entry, handle); });
+}
+
+bool ExternalHandleService::IsExportOf(const Export& entry, void* handle) {
+  return entry.NtHandle ? IsSameObject(entry.Handle, handle) : entry.Handle == handle;
+}
+
+void ExternalHandleService::AddReplayedExport(const ObjectId& owner,
                                               uint64_t exportKey,
                                               void* handle,
                                               bool ntHandle) {
   std::lock_guard lock(m_Mutex);
-  m_ReplayedExports.push_back({ownerKey, exportKey, handle, ntHandle});
+  m_ReplayedExports.push_back({owner, exportKey, handle, ntHandle});
 }
 
-void ExternalHandleService::RemoveReplayedExports(uint64_t ownerKey) {
+void ExternalHandleService::RemoveReplayedExports(const ObjectId& owner) {
   std::lock_guard lock(m_Mutex);
-  RemoveExports(m_ReplayedExports, ownerKey);
+  RemoveExports(m_ReplayedExports, owner);
 }
 
 void ExternalHandleService::CloseReplayedExports() {

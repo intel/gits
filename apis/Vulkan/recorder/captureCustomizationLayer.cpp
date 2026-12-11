@@ -134,11 +134,13 @@ void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
 }
 
 void CaptureCustomizationLayer::Post(vkFreeMemoryCommand& command) {
-  stream::ExternalHandleService::Get().RemoveRecordedExports(command.m_memory.Key);
+  stream::ExternalHandleService::Get().RemoveRecordedExports(
+      stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory, command.m_memory.Key));
 }
 
 void CaptureCustomizationLayer::Post(vkDestroySemaphoreCommand& command) {
-  stream::ExternalHandleService::Get().RemoveRecordedExports(command.m_semaphore.Key);
+  stream::ExternalHandleService::Get().RemoveRecordedExports(
+      stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, command.m_semaphore.Key));
 }
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
@@ -147,8 +149,10 @@ void CaptureCustomizationLayer::Post(vkGetMemoryWin32HandleKHRCommand& command) 
       !command.m_pGetWin32HandleInfo.Value || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
+  const auto owner = stream::MakeObjectId(stream::VulkanObjectKind::DeviceMemory,
+                                          command.m_pGetWin32HandleInfo.HandleKeys[0]);
   stream::ExternalHandleService::Get().AddRecordedExport(
-      command.m_pGetWin32HandleInfo.HandleKeys[0], command.m_Key, *command.m_pHandle.Value,
+      owner, command.m_Key, *command.m_pHandle.Value,
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 
@@ -157,8 +161,10 @@ void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& comman
       !command.m_pGetWin32HandleInfo.Value || command.m_pGetWin32HandleInfo.HandleKeys.empty()) {
     return;
   }
+  const auto owner = stream::MakeObjectId(stream::VulkanObjectKind::Semaphore,
+                                          command.m_pGetWin32HandleInfo.HandleKeys[0]);
   stream::ExternalHandleService::Get().AddRecordedExport(
-      command.m_pGetWin32HandleInfo.HandleKeys[0], command.m_Key, *command.m_pHandle.Value,
+      owner, command.m_Key, *command.m_pHandle.Value,
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 #endif // VK_USE_PLATFORM_WIN32_KHR

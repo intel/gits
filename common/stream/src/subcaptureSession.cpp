@@ -169,22 +169,22 @@ void SubcaptureSession::EndFrame(StreamHeader::Api api) {
   ++m_CurrentFrame;
 }
 
-void SubcaptureSession::AddExport(uint64_t exportKey, uint64_t ownerKey) {
-  m_Exports[exportKey] = ownerKey;
+void SubcaptureSession::AddExport(uint64_t exportKey, const ObjectId& owner) {
+  m_Exports[exportKey] = owner;
 }
 
-void SubcaptureSession::RemoveExports(uint64_t ownerKey) {
-  std::erase_if(m_Exports, [ownerKey](const auto& entry) { return entry.second == ownerKey; });
+void SubcaptureSession::RemoveExports(const ObjectId& owner) {
+  std::erase_if(m_Exports, [&owner](const auto& entry) { return entry.second == owner; });
   std::erase_if(m_HandBackLayouts,
-                [ownerKey](const auto& entry) { return entry.first.first == ownerKey; });
+                [&owner](const auto& entry) { return entry.first.first == owner; });
 }
 
 bool SubcaptureSession::IsExportRestored(uint64_t exportKey) const {
   return m_Exports.contains(exportKey);
 }
 
-void SubcaptureSession::SetContentsNotRestored(uint64_t ownerKey, std::string reason) {
-  m_ContentsNotRestored[ownerKey] = std::move(reason);
+void SubcaptureSession::SetContentsNotRestored(const ObjectId& owner, std::string reason) {
+  m_ContentsNotRestored[owner] = std::move(reason);
 }
 
 const std::string* SubcaptureSession::ContentsNotRestored(uint64_t exportKey) const {
@@ -196,8 +196,8 @@ const std::string* SubcaptureSession::ContentsNotRestored(uint64_t exportKey) co
   return reason != m_ContentsNotRestored.end() ? &reason->second : nullptr;
 }
 
-void SubcaptureSession::SetRestoredContents(uint64_t ownerKey, RestoredContents contents) {
-  m_RestoredContents[ownerKey] = std::move(contents);
+void SubcaptureSession::SetRestoredContents(const ObjectId& owner, RestoredContents contents) {
+  m_RestoredContents[owner] = std::move(contents);
 }
 
 const RestoredContents* SubcaptureSession::GetRestoredContents(uint64_t exportKey) const {
@@ -220,8 +220,8 @@ void SubcaptureSession::RequireContents(uint64_t exportKey, ContentRange range) 
   }
 }
 
-bool SubcaptureSession::IsContentRequired(uint64_t ownerKey, ContentRange range) const {
-  const auto contents = m_RestoredContents.find(ownerKey);
+bool SubcaptureSession::IsContentRequired(const ObjectId& owner, ContentRange range) const {
+  const auto contents = m_RestoredContents.find(owner);
   return contents != m_RestoredContents.end() && Overlaps(contents->second.Required, range);
 }
 
@@ -232,13 +232,13 @@ void SubcaptureSession::SetHandBackLayout(uint64_t exportKey, uint64_t offset, u
   }
 }
 
-void SubcaptureSession::ClearHandBackLayout(uint64_t ownerKey, uint64_t offset) {
-  m_HandBackLayouts.erase({ownerKey, offset});
+void SubcaptureSession::ClearHandBackLayout(const ObjectId& owner, uint64_t offset) {
+  m_HandBackLayouts.erase({owner, offset});
 }
 
-std::optional<uint32_t> SubcaptureSession::GetHandBackLayout(uint64_t ownerKey,
+std::optional<uint32_t> SubcaptureSession::GetHandBackLayout(const ObjectId& owner,
                                                              uint64_t offset) const {
-  const auto layout = m_HandBackLayouts.find({ownerKey, offset});
+  const auto layout = m_HandBackLayouts.find({owner, offset});
   if (layout == m_HandBackLayouts.end()) {
     return std::nullopt;
   }
@@ -246,10 +246,10 @@ std::optional<uint32_t> SubcaptureSession::GetHandBackLayout(uint64_t ownerKey,
 }
 
 void SubcaptureSession::AddSemaphoreExport(uint64_t exportKey,
-                                           uint64_t semaphoreKey,
+                                           const ObjectId& semaphore,
                                            bool signaled) {
-  m_SemaphoreExports[exportKey] = semaphoreKey;
-  m_SharedSemaphores.try_emplace(semaphoreKey, SharedSemaphore{signaled, false});
+  m_SemaphoreExports[exportKey] = semaphore;
+  m_SharedSemaphores.try_emplace(semaphore, SharedSemaphore{signaled, false});
 }
 
 void SubcaptureSession::ImportSemaphore(uint64_t exportKey) {
@@ -259,8 +259,8 @@ void SubcaptureSession::ImportSemaphore(uint64_t exportKey) {
   }
 }
 
-void SubcaptureSession::SetSemaphoreSignaled(uint64_t semaphoreKey, bool signaled) {
-  auto it = m_SharedSemaphores.find(semaphoreKey);
+void SubcaptureSession::SetSemaphoreSignaled(const ObjectId& semaphore, bool signaled) {
+  auto it = m_SharedSemaphores.find(semaphore);
   if (it != m_SharedSemaphores.end()) {
     it->second.Signaled = signaled;
   }
@@ -273,8 +273,9 @@ void SubcaptureSession::SetImportedSemaphoreSignaled(uint64_t exportKey, bool si
   }
 }
 
-std::optional<bool> SubcaptureSession::GetImportedSemaphoreSignaled(uint64_t semaphoreKey) const {
-  auto it = m_SharedSemaphores.find(semaphoreKey);
+std::optional<bool> SubcaptureSession::GetImportedSemaphoreSignaled(
+    const ObjectId& semaphore) const {
+  auto it = m_SharedSemaphores.find(semaphore);
   if (it == m_SharedSemaphores.end() || !it->second.Imported) {
     return std::nullopt;
   }

@@ -151,7 +151,8 @@ void SyncStateService::UnsignalBinarySemaphore(uint64_t semKey) {
   if (state && state->IsBinary) {
     state->IsSignaled = false;
     if (!state->ExportCommands.empty()) {
-      stream::SubcaptureSession::Get().SetSemaphoreSignaled(semKey, false);
+      stream::SubcaptureSession::Get().SetSemaphoreSignaled(
+          stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, semKey), false);
     }
   }
 }
@@ -163,7 +164,8 @@ void SyncStateService::SignalBinarySemaphore(uint64_t semKey) {
   if (state && state->IsBinary) {
     state->IsSignaled = true;
     if (!state->ExportCommands.empty()) {
-      stream::SubcaptureSession::Get().SetSemaphoreSignaled(semKey, true);
+      stream::SubcaptureSession::Get().SetSemaphoreSignaled(
+          stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, semKey), true);
     }
   }
 }
