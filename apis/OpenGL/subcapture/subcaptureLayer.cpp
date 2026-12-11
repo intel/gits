@@ -8,6 +8,7 @@
 
 #include "subcaptureLayer.h"
 
+#include "liveGl.h"
 #include "stateRestorer.h"
 
 #include <stdexcept>
@@ -69,6 +70,13 @@ void SubcaptureLayer::SwapEnded() {
 
 void SubcaptureLayer::PrepareRestoreState() {
   for (const auto& [key, object] : m_StateTracking.Objects()) {
+    if (object.Kind == GLObjectKind::Texture && object.View == nullptr && object.Target != 0 &&
+        FindTextureTarget(object.Target) == nullptr && IsRequiredByOtherApi(object.Kind, key)) {
+      stream::SubcaptureSession::Get().SetObjectNotRestored(
+          stream::MakeObjectId(stream::OpenGLObjectKind::Texture, key),
+          "the OpenGL state restore does not restore the contents of textures of the target " +
+              std::to_string(object.Target));
+    }
     if (object.ImportedExport != 0 &&
         !stream::SubcaptureSession::Get().IsExportRestored(object.ImportedExport)) {
       throw std::runtime_error(

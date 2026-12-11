@@ -58,16 +58,17 @@ void PlayerLayerManager::LoadLayers() {
   std::unique_ptr<SubcaptureLayer> subcaptureLayer;
   std::unique_ptr<RecordingLayer> recordingLayer;
   const auto& subcaptureCfg = Configurator::Get().common.player.subcapture;
-  const bool subcapture = subcaptureCfg.enabled && !subcaptureCfg.frames.empty();
+  const std::string frames = stream::SubcaptureSession::Frames();
+  const bool subcapture = subcaptureCfg.enabled && !frames.empty();
   // A subcapture first runs an analysis pass, which writes no stream, as on DirectX and Vulkan.
   // Optimize only decides whether the recording pass restores just the objects the analysis
   // found or every live object.
   if (subcapture && AnalyzerResults::NeedsAnalysis()) {
-    analyzerLayer = std::make_unique<AnalyzerLayer>(SubcaptureRange(subcaptureCfg.frames));
+    analyzerLayer = std::make_unique<AnalyzerLayer>(SubcaptureRange(frames));
     m_PreLayers.push_back(analyzerLayer.get());
     LOG_INFO << "Subcapture: analysis pass, run again to record the subcapture";
   } else if (subcapture) {
-    subcaptureLayer = std::make_unique<SubcaptureLayer>(SubcaptureRange(subcaptureCfg.frames));
+    subcaptureLayer = std::make_unique<SubcaptureLayer>(SubcaptureRange(frames));
     StateTrackingService* stateTracking = subcaptureLayer->GetRange().StartFrame() > 1
                                               ? &subcaptureLayer->GetStateTracking()
                                               : nullptr;

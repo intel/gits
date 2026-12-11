@@ -15,6 +15,7 @@
 #include "hdcVirtualizationService.h"
 #include "liveGl.h"
 #include "log.h"
+#include "subcaptureSession.h"
 #include "systemApi.h"
 #include "threadContextService.h"
 
@@ -764,6 +765,24 @@ GITSKey StateRestorer::KeyOf(GLObjectKind kind, GLuint name) {
   return key->second;
 }
 
+bool IsRequiredByOtherApi(GLObjectKind kind, GITSKey key) {
+  if (!stream::SubcaptureSession::IsShared()) {
+    return false;
+  }
+  const auto& session = stream::SubcaptureSession::Get();
+  switch (kind) {
+  case GLObjectKind::Buffer:
+    return session.IsObjectRequired(stream::MakeObjectId(stream::OpenGLObjectKind::Buffer, key));
+  case GLObjectKind::Texture:
+    return session.IsObjectRequired(stream::MakeObjectId(stream::OpenGLObjectKind::Texture, key));
+  case GLObjectKind::Renderbuffer:
+    return session.IsObjectRequired(
+        stream::MakeObjectId(stream::OpenGLObjectKind::Renderbuffer, key));
+  default:
+    return false;
+  }
+}
+
 void StateRestorer::CollectRequired(
     const std::map<GITSKey, std::shared_ptr<MakeCurrent>>& shareGroups) {
   const bool deleted = std::any_of(m_State.Objects().begin(), m_State.Objects().end(),
@@ -773,6 +792,12 @@ void StateRestorer::CollectRequired(
   }
   if (m_Analysis.Optimize()) {
     m_Required = m_Analysis.Objects();
+  }
+  // The objects another API of the stream made its objects of, which the analysis does not see.
+  for (const auto& [key, object] : m_State.Objects()) {
+    if (IsRequiredByOtherApi(object.Kind, key)) {
+      m_Required.insert(key);
+    }
   }
   // Shaders reach textures through handles in uniforms and buffers the analysis cannot follow,
   // and a handle can be all that keeps a deleted texture or sampler.

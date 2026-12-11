@@ -32,6 +32,10 @@ struct PixelFormat {
   size_t PixelSize;
 };
 
+// Whether another API of the stream made its objects of the object `key`, which is then restored
+// with its contents (see stream::SubcaptureSession::RequireObject).
+bool IsRequiredByOtherApi(GLObjectKind kind, GITSKey key);
+
 // Writes commands that recreate the replay's state at the start of the subcapture range. Objects
 // keep their stream keys, so the recorded commands of the range resolve them unchanged. Object
 // contents and context state are read back from the replay driver. An optimized restore creates

@@ -47,8 +47,8 @@ AnalyzerResults::AnalyzerResults() {
 // The subcaptures of a stream with several APIs run their analysis pass together.
 bool AnalyzerResults::NeedsAnalysis() {
   const auto& player = Configurator::Get().common.player;
-  return !stream::SubcaptureSession::IsAnalysisDone(player.streamDir, player.subcapture.frames,
-                                                    player.subcapture.optimize);
+  return !stream::SubcaptureSession::IsAnalysisDone(
+      player.streamDir, stream::SubcaptureSession::Frames(), player.subcapture.optimize);
 }
 
 void AnalyzerResults::Write(const std::unordered_set<GITSKey>& objects) {
@@ -71,7 +71,7 @@ void AnalyzerResults::Write(const std::unordered_set<GITSKey>& objects) {
 
 std::string AnalyzerResults::FileName() {
   const auto& player = Configurator::Get().common.player;
-  return stream::SubcaptureSession::AnalysisFileName(player.streamDir, player.subcapture.frames,
-                                                     stream::StreamHeader::Api::API_OPENGL);
+  return stream::SubcaptureSession::AnalysisFileName(
+      player.streamDir, stream::SubcaptureSession::Frames(), stream::StreamHeader::Api::API_OPENGL);
 }
 } // namespace gits::opengl
