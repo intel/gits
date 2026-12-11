@@ -108,6 +108,8 @@ class PointerEntriesTest(MetadataTestCase):
                            count_param='param_value_size_ret'))
         self.check('clCreateContext', 'properties', pointer(IN, LengthSourceKind.CUSTOM,
                                                             argument='PropertiesArgument'))
+        self.check('clEnqueueWriteBuffer', 'ptr', pointer(IN, LengthSourceKind.FIXED_COUNT,
+                                                          count=3))
 
     def test_unknown_command_or_parameter_is_rejected(self):
         with self.assertRaisesRegex(PointerMetadataError, 'clDoesNotExist is not a command'):
@@ -161,6 +163,11 @@ class PointerEntriesTest(MetadataTestCase):
                 pointer(IN, LengthSourceKind.NULL_TERMINATED, argument='TextArgument'),
                 pointer(IN, LengthSourceKind.NULL_TERMINATED, handles=True),
                 pointer(IN, LengthSourceKind.CUSTOM),
+                pointer(IN, LengthSourceKind.NULL_TERMINATED, count=3),
+                pointer(IN, LengthSourceKind.FIXED_COUNT),
+                pointer(IN, LengthSourceKind.FIXED_COUNT, count=0),
+                pointer(OUT, LengthSourceKind.FIXED_COUNT, count=3),
+                pointer(IN, LengthSourceKind.FIXED_COUNT, count=3, length_param='size'),
                 pointer(IN, LengthSourceKind.CUSTOM, argument='TextArgument',
                         captured_with=('length',)),
                 pointer(IN, LengthSourceKind.CUSTOM, argument='TextArgument',

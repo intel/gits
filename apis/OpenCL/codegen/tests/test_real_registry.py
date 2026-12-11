@@ -29,6 +29,7 @@ from command_routing import (
     object_parameter,
 )
 from command_ids import command_id_name
+from handle_metadata import HandleRole
 from command_support import (
     STREAM_TYPES,
     ArgumentKind,
@@ -44,7 +45,8 @@ from generator_dispatch import (
 )
 from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
-from generator_player import COMMANDS_WITHOUT_CALLBACK, generate_player_files, runner_replay
+from generator_player import (COMMANDS_WITHOUT_CALLBACK, CUSTOM_RUNNER_COMMANDS,
+                              generate_player_files, runner_replay)
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, generated_wrapper_commands,
                                 wrapper_capture)
 from generator_types import type_declaration
@@ -127,6 +129,31 @@ class RealRegistryTest(unittest.TestCase):
         for command in self.registry.commands:
             self.assertEqual(command.enabled, command.name in enabled, command.name)
 
+    def test_written_runners_map_the_handles_a_generated_runner_maps(self):
+        runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
+
+        def body_of(start):
+            start = runners.index(start)
+            return runners[start:runners.index('\n}\n', start)]
+
+        checked = 0
+        for name in CUSTOM_RUNNER_COMMANDS:
+            if not self.capture[name].enabled:
+                continue
+            try:
+                replay = runner_replay(self.registry.command(name), self.capture[name])
+            except ValueError:
+                continue
+            body = body_of(f'void {name}Runner::Run() {{')
+            # A runner that shares the body of another command maps the handles there.
+            for shared in ('RunCopy', 'RunFill', 'RunUsmFree'):
+                if f'{shared}(' in body:
+                    body += body_of(f'void {shared}(')
+            for update in replay.handle_updates:
+                self.assertIn(update, body, name)
+            checked += 1
+        self.assertGreater(checked, 10)
+
     def test_program_and_kernel_commands_are_replayed(self):
         def replay(name: str, **kwargs):
             return runner_replay(self.registry.command(name), self.capture[name], **kwargs)
@@ -194,6 +221,110 @@ class RealRegistryTest(unittest.TestCase):
         mapped = next(argument for argument in unmap.arguments if argument.name == 'mapped_ptr')
         self.assertEqual((mapped.kind, mapped.type), (ArgumentKind.CUSTOM, 'MappedPointerArgument'))
 
+    def test_origins_regions_and_colours_have_the_count_the_command_fixes(self):
+        expected = {
+            ('clEnqueueCopyImage', 'src_origin'): 3, ('clEnqueueCopyImage', 'dst_origin'): 3,
+            ('clEnqueueCopyImage', 'region'): 3, ('clEnqueueCopyBufferRect', 'region'): 3,
+            ('clEnqueueCopyImageToBuffer', 'src_origin'): 3,
+            ('clEnqueueCopyBufferToImage', 'dst_origin'): 3,
+            ('clEnqueueFillImage', 'origin'): 3, ('clEnqueueFillImage', 'fill_color'): 16,
+        }
+        for (command, name), count in expected.items():
+            with self.subTest(command=command, parameter=name):
+                self.assertTrue(self.capture[command].enabled)
+                argument = next(a for a in self.capture[command].arguments if a.name == name)
+                self.assertEqual((argument.kind, argument.pointer.count),
+                                 (ArgumentKind.ARRAY, count))
+        # The colour is bytes, whatever the format of the image.
+        color = next(a for a in self.capture['clEnqueueFillImage'].arguments
+                     if a.name == 'fill_color')
+        self.assertEqual(color.type, 'uint8_t')
+
+    def test_commands_that_create_objects_from_simple_arguments_are_enabled(self):
+        created = {
+            'clCreateSamplerWithProperties': 'return', 'clCreateBufferWithProperties': 'return',
+            'clCreateProgramWithIL': 'return', 'clCreateProgramWithBuiltInKernels': 'return',
+            'clLinkProgram': 'return', 'clCloneKernel': 'return',
+            'clCreateKernelsInProgram': 'kernels',
+        }
+        for command, name in created.items():
+            with self.subTest(command=command):
+                capture = self.capture[command]
+                self.assertTrue(capture.enabled, capture.unsupported)
+                argument = (capture.return_value if name == 'return' else
+                            next(a for a in capture.arguments if a.name == name))
+                self.assertEqual(argument.role, HandleRole.CREATE)
+
+    def test_kernels_a_program_creates_are_counted_by_what_the_driver_wrote(self):
+        kernels = next(a for a in self.capture['clCreateKernelsInProgram'].arguments
+                       if a.name == 'kernels')
+        self.assertEqual((kernels.pointer.length_param, kernels.pointer.count_param),
+                         ('num_kernels', 'num_kernels_ret'))
+        replay = runner_replay(self.registry.command('clCreateKernelsInProgram'),
+                               self.capture['clCreateKernelsInProgram'])
+        self.assertEqual(replay.after_success, ('UpdateCreatedHandles("clCreateKernelsInProgram", '
+                                                'command.m_kernels);',))
+
+    def test_a_command_that_may_use_host_memory_has_a_hand_written_runner(self):
+        # The driver uses the memory of CL_MEM_USE_HOST_PTR after the command returned, and
+        # the generated runner does not keep it.
+        for command in self.commands:
+            if self.capture[command.name].enabled and command.param('host_ptr') is not None:
+                self.assertIn(command.name, CUSTOM_RUNNER_COMMANDS)
+
+    def test_images_are_created_with_their_format_description_and_memory(self):
+        for command in ('clCreateImage', 'clCreateImageWithProperties', 'clCreateImage2D',
+                        'clCreateImage3D'):
+            with self.subTest(command=command):
+                capture = self.capture[command]
+                self.assertTrue(capture.enabled, capture.unsupported)
+                arguments = {a.name: a for a in capture.arguments}
+                self.assertEqual(arguments['image_format'].type, 'ImageFormatArgument')
+                self.assertEqual(arguments['host_ptr'].type, 'ImageHostMemoryArgument')
+                self.assertEqual(arguments['host_ptr'].pointer.captured_with[:2],
+                                 ('flags', 'image_format'))
+        description = next(a for a in self.capture['clCreateImage'].arguments
+                           if a.name == 'image_desc')
+        self.assertEqual(description.type, 'ImageDescArgument')
+        self.assertTrue(description.pointer.handles)
+
+    def test_devices_among_the_properties_of_memory_objects_are_objects(self):
+        for command in ('clCreateBufferWithProperties', 'clCreateImageWithProperties'):
+            with self.subTest(command=command):
+                properties = next(a for a in self.capture[command].arguments
+                                  if a.name == 'properties')
+                self.assertEqual(properties.type, 'MemPropertiesArgument')
+                self.assertTrue(properties.pointer.handles)
+
+    def test_supported_image_formats_are_an_array_with_a_count(self):
+        formats = next(a for a in self.capture['clGetSupportedImageFormats'].arguments
+                       if a.name == 'image_formats')
+        self.assertEqual((formats.kind, formats.type), (ArgumentKind.ARRAY, 'cl_image_format'))
+        replay = runner_replay(self.registry.command('clGetSupportedImageFormats'),
+                               self.capture['clGetSupportedImageFormats'])
+        self.assertIn('TrimOutput(command.m_image_formats, command.m_num_entries.Value, '
+                      'real_num_image_formats);', replay.after_success)
+
+    def test_regions_of_images_and_rectangles_are_read_written_and_mapped(self):
+        for command in ('clEnqueueReadImage', 'clEnqueueWriteImage', 'clEnqueueMapImage',
+                        'clEnqueueReadBufferRect', 'clEnqueueWriteBufferRect'):
+            with self.subTest(command=command):
+                self.assertTrue(self.capture[command].enabled, self.capture[command].unsupported)
+        for command in ('clEnqueueWriteImage', 'clEnqueueWriteBufferRect'):
+            ptr = next(a for a in self.capture[command].arguments if a.name == 'ptr')
+            self.assertEqual(ptr.type, 'HostRegionArgument')
+        # What a read fills and what a map returns are addresses of the application.
+        for command, name in (('clEnqueueReadImage', 'ptr'), ('clEnqueueReadBufferRect', 'ptr')):
+            ptr = next(a for a in self.capture[command].arguments if a.name == name)
+            self.assertEqual(ptr.kind, ArgumentKind.POINTER)
+        self.assertEqual(self.capture['clEnqueueMapImage'].return_value.kind,
+                         ArgumentKind.POINTER)
+        for command in ('clEnqueueReadImage', 'clEnqueueWriteImage', 'clEnqueueMapImage',
+                        'clEnqueueReadBufferRect', 'clEnqueueWriteBufferRect'):
+            self.assertIn(command, CUSTOM_RUNNER_COMMANDS)
+        self.assertIn('clEnqueueMapImage', CUSTOM_WRAPPER_COMMANDS)
+        self.assertIn('clEnqueueWriteImage', CUSTOM_WRAPPER_COMMANDS)
+
     def test_platforms_and_devices_go_through_their_selection(self):
         def after_success(name: str):
             return runner_replay(self.registry.command(name), self.capture[name]).after_success
@@ -233,8 +364,7 @@ class RealRegistryTest(unittest.TestCase):
             return [reason for reason, _ in self.capture[name].unsupported]
 
         self.assertEqual(lacks('clSVMAlloc'), [Unsupported.RETURN])
-        self.assertEqual(lacks('clCloneKernel'), [Unsupported.HANDLE])
-        self.assertIn(Unsupported.POINTER, lacks('clCreateImage'))
+        self.assertIn(Unsupported.POINTER, lacks('clCompileProgram'))
         # The value of a query whose handle and pointer values are not described.
         self.assertEqual(self.capture['clGetPipeInfo'].unsupported,
                          ((Unsupported.POINTER, 'param_value'),

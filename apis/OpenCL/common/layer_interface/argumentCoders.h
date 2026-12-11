@@ -169,6 +169,34 @@ void Decode(const char* src, uint64_t& offset, ArrayArgument<T>& arg) {
   DecodeElements(src, offset, arg.Data, count);
 }
 
+// ImageHostMemoryArgument, HostRegionArgument: as the array of bytes each is. The overloads
+// are needed: the templates for any argument, which copy the bytes of the object, match them
+// exactly, and those for an array only through its base class.
+
+inline uint64_t GetSize(const ImageHostMemoryArgument& arg) {
+  return GetSize(static_cast<const ArrayArgument<uint8_t>&>(arg));
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ImageHostMemoryArgument& arg) {
+  Encode(dest, offset, static_cast<const ArrayArgument<uint8_t>&>(arg));
+}
+
+inline void Decode(const char* src, uint64_t& offset, ImageHostMemoryArgument& arg) {
+  Decode(src, offset, static_cast<ArrayArgument<uint8_t>&>(arg));
+}
+
+inline uint64_t GetSize(const HostRegionArgument& arg) {
+  return GetSize(static_cast<const ArrayArgument<uint8_t>&>(arg));
+}
+
+inline void Encode(char* dest, uint64_t& offset, const HostRegionArgument& arg) {
+  Encode(dest, offset, static_cast<const ArrayArgument<uint8_t>&>(arg));
+}
+
+inline void Decode(const char* src, uint64_t& offset, HostRegionArgument& arg) {
+  Decode(src, offset, static_cast<ArrayArgument<uint8_t>&>(arg));
+}
+
 // HandleArrayArgument: the count, then the keys.
 
 template <typename T>
@@ -298,6 +326,47 @@ inline void Decode(const char* src, uint64_t& offset, ContextPropertiesArgument&
   }
 }
 
+// MemPropertiesArgument: the count, then the names and values in 64 bits each, with the keys
+// of DeviceKeys in the places of the devices.
+
+inline uint64_t GetSize(const MemPropertiesArgument& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint64_t) + static_cast<uint64_t>(arg.Value.size()) * sizeof(uint64_t);
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const MemPropertiesArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  std::vector<uint64_t> elements(arg.Value.begin(), arg.Value.end());
+  const std::vector<size_t> places = arg.DevicePlaces();
+  for (size_t i = 0; i < places.size() && i < arg.DeviceKeys.size(); ++i) {
+    elements[places[i]] = arg.DeviceKeys[i];
+  }
+  Encode(dest, offset, static_cast<uint64_t>(elements.size()));
+  EncodeElements(dest, offset, elements);
+}
+
+inline void Decode(const char* src, uint64_t& offset, MemPropertiesArgument& arg) {
+  arg.Value.clear();
+  arg.DeviceKeys.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t count{};
+  Decode(src, offset, count);
+  DecodeElements(src, offset, arg.Value, count);
+  // The keys stay in the places of the devices: a zero there would end a list of devices.
+  for (const size_t place : arg.DevicePlaces()) {
+    arg.DeviceKeys.push_back(static_cast<GITSKey>(arg.Value[place]));
+  }
+}
+
 // MappedPointerArgument: the address, whether there is data, then the count and that many
 // bytes.
 
@@ -324,6 +393,91 @@ inline void Decode(const char* src, uint64_t& offset, MappedPointerArgument& arg
     Decode(src, offset, count);
     DecodeElements(src, offset, arg.Data, count);
   }
+}
+
+// ImageFormatArgument: the channel order, then the data type, 32 bits each.
+
+inline uint64_t GetSize(const ImageFormatArgument& arg) {
+  return sizeof(uint8_t) + (arg.HasValue ? 2 * sizeof(uint32_t) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ImageFormatArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint32_t>(arg.Value.image_channel_order));
+  Encode(dest, offset, static_cast<uint32_t>(arg.Value.image_channel_data_type));
+}
+
+inline void Decode(const char* src, uint64_t& offset, ImageFormatArgument& arg) {
+  arg.Value = {};
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint32_t order{};
+  uint32_t type{};
+  Decode(src, offset, order);
+  Decode(src, offset, type);
+  arg.Value.image_channel_order = order;
+  arg.Value.image_channel_data_type = type;
+}
+
+// ImageDescArgument: the image type, the six sizes, each 64 bits wide, the number of mip
+// levels and of samples, then MemObjectKey.
+
+inline uint64_t GetSize(const ImageDescArgument& arg) {
+  return sizeof(uint8_t) +
+         (arg.HasValue ? 3 * sizeof(uint32_t) + 6 * sizeof(uint64_t) + sizeof(GITSKey) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ImageDescArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  const cl_image_desc& desc = arg.Value;
+  Encode(dest, offset, static_cast<uint32_t>(desc.image_type));
+  Encode(dest, offset, static_cast<uint64_t>(desc.image_width));
+  Encode(dest, offset, static_cast<uint64_t>(desc.image_height));
+  Encode(dest, offset, static_cast<uint64_t>(desc.image_depth));
+  Encode(dest, offset, static_cast<uint64_t>(desc.image_array_size));
+  Encode(dest, offset, static_cast<uint64_t>(desc.image_row_pitch));
+  Encode(dest, offset, static_cast<uint64_t>(desc.image_slice_pitch));
+  Encode(dest, offset, static_cast<uint32_t>(desc.num_mip_levels));
+  Encode(dest, offset, static_cast<uint32_t>(desc.num_samples));
+  Encode(dest, offset, arg.MemObjectKey);
+}
+
+inline void Decode(const char* src, uint64_t& offset, ImageDescArgument& arg) {
+  arg.Value = {};
+  arg.MemObjectKey = 0;
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint32_t type{};
+  uint32_t mipLevels{};
+  uint32_t samples{};
+  uint64_t sizes[6]{};
+  Decode(src, offset, type);
+  for (uint64_t& size : sizes) {
+    Decode(src, offset, size);
+  }
+  Decode(src, offset, mipLevels);
+  Decode(src, offset, samples);
+  Decode(src, offset, arg.MemObjectKey);
+  cl_image_desc& desc = arg.Value;
+  desc.image_type = type;
+  desc.image_width = static_cast<size_t>(sizes[0]);
+  desc.image_height = static_cast<size_t>(sizes[1]);
+  desc.image_depth = static_cast<size_t>(sizes[2]);
+  desc.image_array_size = static_cast<size_t>(sizes[3]);
+  desc.image_row_pitch = static_cast<size_t>(sizes[4]);
+  desc.image_slice_pitch = static_cast<size_t>(sizes[5]);
+  desc.num_mip_levels = mipLevels;
+  desc.num_samples = samples;
 }
 
 // BufferRegionArgument: the origin, then the size.

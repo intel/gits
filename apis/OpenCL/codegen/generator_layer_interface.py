@@ -75,6 +75,7 @@ def _initializer(argument: CapturedArgument, param: Parameter) -> str | None:
     length = {
         LengthSourceKind.SIBLING_PARAM: metadata.length_param,
         LengthSourceKind.SINGLE_ELEMENT: '1',
+        LengthSourceKind.FIXED_COUNT: str(metadata.count),
         LengthSourceKind.NULL_TERMINATED: 'NullTerminated',
         LengthSourceKind.ZERO_TERMINATED_LIST: 'ZeroTerminatedList',
     }[metadata.kind]

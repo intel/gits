@@ -40,6 +40,10 @@ from pointer_metadata import (
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset()
 
 
+# Structs of numbers without padding, of which a stream holds an array as it is: the elements
+# of what a query writes.
+STRUCT_ARRAY_TYPES: frozenset[str] = frozenset({'cl_image_format'})
+
 # The types whose width depends on the process, by the type a stream holds them in. A
 # stream holds a number of such a type, or of a type declared from one, in 64 bits.
 STREAM_TYPES: dict[str, str] = {'size_t': 'uint64_t', 'uintptr_t': 'uint64_t',
@@ -176,7 +180,10 @@ def _capture(command: Command, registry: Registry, supported_extensions: frozens
                 kind, type_name = ArgumentKind.HANDLE_ARRAY, param.base_type
         elif _is_number(param.base_type, registry):
             kind, type_name = ArgumentKind.ARRAY, stream_type(param.base_type, registry)
-        elif param.base_type == 'void' and metadata.kind == LengthSourceKind.SIBLING_PARAM:
+        elif param.base_type in STRUCT_ARRAY_TYPES:
+            kind, type_name = ArgumentKind.ARRAY, param.base_type
+        elif param.base_type == 'void' and metadata.kind in (LengthSourceKind.SIBLING_PARAM,
+                                                             LengthSourceKind.FIXED_COUNT):
             kind, type_name = ArgumentKind.ARRAY, 'uint8_t'
         else:
             unsupported.append((Unsupported.TYPE, param.name))

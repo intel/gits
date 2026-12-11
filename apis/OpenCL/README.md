@@ -16,7 +16,7 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 | Folder             | Contents |
 | ------------------ | -------- |
 | `codegen/`         | The code generator: Python modules, Mako templates, the supplementary registry and the generator tests. |
-| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, and `contextProperties.h`, which finds the platform in a list of context properties. |
+| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, `contextProperties.h`, which finds the platform in a list of context properties, and `memProperties.h`, which finds the devices in a list of the properties of a memory object. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
 | `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
 | `common/services/` | The mapping between the handles of the objects of an application and their keys in a stream, in both directions. |
@@ -358,7 +358,26 @@ it is by default. Otherwise it forwards the calls and records nothing.
   or `CL_MAP_WRITE_INVALIDATE_REGION`). The unmap of a region mapped for writing records
   the whole region before it calls the driver, so the stream has what the application wrote
   (`MappedPointerArgument`); the unmap of a region mapped for reading only records the
-  address only. Images are not mapped this way yet: `clEnqueueMapImage` is not enabled.
+  address only. Images are mapped the same way (see Images).
+- **Images.** `clCreateImage`, `clCreateImageWithProperties`, `clCreateImage2D` and
+  `clCreateImage3D` record the format (`ImageFormatArgument`), the description
+  (`ImageDescArgument`, which holds the key of the buffer or image an image is made of) and,
+  for an image created with `CL_MEM_USE_HOST_PTR` or `CL_MEM_COPY_HOST_PTR`, the memory the
+  image takes (`ImageHostMemoryArgument`). Its size comes from the description and from the
+  size of a pixel of the format (`common/layer_interface/imageSize.h`); for a format that
+  table lacks the recorder stops with an error, because it cannot copy the memory of the
+  image. Without host memory the format is not looked at, and the driver decides. The player
+  keeps the memory of an image created with `CL_MEM_USE_HOST_PTR` as long as the image
+  exists, as it does for a buffer. `clGetSupportedImageFormats` records the formats the
+  driver wrote.
+  The memory a command reads or writes for a region of an image takes as many bytes as the
+  region does, where the size of a pixel is what the driver reports for the image
+  (`common/dispatch/imageQuery.h`): the wrapper of `clEnqueueWriteImage` asks for it and copies
+  the memory, the player asks for it to size the memory a read fills. A rectangle of a buffer
+  (`clEnqueueReadBufferRect`, `clEnqueueWriteBufferRect`) needs only its own arguments.
+  `clEnqueueMapImage` is mapped like a buffer: the wrapper remembers the region, whose size
+  comes from the pitches the driver returned, and the unmap of a region mapped for writing
+  records it.
 - **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
   take and the counts of written elements. They need no OpenCL driver. Build the targets and
@@ -467,7 +486,9 @@ backends. The factory creates a runner for each command of the stream from its i
   passes it in place of the recorded one, after it copied what the stream holds of the
   region to it. A map is as blocking as it was recorded; the application waited for a
   non-blocking map before it wrote to the region, and so does the replay. An unmap of an
-  address the replay did not map passes a null pointer, so that it fails as it did.
+  address the replay did not map passes a null pointer, so that it fails as it did. The rows
+  and slices of a region of an image are copied one by one, as far apart as the pitches of
+  the recorded map and those of the replay say.
 - **Commands not replayed yet.** A command enabled for capture whose arguments the generated
   runners cannot pass is listed in `NOT_REPLAYED_COMMANDS` in `generator_player.py`, which is
   empty so far. With execution its runner throws an error that says so; without it the

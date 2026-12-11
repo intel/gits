@@ -28,10 +28,14 @@
 //
 // A stream holds a marker for a call of either of the two: they are not enabled for capture.
 //
-// clEnqueueMapBuffer and clEnqueueUnmapMemObject: what the application writes to a mapped
-// region reaches the driver through no command. The unmap of a region mapped for writing
-// holds the region as the application left it, which the player copies to the region it
-// mapped before it unmaps it; a region mapped for reading only is not written back.
+// clEnqueueWriteImage: the memory the command reads takes as many bytes as the region of the
+// image says, whose pixels have the size the driver reports for the image.
+//
+// clEnqueueMapBuffer, clEnqueueMapImage and clEnqueueUnmapMemObject: what the application
+// writes to a mapped region reaches the driver through no command. The unmap of a region
+// mapped for writing holds the region as the application left it, which the player copies to
+// the region it mapped before it unmaps it; a region mapped for reading only is not written
+// back.
 
 #include "recorderWrappers.h"
 
@@ -41,6 +45,7 @@
 #include "commandsAuto.h"
 #include "driverRouting.h"
 #include "handleArgumentUpdaters.h"
+#include "imageQuery.h"
 #include "kernelArgKindService.h"
 #include "log.h"
 #include "unsupportedCommand.h"
@@ -441,6 +446,126 @@ void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
   });
 }
 
+// The bytes of the region of `image` that a command reads or maps, or 0 if the driver does not
+// know the image or the region is empty. The pitches are those of the memory of the host.
+size_t ImageRegionBytes(cl_mem image, const size_t* region, size_t rowPitch, size_t slicePitch) {
+  ImageProperties properties;
+  if (region == nullptr || !QueryImageProperties(image, properties)) {
+    return 0;
+  }
+  return ImageEnqueueExtent(properties.ElementSize, properties.Type, region, rowPitch, slicePitch);
+}
+
+cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
+                                               cl_mem image,
+                                               cl_bool blocking_write,
+                                               const size_t* origin,
+                                               const size_t* region,
+                                               size_t input_row_pitch,
+                                               size_t input_slice_pitch,
+                                               const void* ptr,
+                                               cl_uint num_events_in_wait_list,
+                                               const cl_event* event_wait_list,
+                                               cl_event* event) noexcept {
+  return CallOrDie("clEnqueueWriteImage", [&] {
+    LogCommandName("clEnqueueWriteImage");
+    const auto realFunction = g_DispatchTable.clEnqueueWriteImage.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(command_queue, image, blocking_write, origin, region, input_row_pitch,
+                          input_slice_pitch, ptr, num_events_in_wait_list, event_wait_list, event);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueWriteImageCommand command(GetCurrentThreadId(), command_queue, image, blocking_write,
+                                       origin, region, input_row_pitch, input_slice_pitch, ptr,
+                                       num_events_in_wait_list, event_wait_list);
+    command.m_Key = key;
+    if (ptr != nullptr) {
+      const size_t bytes = ImageRegionBytes(image, region, input_row_pitch, input_slice_pitch);
+      command.m_ptr.Capture(static_cast<const uint8_t*>(ptr), bytes);
+    }
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_image);
+    UpdateHandle(manager, command.m_event_wait_list);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value =
+        realFunction(command_queue, image, blocking_write, origin, region, input_row_pitch,
+                     input_slice_pitch, ptr, num_events_in_wait_list, event_wait_list, event);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      command.m_event.Capture(event, 1);
+      UpdateOutputHandle(manager, command.m_event);
+    } else {
+      command.m_event.Capture(event, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
+void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
+                                            cl_mem image,
+                                            cl_bool blocking_map,
+                                            cl_map_flags map_flags,
+                                            const size_t* origin,
+                                            const size_t* region,
+                                            size_t* image_row_pitch,
+                                            size_t* image_slice_pitch,
+                                            cl_uint num_events_in_wait_list,
+                                            const cl_event* event_wait_list,
+                                            cl_event* event,
+                                            cl_int* errcode_ret) noexcept {
+  return CallOrDie("clEnqueueMapImage", [&] {
+    LogCommandName("clEnqueueMapImage");
+    const auto realFunction = g_DispatchTable.clEnqueueMapImage.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(command_queue, image, blocking_map, map_flags, origin, region,
+                          image_row_pitch, image_slice_pitch, num_events_in_wait_list,
+                          event_wait_list, event, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueMapImageCommand command(GetCurrentThreadId(), command_queue, image, blocking_map,
+                                     map_flags, origin, region, num_events_in_wait_list,
+                                     event_wait_list);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_image);
+    UpdateHandle(manager, command.m_event_wait_list);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    void* mapped = realFunction(command_queue, image, blocking_map, map_flags, origin, region,
+                                image_row_pitch, image_slice_pitch, num_events_in_wait_list,
+                                event_wait_list, event, errcode_ret);
+    command.m_Return.Value = reinterpret_cast<uintptr_t>(mapped);
+    command.m_errcode_ret.Capture(errcode_ret, 1);
+    if (mapped != nullptr) {
+      command.m_image_row_pitch.Capture(image_row_pitch, 1);
+      command.m_image_slice_pitch.Capture(image_slice_pitch, 1);
+      command.m_event.Capture(event, 1);
+      UpdateOutputHandle(manager, command.m_event);
+      // The pitches the driver returned are those of the mapped memory. The driver need not
+      // write the slice pitch for an image that has no slices.
+      const size_t rowPitch = image_row_pitch != nullptr ? *image_row_pitch : 0;
+      const size_t slicePitch = image_slice_pitch != nullptr ? *image_slice_pitch : 0;
+      const size_t bytes = ImageRegionBytes(image, region, rowPitch, slicePitch);
+      GetMappedRegions().Mapped(image, mapped, bytes, map_flags);
+    } else {
+      command.m_image_row_pitch.Capture(image_row_pitch, 0);
+      command.m_image_slice_pitch.Capture(image_slice_pitch, 0);
+      command.m_event.Capture(event, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return mapped;
+  });
+}
+
 // The region is read before the driver is called: once the unmap is enqueued, the driver may
 // take the region back at any time.
 cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queue,
@@ -499,6 +624,12 @@ void* GetCustomRecorderWrapper(const char* name) {
   }
   if (std::strcmp(name, "clEnqueueMapBuffer") == 0) {
     return CheckedWrapper<decltype(&::clEnqueueMapBuffer)>(&Wrapper_clEnqueueMapBuffer);
+  }
+  if (std::strcmp(name, "clEnqueueWriteImage") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueWriteImage)>(&Wrapper_clEnqueueWriteImage);
+  }
+  if (std::strcmp(name, "clEnqueueMapImage") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueMapImage)>(&Wrapper_clEnqueueMapImage);
   }
   if (std::strcmp(name, "clEnqueueUnmapMemObject") == 0) {
     return CheckedWrapper<decltype(&::clEnqueueUnmapMemObject)>(&Wrapper_clEnqueueUnmapMemObject);

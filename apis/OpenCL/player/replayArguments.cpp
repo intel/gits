@@ -24,6 +24,18 @@ void UpdateHandle(ContextPropertiesArgument& arg) {
   }
 }
 
+void UpdateHandle(MemPropertiesArgument& arg) {
+  const std::vector<size_t> places = arg.DevicePlaces();
+  for (size_t i = 0; i < places.size() && i < arg.DeviceKeys.size(); ++i) {
+    arg.Value[places[i]] = reinterpret_cast<cl_mem_properties>(
+        HandleMapService::Get().GetHandle<cl_device_id>(arg.DeviceKeys[i]));
+  }
+}
+
+void UpdateHandle(ImageDescArgument& arg) {
+  arg.Value.buffer = HandleMapService::Get().GetHandle<cl_mem>(arg.MemObjectKey);
+}
+
 void UpdateHandle(KernelArgValueArgument& arg) {
   void* handle = nullptr;
   switch (arg.ContentType) {

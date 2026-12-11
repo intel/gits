@@ -133,6 +133,11 @@ void PrintArgument(FastOStream& stream, const HandleArgument<T>& argument) {
   PrintKey(stream, argument.Key);
 }
 
+inline void PrintImageFormat(FastOStream& stream, const cl_image_format& format) {
+  stream << "{order=" << format.image_channel_order << ", type=" << format.image_channel_data_type
+         << "}";
+}
+
 // Text is printed as text, without the null character that ends it.
 template <typename T>
 void PrintArgument(FastOStream& stream, const ArrayArgument<T>& argument) {
@@ -148,6 +153,9 @@ void PrintArgument(FastOStream& stream, const ArrayArgument<T>& argument) {
       text.remove_suffix(1);
     }
     PrintText(stream, text);
+  } else if constexpr (std::is_same_v<T, cl_image_format>) {
+    PrintList(stream, argument.Data.size(),
+              [&](size_t index) { PrintImageFormat(stream, argument.Data[index]); });
   } else {
     PrintNumbers(stream, argument.Data);
   }
@@ -180,12 +188,60 @@ inline void PrintArgument(FastOStream& stream, const ContextPropertiesArgument& 
   PrintContextProperties(stream, argument.Value, argument.PlatformKey);
 }
 
+inline void PrintArgument(FastOStream& stream, const MemPropertiesArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  const std::vector<size_t> places = argument.DevicePlaces();
+  size_t device = 0;
+  PrintList(stream, argument.Value.size(), [&](size_t index) {
+    if (device < places.size() && places[device] == index) {
+      PrintKey(stream, device < argument.DeviceKeys.size() ? argument.DeviceKeys[device] : 0);
+      ++device;
+    } else {
+      PrintNumber(stream, argument.Value[index]);
+    }
+  });
+}
+
 inline void PrintArgument(FastOStream& stream, const MappedPointerArgument& argument) {
   PrintPointer(stream, argument.Value);
   if (argument.HasData) {
     stream << " ";
     PrintByteCount(stream, argument.Data.size());
   }
+}
+
+inline void PrintArgument(FastOStream& stream, const ImageHostMemoryArgument& argument) {
+  PrintArgument(stream, static_cast<const ArrayArgument<uint8_t>&>(argument));
+}
+
+inline void PrintArgument(FastOStream& stream, const HostRegionArgument& argument) {
+  PrintArgument(stream, static_cast<const ArrayArgument<uint8_t>&>(argument));
+}
+
+inline void PrintArgument(FastOStream& stream, const ImageFormatArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintImageFormat(stream, argument.Value);
+}
+
+inline void PrintArgument(FastOStream& stream, const ImageDescArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  const cl_image_desc& desc = argument.Value;
+  stream << "{type=" << desc.image_type << ", width=" << desc.image_width
+         << ", height=" << desc.image_height << ", depth=" << desc.image_depth
+         << ", array_size=" << desc.image_array_size << ", row_pitch=" << desc.image_row_pitch
+         << ", slice_pitch=" << desc.image_slice_pitch << ", mip_levels=" << desc.num_mip_levels
+         << ", samples=" << desc.num_samples << ", mem_object=";
+  PrintKey(stream, argument.MemObjectKey);
+  stream << "}";
 }
 
 inline void PrintArgument(FastOStream& stream, const BufferRegionArgument& argument) {

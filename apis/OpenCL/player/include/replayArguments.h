@@ -55,6 +55,12 @@ void UpdateHandle(HandleArrayArgument<T>& arg) {
 // The platform among the properties of a context.
 void UpdateHandle(ContextPropertiesArgument& arg);
 
+// The devices among the properties of a memory object.
+void UpdateHandle(MemPropertiesArgument& arg);
+
+// The buffer or image an image is made of.
+void UpdateHandle(ImageDescArgument& arg);
+
 // The memory object or sampler passed as the value of a kernel argument.
 void UpdateHandle(KernelArgValueArgument& arg);
 
@@ -78,6 +84,18 @@ T* InputPointer(HandleArrayArgument<T>& arg) {
 
 inline const cl_context_properties* InputPointer(const ContextPropertiesArgument& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
+}
+
+inline const cl_mem_properties* InputPointer(const MemPropertiesArgument& arg) {
+  return arg.HasValue ? arg.Value.data() : nullptr;
+}
+
+inline const cl_image_format* InputPointer(const ImageFormatArgument& arg) {
+  return arg.HasValue ? &arg.Value : nullptr;
+}
+
+inline const cl_image_desc* InputPointer(const ImageDescArgument& arg) {
+  return arg.HasValue ? &arg.Value : nullptr;
 }
 
 inline const cl_buffer_region* InputPointer(const BufferRegionArgument& arg) {
@@ -173,6 +191,16 @@ T* OutputCount(ArrayArgument<T>& arg, T& written, bool arrayRequested) {
     return OutputPointer(arg, 1);
   }
   return arrayRequested ? &written : nullptr;
+}
+
+// The elements of an array the command wrote, after it succeeded: as many as `written` says
+// if it is not null, and at most `capacity`.
+template <typename T, typename Count>
+void TrimOutput(ArrayArgument<T>& arg, size_t capacity, const Count* written) {
+  const size_t count = written ? std::min(capacity, static_cast<size_t>(*written)) : capacity;
+  if (arg.HasValue && count < arg.Data.size()) {
+    arg.Data.resize(count);
+  }
 }
 
 // The objects the command writes: room for `capacity` handles, and at least for as many

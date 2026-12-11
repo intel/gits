@@ -188,6 +188,30 @@ void TestContextProperties(CoderTest& test) {
              ContextPropertiesArgument(properties + 4).GetPlatform() == nullptr);
 }
 
+void TestMemProperties(CoderTest& test) {
+  const char* name = "memory properties";
+  const cl_mem_properties device = 0x4000;
+  const cl_mem_properties properties[] = {
+      CL_MEM_DEVICE_HANDLE_LIST_KHR, device, device + 1, CL_MEM_DEVICE_HANDLE_LIST_END_KHR,
+      CL_MEM_DEVICE_ID_INTEL,        device, 0,          99};
+  MemPropertiesArgument arg(properties);
+  test.Check(name, "the list ends with the name zero after the list of devices",
+             arg.Value.size() == 7);
+  test.Check(name, "the devices are found in their places",
+             arg.DevicePlaces() == std::vector<size_t>{1, 2, 5});
+  arg.DeviceKeys = {41, 42, 43};
+  test.Check(name, "the keys stand for the devices",
+             EncodeArgument(arg) ==
+                 Bytes(PRESENT, uint64_t{7}, uint64_t{CL_MEM_DEVICE_HANDLE_LIST_KHR}, uint64_t{41},
+                       uint64_t{42}, uint64_t{CL_MEM_DEVICE_HANDLE_LIST_END_KHR},
+                       uint64_t{CL_MEM_DEVICE_ID_INTEL}, uint64_t{43}, uint64_t{0}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<MemPropertiesArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(MemPropertiesArgument(nullptr)) == Bytes(ABSENT));
+}
+
 void TestBufferRegion(CoderTest& test) {
   const char* name = "buffer region";
   const cl_buffer_region region = {256, 0x100000000ull};
@@ -202,6 +226,158 @@ void TestBufferRegion(CoderTest& test) {
                  Bytes(ABSENT));
   test.Check(name, "a type that is not a region is not read through",
              EncodeArgument(BufferRegionArgument(&region, 0)) == Bytes(ABSENT));
+}
+
+void TestImageFormat(CoderTest& test) {
+  const char* name = "image format";
+  const cl_image_format format = {CL_RGBA, CL_UNORM_INT8};
+  const ImageFormatArgument arg(&format);
+  test.Check(name, "the order and the type are 32 bits wide each",
+             EncodeArgument(arg) == Bytes(PRESENT, uint32_t{CL_RGBA}, uint32_t{CL_UNORM_INT8}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<ImageFormatArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(ImageFormatArgument(nullptr)) == Bytes(ABSENT));
+
+  const std::vector<cl_image_format> formats = {{CL_R, CL_FLOAT}, {CL_RG, CL_HALF_FLOAT}};
+  ArrayArgument<cl_image_format> array(formats.data(), formats.size());
+  test.Check(name, "an array of them holds each as its two numbers",
+             EncodeArgument(array) == Bytes(PRESENT, uint64_t{2}, uint32_t{CL_R},
+                                            uint32_t{CL_FLOAT}, uint32_t{CL_RG},
+                                            uint32_t{CL_HALF_FLOAT}));
+}
+
+void TestImageDesc(CoderTest& test) {
+  const char* name = "image description";
+  cl_image_desc desc{};
+  desc.image_type = CL_MEM_OBJECT_IMAGE3D;
+  desc.image_width = 5;
+  desc.image_height = 6;
+  desc.image_depth = 7;
+  desc.image_array_size = 8;
+  desc.image_row_pitch = 9;
+  desc.image_slice_pitch = 10;
+  desc.num_mip_levels = 11;
+  desc.num_samples = 12;
+  ImageDescArgument arg(&desc);
+  arg.MemObjectKey = 0x100000001ull;
+  test.Check(name, "the type, six sizes of 64 bits, the counts and the key of the object",
+             EncodeArgument(arg) == Bytes(PRESENT, uint32_t{CL_MEM_OBJECT_IMAGE3D}, uint64_t{5},
+                                          uint64_t{6}, uint64_t{7}, uint64_t{8}, uint64_t{9},
+                                          uint64_t{10}, uint32_t{11}, uint32_t{12},
+                                          uint64_t{0x100000001ull}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<ImageDescArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(ImageDescArgument(nullptr)) == Bytes(ABSENT));
+}
+
+void TestImageSize(CoderTest& test) {
+  const char* name = "image size";
+  test.Check(name, "a pixel of an unpacked format has its channels",
+             ImageElementSize(CL_RGBA, CL_UNORM_INT8) == 4 &&
+                 ImageElementSize(CL_RG, CL_HALF_FLOAT) == 4 &&
+                 ImageElementSize(CL_R, CL_FLOAT) == 4 &&
+                 ImageElementSize(CL_RGBA, CL_SIGNED_INT32) == 16 &&
+                 ImageElementSize(CL_RGB, CL_UNORM_SHORT_565) == 2 &&
+                 ImageElementSize(CL_RGBx, CL_UNORM_INT_101010) == 4 &&
+                 ImageElementSize(CL_RGBA, CL_UNORM_INT_101010_2) == 4 &&
+                 ImageElementSize(CL_DEPTH, CL_FLOAT) == 4 &&
+                 ImageElementSize(CL_DEPTH_STENCIL, CL_UNORM_INT24) == 4);
+  test.Check(name, "a format the table lacks has no size",
+             ImageElementSize(CL_RGBA, CL_UNORM_SHORT_565) == 0 &&
+                 ImageElementSize(CL_RGB, CL_UNORM_INT_101010_2) == 0 &&
+                 ImageElementSize(0, CL_FLOAT) == 0 && ImageElementSize(CL_R, 0) == 0);
+  // 3 pixels of 4 bytes in a row, rows 16 bytes apart.
+  test.Check(name, "the last row is not padded", ImageRegionExtent(4, 3, 2, 1, 16, 0) == 28);
+  test.Check(name, "without pitches the rows follow each other",
+             ImageRegionExtent(4, 3, 2, 2, 0, 0) == 48);
+  test.Check(name, "slices are a pitch apart",
+             ImageRegionExtent(4, 3, 2, 3, 12, 100) == 2 * 100 + 12 + 12);
+  test.Check(name, "an empty region has no bytes", ImageRegionExtent(4, 0, 2, 1, 0, 0) == 0);
+  bool refused = false;
+  try {
+    (void)ImageRegionExtent(16, std::numeric_limits<size_t>::max() / 2, 1, 1, 0, 0);
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  test.Check(name, "a region too large for memory is refused", refused);
+
+  // The region of a 1D array counts its images in the second coordinate, a slice pitch apart.
+  const size_t arrayRegion[3] = {3, 2, 1};
+  test.Check(name, "the images of a 1D array are slices",
+             ImageEnqueueExtent(4, CL_MEM_OBJECT_IMAGE1D_ARRAY, arrayRegion, 0, 40) == 40 + 12 &&
+                 ImageEnqueueExtent(4, CL_MEM_OBJECT_IMAGE2D, arrayRegion, 0, 0) == 24);
+
+  const size_t origin[3] = {2, 1, 1};
+  const size_t rect[3] = {4, 2, 2};
+  // Rows of 10 bytes, slices of 30: the region starts at 1 * 30 + 1 * 10 + 2 = 42, and ends
+  // after 1 * 30 + 1 * 10 + 4 bytes.
+  test.Check(name, "a rectangle of host memory ends where its last row does",
+             HostRectBytes(origin, rect, 10, 30) == 42 + 44);
+  test.Check(name, "a rectangle without pitches uses the sizes of the region",
+             HostRectBytes(origin, rect, 0, 0) == 1 * 8 + 1 * 4 + 2 + (1 * 8 + 1 * 4 + 4));
+  const size_t none[3] = {4, 0, 2};
+  test.Check(name, "an empty rectangle takes nothing", HostRectBytes(origin, none, 0, 0) == 0);
+  const std::vector<uint8_t> hostMemory(100, 3);
+  test.Check(name, "the memory of a rectangle is copied from its start",
+             HostRegionArgument(hostMemory.data(), origin, rect, 10, 30).Data.size() == 86);
+  test.Check(name, "the memory of an image region is left to the wrapper",
+             !HostRegionArgument(hostMemory.data()).HasValue);
+
+  const cl_image_format rgba8 = {CL_RGBA, CL_UNORM_INT8};
+  cl_image_desc desc{};
+  desc.image_type = CL_MEM_OBJECT_IMAGE2D;
+  desc.image_width = 5;
+  desc.image_height = 4;
+  test.Check(name, "an image of rows", ImageHostMemorySize(rgba8, desc) == 80);
+  desc.image_row_pitch = 32;
+  test.Check(name, "an image of padded rows", ImageHostMemorySize(rgba8, desc) == 3 * 32 + 20);
+  desc.image_type = CL_MEM_OBJECT_IMAGE1D_ARRAY;
+  desc.image_row_pitch = 0;
+  desc.image_array_size = 3;
+  desc.image_slice_pitch = 64;
+  test.Check(name, "an array of 1D images", ImageHostMemorySize(rgba8, desc) == 2 * 64 + 20);
+  desc.image_type = CL_MEM_OBJECT_IMAGE1D_BUFFER;
+  test.Check(name, "an image made of a buffer has no host memory",
+             ImageHostMemorySize(rgba8, desc) == 0);
+  desc.image_type = CL_MEM_OBJECT_IMAGE2D;
+  refused = false;
+  try {
+    const cl_image_format unknown = {CL_RGBA, CL_UNORM_SHORT_565};
+    (void)ImageHostMemorySize(unknown, desc);
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  test.Check(name, "a format that has no size is refused", refused);
+
+  desc.image_row_pitch = 0;
+  desc.image_slice_pitch = 0;
+  desc.image_array_size = 0;
+  const std::vector<uint8_t> memory(80, 7);
+  test.Check(name, "memory is copied when the image is created with a copy of it",
+             ImageHostMemoryArgument(memory.data(), CL_MEM_COPY_HOST_PTR, &rgba8, &desc).Data ==
+                 memory);
+  test.Check(
+      name, "memory is copied when the image uses it",
+      ImageHostMemoryArgument(memory.data(), CL_MEM_USE_HOST_PTR, &rgba8, &desc).Data.size() == 80);
+  test.Check(name, "memory the command does not read is not copied",
+             !ImageHostMemoryArgument(memory.data(), 0, &rgba8, &desc).HasValue);
+  test.Check(name, "no pointer, no memory",
+             !ImageHostMemoryArgument(nullptr, CL_MEM_COPY_HOST_PTR, &rgba8, &desc).HasValue);
+  const cl_image_format unknown = {CL_RGBA, CL_UNORM_SHORT_565};
+  test.Check(name, "a format that has no size is left to the driver without host memory",
+             !ImageHostMemoryArgument(memory.data(), 0, &unknown, &desc).HasValue &&
+                 !ImageHostMemoryArgument(nullptr, CL_MEM_USE_HOST_PTR, &unknown, &desc).HasValue);
+  test.Check(
+      name, "clCreateImage2D takes the sizes as they are",
+      ImageHostMemoryArgument(memory.data(), CL_MEM_COPY_HOST_PTR, &rgba8, 5, 4, 0).Data.size() ==
+          80);
+  test.Check(name, "clCreateImage3D takes the sizes as they are",
+             ImageHostMemoryArgument(memory.data(), CL_MEM_COPY_HOST_PTR, &rgba8, 5, 2, 2, 0, 0)
+                     .Data.size() == 80);
 }
 
 void TestMappedPointer(CoderTest& test) {
@@ -391,7 +567,11 @@ int main(int argc, char** argv) {
   TestArrays(test);
   TestArrayOfArrays(test);
   TestContextProperties(test);
+  TestMemProperties(test);
   TestBufferRegion(test);
+  TestImageFormat(test);
+  TestImageDesc(test);
+  TestImageSize(test);
   TestMappedPointer(test);
   TestInfoQuery(test);
   TestKernelArgValue(test);

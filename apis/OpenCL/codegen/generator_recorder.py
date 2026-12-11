@@ -37,12 +37,18 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     # application wrote there before the driver takes the region back.
     'clEnqueueMapBuffer',
     'clEnqueueUnmapMemObject',
+    # As the buffer maps, and the pitches of the mapped region come from the driver.
+    'clEnqueueMapImage',
+    # The size of the memory is that of a region of the image, which takes the size of a pixel
+    # of the format of the image that the wrapper asks the driver for.
+    'clEnqueueWriteImage',
 })
 
 # Those of them whose wrappers record the command with its arguments. The command class
 # they use exists only while the command is enabled for capture.
 CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
-    'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject'})
+    'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject', 'clEnqueueMapImage',
+    'clEnqueueWriteImage'})
 
 
 def generated_wrapper_commands(

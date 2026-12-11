@@ -14,6 +14,33 @@
 
 namespace gits::opencl {
 
+void CopyToMappedRegion(const MappedRegion& region, const std::vector<uint8_t>& data) {
+  auto* const address = static_cast<uint8_t*>(region.Address);
+  if (!region.IsImage) {
+    std::copy(data.begin(), data.end(), address);
+    return;
+  }
+  if (region.RowBytes == 0) {
+    return;
+  }
+  const size_t recordedRowPitch =
+      region.RecordedRowPitch != 0 ? region.RecordedRowPitch : region.RowBytes;
+  const size_t recordedSlicePitch =
+      region.RecordedSlicePitch != 0 ? region.RecordedSlicePitch : recordedRowPitch * region.Rows;
+  const size_t rowPitch = region.RowPitch != 0 ? region.RowPitch : region.RowBytes;
+  const size_t slicePitch = region.SlicePitch != 0 ? region.SlicePitch : rowPitch * region.Rows;
+  for (size_t slice = 0; slice < region.Slices; ++slice) {
+    for (size_t row = 0; row < region.Rows; ++row) {
+      const size_t source = slice * recordedSlicePitch + row * recordedRowPitch;
+      if (source >= data.size()) {
+        return;
+      }
+      const size_t bytes = std::min(region.RowBytes, data.size() - source);
+      std::copy_n(data.data() + source, bytes, address + slice * slicePitch + row * rowPitch);
+    }
+  }
+}
+
 void HostMemoryService::KeepUntilFinished(GITSKey queue, std::vector<uint8_t> memory) {
   m_ByQueue[queue].push_back(std::move(memory));
 }
@@ -43,17 +70,17 @@ void HostMemoryService::Released(GITSKey key) {
   m_Mapped.erase(m_Mapped.lower_bound({key, 0}), m_Mapped.upper_bound({key, UINT64_MAX}));
 }
 
-void HostMemoryService::Mapped(GITSKey buffer, uint64_t recorded, void* address) {
-  m_Mapped[{buffer, recorded}].push_back(address);
+void HostMemoryService::Mapped(GITSKey memObject, uint64_t recorded, const MappedRegion& region) {
+  m_Mapped[{memObject, recorded}].push_back(region);
 }
 
-void* HostMemoryService::FindMapped(GITSKey buffer, uint64_t recorded) const {
-  const auto found = m_Mapped.find({buffer, recorded});
-  return found == m_Mapped.end() ? nullptr : found->second.back();
+const MappedRegion* HostMemoryService::FindMapped(GITSKey memObject, uint64_t recorded) const {
+  const auto found = m_Mapped.find({memObject, recorded});
+  return found == m_Mapped.end() ? nullptr : &found->second.back();
 }
 
-void HostMemoryService::Unmapped(GITSKey buffer, uint64_t recorded) {
-  const auto found = m_Mapped.find({buffer, recorded});
+void HostMemoryService::Unmapped(GITSKey memObject, uint64_t recorded) {
+  const auto found = m_Mapped.find({memObject, recorded});
   if (found == m_Mapped.end()) {
     return;
   }

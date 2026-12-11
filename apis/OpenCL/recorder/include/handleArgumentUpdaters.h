@@ -68,6 +68,20 @@ inline void UpdateHandle(CaptureManager& manager, ContextPropertiesArgument& arg
   arg.PlatformKey = GetHandleKey(manager, arg.GetPlatform());
 }
 
+// The devices among the properties of a memory object.
+inline void UpdateHandle(CaptureManager& manager, MemPropertiesArgument& arg) {
+  arg.DeviceKeys.clear();
+  for (const size_t place : arg.DevicePlaces()) {
+    arg.DeviceKeys.push_back(
+        GetHandleKey(manager, reinterpret_cast<cl_device_id>(arg.Value[place])));
+  }
+}
+
+// The buffer or image an image is made of.
+inline void UpdateHandle(CaptureManager& manager, ImageDescArgument& arg) {
+  arg.MemObjectKey = GetHandleKey(manager, arg.Value.buffer);
+}
+
 // The object of a clRelease* command. One whose creation was not observed and that no
 // stream has yet gets a key for this command only: the recorder cannot tell when such an
 // object ceases to exist, so it does not start to map its handle where the application

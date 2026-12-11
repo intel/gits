@@ -36,6 +36,9 @@ class LengthSourceKind(StrEnum):
     # without one the command writes every element.
     SIBLING_PARAM = 'sibling_param'
     SINGLE_ELEMENT = 'single_element'  # Exactly one element.
+    # A number of elements the command fixes: the three coordinates of an origin or a region,
+    # the sixteen bytes of a fill colour. Only a pointer the command reads has it.
+    FIXED_COUNT = 'fixed_count'
     NULL_TERMINATED = 'null_terminated'  # A string, up to and including its terminator.
     # Name and value pairs, up to and including the name zero that ends the list.
     ZERO_TERMINATED_LIST = 'zero_terminated_list'
@@ -60,6 +63,8 @@ class PointerMetadata:
     # INFO_QUERY, and OUT SIBLING_PARAM unless the command writes every element: the pointer
     # parameter through which the command reports the count it wrote.
     count_param: str | None = None
+    # FIXED_COUNT: the number of elements.
+    count: int | None = None
     # IN SIBLING_PARAM: C++ condition on the parameters of the command under which it reads
     # through the pointer at all.
     condition: str | None = None
@@ -91,6 +96,10 @@ def _in_array(length_param: str, condition: str | None = None) -> PointerMetadat
     return _in(LengthSourceKind.SIBLING_PARAM, length_param=length_param, condition=condition)
 
 
+def _in_fixed(count: int) -> PointerMetadata:
+    return _in(LengthSourceKind.FIXED_COUNT, count=count)
+
+
 def _out_array(length_param: str, count_param: str) -> PointerMetadata:
     return _out(LengthSourceKind.SIBLING_PARAM, length_param=length_param,
                 count_param=count_param)
@@ -98,6 +107,13 @@ def _out_array(length_param: str, count_param: str) -> PointerMetadata:
 
 _CONTEXT_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='ContextPropertiesArgument',
                           handles=True)
+
+# The properties of a memory object end with the name zero; some of their values are devices.
+_MEM_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='MemPropertiesArgument', handles=True)
+
+_IMAGE_FORMAT = _in(LengthSourceKind.CUSTOM, argument='ImageFormatArgument')
+# An image can be made of a buffer or of another image, which the description names.
+_IMAGE_DESC = _in(LengthSourceKind.CUSTOM, argument='ImageDescArgument', handles=True)
 
 # Pointer parameters by (command, parameter).
 POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
@@ -142,6 +158,32 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clEnqueueNDRangeKernel', 'global_work_size'): _in_array('work_dim'),
     ('clEnqueueNDRangeKernel', 'local_work_size'): _in_array('work_dim'),
     ('clEnqueueWriteBuffer', 'ptr'): _in_array('size'),
+    # The memory of a region of an image or a rectangle of a buffer takes more than one count
+    # tells: the sizes of the region and the pitches do. A rectangle is copied by the argument
+    # from its own description; the wrapper of a command that writes an image asks the driver
+    # for the size of a pixel (see recorderWrappersCustom.cpp).
+    ('clEnqueueWriteImage', 'ptr'): _in(LengthSourceKind.CUSTOM, argument='HostRegionArgument'),
+    ('clEnqueueWriteBufferRect', 'ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='HostRegionArgument',
+        captured_with=('host_origin', 'region', 'host_row_pitch', 'host_slice_pitch')),
+    ('clEnqueueReadImage', 'ptr'): _out(LengthSourceKind.OPAQUE),
+    ('clEnqueueReadBufferRect', 'ptr'): _out(LengthSourceKind.OPAQUE),
+    ('clEnqueueMapImage', RETURN): _out(LengthSourceKind.OPAQUE),
+    # The pitches of the mapped region, which the driver chooses.
+    ('clEnqueueMapImage', 'image_row_pitch'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clEnqueueMapImage', 'image_slice_pitch'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clEnqueueMapImage', 'origin'): _in_fixed(3),
+    ('clEnqueueMapImage', 'region'): _in_fixed(3),
+    ('clEnqueueReadImage', 'origin'): _in_fixed(3),
+    ('clEnqueueReadImage', 'region'): _in_fixed(3),
+    ('clEnqueueWriteImage', 'origin'): _in_fixed(3),
+    ('clEnqueueWriteImage', 'region'): _in_fixed(3),
+    ('clEnqueueReadBufferRect', 'buffer_origin'): _in_fixed(3),
+    ('clEnqueueReadBufferRect', 'host_origin'): _in_fixed(3),
+    ('clEnqueueReadBufferRect', 'region'): _in_fixed(3),
+    ('clEnqueueWriteBufferRect', 'buffer_origin'): _in_fixed(3),
+    ('clEnqueueWriteBufferRect', 'host_origin'): _in_fixed(3),
+    ('clEnqueueWriteBufferRect', 'region'): _in_fixed(3),
     # The command copies the pattern before it returns.
     ('clEnqueueFillBuffer', 'pattern'): _in_array('pattern_size'),
     # The command may fill the memory after it returned, so its content is not captured.
@@ -152,6 +194,72 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clEnqueueUnmapMemObject', 'mapped_ptr'): _in(
         LengthSourceKind.CUSTOM, argument='MappedPointerArgument'),
     ('clWaitForEvents', 'event_list'): _in_array('num_events'),
+    ('clEnqueueWaitForEvents', 'event_list'): _in_array('num_events'),
+    ('clEnqueueMigrateMemObjects', 'mem_objects'): _in_array('num_mem_objects'),
+    # The properties of a new object end with the name zero, as those of a command queue.
+    ('clCreateSamplerWithProperties', 'sampler_properties'):
+        _in(LengthSourceKind.ZERO_TERMINATED_LIST),
+    ('clCreateBufferWithProperties', 'properties'): _MEM_PROPERTIES,
+    ('clCreateBufferWithProperties', 'host_ptr'): _in_array(
+        'size', condition='(flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0'),
+    # An intermediate language module has the length the application gave.
+    ('clCreateProgramWithIL', 'il'): _in_array('length'),
+    ('clCreateProgramWithBuiltInKernels', 'device_list'): _in_array('num_devices'),
+    ('clCreateProgramWithBuiltInKernels', 'kernel_names'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clSetProgramSpecializationConstant', 'spec_value'): _in_array('spec_size'),
+    ('clLinkProgram', 'device_list'): _in_array('num_devices'),
+    ('clLinkProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clLinkProgram', 'input_programs'): _in_array('num_input_programs'),
+    ('clCreateKernelsInProgram', 'kernels'): _out_array('num_kernels', 'num_kernels_ret'),
+    ('clCreateKernelsInProgram', 'num_kernels_ret'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clGetKernelSuggestedLocalWorkSize', 'global_work_offset'): _in_array('work_dim'),
+    ('clGetKernelSuggestedLocalWorkSize', 'global_work_size'): _in_array('work_dim'),
+    ('clGetKernelSuggestedLocalWorkSize', 'suggested_local_work_size'): _out(
+        LengthSourceKind.SIBLING_PARAM, length_param='work_dim'),
+    # The properties the queue had before the command changed them.
+    ('clSetCommandQueueProperty', 'old_properties'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # The format of the pixels and the description of an image, and the memory the application
+    # gives to an image created with CL_MEM_USE_HOST_PTR or CL_MEM_COPY_HOST_PTR, which takes
+    # as many bytes as the two say.
+    ('clCreateImage', 'image_format'): _IMAGE_FORMAT,
+    ('clCreateImage', 'image_desc'): _IMAGE_DESC,
+    ('clCreateImage', 'host_ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
+        captured_with=('flags', 'image_format', 'image_desc')),
+    ('clCreateImageWithProperties', 'properties'): _MEM_PROPERTIES,
+    ('clCreateImageWithProperties', 'image_format'): _IMAGE_FORMAT,
+    ('clCreateImageWithProperties', 'image_desc'): _IMAGE_DESC,
+    ('clCreateImageWithProperties', 'host_ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
+        captured_with=('flags', 'image_format', 'image_desc')),
+    ('clCreateImage2D', 'image_format'): _IMAGE_FORMAT,
+    ('clCreateImage2D', 'host_ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
+        captured_with=('flags', 'image_format', 'image_width', 'image_height',
+                       'image_row_pitch')),
+    ('clCreateImage3D', 'image_format'): _IMAGE_FORMAT,
+    ('clCreateImage3D', 'host_ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
+        captured_with=('flags', 'image_format', 'image_width', 'image_height', 'image_depth',
+                       'image_row_pitch', 'image_slice_pitch')),
+    ('clGetSupportedImageFormats', 'image_formats'): _out_array('num_entries',
+                                                                'num_image_formats'),
+    ('clGetSupportedImageFormats', 'num_image_formats'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # Origins and regions are three coordinates, whatever the dimension of the image.
+    ('clEnqueueCopyImage', 'src_origin'): _in_fixed(3),
+    ('clEnqueueCopyImage', 'dst_origin'): _in_fixed(3),
+    ('clEnqueueCopyImage', 'region'): _in_fixed(3),
+    ('clEnqueueCopyImageToBuffer', 'src_origin'): _in_fixed(3),
+    ('clEnqueueCopyImageToBuffer', 'region'): _in_fixed(3),
+    ('clEnqueueCopyBufferToImage', 'dst_origin'): _in_fixed(3),
+    ('clEnqueueCopyBufferToImage', 'region'): _in_fixed(3),
+    ('clEnqueueCopyBufferRect', 'src_origin'): _in_fixed(3),
+    ('clEnqueueCopyBufferRect', 'dst_origin'): _in_fixed(3),
+    ('clEnqueueCopyBufferRect', 'region'): _in_fixed(3),
+    # Four components of 32 bits, whatever the format of the image.
+    ('clEnqueueFillImage', 'fill_color'): _in_fixed(16),
+    ('clEnqueueFillImage', 'origin'): _in_fixed(3),
+    ('clEnqueueFillImage', 'region'): _in_fixed(3),
 }
 
 
@@ -224,6 +332,12 @@ def _check_entry(command: Command, param: Parameter, metadata: PointerMetadata) 
             raise PointerMetadataError(
                 f'{where}: {what} {name!r} must {"" if pointer else "not "}be a pointer')
 
+    if metadata.kind == LengthSourceKind.FIXED_COUNT:
+        if metadata.direction != PointerDirection.IN or not metadata.count or metadata.count < 0:
+            raise PointerMetadataError(f'{where}: only a pointer the command reads has a fixed '
+                                       f'count, which is positive')
+    elif metadata.count is not None:
+        raise PointerMetadataError(f'{where}: only a fixed count pointer has a count')
     counted = metadata.kind in (LengthSourceKind.SIBLING_PARAM, LengthSourceKind.INFO_QUERY)
     reported = counted and metadata.direction == PointerDirection.OUT and (
         metadata.kind == LengthSourceKind.INFO_QUERY or metadata.count_param is not None)

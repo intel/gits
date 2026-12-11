@@ -56,10 +56,21 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateSubBuffer', RETURN): HandleRole.CREATE,
     # The driver keeps the buffer as long as one of its sub-buffers exists.
     ('clCreateSubBuffer', 'buffer'): HandleRole.PARENT,
+    ('clCreateImage', RETURN): HandleRole.CREATE,
+    ('clCreateImageWithProperties', RETURN): HandleRole.CREATE,
+    ('clCreateImage2D', RETURN): HandleRole.CREATE,
+    ('clCreateImage3D', RETURN): HandleRole.CREATE,
     ('clCreateSampler', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithSource', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithBinary', RETURN): HandleRole.CREATE,
     ('clCreateKernel', RETURN): HandleRole.CREATE,
+    ('clCloneKernel', RETURN): HandleRole.CREATE,
+    ('clCreateKernelsInProgram', 'kernels'): HandleRole.CREATE,
+    ('clCreateSamplerWithProperties', RETURN): HandleRole.CREATE,
+    ('clCreateBufferWithProperties', RETURN): HandleRole.CREATE,
+    ('clCreateProgramWithIL', RETURN): HandleRole.CREATE,
+    ('clCreateProgramWithBuiltInKernels', RETURN): HandleRole.CREATE,
+    ('clLinkProgram', RETURN): HandleRole.CREATE,
     ('clCreateUserEvent', RETURN): HandleRole.CREATE,
 }
 

@@ -10,6 +10,7 @@
 
 #include "arguments.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <unordered_map>
@@ -17,6 +18,28 @@
 #include <vector>
 
 namespace gits::opencl {
+
+// A region the driver of the replay mapped. The rows and slices of a region of an image lie
+// as far apart as the pitches tell, which the driver that recorded and the driver of the
+// replay each chose; the stream holds the region as the first one laid it out. A region of a
+// buffer has no rows, and one of an image whose pixels the driver did not describe none that
+// can be copied.
+struct MappedRegion {
+  void* Address{};
+  bool IsImage{};
+  size_t RowBytes{};
+  size_t Rows{};
+  size_t Slices{};
+  size_t RecordedRowPitch{};
+  size_t RecordedSlicePitch{};
+  size_t RowPitch{};
+  size_t SlicePitch{};
+};
+
+// Copies `data`, what the stream holds of a region, to the region the replay mapped. The
+// rows of an image are copied one by one, and nothing is written beyond the last row of the
+// mapped region or read beyond the end of `data`.
+void CopyToMappedRegion(const MappedRegion& region, const std::vector<uint8_t>& data);
 
 // Host memory of the player that the driver reads or writes after the command it was given
 // to returned. A runner, and the command it holds, is destroyed once the stream reader ran
@@ -54,22 +77,22 @@ public:
   // mapped.
   void Released(GITSKey key);
 
-  // The driver mapped a region of the buffer `buffer` at `address`, where the map of the
-  // stream returned `recorded`. A driver may map several regions of a buffer at one
+  // The driver mapped a region of the memory object `memObject` at `address`, where the map
+  // of the stream returned `recorded`. A driver may map several regions of an object at one
   // address; the unmap of that address unmaps the most recent of them.
-  void Mapped(GITSKey buffer, uint64_t recorded, void* address);
+  void Mapped(GITSKey memObject, uint64_t recorded, const MappedRegion& region);
 
-  // Where the region of `buffer` the map of the stream returned `recorded` for is mapped, or
-  // null if it is not.
-  void* FindMapped(GITSKey buffer, uint64_t recorded) const;
+  // The region of `memObject` the map of the stream returned `recorded` for, or null if it is
+  // not mapped.
+  const MappedRegion* FindMapped(GITSKey memObject, uint64_t recorded) const;
 
-  // The region of `buffer` at `recorded` was unmapped.
-  void Unmapped(GITSKey buffer, uint64_t recorded);
+  // The region of `memObject` at `recorded` was unmapped.
+  void Unmapped(GITSKey memObject, uint64_t recorded);
 
 private:
   std::unordered_map<GITSKey, std::vector<std::vector<uint8_t>>> m_ByQueue;
   std::unordered_map<GITSKey, std::vector<uint8_t>> m_ByBuffer;
-  std::map<std::pair<GITSKey, uint64_t>, std::vector<void*>> m_Mapped;
+  std::map<std::pair<GITSKey, uint64_t>, std::vector<MappedRegion>> m_Mapped;
   std::vector<std::vector<uint8_t>> m_Released;
 };
 

@@ -30,6 +30,7 @@ add_library(OpenCL_layer_interface STATIC
   arguments.h
   command.h
   commandsCustom.h
+  imageSize.h
   layerBase.h
 )
 

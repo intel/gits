@@ -80,6 +80,15 @@ inline bool Equal(const ContextPropertiesArgument& a, const ContextPropertiesArg
          WithoutPlatform(a.Value) == b.Value && b.GetPlatform() == nullptr;
 }
 
+inline bool Equal(const MemPropertiesArgument& a, const MemPropertiesArgument& b) {
+  std::vector<cl_mem_properties> withKeys = a.Value;
+  const std::vector<size_t> places = a.DevicePlaces();
+  for (size_t i = 0; i < places.size() && i < a.DeviceKeys.size(); ++i) {
+    withKeys[places[i]] = a.DeviceKeys[i];
+  }
+  return a.HasValue == b.HasValue && a.DeviceKeys == b.DeviceKeys && withKeys == b.Value;
+}
+
 inline bool Equal(const MappedPointerArgument& a, const MappedPointerArgument& b) {
   return a.Value == b.Value && a.HasData == b.HasData && a.Data == b.Data;
 }
@@ -87,6 +96,22 @@ inline bool Equal(const MappedPointerArgument& a, const MappedPointerArgument& b
 inline bool Equal(const BufferRegionArgument& a, const BufferRegionArgument& b) {
   return a.HasValue == b.HasValue && a.Value.origin == b.Value.origin &&
          a.Value.size == b.Value.size;
+}
+
+inline bool Equal(const ImageFormatArgument& a, const ImageFormatArgument& b) {
+  return a.HasValue == b.HasValue && a.Value == b.Value;
+}
+
+inline bool Equal(const ImageDescArgument& a, const ImageDescArgument& b) {
+  return a.HasValue == b.HasValue && a.MemObjectKey == b.MemObjectKey &&
+         a.Value.image_type == b.Value.image_type && a.Value.image_width == b.Value.image_width &&
+         a.Value.image_height == b.Value.image_height &&
+         a.Value.image_depth == b.Value.image_depth &&
+         a.Value.image_array_size == b.Value.image_array_size &&
+         a.Value.image_row_pitch == b.Value.image_row_pitch &&
+         a.Value.image_slice_pitch == b.Value.image_slice_pitch &&
+         a.Value.num_mip_levels == b.Value.num_mip_levels &&
+         a.Value.num_samples == b.Value.num_samples && b.Value.buffer == nullptr;
 }
 
 inline bool Equal(const InfoQueryArgument& a, const InfoQueryArgument& b) {
@@ -250,6 +275,40 @@ public:
     }
   }
 
+  // Names and values with the terminating name: devices, a list of devices, or a number.
+  void Fill(MemPropertiesArgument& arg) {
+    if (!Present()) {
+      return;
+    }
+    arg.HasValue = true;
+    const size_t count = Next() % 4;
+    for (size_t i = 0; i < count; ++i) {
+      switch (Next() % 3) {
+      case 0:
+        arg.Value.push_back(CL_MEM_DEVICE_ID_INTEL);
+        arg.Value.push_back(Next() | 1);
+        arg.DeviceKeys.push_back(Next());
+        break;
+      case 1: {
+        arg.Value.push_back(CL_MEM_DEVICE_HANDLE_LIST_KHR);
+        const size_t devices = Next() % 3;
+        for (size_t device = 0; device < devices; ++device) {
+          // A device of a list is not null, so its key is not 0.
+          arg.Value.push_back(Next() | 1);
+          arg.DeviceKeys.push_back(Next() | 1);
+        }
+        arg.Value.push_back(CL_MEM_DEVICE_HANDLE_LIST_END_KHR);
+        break;
+      }
+      default:
+        arg.Value.push_back(CL_MEM_ALLOC_FLAGS_INTEL);
+        arg.Value.push_back(Next() % 8);
+        break;
+      }
+    }
+    arg.Value.push_back(0);
+  }
+
   void Fill(MappedPointerArgument& arg) {
     arg.Value = Next();
     if (Present()) {
@@ -266,6 +325,31 @@ public:
       arg.HasValue = true;
       arg.Value.origin = Number<size_t>();
       arg.Value.size = Number<size_t>();
+    }
+  }
+
+  void Fill(ImageFormatArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Value.image_channel_order = Number<uint32_t>();
+      arg.Value.image_channel_data_type = Number<uint32_t>();
+    }
+  }
+
+  void Fill(ImageDescArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      cl_image_desc& desc = arg.Value;
+      desc.image_type = Number<uint32_t>();
+      desc.image_width = Number<size_t>();
+      desc.image_height = Number<size_t>();
+      desc.image_depth = Number<size_t>();
+      desc.image_array_size = Number<size_t>();
+      desc.image_row_pitch = Number<size_t>();
+      desc.image_slice_pitch = Number<size_t>();
+      desc.num_mip_levels = Number<uint32_t>();
+      desc.num_samples = Number<uint32_t>();
+      arg.MemObjectKey = Next();
     }
   }
 

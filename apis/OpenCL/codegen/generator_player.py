@@ -19,7 +19,7 @@ from generator_helpers import enabled_commands, mako_write
 from generator_layer_interface import member_name
 from handle_metadata import RETURN, HandleRole
 from intermediates import Command
-from pointer_metadata import LengthSourceKind, PointerDirection
+from pointer_metadata import LengthSourceKind, PointerDirection, PointerMetadata
 
 # Commands whose runners are written by hand in player/commandRunnersCustom.cpp, with the
 # reason for each. The driver uses the memory they give it after they returned, which the
@@ -27,11 +27,34 @@ from pointer_metadata import LengthSourceKind, PointerDirection
 CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
     'clCreateBuffer': 'A buffer created with CL_MEM_USE_HOST_PTR uses the memory it was '
                       'created with for as long as it exists.',
+    'clCreateBufferWithProperties': 'A buffer created with CL_MEM_USE_HOST_PTR uses the '
+                                    'memory it was created with for as long as it exists.',
+    'clCreateImage': 'An image created with CL_MEM_USE_HOST_PTR uses the memory it was '
+                     'created with for as long as it exists.',
+    'clCreateImageWithProperties': 'An image created with CL_MEM_USE_HOST_PTR uses the memory '
+                                   'it was created with for as long as it exists.',
+    'clCreateImage2D': 'An image created with CL_MEM_USE_HOST_PTR uses the memory it was '
+                       'created with for as long as it exists.',
+    'clCreateImage3D': 'An image created with CL_MEM_USE_HOST_PTR uses the memory it was '
+                       'created with for as long as it exists.',
     'clEnqueueReadBuffer': 'The stream holds the address the application read to and not '
                            'what it read; a non-blocking read fills the memory after the '
                            'command returned.',
     'clEnqueueWriteBuffer': 'A non-blocking write reads the memory after the command '
                             'returned.',
+    'clEnqueueReadImage': 'The stream holds the address the application read to and not '
+                          'what it read; a non-blocking read fills the memory after the '
+                          'command returned, and the size of the memory is that of the region '
+                          'of the image.',
+    'clEnqueueReadBufferRect': 'The stream holds the address the application read to and not '
+                               'what it read; a non-blocking read fills the memory after the '
+                               'command returned.',
+    'clEnqueueWriteImage': 'A non-blocking write reads the memory after the command '
+                           'returned.',
+    'clEnqueueWriteBufferRect': 'A non-blocking write reads the memory after the command '
+                                'returned.',
+    'clEnqueueMapImage': 'The driver maps the region at an address of its own, which the '
+                         'unmap of the region is given in place of the recorded one.',
     'clFinish': 'The commands of the queue completed, and the memory kept for them and that of '
                 'released objects is freed.',
     'clWaitForEvents': 'The application waited for commands, and the memory of released '
@@ -52,6 +75,9 @@ COMMANDS_WITHOUT_CALLBACK: dict[str, str] = {
     'clBuildProgram': 'Given a callback, the command may return before the build completed, '
                       'and the commands after it in the stream would use a program that '
                       'is not built yet.',
+    'clLinkProgram': 'Given a callback, the command may return before the link completed, and '
+                     'the commands after it in the stream would use a program that is not '
+                     'linked yet.',
 }
 
 
@@ -101,6 +127,24 @@ def runner_replay(command: Command, capture: CommandCapture,
         return ValueError(f'{command.name}.{name}: the generated runner cannot pass {what}; '
                           f'add the command to CUSTOM_RUNNER_COMMANDS or '
                           f'NOT_REPLAYED_COMMANDS')
+
+    def pass_written_count(name: str, member: str,
+                           metadata: PointerMetadata) -> tuple[str, str]:
+        """Pass memory for the output `name` and a pointer for the count the driver wrote to
+        it, also where the application passed none but one for the output, as the recorder
+        does. Returns the capacity of the output and the pointer to the count."""
+        count_param = metadata.count_param
+        count_type = arguments[count_param].type
+        written, real = f'written_{count_param}', f'real_{count_param}'
+        capacity = f'command.{member_name(metadata.length_param)}.Value'
+        before.append(f'{count_type} {written} = 0;')
+        before.append(f'{count_type}* const {real} = OutputCount('
+                      f'command.{member_name(count_param)}, {written}, {member}.HasValue);')
+        call_arguments[name] = f'OutputPointer({member}, {capacity})'
+        call_arguments[count_param] = real
+        if not arguments[count_param].pointer.written_on_failure:
+            after_failure.append(f'DiscardOutput(command.{member_name(count_param)});')
+        return capacity, real
 
     consumed = {name for argument in capture.arguments if argument.pointer is not None
                 for name in argument.pointer.consumes}
@@ -164,20 +208,7 @@ def runner_replay(command: Command, capture: CommandCapture,
         if not metadata.written_on_failure:
             after_failure.append(f'DiscardOutput({member});')
         if kind == ArgumentKind.INFO_QUERY:
-            # As in the recorder, the runner needs the count the driver wrote, and passes a
-            # pointer for it where the application passed none but one for the value.
-            count_param = metadata.count_param
-            count_type = arguments[count_param].type
-            written, real = f'written_{count_param}', f'real_{count_param}'
-            capacity = f'command.{member_name(metadata.length_param)}.Value'
-            before.append(f'{count_type} {written} = 0;')
-            before.append(f'{count_type}* const {real} = OutputCount('
-                          f'command.{member_name(count_param)}, {written}, '
-                          f'{member}.HasValue);')
-            call_arguments[param.name] = f'OutputPointer({member}, {capacity})'
-            call_arguments[count_param] = real
-            if not arguments[count_param].pointer.written_on_failure:
-                after_failure.append(f'DiscardOutput(command.{member_name(count_param)});')
+            capacity, real = pass_written_count(param.name, member, metadata)
             target.append(f'UpdateInfoQueryOutput({member}, {capacity}, {real});')
         elif kind == ArgumentKind.HANDLE_ARRAY:
             capacity = ('1' if metadata.kind == LengthSourceKind.SINGLE_ELEMENT
@@ -192,6 +223,9 @@ def runner_replay(command: Command, capture: CommandCapture,
         elif metadata.kind == LengthSourceKind.SIBLING_PARAM and metadata.count_param is None:
             call_arguments[param.name] = (f'OutputPointer({member}, '
                                           f'command.{member_name(metadata.length_param)}.Value)')
+        elif kind == ArgumentKind.ARRAY and metadata.kind == LengthSourceKind.SIBLING_PARAM:
+            capacity, real = pass_written_count(param.name, member, metadata)
+            target.append(f'TrimOutput({member}, {capacity}, {real});')
         else:
             raise refuse(param.name, 'an array that the command writes')
 
