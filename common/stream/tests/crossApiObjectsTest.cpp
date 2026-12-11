@@ -152,12 +152,29 @@ void TestExportOwners() {
         "semaphores with the same key share no payload");
 }
 
+void TestRequiredObjects() {
+  auto& session = SubcaptureSession::Get();
+  const ObjectId buffer = MakeObjectId(OpenGLObjectKind::Buffer, 8);
+  const ObjectId texture = MakeObjectId(OpenGLObjectKind::Texture, 8);
+  Check(!session.IsObjectRequired(buffer), "no object is required at first");
+  session.RequireObject(buffer);
+  Check(session.IsObjectRequired(buffer) && !session.IsObjectRequired(texture),
+        "objects of two kinds with the same key are required apart");
+  Check(session.ObjectNotRestored(buffer) == nullptr, "a required object is restored");
+  session.SetObjectNotRestored(buffer, "deleted");
+  Check(session.ObjectNotRestored(buffer) != nullptr &&
+            *session.ObjectNotRestored(buffer) == "deleted" &&
+            session.ObjectNotRestored(texture) == nullptr,
+        "the reason an object is not restored is kept for it alone");
+}
+
 } // namespace
 
 int main() {
   TestObjectIds();
   TestRegistry();
   TestExportOwners();
+  TestRequiredObjects();
   if (g_Failures != 0) {
     std::printf("%d checks failed\n", g_Failures);
     return 1;

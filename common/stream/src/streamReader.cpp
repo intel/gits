@@ -193,7 +193,7 @@ void StreamReader::DecodeBlock(UncompressedBlock& block) {
     for (CommandFactory* commandFactory : m_CommandFactories) {
       CommandRunner* runner = commandFactory->CreateCommand(id);
       if (runner) {
-        runner->DecodeData(block.Data.get() + offset);
+        runner->DecodeData(block.Data.get() + offset, size);
         block.Runners.emplace_back(runner);
       }
     }

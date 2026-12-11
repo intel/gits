@@ -9,6 +9,7 @@
 #include "subcaptureSession.h"
 
 #include "commandId.h"
+#include "configurator.h"
 #include "log.h"
 
 #include "yaml-cpp/yaml.h"
@@ -41,6 +42,8 @@ const char* ApiName(StreamHeader::Api api) {
     return "vulkan";
   case StreamHeader::Api::API_DIRECTX:
     return "directx";
+  case StreamHeader::Api::API_OPENCL:
+    return "opencl";
   default:
     return "unknown";
   }
@@ -57,10 +60,31 @@ bool SubcaptureSession::IsShared() {
   return StreamHeader::Get().HasMultipleApis();
 }
 
+bool SubcaptureSession::IsLaunchRange() {
+  return IsShared() && !Configurator::Get().common.player.subcapture.opencl.launches.empty();
+}
+
+std::string SubcaptureSession::Frames() {
+  const auto& subcapture = Configurator::Get().common.player.subcapture;
+  return IsLaunchRange() ? FramesOfLaunches(subcapture.opencl.launches) : subcapture.frames;
+}
+
+std::string SubcaptureSession::FramesOfLaunches(const std::string& launches) {
+  // OpenCL refuses a text that is not a range of launches.
+  const std::string first = launches.substr(0, launches.find('-'));
+  const size_t digits = first.find_first_not_of('0');
+  return digits != std::string::npos && first.substr(digits) == "1" ? "1" : "2";
+}
+
 std::string SubcaptureSession::AnalysisFileName(const std::filesystem::path& streamDir,
                                                 const std::string& frames,
                                                 StreamHeader::Api api) {
-  std::string name = streamDir.filename().string() + "_frames-" + frames;
+  std::string name = streamDir.filename().string();
+  if (IsLaunchRange()) {
+    name += "_launches-" + Configurator::Get().common.player.subcapture.opencl.launches;
+  } else {
+    name += "_frames-" + frames;
+  }
   if (IsShared()) {
     name += std::string("_") + ApiName(api);
   }
@@ -144,6 +168,9 @@ void SubcaptureSession::RemoveParticipant(Participant* participant) {
 }
 
 void SubcaptureSession::EndFrame(StreamHeader::Api api) {
+  if (IsLaunchRange() && api != StreamHeader::Api::API_OPENCL) {
+    return;
+  }
   if (m_FrameApi == StreamHeader::Api::API_NOT_SET) {
     m_FrameApi = api;
   } else if (api != m_FrameApi) {
@@ -223,6 +250,23 @@ void SubcaptureSession::RequireContents(uint64_t exportKey, ContentRange range) 
 bool SubcaptureSession::IsContentRequired(const ObjectId& owner, ContentRange range) const {
   const auto contents = m_RestoredContents.find(owner);
   return contents != m_RestoredContents.end() && Overlaps(contents->second.Required, range);
+}
+
+void SubcaptureSession::RequireObject(const ObjectId& object) {
+  m_RequiredObjects.insert(object);
+}
+
+bool SubcaptureSession::IsObjectRequired(const ObjectId& object) const {
+  return m_RequiredObjects.contains(object);
+}
+
+void SubcaptureSession::SetObjectNotRestored(const ObjectId& object, std::string reason) {
+  m_ObjectsNotRestored[object] = std::move(reason);
+}
+
+const std::string* SubcaptureSession::ObjectNotRestored(const ObjectId& object) const {
+  const auto reason = m_ObjectsNotRestored.find(object);
+  return reason != m_ObjectsNotRestored.end() ? &reason->second : nullptr;
 }
 
 void SubcaptureSession::SetHandBackLayout(uint64_t exportKey, uint64_t offset, uint32_t layout) {

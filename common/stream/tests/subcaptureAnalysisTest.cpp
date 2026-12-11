@@ -74,6 +74,11 @@ int main() {
         "unoptimized analysis, unoptimized");
   Check(!SubcaptureSession::IsAnalysisUsable(unoptimized, true), "unoptimized analysis, optimized");
 
+  Check(SubcaptureSession::FramesOfLaunches("1") == "1", "a range from the first launch");
+  Check(SubcaptureSession::FramesOfLaunches("01-3") == "1", "a range from launch 01");
+  Check(SubcaptureSession::FramesOfLaunches("10") == "2", "a range from launch 10");
+  Check(SubcaptureSession::FramesOfLaunches("2-5") == "2", "a range from launch 2");
+
   std::filesystem::remove_all(dir);
   if (g_Failures == 0) {
     std::printf("All subcapture analysis tests passed\n");

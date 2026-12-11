@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -55,9 +56,22 @@ public:
   // Whether the stream being replayed was recorded with several APIs, whose subcaptures the
   // session drives together.
   static bool IsShared();
+  // Whether the subcapture of a stream with several APIs is a range of OpenCL kernel launches,
+  // Common.Player.Subcapture.OpenCL.Launches, rather than of frames. OpenCL then ends the
+  // frames of the session: the first at the first command of the range, unless the range
+  // starts at the first launch, which holds the commands from the start of the stream, and the
+  // next after its last launch. The frame ends of the other APIs do not end frames of the
+  // session, so the range may start and end within their frames.
+  static bool IsLaunchRange();
+  // The frames of the session the subcapture holds, Common.Player.Subcapture.Frames, or for a
+  // range of launches the frame of the session that the range is.
+  static std::string Frames();
+  // The frame of the session that the range of launches `launches` is.
+  static std::string FramesOfLaunches(const std::string& launches);
 
-  // The analysis file of `api` for a subcapture of `frames` of the stream in `streamDir`. A
-  // stream with several APIs has an analysis file per API.
+  // The analysis file of `api` for a subcapture of `frames` of the stream in `streamDir`, or of
+  // the range of launches for a range of launches. A stream with several APIs has an analysis
+  // file per API.
   static std::string AnalysisFileName(const std::filesystem::path& streamDir,
                                       const std::string& frames,
                                       StreamHeader::Api api);
@@ -100,6 +114,7 @@ public:
   void RemoveParticipant(Participant* participant);
   // Ends the frame for every participant, after restoring their state at the end of the frame
   // before the range. Throws when an API other than the one that ended the first frame ends one.
+  // For a range of launches, only OpenCL ends frames; the call of another API does nothing.
   void EndFrame(StreamHeader::Api api);
 
   // Exports that the other API may import, identified by the key of the exporting command, of the
@@ -122,6 +137,17 @@ public:
   // when it cannot restore a resource bound over that range.
   void RequireContents(uint64_t exportKey, ContentRange range);
   bool IsContentRequired(const ObjectId& owner, ContentRange range) const;
+
+  // An API requires, once it tracks the command that made one of its objects from it, the object
+  // of another API, such as the OpenGL buffer of an OpenCL memory object. The API that owns it
+  // restores it with its contents, also where its analysis found no use of it.
+  void RequireObject(const ObjectId& object);
+  bool IsObjectRequired(const ObjectId& object) const;
+  // The API that owns a required object reports in PrepareRestoreState that it cannot restore it.
+  // It restores first, so it is prepared before the requiring API, which checks the object.
+  void SetObjectNotRestored(const ObjectId& object, std::string reason);
+  // Why the API that owns `object` does not restore it; nullptr when it does.
+  const std::string* ObjectNotRestored(const ObjectId& object) const;
   // The layout in which the importing API hands an image back to the exporting API, identified by
   // the export of its object and its offset in that object. It is the OpenGL layout of
   // GL_EXT_semaphore that a semaphore signal names. The exporting API clears it when it releases
@@ -160,6 +186,9 @@ private:
   std::unordered_map<uint64_t, ObjectId> m_Exports;
   // The reason the contents are not restored, by owner.
   std::unordered_map<ObjectId, std::string, ObjectIdHash> m_ContentsNotRestored;
+  std::unordered_set<ObjectId, ObjectIdHash> m_RequiredObjects;
+  // The reason the owning API does not restore a required object, by object.
+  std::unordered_map<ObjectId, std::string, ObjectIdHash> m_ObjectsNotRestored;
   // By owner.
   std::unordered_map<ObjectId, RestoredContents, ObjectIdHash> m_RestoredContents;
   // By owner and offset.

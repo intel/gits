@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace gits {
 namespace stream {
 
@@ -15,8 +17,11 @@ class CommandRunner {
 public:
   virtual ~CommandRunner() {}
 
-  void DecodeData(char* data) {
+  // `size` is the number of bytes the stream holds of the command, 0 where the reader does not
+  // know it.
+  void DecodeData(char* data, uint64_t size = 0) {
     m_Data = data;
+    m_DataSize = size;
     DecodeCommand();
   }
   virtual void Run() = 0;
@@ -26,6 +31,7 @@ protected:
 
 protected:
   char* m_Data{};
+  uint64_t m_DataSize{};
 };
 
 } // namespace stream

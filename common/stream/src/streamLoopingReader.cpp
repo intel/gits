@@ -220,7 +220,7 @@ uint64_t StreamLoopingReader::ProcessBlock(const Block& block, uint64_t offset) 
       for (CommandFactory* commandFactory : m_CommandFactories) {
         CommandRunner* runner = commandFactory->CreateCommand(id);
         if (runner) {
-          runner->DecodeData(block.Data.get() + offset);
+          runner->DecodeData(block.Data.get() + offset, size);
           runners.emplace_back(runner);
         }
       }
