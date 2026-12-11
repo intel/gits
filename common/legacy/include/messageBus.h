@@ -38,6 +38,8 @@ enum TopicId {
   TOPIC_SKIP_XESS,
   // A statistics plugin wrote its statistics file, see StatisticsWrittenMessage
   TOPIC_STATISTICS_WRITTEN,
+  // A benchmark plugin was created or wrote its benchmark file, see BenchmarkFileMessage
+  TOPIC_BENCHMARK_FILE,
   // The player replayed a frame end of the stream, see FrameEndMessage
   TOPIC_FRAME_END,
   // Published by the player around a frame range played in a loop, with FrameLoopMessage
@@ -230,6 +232,50 @@ private:
   std::string api_;
   std::string path_;
   StatisticsSummary summary_;
+};
+
+// The benchmark file of an API: a table with a row per frame of the stream, or per kernel launch.
+// A writer publishes Created when it is created, and each writer that already existed answers it
+// with Existing, so that every writer knows the files of the others before any of them writes.
+class BenchmarkFileMessage : public Message {
+public:
+  enum class Table {
+    Frames,
+    Launches
+  };
+  enum class Event {
+    Created,
+    Existing,
+    Written
+  };
+
+  BenchmarkFileMessage(
+      Event event, const std::string& api, Table table, const std::string& path, size_t rows)
+      : event_(event), api_(api), table_(table), path_(path), rows_(rows) {}
+
+  Event getEvent() const {
+    return event_;
+  }
+  const std::string& getApi() const {
+    return api_;
+  }
+  Table getTable() const {
+    return table_;
+  }
+  const std::string& getPath() const {
+    return path_;
+  }
+  // The rows written, for Written.
+  size_t getRows() const {
+    return rows_;
+  }
+
+private:
+  Event event_{};
+  std::string api_;
+  Table table_{};
+  std::string path_;
+  size_t rows_{};
 };
 
 class FrameEndMessage : public Message {

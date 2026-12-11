@@ -9,29 +9,39 @@
 #include "cpuFrameBenchmarkService.h"
 #include "log.h"
 
-#include <fstream>
+#include <sstream>
 
 namespace gits {
 namespace vulkan {
 
 CpuFrameBenchmarkService::CpuFrameBenchmarkService(const BenchmarkConfig& cfg,
                                                    gits::MessageBus& msgBus)
-    : m_Cfg(cfg), m_MsgBus(msgBus) {
+    : m_Cfg(cfg),
+      m_MsgBus(msgBus),
+      m_Writer("Vulkan", BenchmarkWriter::Table::Frames, cfg.Output, msgBus) {
   if (cfg.IsCapture) {
     m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED},
                                           [this](Topic t, const MessagePtr& m) { WriteResults(); });
   } else {
     m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
                                           [this](Topic t, const MessagePtr& m) { WriteResults(); });
+    m_FrameEndSubscriptionId =
+        m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_FRAME_END},
+                           [this](Topic t, const MessagePtr& m) { OnFrameEnd(); });
   }
 }
 
 CpuFrameBenchmarkService::~CpuFrameBenchmarkService() {
   m_MsgBus.unsubscribe(m_SubscriptionId);
+  if (m_FrameEndSubscriptionId) {
+    m_MsgBus.unsubscribe(*m_FrameEndSubscriptionId);
+  }
 }
 
 void CpuFrameBenchmarkService::OnStart() {
-  if (!m_Start) {
+  // In a stream with several APIs the player may count frames that another API ends before the
+  // first instance is created; frame 1 then has no baseline.
+  if (!m_Start || !m_PresentTimes.empty()) {
     return;
   }
   m_Start = false;
@@ -39,6 +49,12 @@ void CpuFrameBenchmarkService::OnStart() {
 }
 
 void CpuFrameBenchmarkService::OnPostPresent() {
+  if (m_Cfg.IsCapture) {
+    m_PresentTimes.push_back(std::chrono::steady_clock::now());
+  }
+}
+
+void CpuFrameBenchmarkService::OnFrameEnd() {
   m_PresentTimes.push_back(std::chrono::steady_clock::now());
 }
 
@@ -47,11 +63,10 @@ void CpuFrameBenchmarkService::WriteResults() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(d).count() * 0.000'000'001;
   };
 
-  // CSV: one row per counted present. Frame 1's time is the instance-creation ->
+  // CSV: one row per counted frame. Frame 1's time is the instance-creation ->
   // first-present interval (0 if no start baseline was captured); every later
   // frame's time is the present-to-present delta.
-  std::ofstream stream(m_Cfg.Output);
-  GITS_ASSERT(stream.good(), "CpuFrameBenchmarkService - failed to create file: " + m_Cfg.Output);
+  std::ostringstream stream;
   stream << "Frame#,Time[sec]\n";
   for (size_t i = 0; i < m_PresentTimes.size(); ++i) {
     double durationSec;
@@ -62,6 +77,8 @@ void CpuFrameBenchmarkService::WriteResults() {
     }
     stream << (i + 1) << "," << durationSec << "\n";
   }
+  const std::string file = m_Writer.Write(stream.str(), m_PresentTimes.size());
+  const std::string written = file.empty() ? "" : ". Frame times written to " + file;
 
   // Average FPS over the steady-state window, excluding the first WarmupFrames
   // presents. Anchor at the WarmupFrames-th present so the measured window is
@@ -76,14 +93,13 @@ void CpuFrameBenchmarkService::WriteResults() {
     if (windowSec > 0.0) {
       const double fps = static_cast<double>(measuredFrames) / windowSec;
       LOG_INFO << "Benchmark: FPS: " << fps << " (" << measuredFrames << " frames in "
-               << windowSec * 1e3 << "ms, excluding " << warmup
-               << " warmup frames). Frame times written to " << m_Cfg.Output;
+               << windowSec * 1e3 << "ms, excluding " << warmup << " warmup frames)" << written;
       return;
     }
   }
 
   LOG_INFO << "Benchmark: FPS: N/A (stream too short: " << totalFrames << " frames, warmup "
-           << warmup << "). Frame times written to " << m_Cfg.Output;
+           << warmup << ")" << written;
 }
 
 } // namespace vulkan

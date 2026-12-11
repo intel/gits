@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "benchmarkWriter.h"
 #include "config.h"
 #include "messageBus.h"
 
@@ -23,7 +24,9 @@ namespace gits::opengl {
 // stream, or when the player exits (playback), via the MessageBus; under the recorder, frames stop
 // being counted once it is asked to close. The
 // recorder calls its layers from every application thread, so all members are guarded by
-// m_Mutex.
+// m_Mutex. The recorder counts swaps; the player counts the frame ends of the stream, which in a
+// stream with several APIs the API that presents records, so that the benchmark plugins of all of
+// them write the same frames (BenchmarkWriter).
 class CpuFrameBenchmarkService {
 public:
   CpuFrameBenchmarkService(const BenchmarkConfig& cfg, gits::MessageBus& msgBus);
@@ -32,21 +35,25 @@ public:
   CpuFrameBenchmarkService& operator=(const CpuFrameBenchmarkService&) = delete;
 
   void OnStart();
+  // A swap the layer counts.
   void OnFrameEnd();
 
 private:
+  void CountFrame();
   void WriteResults();
 
 private:
   const BenchmarkConfig m_Cfg;
   gits::MessageBus& m_MsgBus;
+  BenchmarkWriter m_Writer;
   std::mutex m_Mutex;
-  // Start baseline, captured once at the first context creation. Used only to give CSV frame 1
+  // Start baseline, captured once at the first context creation if no frame was counted before
+  // it. Used only to give CSV frame 1
   // a context-creation-to-first-swap duration; it never enters the FPS window, which is anchored
   // at a swap.
   bool m_Start{true};
   std::chrono::steady_clock::time_point m_StartTime{};
-  // One timestamp per counted swap. The frame time of swap i (i >= 1) is
+  // One timestamp per counted swap or frame end. The frame time of frame i (i >= 1) is
   // m_FrameEndTimes[i] - m_FrameEndTimes[i - 1].
   std::vector<std::chrono::steady_clock::time_point> m_FrameEndTimes;
   // Set once the recorder stops recording frames.

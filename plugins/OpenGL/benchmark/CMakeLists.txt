@@ -39,6 +39,15 @@ add_dependencies(OpenGL_benchmark OpenGL_codegen)
 
 set_target_properties(OpenGL_benchmark PROPERTIES FOLDER Plugins/OpenGL)
 
+# Checks the frame times of the player with a message bus of its own. Run the executable; it
+# prints failures and exits non-zero.
+add_executable(OpenGL_benchmark_service_test
+  tests/cpuFrameBenchmarkServiceTest.cpp
+  cpuFrameBenchmarkService.cpp
+)
+target_link_libraries(OpenGL_benchmark_service_test PRIVATE plugin_utils)
+set_target_properties(OpenGL_benchmark_service_test PROPERTIES FOLDER Plugins/OpenGL)
+
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenGL_benchmark> DESTINATION Plugins/OpenGL/benchmark OPTIONAL)
 endif()

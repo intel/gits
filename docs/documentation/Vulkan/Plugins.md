@@ -49,4 +49,6 @@ Scalar `Config:` keys can be overridden with `GITS_PLUGIN_*` environment variabl
 
 **Benchmark** measures CPU time between presents. **Statistics** counts API usage. They are complementary, not interchangeable.
 
+The recorder counts the presents; the player counts the frames of the stream. In a stream with OpenGL and Vulkan, the `Benchmark` plugins of both count the frames of the stream, so a file they share, such as the default `benchmark.csv`, is written once, and a plugin that counted no frames does not replace it (see [OpenGL and Vulkan interop](../interop.md)).
+
 

@@ -52,6 +52,15 @@ PRIVATE
 
 set_target_properties(Vulkan_benchmark PROPERTIES FOLDER Plugins/Vulkan)
 
+# Checks the frame times of the player with a message bus of its own. Run the executable; it
+# prints failures and exits non-zero.
+add_executable(Vulkan_benchmark_service_test
+  tests/cpuFrameBenchmarkServiceTest.cpp
+  ${SERVICES_DIR}/cpuFrameBenchmarkService.cpp
+)
+target_link_libraries(Vulkan_benchmark_service_test PRIVATE plugin_utils)
+set_target_properties(Vulkan_benchmark_service_test PROPERTIES FOLDER Plugins/Vulkan)
+
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:Vulkan_benchmark> DESTINATION Plugins/Vulkan/benchmark OPTIONAL)
 endif()

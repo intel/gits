@@ -66,6 +66,11 @@ same file, the file has an `ApiCalls` section per API, and its `Statistics` summ
 calls of both APIs. Both plugins count the frames of the stream, which the API that presents
 ends.
 
+The `Benchmark` plugins of both APIs count the frames of the stream in the player as well, so
+their tables match and a file both of them write, such as the default `benchmark.csv`, is written
+once. Under the recorder each plugin counts the presents of its own API; a plugin that counted
+no frames does not replace a file that another API wrote with frames.
+
 ## Subcapture
 
 Frame subcapture works as for one API; see [Vulkan subcapture](Vulkan/Subcapture.md). For an
