@@ -456,6 +456,10 @@ bool IsSupportedStream(const std::filesystem::path& streamPath) {
     return false;
   }
 #endif
+  if (stream::StreamHeader::Get().HasApi(stream::StreamHeader::Api::API_OPENCL)) {
+    LOG_ERROR << "The stream was recorded with OpenCL, which GITS can't replay yet.";
+    return false;
+  }
   return true;
 }
 

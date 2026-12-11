@@ -43,11 +43,12 @@ public:
     API_NOT_SET = 0,
     API_OPENGL_LEGACY = 1, // no longer supported, identifies old streams
     API_VULKAN_LEGACY = 2, // no longer supported, identifies old streams
-    API_OPENCL = 3,        // no longer supported, identifies old streams
+    API_OPENCL_LEGACY = 3, // no longer supported, identifies old streams
     API_LEVELZERO = 4,     // no longer supported, identifies old streams
     API_DIRECTX = 5,
     API_VULKAN = 6,
     API_OPENGL = 7,
+    API_OPENCL = 8,
   };
   // The API of the first command of the stream.
   Api GetApi() const;

@@ -20,13 +20,14 @@ enum class ApiId {
   ID_WGL = 3,              // no longer supported, identifies old streams
   ID_GLX = 5,              // no longer supported, identifies old streams
   ID_EGL = 6,              // no longer supported, identifies old streams
-  ID_OPENCL = 7,           // no longer supported, identifies old streams
+  ID_OPENCL_LEGACY = 7,    // no longer supported, identifies old streams
   ID_VULKAN_LEGACY = 10,   // no longer supported, identifies old streams
   ID_LEVELZERO = 11,       // no longer supported, identifies old streams
   ID_OCLOC = 12,           // no longer supported, identifies old streams
   ID_DIRECTX = 13,
   ID_VULKAN = 14,
   ID_OPENGL = 15,
+  ID_OPENCL = 16,
 };
 
 inline ApiId ExtractApiIdentifier(unsigned commandId) {
