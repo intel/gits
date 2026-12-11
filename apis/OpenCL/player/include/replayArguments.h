@@ -12,6 +12,7 @@
 #include "clTypes.h"
 #include "handleMapService.h"
 #include "referenceCountService.h"
+#include "svmService.h"
 
 #include <algorithm>
 #include <chrono>
@@ -63,8 +64,23 @@ void UpdateHandle(MemPropertiesArgument& arg);
 // The buffer or image an image is made of.
 void UpdateHandle(ImageDescArgument& arg);
 
-// The memory object or sampler passed as the value of a kernel argument.
+// The memory object or sampler passed as the value of a kernel argument. The addresses in
+// another value are translated as TranslateKernelArgAddresses says, and logged as
+// TranslateAddresses logs them.
 void UpdateHandle(KernelArgValueArgument& arg);
+
+// A kernel follows an address in a value passed to it, such as a struct that holds a pointer,
+// as it follows one stored in memory. So the words of a value at least as wide as an address
+// that is not a memory object or a sampler are translated as SvmService::TranslateValueAddresses
+// says. Returns how many words changed and adds those that may be either of two addresses to
+// `ambiguous`. OpenCL.Player.TranslateStoredSvmAddresses is not checked here.
+inline size_t TranslateKernelArgAddresses(KernelArgValueArgument& arg, size_t* ambiguous) {
+  if (!arg.HasValue || arg.ContentType != KernelArgValueArgument::Content::Data ||
+      arg.Data.size() < sizeof(uint64_t)) {
+    return 0;
+  }
+  return SvmService::Get().TranslateValueAddresses(arg.Data.data(), arg.Data.size(), ambiguous);
+}
 
 // The binaries that came from a program of the stream: each is replaced with the binary the
 // replay built for that program, which a query of it kept (KeepProgramBinaries). A binary of

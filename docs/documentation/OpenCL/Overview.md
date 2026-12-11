@@ -195,10 +195,12 @@ its own commands, which can hide them.
 Memory gets other addresses in the replay, and the application may store addresses in memory.
 Before the player writes data of the stream to SVM or USM, it replaces each 8-byte aligned word
 that is an address in an allocation of the stream by the address in the replay, so that kernels
-that follow addresses stored in memory find their data. A number with the bytes of such an
-address is replaced too. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false` writes the
-data as recorded: use it only for data whose numbers look like such addresses, because kernels
-that follow stored addresses then read wrong memory.
+that follow addresses stored in memory find their data. It does the same with the value of a
+kernel argument of 8 bytes or more that is not a memory object or a sampler, such as a struct
+passed by value that holds a pointer to USM. A number with the bytes of such an address is
+replaced too. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false` writes the data and
+passes the values of kernel arguments as recorded: use it only for data whose numbers look like
+such addresses, because kernels that follow stored addresses then read wrong memory.
 
 ## Where the recording stops
 

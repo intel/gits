@@ -26,6 +26,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -139,6 +140,52 @@ IncludeDirectoryWriter& IncludeDirectories() {
   return writer;
 }
 
+// Translates addresses with `translate`, as TranslateAddresses describes, and logs it; `what`
+// names the words that `translate` is given.
+template <typename What, typename Translate>
+void TranslateAndLog(const char* command, What what, Translate translate) {
+  if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
+    static std::once_flag informed;
+    std::call_once(informed, [] {
+      LOG_INFO << "OpenCL.Player.TranslateStoredSvmAddresses is false: the player writes data "
+                  "to shared virtual memory and to unified shared memory, and passes the values "
+                  "of kernel arguments, as recorded, so kernels that follow addresses stored in "
+                  "them read memory at the addresses of the recording.";
+    });
+    return;
+  }
+  size_t ambiguous = 0;
+  const size_t translated = translate(&ambiguous);
+  if (ambiguous != 0) {
+    static std::once_flag warned;
+    std::call_once(warned, [&] {
+      LOG_WARNING << command << ": " << ambiguous << " words of " << what()
+                  << " are both the start of shared virtual or unified shared memory of the "
+                     "stream and the end of other such memory, which do not adjoin in the "
+                     "replay. Each is taken for the start, so a kernel that takes it for the end "
+                     "of an array reads other memory (logged once; the debug log counts the "
+                     "words of each command).";
+    });
+    LOG_DEBUG << command << ": " << ambiguous << " words of " << what()
+              << " were taken for the start of memory that the end of other memory adjoins "
+                 "in the stream.";
+  }
+  if (translated == 0) {
+    return;
+  }
+  static std::once_flag informed;
+  std::call_once(informed, [] {
+    LOG_INFO << "The player replaces each 8-byte word of data it writes to shared virtual "
+                "memory or unified shared memory, and of the value of a kernel argument, that "
+                "is an address in such memory of the stream by the address in the replay, also "
+                "a number that has the bytes of such an address. The debug log counts the "
+                "words of each command.";
+  });
+  LOG_DEBUG << command << ": " << translated << " words of " << what()
+            << " were taken for addresses in shared virtual or unified shared memory of the "
+               "stream.";
+}
+
 } // namespace
 
 void UpdateHandle(ContextPropertiesArgument& arg) {
@@ -178,6 +225,9 @@ void UpdateHandle(KernelArgValueArgument& arg) {
     handle = HandleMapService::Get().GetHandle<cl_sampler>(arg.Key);
     break;
   default:
+    TranslateAndLog(
+        "clSetKernelArg", [] { return std::string("the value of a kernel argument"); },
+        [&](size_t* ambiguous) { return TranslateKernelArgAddresses(arg, ambiguous); });
     return;
   }
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&handle);
@@ -325,46 +375,14 @@ void* SvmAddress(uint64_t recorded) {
 }
 
 void TranslateAddresses(const char* command, uint8_t* data, size_t size, const void* destination) {
-  if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
-    static std::once_flag informed;
-    std::call_once(informed, [] {
-      LOG_INFO << "OpenCL.Player.TranslateStoredSvmAddresses is false: the player writes data "
-                  "to shared virtual memory and to unified shared memory as recorded, so "
-                  "kernels that follow addresses stored in it read memory at the addresses of "
-                  "the recording.";
-    });
-    return;
-  }
-  size_t ambiguous = 0;
-  const size_t translated =
-      SvmService::Get().TranslateAddresses(data, size, destination, &ambiguous);
-  if (ambiguous != 0) {
-    static std::once_flag warned;
-    std::call_once(warned, [&] {
-      LOG_WARNING << command << ": " << ambiguous << " words of the data written to " << destination
-                  << " are both the start of shared virtual or unified shared memory of the "
-                     "stream and the end of other such memory, which do not adjoin in the "
-                     "replay. Each is taken for the start, so a kernel that takes it for the end "
-                     "of an array reads other memory (logged once; the debug log counts the "
-                     "words of each command).";
-    });
-    LOG_DEBUG << command << ": " << ambiguous << " words of the data written to " << destination
-              << " were taken for the start of memory that the end of other memory adjoins "
-                 "in the stream.";
-  }
-  if (translated == 0) {
-    return;
-  }
-  static std::once_flag informed;
-  std::call_once(informed, [] {
-    LOG_INFO << "The player replaces each 8-byte word of data it writes to shared virtual "
-                "memory or unified shared memory that is an address in such memory of the "
-                "stream by the address in the replay, also a number that has the bytes of "
-                "such an address. The debug log counts the words of each command.";
+  const auto what = [&] {
+    std::ostringstream text;
+    text << "the data written to " << destination;
+    return text.str();
+  };
+  TranslateAndLog(command, what, [&](size_t* ambiguous) {
+    return SvmService::Get().TranslateAddresses(data, size, destination, ambiguous);
   });
-  LOG_DEBUG << command << ": " << translated << " words of the data written to " << destination
-            << " were taken for addresses in shared virtual or unified shared memory of the "
-               "stream.";
 }
 
 size_t StreamAddresses(uint8_t* data, size_t size, const void* source, size_t* ambiguous) {

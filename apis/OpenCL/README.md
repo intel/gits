@@ -512,11 +512,21 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
   or holds such an address is recorded whole, and memory allocated where earlier memory was
   makes the next comparison of each allocation record whole each aligned word that holds an
   address of it, also if it did not change: the player translated the word to the earlier
-  memory, which had another address in the replay. `OpenCL.Player.TranslateStoredSvmAddresses`
-  set to `false` writes the data as recorded: addresses the application stored stay those of the
-  recording, and kernels that follow them read memory that is not allocated or holds other data.
-  Use it only for a stream whose data has numbers with the bytes of such addresses, which the
-  player otherwise changes.
+  memory, which had another address in the replay.
+- **Addresses in values of kernel arguments.** A kernel follows an address in a value passed to
+  `clSetKernelArg`, such as a struct that holds a pointer to USM, as one stored in memory. The
+  player translates the words of such a value in the same way, with the same rules for a word
+  just after one allocation that is the start of another and the same logs, aligned from the
+  start of the value (`SvmService::TranslateValueAddresses`, `TranslateKernelArgAddresses` in
+  `player/include/replayArguments.h`): a value at least 8 bytes wide that is not a memory object
+  or a sampler, so a number of 8 bytes with the value of such an address too. A value of a
+  `queue_t` argument, which the recorder does not tell from a number, is passed as recorded.
+  The Dump plugin does not hash values of kernel arguments.
+- **Translation off.** `OpenCL.Player.TranslateStoredSvmAddresses` set to `false` writes the data
+  as recorded and passes the values of kernel arguments as recorded: addresses the application
+  stored stay those of the recording, and kernels that follow them read memory that is not
+  allocated or holds other data. Use it only for a stream whose data or arguments have numbers
+  with the bytes of such addresses, which the player otherwise changes.
 - **Stops.** When a stream is recorded, the recorder ends the application with an error that
   names the command, the reason and the option where one applies, as any failure of a wrapper
   does; the player reports such a stream as incomplete. Without a stream, for the trace and
@@ -592,6 +602,7 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     version of GITS`. Record such applications again. Streams of the removed older OpenCL
     backend can only be replayed with an older GITS release.
 - **Tests.** `OpenCL_svm_service_test` checks the allocations and the translation of addresses,
+  `OpenCL_replay_arguments_test` which values of kernel arguments are translated,
   `OpenCL_recorder_services_test` the pages and bytes the host wrote, the reach of kernels, the
   writer events and the memory limit, `OpenCL_recorder_wrappers_test` the refusal of
   `clSVMAlloc` with atomics, and `OpenCL_dump_layer_test` the reads of the Dump plugin. They need

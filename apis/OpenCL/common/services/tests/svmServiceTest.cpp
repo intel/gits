@@ -240,6 +240,47 @@ void TestTranslateAddresses() {
   svm.Freed(0xA000);
 }
 
+// A value, such as that of a kernel argument, is translated as data written to memory is, with
+// its words aligned from its start.
+void TestTranslateValueAddresses() {
+  auto& svm = SvmService::Get();
+  const uint64_t words[] = {0x4040, 7, 0x4100, 0x4101};
+  uint8_t data[sizeof(words) + 4]{};
+  std::memcpy(data, words, sizeof(words));
+  Check("nothing changes without memory", svm.TranslateValueAddresses(data, sizeof(data)) == 0 &&
+                                              std::memcmp(data, words, sizeof(words)) == 0);
+  svm.Allocated(0x4000, 0x100, Address(0x6000));
+  Check("the words of a value are translated wherever the value is",
+        svm.TranslateValueAddresses(data, sizeof(data)) == 2);
+  uint64_t translated[4]{};
+  std::memcpy(translated, data, sizeof(translated));
+  Check("an address keeps its offset, also the end, the other words stay",
+        translated[0] == 0x6040 && translated[1] == 7 && translated[2] == 0x6100 &&
+            translated[3] == 0x4101);
+  uint8_t shifted[sizeof(uint64_t) + 4]{};
+  const uint64_t address = 0x4040;
+  std::memcpy(shifted + 4, &address, sizeof(address));
+  Check("a word that is not aligned from the start of the value stays",
+        svm.TranslateValueAddresses(shifted, sizeof(shifted)) == 0);
+  uint64_t number = 0x4010;
+  Check("a number with the bytes of an address is taken for one",
+        svm.TranslateValueAddresses(reinterpret_cast<uint8_t*>(&number), sizeof(number)) == 1 &&
+            number == 0x6010);
+  uint32_t narrow = 0x4010;
+  Check("a value narrower than an address stays",
+        svm.TranslateValueAddresses(reinterpret_cast<uint8_t*>(&narrow), sizeof(narrow)) == 0 &&
+            narrow == 0x4010);
+  svm.Allocated(0x4100, 0x10, Address(0x9000));
+  uint64_t end = 0x4100;
+  size_t ambiguous = 0;
+  svm.TranslateValueAddresses(reinterpret_cast<uint8_t*>(&end), sizeof(end), &ambiguous);
+  Check("the end of memory that is the start of other memory, which do not adjoin in the "
+        "replay, is counted and taken for the start",
+        ambiguous == 1 && end == 0x9000);
+  svm.Freed(0x4000);
+  svm.Freed(0x4100);
+}
+
 void TestRecordedAddresses() {
   auto& svm = SvmService::Get();
   svm.Allocated(0x4000, 0x100, Address(0x6000));
@@ -321,6 +362,7 @@ int main() {
   TestReplayedMemoryOfFreedAllocations();
   TestQueuedFree();
   TestTranslateAddresses();
+  TestTranslateValueAddresses();
   TestRecordedAddresses();
   TestAmbiguousEnds();
   if (g_Failures != 0) {

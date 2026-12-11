@@ -115,9 +115,25 @@ size_t SvmService::TranslateAddresses(uint8_t* data,
   if (target - holding->first >= holding->second->second.Size) {
     return 0;
   }
+  constexpr size_t WORD = sizeof(uint64_t);
+  return TranslateWordsLocked(data, size, (WORD - target % WORD) % WORD, ambiguous);
+}
+
+size_t SvmService::TranslateValueAddresses(uint8_t* data, size_t size, size_t* ambiguous) {
+  const std::lock_guard lock(m_Mutex);
+  if (m_Allocations.empty()) {
+    return 0;
+  }
+  return TranslateWordsLocked(data, size, 0, ambiguous);
+}
+
+size_t SvmService::TranslateWordsLocked(uint8_t* data,
+                                        size_t size,
+                                        size_t first,
+                                        size_t* ambiguous) const {
   size_t translated = 0;
   constexpr size_t WORD = sizeof(uint64_t);
-  for (size_t offset = (WORD - target % WORD) % WORD; offset + WORD <= size; offset += WORD) {
+  for (size_t offset = first; offset + WORD <= size; offset += WORD) {
     uint64_t word{};
     std::memcpy(&word, data + offset, WORD);
     const auto replayed = reinterpret_cast<uintptr_t>(FindIncludingEndLocked(word));

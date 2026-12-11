@@ -104,6 +104,11 @@ public:
                             const void* destination,
                             size_t* ambiguous = nullptr);
 
+  // As TranslateAddresses for the `size` bytes of a value that is in no memory, such as the
+  // value of a kernel argument: the words are aligned from the start of the value, as the
+  // kernel receives it.
+  size_t TranslateValueAddresses(uint8_t* data, size_t size, size_t* ambiguous = nullptr);
+
   // The inverse of TranslateAddresses for the `size` bytes at `data`, read from `source`: each
   // word as wide as an address and aligned as one at `source` that is an address in memory of
   // the replay, or at its end, gets the address of the stream. Returns how many words changed.
@@ -123,6 +128,8 @@ private:
   // Whether `recorded` is the start of one allocation and the end of another that do not adjoin
   // in the replay.
   bool StartsOneAndEndsAnotherLocked(uint64_t recorded) const;
+  // The translation of TranslateAddresses for the words from the byte `first` of `data` on.
+  size_t TranslateWordsLocked(uint8_t* data, size_t size, size_t first, size_t* ambiguous) const;
 
   // The callback of FreedWhenComplete, given the Allocations it made.
   static void CL_CALLBACK ForgetQueuedFree(cl_event event, cl_int status, void* queuedFree);
