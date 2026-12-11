@@ -171,7 +171,12 @@ class RealRegistryTest(unittest.TestCase):
         self.assertEqual(kernel_arg.call_arguments[3], 'InputPointer(command.m_arg_value)')
         self.assertIn('clBuildProgram', COMMANDS_WITHOUT_CALLBACK)
         build = replay('clBuildProgram', pass_callbacks=False)
-        self.assertEqual(build.call_arguments[-2:], ('nullptr', 'nullptr'))
+        self.assertEqual(build.call_arguments[-2:], (
+            'nullptr',
+            'ReplayUserDataWithoutCallback(command.m_user_data, command.m_pfn_notify)'))
+        for name in ('clCreateContext', 'clCreateContextFromType', 'clSetEventCallback'):
+            self.assertIn('ReplayUserData(command.m_user_data)',
+                          replay(name).call_arguments, name)
         with tempfile.TemporaryDirectory() as directory:
             generate_player_files(self.commands, self.capture, Path(directory))
             runners = (Path(directory) / 'player' / 'commandRunnersAuto.cpp').read_text()

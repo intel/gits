@@ -47,7 +47,7 @@ class RunnerReplayTest(LayerInterfaceTestCase):
         self.assertEqual(replay.handle_updates, ())
         self.assertEqual(replay.call_arguments, (
             'InputPointer(command.m_properties)', 'ReplayCallback(command.m_pfn_notify)',
-            'nullptr', 'OutputPointer(command.m_errcode_ret, 1)'))
+            'ReplayUserData(command.m_user_data)', 'OutputPointer(command.m_errcode_ret, 1)'))
         self.assertEqual(replay.after_call, ('UpdateCreatedHandle(command.m_Return);',))
         self.assertEqual(replay.succeeded, 'command.m_Return.Value != nullptr')
         self.assertEqual(replay.after_failure, ())
@@ -60,7 +60,9 @@ class RunnerReplayTest(LayerInterfaceTestCase):
 
     def test_callbacks_can_be_left_out(self):
         replay = self.replay('clCreateContext', pass_callbacks=False)
-        self.assertEqual(replay.call_arguments[1:3], ('nullptr', 'nullptr'))
+        self.assertEqual(replay.call_arguments[1:3], (
+            'nullptr',
+            'ReplayUserDataWithoutCallback(command.m_user_data, command.m_pfn_notify)'))
 
     def test_query_gets_a_count_pointer_when_the_stream_has_only_the_value(self):
         replay = self.replay('clGetContextInfo')

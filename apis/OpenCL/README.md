@@ -458,10 +458,12 @@ backends. The factory creates a runner for each command of the stream from its i
   without terminators. A memory object or sampler passed as the value of a kernel argument is
   passed as its handle in the player.
 - **Callbacks.** The player has none of the callbacks of the application: a command given one
-  gets a function that does nothing, and the pointer passed back to it is null.
+  gets a function that does nothing. The pointer passed back to it (`user_data`) points to
+  memory of the player where the application passed one and is null otherwise, so that a
+  command that refuses such a pointer without a callback fails as it did.
   `clBuildProgram` gets no callback (`COMMANDS_WITHOUT_CALLBACK` in `generator_player.py`), so
   that the build completed when the command returns, as the commands after it in the stream
-  expect.
+  expect; it gets the pointer only where the application passed it without a callback.
 - **Headers.** The options of `clBuildProgram` and `clCompileProgram` may name directories
   with `-I` from which the compiler reads headers. The recorder copies the files in each of
   them and in the directories in it, also in those a link leads to, into the stream

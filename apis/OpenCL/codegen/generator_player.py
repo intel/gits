@@ -126,10 +126,13 @@ class RunnerReplay:
         return ','.join(f'\n        {argument}' for argument in self.call_arguments)
 
 
-def _is_user_data(command: Command, name: str) -> bool:
-    """Whether the parameter `name` is the pointer a command passes back to a callback."""
+def _user_data_callback(command: Command, name: str) -> str | None:
+    """The callback the parameter `name` is passed back to, or None if it is not the pointer
+    a command passes back to a callback."""
     index = [param.name for param in command.params].index(name)
-    return name == 'user_data' and index > 0 and command.params[index - 1].is_callback
+    if name == 'user_data' and index > 0 and command.params[index - 1].is_callback:
+        return command.params[index - 1].name
+    return None
 
 
 def runner_replay(command: Command, capture: CommandCapture,
@@ -211,9 +214,13 @@ def runner_replay(command: Command, capture: CommandCapture,
             if metadata.kind == LengthSourceKind.CALLBACK:
                 call_arguments[param.name] = (f'ReplayCallback({member})' if pass_callbacks
                                               else 'nullptr')
-            elif _is_user_data(command, param.name):
-                # The callbacks of the player do not read it.
-                call_arguments[param.name] = 'nullptr'
+            elif (callback := _user_data_callback(command, param.name)) is not None:
+                # The callbacks of the player do not read it, but a command checks whether
+                # it is null.
+                call_arguments[param.name] = (
+                    f'ReplayUserData({member})' if pass_callbacks
+                    else f'ReplayUserDataWithoutCallback({member}, '
+                         f'command.{member_name(callback)})')
             else:
                 raise refuse(param.name, 'memory for a pointer whose value is all the stream '
                                          'holds')

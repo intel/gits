@@ -212,6 +212,22 @@ private:
   bool m_HasValue;
 };
 
+// The pointer a command passes back to a callback. The callbacks of the player do not read
+// it, but a command refuses one without a callback: where the application passed a pointer,
+// the command gets one to memory of the player, so that it fails or succeeds as it did.
+inline void* ReplayUserData(const PointerArgument& arg) {
+  static uint8_t userData{};
+  return arg.Value != 0 ? &userData : nullptr;
+}
+
+// The same for a command the player gives no callback (COMMANDS_WITHOUT_CALLBACK in
+// codegen/generator_player.py) in place of `callback`: only a pointer the application passed
+// without a callback is passed, so that the command fails as it did.
+inline void* ReplayUserDataWithoutCallback(const PointerArgument& arg,
+                                           const PointerArgument& callback) {
+  return callback.Value == 0 ? ReplayUserData(arg) : nullptr;
+}
+
 // What the command writes, into the argument that holds it in the stream: room for
 // `capacity` elements.
 

@@ -942,9 +942,9 @@ void clEnqueueSVMFreeRunner::Run() {
     } else {
       command.m_Return.Value = g_DispatchTable.clEnqueueSVMFree.load(std::memory_order_acquire)(
           command.m_command_queue.Value, static_cast<cl_uint>(known.size()),
-          known.empty() ? nullptr : known.data(), ReplayCallback(command.m_pfn_free_func), nullptr,
-          command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
-          event != nullptr ? event : &completion);
+          known.empty() ? nullptr : known.data(), ReplayCallback(command.m_pfn_free_func),
+          ReplayUserData(command.m_user_data), command.m_num_events_in_wait_list.Value,
+          InputPointer(command.m_event_wait_list), event != nullptr ? event : &completion);
     }
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueSVMFree", command.m_event);
