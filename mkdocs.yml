@@ -111,6 +111,7 @@ nav:
         - 'documentation/OpenGL/ResourceDumping.md'
       - OpenCL:
         - 'documentation/OpenCL/Overview.md'
+        - 'documentation/OpenCL/Subcapture.md'
   - Development:
     - 'development/project.md'
     - 'development/codebase-map.md'

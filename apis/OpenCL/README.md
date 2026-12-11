@@ -1073,7 +1073,9 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   the command that creates it with an error that names the property; the player stops there
   too, for a stream recorded before. Without a stream the command is captured for the trace
   and plugins, with a warning once. See [Sharing with OpenGL](#sharing-with-opengl).
-- CCode and subcapture.
+- CCode.
+- Subcapture of images, mapped regions, SVM and USM, semaphores, and of streams shared with
+  OpenGL or Vulkan; see the [OpenCL subcapture](../../docs/documentation/OpenCL/Subcapture.md).
 - Names in a trace: enumerants, flags and error codes are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the
   `OpenCL.dll` of the Windows system directory.
