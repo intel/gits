@@ -66,6 +66,18 @@ void PrintUsmWriterEventCommand(FastOStream& stream,
   printer.Finish(flush);
 }
 
+// Prints the queue, the buffer and the bytes.
+void PrintBufferContentsCommand(FastOStream& stream,
+                                std::mutex& mutex,
+                                bool flush,
+                                const BufferContentsCommand& command) {
+  CommandPrinter printer(stream, mutex, command, "BufferContentsCommand");
+  printer.Add(command.m_Queue);
+  printer.Add(command.m_Buffer);
+  printer.AddPrinted([&](FastOStream& out) { PrintArgument(out, command.m_Data); });
+  printer.Finish(flush);
+}
+
 } // namespace
 
 void TraceLayer::Pre(UnsupportedCommand& command) {
@@ -98,6 +110,14 @@ void TraceLayer::Pre(UsmWriterEventCommand& command) {
 
 void TraceLayer::Post(UsmWriterEventCommand& command) {
   PrintUsmWriterEventCommand(m_PostStream, m_Mutex, m_Flush, command);
+}
+
+void TraceLayer::Pre(BufferContentsCommand& command) {
+  PrintBufferContentsCommand(m_PreStream, m_Mutex, m_Flush, command);
+}
+
+void TraceLayer::Post(BufferContentsCommand& command) {
+  PrintBufferContentsCommand(m_PostStream, m_Mutex, m_Flush, command);
 }
 
 } // namespace gits::opencl

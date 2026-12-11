@@ -16,7 +16,6 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace gits::opencl {
@@ -41,7 +40,8 @@ using StreamCommandPtr = std::shared_ptr<const StreamCommand>;
 // value of each of its exec infos, the status of a user event. A state restore writes those
 // commands again as the stream holds them, with the keys of the stream, in the order of the
 // stream (Plan), and synthesizes the rest: the references, the contents of memory, the events
-// of enqueued commands.
+// of enqueued commands. Allocations of shared virtual memory and of unified shared memory are
+// no objects; a state restore writes the commands that allocated those not freed again too.
 //
 // An object the application released stays while an object it holds a command for needs it: a
 // kernel needs its program, a kernel argument its memory object, a sub-buffer its buffer, a
@@ -50,6 +50,13 @@ using StreamCommandPtr = std::shared_ptr<const StreamCommand>;
 // The commands of all threads arrive in the order of the stream, on one thread.
 class StateTracker {
 public:
+  // A region of a memory object the application mapped and did not unmap yet: the map command,
+  // whose return is the address the map of the stream returned.
+  struct MappedRegion {
+    uint64_t Address{};
+    std::shared_ptr<const Command> Map;
+  };
+
   struct Object {
     // The HandleTypeIndex of its type.
     size_t Type{};
@@ -60,7 +67,9 @@ public:
     // hold, such as a platform, is not counted.
     uint32_t References{};
     // The context the object was created in, also for an event of an enqueued command, the
-    // queue that event was created by, the buffer a sub-buffer is part of; 0 for none.
+    // queue that event was created by or the queue that last signaled a semaphore, the buffer a
+    // sub-buffer is part of or the buffer or image an image is made of, whose memory it shares;
+    // 0 for none.
     GITSKey Context{};
     GITSKey Queue{};
     GITSKey Parent{};
@@ -74,10 +83,19 @@ public:
     bool UserEvent{};
     // Whether the status of a user event was set.
     bool StatusSet{};
-    // Whether an enqueued command waits for the user event.
-    bool Waited{};
-    // How many regions of a memory object are mapped.
-    uint32_t Maps{};
+    // The first enqueued command that waits for the user event whose status was not set; 0 for
+    // none.
+    GITSKey WaitedBy{};
+    // The regions of a memory object that are mapped, in the order of their maps.
+    std::vector<MappedRegion> Maps;
+    // Whether the payload of a binary semaphore is signaled once the commands enqueued so far
+    // completed. A semaphore that imported the payload another semaphore of the stream exported
+    // shares it; the exporting one holds its state.
+    bool Signaled{};
+    // The keys of the commands that exported the payload of a semaphore, and the key of the one
+    // whose export a semaphore imported, 0 for none.
+    std::vector<GITSKey> Exports;
+    GITSKey ImportedExport{};
     // Whether the object existed where the range starts (MarkRangeStart).
     bool BeforeRange{};
 
@@ -123,16 +141,39 @@ public:
 
   // The memory objects of which regions are mapped.
   std::vector<GITSKey> Mapped() const;
-  // How many allocations of shared virtual memory and of unified shared memory were not freed.
-  size_t SvmAllocations() const {
-    return m_SvmAllocations.size();
+
+  // The semaphore that holds the payload of the semaphore `key`: `key` itself, or the semaphore
+  // of the stream whose export it imported; 0 for a payload that no semaphore of the stream
+  // exported.
+  GITSKey PayloadOwner(GITSKey key) const;
+
+  // An allocation of shared virtual memory or of unified shared memory that was not freed: the
+  // command that allocated it, which a state restore writes again, so that the allocation of the
+  // replay gets the address of the stream, and the regions of shared virtual memory in it that
+  // the application mapped and did not unmap yet.
+  struct Allocation {
+    uint64_t Size{};
+    GITSKey Context{};
+    StreamCommandPtr AllocatedBy;
+    std::vector<MappedRegion> Maps;
+  };
+  // The allocations by their addresses, as the stream holds them.
+  const std::map<uint64_t, Allocation>& Allocations() const {
+    return m_Allocations;
   }
 
   // How many objects are kept that the application released, for a test.
   size_t ReleasedCount() const;
 
 private:
-  void TrackAllocations(const Command& command);
+  // `keep` gives the command as the stream holds it.
+  template <typename KeepT>
+  void TrackAllocations(const Command& command, GITSKey context, KeepT&& keep);
+  void Freed(uint64_t address);
+  // The allocation `address` is in; null for none.
+  Allocation* AllocationOf(uint64_t address);
+  // The objects the application holds and those the allocations need.
+  std::vector<GITSKey> Roots() const;
   void Release(GITSKey key);
   // Forgets the objects the application released that no object it holds needs, once there
   // are as many as there are other objects.
@@ -145,8 +186,9 @@ private:
   // that found platforms and devices, and the lookups of extension functions.
   std::vector<StreamCommandPtr> m_Commands;
   size_t m_Released{};
-  // The addresses of the allocations, as the stream holds them.
-  std::unordered_set<uint64_t> m_SvmAllocations;
+  std::map<uint64_t, Allocation> m_Allocations;
+  // The semaphore whose payload each export of a semaphore exported, by the key of the export.
+  std::unordered_map<GITSKey, GITSKey> m_SemaphoreExports;
 };
 
 } // namespace gits::opencl

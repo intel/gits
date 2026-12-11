@@ -284,8 +284,10 @@ none.
   It refuses, with an exception, only what it could not hold: a content type it does not
   know, and a count whose size in bytes does not fit.
 - **Layers.** `layerAuto.h` declares `Layer`, with a `Pre` and a `Post` function for each enabled
-  command, for `UnsupportedCommand`, `BlockingCallReturnedCommand`, `UsmMemoryUpdateCommand`
-  and `UsmWriterEventCommand`, called before and after the driver.
+  command, for `UnsupportedCommand`, `BlockingCallReturnedCommand`, `UsmMemoryUpdateCommand`,
+  `UsmWriterEventCommand` and `BufferContentsCommand`, called before and after the driver.
+  The state restore of a subcapture writes `BufferContentsCommand`; the recorder writes the
+  others.
 - **Test.** `OpenCL_command_coders_test` checks the layout: the bytes of each argument class
   against bytes written out in the test, and for every enabled command that decoding what was
   encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
@@ -1074,8 +1076,7 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   too, for a stream recorded before. Without a stream the command is captured for the trace
   and plugins, with a warning once. See [Sharing with OpenGL](#sharing-with-opengl).
 - CCode.
-- Subcapture of images, mapped regions, SVM and USM, semaphores, and of streams shared with
-  OpenGL or Vulkan; see the [OpenCL subcapture](../../docs/documentation/OpenCL/Subcapture.md).
+- Subcapture of streams shared with OpenGL or Vulkan; see the [OpenCL subcapture](../../docs/documentation/OpenCL/Subcapture.md).
 - Names in a trace: enumerants, flags and error codes are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the
   `OpenCL.dll` of the Windows system directory.

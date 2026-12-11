@@ -40,6 +40,7 @@ public:
   void Post(BlockingCallReturnedCommand&) override {}
   void Post(UsmMemoryUpdateCommand&) override {}
   void Post(UsmWriterEventCommand&) override {}
+  void Post(BufferContentsCommand&) override {}
 
 private:
   void WriteResults();

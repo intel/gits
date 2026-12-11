@@ -12,13 +12,18 @@
 #include "commandCodersAuto.h"
 #include "commandId.h"
 #include "commandsCustom.h"
+#include "configurator.h"
 #include "handleMapService.h"
 #include "handleTypeIndexAuto.h"
 #include "log.h"
 #include "subcaptureSession.h"
+#include "svmService.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -124,7 +129,12 @@ public:
     clFinishCommand finish;
     finish.m_command_queue.Key = queue;
     Write(finish);
-    BlockingCallReturnedCommand returned(m_ThreadId, finish.m_Key);
+    Returned(finish.m_Key);
+  }
+
+  // The blocking call `key` written before returns: the replay waits for it here.
+  void Returned(GITSKey key) {
+    BlockingCallReturnedCommand returned(m_ThreadId, key);
     WriteOnItsThread(returned);
   }
 
@@ -187,6 +197,10 @@ void Writer::Reference(size_t type, GITSKey key, bool release) {
     WriteReference(*this, &clRetainDeviceCommand::m_device, &clReleaseDeviceCommand::m_device, key,
                    release);
     break;
+  case HandleTypeIndex<cl_semaphore_khr>():
+    WriteReference(*this, &clRetainSemaphoreKHRCommand::m_sema_object,
+                   &clReleaseSemaphoreKHRCommand::m_sema_object, key, release);
+    break;
   default:
     throw std::runtime_error("Subcapture: the references of the OpenCL object " +
                              std::to_string(key) + " cannot be restored.");
@@ -239,36 +253,248 @@ std::vector<uint8_t> ReadBack(cl_mem buffer, cl_command_queue queue, size_t size
   return data;
 }
 
+// The whole of an image, which the state restore reads back and writes packed tightly.
+struct ImageRegion {
+  size_t Region[3]{1, 1, 1};
+  size_t Size{};
+};
+
+size_t ImageInfo(cl_mem image, cl_image_info name, GITSKey key) {
+  size_t value{};
+  Check(g_DispatchTable.clGetImageInfo.load(std::memory_order_acquire)(image, name, sizeof(value),
+                                                                       &value, nullptr),
+        "clGetImageInfo", key);
+  return value;
+}
+
+// None for an image whose contents are not its own, such as an image of a buffer.
+std::optional<ImageRegion> WholeImage(cl_mem image, cl_mem_object_type type, GITSKey key) {
+  cl_uint mipLevels{};
+  if (g_DispatchTable.clGetImageInfo.load(std::memory_order_acquire)(
+          image, CL_IMAGE_NUM_MIP_LEVELS, sizeof(mipLevels), &mipLevels, nullptr) == CL_SUCCESS &&
+      mipLevels > 1) {
+    throw std::runtime_error("Subcapture: the contents of the image " + std::to_string(key) +
+                             " cannot be restored: the state restore of images with mip levels "
+                             "is not supported yet. Subcapture a range that starts before the "
+                             "image was created.");
+  }
+  ImageRegion whole;
+  const size_t width = ImageInfo(image, CL_IMAGE_WIDTH, key);
+  const size_t height = std::max<size_t>(ImageInfo(image, CL_IMAGE_HEIGHT, key), 1);
+  const size_t depth = std::max<size_t>(ImageInfo(image, CL_IMAGE_DEPTH, key), 1);
+  const size_t arraySize = std::max<size_t>(ImageInfo(image, CL_IMAGE_ARRAY_SIZE, key), 1);
+  switch (type) {
+  case CL_MEM_OBJECT_IMAGE1D:
+    whole.Region[0] = width;
+    break;
+  case CL_MEM_OBJECT_IMAGE1D_ARRAY:
+    whole.Region[0] = width;
+    whole.Region[1] = arraySize;
+    break;
+  case CL_MEM_OBJECT_IMAGE2D:
+    whole.Region[0] = width;
+    whole.Region[1] = height;
+    break;
+  case CL_MEM_OBJECT_IMAGE2D_ARRAY:
+    whole.Region[0] = width;
+    whole.Region[1] = height;
+    whole.Region[2] = arraySize;
+    break;
+  case CL_MEM_OBJECT_IMAGE3D:
+    whole.Region[0] = width;
+    whole.Region[1] = height;
+    whole.Region[2] = depth;
+    break;
+  default:
+    return std::nullopt;
+  }
+  whole.Size = ImageInfo(image, CL_IMAGE_ELEMENT_SIZE, key) * whole.Region[0] * whole.Region[1] *
+               whole.Region[2];
+  return whole;
+}
+
+// The pixels of the image `key` as the replay holds them, packed tightly, read on `queue`. An
+// image the host may not read is copied to a buffer of the replay first.
+std::vector<uint8_t> ReadBackImage(cl_mem image,
+                                   cl_command_queue queue,
+                                   const ImageRegion& whole,
+                                   GITSKey key) {
+  const auto& dispatch = g_DispatchTable;
+  std::vector<uint8_t> data(whole.Size);
+  const size_t origin[3]{};
+  const auto flags = MemInfo<cl_mem_flags>(image, CL_MEM_FLAGS, key);
+  if ((flags & (CL_MEM_HOST_NO_ACCESS | CL_MEM_HOST_WRITE_ONLY)) == 0) {
+    Check(dispatch.clEnqueueReadImage.load(std::memory_order_acquire)(
+              queue, image, CL_TRUE, origin, whole.Region, 0, 0, data.data(), 0, nullptr, nullptr),
+          "clEnqueueReadImage", key);
+    return data;
+  }
+  cl_int result = CL_SUCCESS;
+  cl_mem staging = dispatch.clCreateBuffer.load(std::memory_order_acquire)(
+      MemInfo<cl_context>(image, CL_MEM_CONTEXT, key), CL_MEM_READ_WRITE, whole.Size, nullptr,
+      &result);
+  Check(result, "clCreateBuffer", key);
+  result = dispatch.clEnqueueCopyImageToBuffer.load(std::memory_order_acquire)(
+      queue, image, staging, origin, whole.Region, 0, 0, nullptr, nullptr);
+  if (result == CL_SUCCESS) {
+    result = dispatch.clEnqueueReadBuffer.load(std::memory_order_acquire)(
+        queue, staging, CL_TRUE, 0, whole.Size, data.data(), 0, nullptr, nullptr);
+  }
+  dispatch.clReleaseMemObject.load(std::memory_order_acquire)(staging);
+  Check(result, "clEnqueueCopyImageToBuffer", key);
+  return data;
+}
+
+std::string Hex(uint64_t value) {
+  char text[19]{};
+  std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(value));
+  return text;
+}
+
+// Gives the addresses of the allocations in `data`, read from `source`, the values the stream
+// holds, which the player translates when it writes the data (see svmService.h).
+void ToStreamAddresses(std::vector<uint8_t>& data, const void* source) {
+  if (Configurator::Get().opencl.player.translateStoredSvmAddresses) {
+    SvmService::Get().RecordedAddresses(data.data(), data.size(), source);
+  }
+}
+
+// The bytes of an allocation as the replay holds them, read on `queue`.
+std::vector<uint8_t> ReadBackAllocation(uint64_t address,
+                                        const StateTracker::Allocation& allocation,
+                                        cl_command_queue queue) {
+  void* replayed = SvmService::Get().Find(address);
+  if (replayed == nullptr) {
+    throw std::runtime_error("Subcapture: the replay has no allocation for the address " +
+                             Hex(address) +
+                             " of the stream, so the state restore cannot read its contents.");
+  }
+  std::vector<uint8_t> data(allocation.Size);
+  const bool svm = allocation.AllocatedBy->Id == CommandId::ID_CLSVMALLOC;
+  cl_int result = CL_SUCCESS;
+  if (svm) {
+    result = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire)(
+        queue, CL_TRUE, data.data(), replayed, data.size(), 0, nullptr, nullptr);
+  } else {
+    const auto memcpy = g_DispatchTable.clEnqueueMemcpyINTEL.load(std::memory_order_acquire);
+    result = memcpy == nullptr
+                 ? CL_INVALID_OPERATION
+                 : memcpy(queue, CL_TRUE, data.data(), replayed, data.size(), 0, nullptr, nullptr);
+  }
+  if (result != CL_SUCCESS) {
+    throw std::runtime_error(std::string("Subcapture: ") +
+                             (svm ? "clEnqueueSVMMemcpy" : "clEnqueueMemcpyINTEL") + " returned " +
+                             std::to_string(result) +
+                             " while the state restore read back the allocation at the address " +
+                             Hex(address) + " of the stream.");
+  }
+  ToStreamAddresses(data, replayed);
+  return data;
+}
+
+// Writes `data` to the allocation `address` from the memory of the host, on `queue`.
+template <typename CopyT>
+void WriteAllocation(Writer& writer, uint64_t address, GITSKey queue, std::vector<uint8_t> data) {
+  CopyT copy;
+  copy.m_command_queue.Key = queue;
+  copy.m_dst_ptr.Value = address;
+  copy.m_size.Value = data.size();
+  copy.m_src_ptr.Data = std::move(data);
+  copy.m_src_ptr.InHostMemory = true;
+  copy.m_src_ptr.Value = reinterpret_cast<uintptr_t>(copy.m_src_ptr.Data.data());
+  writer.Write(copy);
+}
+
+// A buffer of the subcapture that holds `data`, from which the restore copies contents.
+GITSKey WriteStaging(Writer& writer, GITSKey context, std::vector<uint8_t> data) {
+  clCreateBufferCommand staging;
+  staging.m_context.Key = context;
+  staging.m_flags.Value = CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR;
+  staging.m_size.Value = data.size();
+  staging.m_host_ptr.Data = std::move(data);
+  staging.m_host_ptr.InHostMemory = true;
+  staging.m_host_ptr.Value = reinterpret_cast<uintptr_t>(staging.m_host_ptr.Data.data());
+  staging.m_Return.Key = writer.CreateObjectKey();
+  writer.Write(staging);
+  return staging.m_Return.Key;
+}
+
+// Maps the region `region` of the memory object again, as the application mapped it, but
+// blocking and after no events, on `queue`.
+template <typename MapT>
+void WriteMap(Writer& writer, const StateTracker::MappedRegion& region, GITSKey queue) {
+  MapT map = static_cast<const MapT&>(*region.Map);
+  map.m_command_queue.Key = queue;
+  map.m_blocking_map.Value = CL_TRUE;
+  map.m_num_events_in_wait_list.Value = 0;
+  map.m_event_wait_list = {};
+  map.m_event = {};
+  writer.Write(map);
+  writer.Returned(map.m_Key);
+}
+
+// The semaphores whose payloads are signaled where the range starts that the application still
+// accesses, by a semaphore it holds, each payload by the semaphore that holds it.
+std::vector<GITSKey> SignaledSemaphores(const StateTracker& tracker) {
+  std::set<GITSKey> signaled;
+  for (const GITSKey key : tracker.Live(SEMAPHORE)) {
+    const GITSKey owner = tracker.PayloadOwner(key);
+    if (owner != 0 && tracker.Find(owner)->Signaled) {
+      signaled.insert(owner);
+    }
+  }
+  return {signaled.begin(), signaled.end()};
+}
+
+// The queue the state restore signals the semaphore `key` on: the one that last signaled it, or
+// else one of its context; 0 for none.
+GITSKey SignalQueue(const StateTracker& tracker, GITSKey key) {
+  const StateTracker::Object& semaphore = *tracker.Find(key);
+  if (IsLive(tracker, semaphore.Queue)) {
+    return semaphore.Queue;
+  }
+  return ContextQueue(tracker, tracker.Live(QUEUE), semaphore.Context);
+}
+
 } // namespace
 
 void CheckRestorable(const StateTracker& tracker) {
   if (const std::vector<GITSKey> pending = tracker.PendingUserEvents(); !pending.empty()) {
     throw std::runtime_error(
-        "Subcapture: the range starts while commands enqueued before it wait for the user "
-        "event " +
-        std::to_string(pending.front()) +
+        "Subcapture: the range starts while the command " +
+        std::to_string(tracker.Find(pending.front())->WaitedBy) +
+        ", enqueued before it, waits for the user event " + std::to_string(pending.front()) +
         ", whose status the application had not set, so the queues cannot finish for the "
-        "state restore. Subcapture a range that starts after the application set it.");
+        "state restore. Subcapture a range that starts after the application set it, or "
+        "before that command.");
   }
-  if (tracker.SvmAllocations() != 0) {
-    throw std::runtime_error(
-        "Subcapture: the range starts while " + std::to_string(tracker.SvmAllocations()) +
-        " allocations of shared virtual memory or unified shared memory exist, whose state "
-        "restore is not supported yet. Subcapture a range from the first launch, or one that "
-        "starts after the application freed them.");
+  const std::vector<GITSKey> queues = tracker.Live(QUEUE);
+  for (const auto& [address, allocation] : tracker.Allocations()) {
+    if (allocation.Size != 0 && ContextQueue(tracker, queues, allocation.Context) == 0) {
+      throw std::runtime_error(
+          "Subcapture: the contents of the allocation at the address " + Hex(address) +
+          " of the stream cannot be restored, as its context " +
+          std::to_string(allocation.Context) +
+          " has no command queue when the range starts. Subcapture a range that starts where "
+          "the context has one.");
+    }
   }
-  if (const std::vector<GITSKey> mapped = tracker.Mapped(); !mapped.empty()) {
-    throw std::runtime_error(
-        "Subcapture: the range starts while regions of the memory object " +
-        std::to_string(mapped.front()) +
-        " are mapped, whose state restore is not supported yet. Subcapture a range from the "
-        "first launch, or one that starts after the application unmapped them.");
+  for (const GITSKey key : tracker.Mapped()) {
+    if (!tracker.Find(key)->IsLive()) {
+      throw std::runtime_error(
+          "Subcapture: the range starts while regions of the memory object " + std::to_string(key) +
+          " are mapped, which the application released. Subcapture a range that starts after "
+          "the application unmapped them.");
+    }
   }
-  if (const std::vector<GITSKey> semaphores = tracker.Live(SEMAPHORE); !semaphores.empty()) {
-    throw std::runtime_error(
-        "Subcapture: the range starts while the semaphore " + std::to_string(semaphores.front()) +
-        " exists, whose state restore is not supported yet. Subcapture a range from the first "
-        "launch.");
+  for (const GITSKey key : SignaledSemaphores(tracker)) {
+    if (SignalQueue(tracker, key) == 0) {
+      throw std::runtime_error(
+          "Subcapture: the range starts while the semaphore " + std::to_string(key) +
+          " is signaled, and its context " + std::to_string(tracker.Find(key)->Context) +
+          " has no command queue to signal it on in the state restore. Subcapture a range that "
+          "starts where the context has one.");
+    }
   }
   for (const GITSKey key : tracker.Live(EVENT)) {
     const StateTracker::Object& event = *tracker.Find(key);
@@ -342,49 +568,118 @@ void RestoreState(const StateTracker& tracker,
   std::vector<GITSKey> objects = plan.Live;
   objects.insert(objects.end(), plan.Released.begin(), plan.Released.end());
   std::sort(objects.begin(), objects.end());
-  for (const GITSKey key : objects) {
-    const StateTracker::Object& object = *tracker.Find(key);
-    // A sub-buffer is restored with its buffer.
-    if (object.Type != MEM || object.Parent != 0 || !restoreContents(key)) {
-      continue;
-    }
-    cl_mem memory = handles.GetHandle<cl_mem>(key);
-    if (MemInfo<cl_mem_object_type>(memory, CL_MEM_TYPE, key) != CL_MEM_OBJECT_BUFFER) {
-      continue;
-    }
-    const auto size = MemInfo<size_t>(memory, CL_MEM_SIZE, key);
-    if (size == 0) {
-      continue;
-    }
+  auto contextQueue = [&](const StateTracker::Object& object, GITSKey key) {
     const GITSKey queue = queueOf(object.Context);
     if (queue == 0) {
       throw std::runtime_error(
-          "Subcapture: the contents of the buffer " + std::to_string(key) +
+          "Subcapture: the contents of the memory object " + std::to_string(key) +
           " cannot be restored, as its context " + std::to_string(object.Context) +
           " has no command queue when the range starts. Subcapture a range that starts where "
           "the context has one.");
     }
-    clCreateBufferCommand staging;
-    staging.m_context.Key = object.Context;
-    staging.m_flags.Value = CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR;
-    staging.m_size.Value = size;
-    staging.m_host_ptr.Data =
-        ReadBack(memory, handles.GetHandle<cl_command_queue>(queue), size, key);
-    staging.m_host_ptr.InHostMemory = true;
-    staging.m_host_ptr.Value = reinterpret_cast<uintptr_t>(staging.m_host_ptr.Data.data());
-    staging.m_Return.Key = writer.CreateObjectKey();
-    writer.Write(staging);
-    clEnqueueCopyBufferCommand copy;
+    return queue;
+  };
+  for (const GITSKey key : objects) {
+    const StateTracker::Object& object = *tracker.Find(key);
+    // A sub-buffer, or an image of a buffer or of another image, is restored with the object
+    // whose memory it shares. A pipe is empty when the range starts, or the range does not use
+    // it (CheckUses).
+    if (object.Type != MEM || object.Parent != 0 || !restoreContents(key)) {
+      continue;
+    }
+    cl_mem memory = handles.GetHandle<cl_mem>(key);
+    const auto type = MemInfo<cl_mem_object_type>(memory, CL_MEM_TYPE, key);
+    if (type == CL_MEM_OBJECT_BUFFER) {
+      const auto size = MemInfo<size_t>(memory, CL_MEM_SIZE, key);
+      if (size == 0) {
+        continue;
+      }
+      const GITSKey queue = contextQueue(object, key);
+      BufferContentsCommand contents;
+      contents.m_Queue.Key = queue;
+      contents.m_Buffer.Key = key;
+      contents.m_Data.HasValue = true;
+      contents.m_Data.Data =
+          ReadBack(memory, handles.GetHandle<cl_command_queue>(queue), size, key);
+      // A buffer is aligned at least as an address is.
+      ToStreamAddresses(contents.m_Data.Data, nullptr);
+      writer.Write(contents);
+      copied.insert(queue);
+      continue;
+    }
+    const std::optional<ImageRegion> whole = WholeImage(memory, type, key);
+    if (!whole || whole->Size == 0) {
+      continue;
+    }
+    const GITSKey queue = contextQueue(object, key);
+    const GITSKey staging = WriteStaging(
+        writer, object.Context,
+        ReadBackImage(memory, handles.GetHandle<cl_command_queue>(queue), *whole, key));
+    clEnqueueCopyBufferToImageCommand copy;
     copy.m_command_queue.Key = queue;
-    copy.m_src_buffer.Key = staging.m_Return.Key;
-    copy.m_dst_buffer.Key = key;
-    copy.m_size.Value = size;
+    copy.m_src_buffer.Key = staging;
+    copy.m_dst_image.Key = key;
+    copy.m_dst_origin.Data = {0, 0, 0};
+    copy.m_dst_origin.HasValue = true;
+    copy.m_region.Data.assign(std::begin(whole->Region), std::end(whole->Region));
+    copy.m_region.HasValue = true;
     writer.Write(copy);
-    writer.Reference(MEM, staging.m_Return.Key, true);
+    writer.Reference(MEM, staging, true);
     copied.insert(queue);
+  }
+  // A kernel may follow any address it gets to, so every allocation gets its contents.
+  for (const auto& [address, allocation] : tracker.Allocations()) {
+    if (allocation.Size == 0) {
+      continue;
+    }
+    const GITSKey queue = queueOf(allocation.Context);
+    std::vector<uint8_t> data =
+        ReadBackAllocation(address, allocation, handles.GetHandle<cl_command_queue>(queue));
+    if (allocation.AllocatedBy->Id == CommandId::ID_CLSVMALLOC) {
+      WriteAllocation<clEnqueueSVMMemcpyCommand>(writer, address, queue, std::move(data));
+    } else {
+      WriteAllocation<clEnqueueMemcpyINTELCommand>(writer, address, queue, std::move(data));
+    }
+    copied.insert(queue);
+  }
+  // A semaphore is created unsignaled.
+  for (const GITSKey key : SignaledSemaphores(tracker)) {
+    clEnqueueSignalSemaphoresKHRCommand signal;
+    signal.m_command_queue.Key = SignalQueue(tracker, key);
+    signal.m_num_sema_objects.Value = 1;
+    signal.m_sema_objects.Key = {key};
+    signal.m_sema_objects.HasValue = true;
+    writer.Write(signal);
+    copied.insert(signal.m_command_queue.Key);
   }
   for (const GITSKey queue : copied) {
     writer.Finish(queue);
+  }
+
+  // The regions the application mapped, after their contents, on the queue they were mapped on
+  // if it is still held.
+  for (const GITSKey key : tracker.Mapped()) {
+    const StateTracker::Object& object = *tracker.Find(key);
+    for (const StateTracker::MappedRegion& region : object.Maps) {
+      const GITSKey mappedOn =
+          region.Map->GetId() == CommandId::ID_CLENQUEUEMAPBUFFER
+              ? static_cast<const clEnqueueMapBufferCommand&>(*region.Map).m_command_queue.Key
+              : static_cast<const clEnqueueMapImageCommand&>(*region.Map).m_command_queue.Key;
+      const GITSKey onQueue = IsLive(tracker, mappedOn) ? mappedOn : contextQueue(object, key);
+      if (region.Map->GetId() == CommandId::ID_CLENQUEUEMAPBUFFER) {
+        WriteMap<clEnqueueMapBufferCommand>(writer, region, onQueue);
+      } else {
+        WriteMap<clEnqueueMapImageCommand>(writer, region, onQueue);
+      }
+    }
+  }
+  for (const auto& [address, allocation] : tracker.Allocations()) {
+    for (const StateTracker::MappedRegion& region : allocation.Maps) {
+      const GITSKey mappedOn =
+          static_cast<const clEnqueueSVMMapCommand&>(*region.Map).m_command_queue.Key;
+      WriteMap<clEnqueueSVMMapCommand>(
+          writer, region, IsLive(tracker, mappedOn) ? mappedOn : queueOf(allocation.Context));
+    }
   }
 
   for (auto key = plan.Released.rbegin(); key != plan.Released.rend(); ++key) {
@@ -400,6 +695,18 @@ void EndRange(const StateTracker& tracker,
   for (const auto& [thread, key] : pendingCalls) {
     BlockingCallReturnedCommand returned(thread, key);
     writer.WriteOnItsThread(returned);
+  }
+  // The application sets the status of these after the range; without one, the commands that
+  // wait for them never complete and the queues never finish.
+  for (const GITSKey key : tracker.PendingUserEvents()) {
+    LOG_INFO << "OpenCL subcapture: the user event " << key << " that the command "
+             << tracker.Find(key)->WaitedBy
+             << " waits for gets CL_COMPLETE at the end of the range, as the application sets "
+                "its status only after the range.";
+    clSetUserEventStatusCommand status;
+    status.m_event.Key = key;
+    status.m_execution_status.Value = CL_COMPLETE;
+    writer.Write(status);
   }
   for (const GITSKey queue : tracker.Live(QUEUE)) {
     writer.Finish(queue);

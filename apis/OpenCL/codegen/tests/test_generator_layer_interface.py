@@ -263,7 +263,8 @@ public:
         # returned, what the host wrote to unified shared memory, and the events of the commands
         # that may write it.
         for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand',
-                       'UsmMemoryUpdateCommand', 'UsmWriterEventCommand'):
+                       'UsmMemoryUpdateCommand', 'UsmWriterEventCommand',
+                       'BufferContentsCommand'):
             self.assertIn(f'  virtual void Pre({marker}& command) {{', text)
             self.assertIn(f'  virtual void Post({marker}& command) {{', text)
 

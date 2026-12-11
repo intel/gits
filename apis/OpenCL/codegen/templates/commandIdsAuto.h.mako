@@ -25,6 +25,9 @@ enum class CommandId {
   ID_META_USM_MEMORY_UPDATE = ${f'0x{id_meta_usm_memory_update:X}'},
   // An event of a command that may write host or shared USM (see commandsCustom.h).
   ID_META_USM_WRITER_EVENT = ${f'0x{id_meta_usm_writer_event:X}'},
+  // The contents of a buffer that the state restore of a subcapture writes (see
+  // commandsCustom.h).
+  ID_META_BUFFER_CONTENTS = ${f'0x{id_meta_buffer_contents:X}'},
 
   // ID_META_BEGIN + 0x500
   ID_CL_BEGIN = ${f'0x{id_cl_begin:X}'},

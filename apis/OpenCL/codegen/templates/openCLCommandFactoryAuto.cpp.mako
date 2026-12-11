@@ -16,6 +16,7 @@ ${AUTO_GENERATED_HEADER}
 
 #include "commandIdsAuto.h"
 #include "blockingCallReturnedRunner.h"
+#include "bufferContentsRunner.h"
 #include "commandRunnersAuto.h"
 #include "unsupportedCommandRunner.h"
 #include "usmMemoryUpdateRunner.h"
@@ -27,7 +28,8 @@ namespace {
 CommandRunnerBase* NewRunner(CommandId id) {
   switch (id) {
   // Written by hand, see player/include/unsupportedCommandRunner.h,
-  // player/include/blockingCallReturnedRunner.h and player/include/usmMemoryUpdateRunner.h.
+  // player/include/blockingCallReturnedRunner.h, player/include/usmMemoryUpdateRunner.h and
+  // player/include/bufferContentsRunner.h.
   case CommandId::ID_META_UNSUPPORTED_COMMAND:
     return new UnsupportedCommandRunner();
   case CommandId::ID_META_BLOCKING_CALL_RETURNED:
@@ -36,6 +38,8 @@ CommandRunnerBase* NewRunner(CommandId id) {
     return new UsmMemoryUpdateRunner();
   case CommandId::ID_META_USM_WRITER_EVENT:
     return new UsmWriterEventRunner();
+  case CommandId::ID_META_BUFFER_CONTENTS:
+    return new BufferContentsRunner();
 % for guard, group in group_by_platform_guard(commands):
 % if guard:
 #if ${guard}

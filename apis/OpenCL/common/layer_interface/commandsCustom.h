@@ -273,4 +273,61 @@ public:
   }
 };
 
+// The contents of a buffer, which the state restore of a subcapture writes: the bytes the buffer
+// held when the range started, with the addresses of shared virtual memory and of unified shared
+// memory in them those of the stream. The player gives those addresses the values of the replay,
+// as it does for what the host writes to unified shared memory (see svmService.h), and copies the
+// bytes to the buffer on m_Queue from a buffer of its own, which also a buffer the host may not
+// write takes. The stream holds the bytes of the whole buffer.
+class BufferContentsCommand : public Command {
+public:
+  BufferContentsCommand() : Command(CommandId::ID_META_BUFFER_CONTENTS) {}
+  explicit BufferContentsCommand(uint32_t threadId)
+      : Command(CommandId::ID_META_BUFFER_CONTENTS, threadId) {}
+
+  const char* GetName() const override {
+    return "BufferContentsCommand";
+  }
+
+  HandleArgument<cl_command_queue> m_Queue;
+  HandleArgument<cl_mem> m_Buffer;
+  ArrayArgument<uint8_t> m_Data;
+};
+
+inline uint64_t GetSize(const BufferContentsCommand& command) {
+  return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_Queue) +
+         GetSize(command.m_Buffer) + GetSize(command.m_Data);
+}
+
+inline void Encode(const BufferContentsCommand& command, char* dest) {
+  uint64_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_Queue);
+  Encode(dest, offset, command.m_Buffer);
+  Encode(dest, offset, command.m_Data);
+}
+
+inline void Decode(const char* src, BufferContentsCommand& command) {
+  uint64_t offset = 0;
+  Decode(src, offset, command.m_Key);
+  Decode(src, offset, command.m_ThreadId);
+  Decode(src, offset, command.m_Queue);
+  Decode(src, offset, command.m_Buffer);
+  Decode(src, offset, command.m_Data);
+}
+
+class BufferContentsCommandSerializer : public stream::CommandSerializer {
+public:
+  explicit BufferContentsCommandSerializer(const BufferContentsCommand& command) {
+    m_DataSize = GetSize(command);
+    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
+    Encode(command, m_Data.get());
+  }
+
+  unsigned Id() const override {
+    return static_cast<unsigned>(CommandId::ID_META_BUFFER_CONTENTS);
+  }
+};
+
 } // namespace gits::opencl

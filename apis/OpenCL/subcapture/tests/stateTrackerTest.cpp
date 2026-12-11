@@ -9,6 +9,7 @@
 #include "commandsAuto.h"
 #include "stateTracker.h"
 
+#include <algorithm>
 #include <iostream>
 #include <vector>
 
@@ -250,9 +251,12 @@ void TestUserEvents() {
   user.m_context.Key = CONTEXT;
   user.m_Return.Key = 400;
   stream.Add(user);
+  Check("a user event without status that nothing waits for is created again",
+        stream.Written().back() == user.m_Key && stream.Tracker.PendingUserEvents().empty());
   stream.Launch(kernel, {400});
   Check("a launch that waits for a user event without status is pending",
-        stream.Tracker.PendingUserEvents() == std::vector<GITSKey>({400}));
+        stream.Tracker.PendingUserEvents() == std::vector<GITSKey>({400}) &&
+            stream.Tracker.Find(400)->WaitedBy == stream.Key());
   clSetUserEventStatusCommand status;
   status.m_event.Key = 400;
   status.m_execution_status.Value = CL_COMPLETE;
@@ -279,16 +283,37 @@ void TestMaps() {
   clEnqueueMapBufferCommand map;
   map.m_command_queue.Key = QUEUE;
   map.m_buffer.Key = buffer;
+  map.m_Return.Value = 0x1000;
   stream.Add(map);
-  Check("a mapped buffer counts its region", stream.Tracker.Find(buffer)->Maps == 1);
+  map.m_Return.Value = 0x2000;
+  stream.Add(map);
+  const auto& maps = stream.Tracker.Find(buffer)->Maps;
+  Check("a mapped buffer keeps its regions with the addresses of the stream",
+        maps.size() == 2 && maps[0].Address == 0x1000 && maps[1].Address == 0x2000 &&
+            maps[0].Map->GetId() == CommandId::ID_CLENQUEUEMAPBUFFER);
   clEnqueueUnmapMemObjectCommand unmap;
   unmap.m_command_queue.Key = QUEUE;
   unmap.m_memobj.Key = buffer;
+  unmap.m_mapped_ptr.Value = 0x1000;
   stream.Add(unmap);
-  Check("an unmapped buffer has no region", stream.Tracker.Find(buffer)->Maps == 0);
-  Check("an unmapped buffer is not mapped", stream.Tracker.Mapped().empty());
-  stream.Add(map);
+  Check("an unmap ends the region of its address", maps.size() == 1 && maps[0].Address == 0x2000);
   Check("a mapped buffer is listed", stream.Tracker.Mapped() == std::vector<GITSKey>({buffer}));
+  unmap.m_mapped_ptr.Value = 0x2000;
+  stream.Add(unmap);
+  Check("an unmapped buffer is not mapped", stream.Tracker.Mapped().empty());
+}
+
+void TestImageOfBuffer() {
+  Stream stream;
+  stream.Start();
+  const GITSKey buffer = stream.Buffer();
+  clCreateImageCommand image;
+  image.m_context.Key = CONTEXT;
+  image.m_image_desc.MemObjectKey = buffer;
+  image.m_Return.Key = 700;
+  stream.Add(image);
+  Check("an image made of a buffer has the buffer as its parent",
+        stream.Tracker.Find(700)->Parent == buffer && stream.Tracker.Find(700)->IsImage());
 }
 
 void TestUses() {
@@ -345,14 +370,110 @@ void TestAllocations() {
   stream.Start();
   clSVMAllocCommand alloc;
   alloc.m_context.Key = CONTEXT;
+  alloc.m_size.Value = 0x100;
   alloc.m_Return.Value = 0x1000;
   stream.Add(alloc);
-  Check("an allocation is counted", stream.Tracker.SvmAllocations() == 1);
+  clDeviceMemAllocINTELCommand device;
+  device.m_context.Key = CONTEXT;
+  device.m_device.Key = DEVICE;
+  device.m_size.Value = 0x100;
+  device.m_Return.Value = 0x2000;
+  stream.Add(device);
+  const auto& allocations = stream.Tracker.Allocations();
+  Check("allocations are kept by their addresses", allocations.size() == 2 &&
+                                                       allocations.at(0x1000).Size == 0x100 &&
+                                                       allocations.at(0x2000).Context == CONTEXT);
+  const std::vector<GITSKey> written = stream.Written();
+  Check("the allocations are written again",
+        std::find(written.begin(), written.end(), alloc.m_Key) != written.end() &&
+            std::find(written.begin(), written.end(), device.m_Key) != written.end());
+
+  clEnqueueSVMMapCommand map;
+  map.m_command_queue.Key = QUEUE;
+  map.m_svm_ptr.Value = 0x1010;
+  stream.Add(map);
+  Check("a map of a region in an allocation is kept",
+        allocations.at(0x1000).Maps.size() == 1 &&
+            allocations.at(0x1000).Maps[0].Address == 0x1010);
+  clEnqueueSVMUnmapCommand unmap;
+  unmap.m_command_queue.Key = QUEUE;
+  unmap.m_svm_ptr.Value = 0x1010;
+  stream.Add(unmap);
+  Check("an unmapped region is forgotten", allocations.at(0x1000).Maps.empty());
+
   clSVMFreeCommand free;
   free.m_context.Key = CONTEXT;
   free.m_svm_pointer.Value = 0x1000;
   stream.Add(free);
-  Check("a freed allocation is not counted", stream.Tracker.SvmAllocations() == 0);
+  clEnqueueSVMFreeCommand enqueuedFree;
+  enqueuedFree.m_command_queue.Key = QUEUE;
+  enqueuedFree.m_svm_pointers.Value = {0x2000};
+  stream.Add(enqueuedFree);
+  Check("freed allocations are forgotten", allocations.empty());
+}
+
+void TestReleasedContextOfAllocation() {
+  Stream stream;
+  stream.Start();
+  clHostMemAllocINTELCommand host;
+  host.m_context.Key = CONTEXT;
+  host.m_size.Value = 0x100;
+  host.m_Return.Value = 0x3000;
+  stream.Add(host);
+  clReleaseCommandQueueCommand queue;
+  queue.m_command_queue.Key = QUEUE;
+  stream.Add(queue);
+  clReleaseContextCommand context;
+  context.m_context.Key = CONTEXT;
+  stream.Add(context);
+  const StateTracker::RestorePlan plan = stream.Tracker.Plan();
+  Check("the context of an allocation that was not freed is restored",
+        std::find(plan.Released.begin(), plan.Released.end(), CONTEXT) != plan.Released.end());
+}
+
+void TestSemaphores() {
+  Stream stream;
+  stream.Start();
+  clCreateSemaphoreWithPropertiesKHRCommand exported;
+  exported.m_context.Key = CONTEXT;
+  exported.m_Return.Key = 500;
+  stream.Add(exported);
+  clGetSemaphoreHandleForTypeKHRCommand handle;
+  handle.m_sema_object.Key = 500;
+  handle.m_device.Key = DEVICE;
+  handle.m_handle_type.Value = CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR;
+  stream.Add(handle);
+  clCreateSemaphoreWithPropertiesKHRCommand imported;
+  imported.m_context.Key = CONTEXT;
+  imported.m_sema_props.HasValue = true;
+  imported.m_sema_props.ExportKeys = {handle.m_Key};
+  imported.m_Return.Key = 501;
+  stream.Add(imported);
+  Check("an export of a semaphore is written again with the semaphore",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4, 5, 6, 7}));
+  Check("an imported payload is held by the semaphore that exported it",
+        stream.Tracker.PayloadOwner(501) == 500 && stream.Tracker.PayloadOwner(500) == 500);
+
+  clEnqueueSignalSemaphoresKHRCommand signal;
+  signal.m_command_queue.Key = QUEUE;
+  signal.m_sema_objects.Key = {501};
+  stream.Add(signal);
+  Check("a signal of an import signals the payload of the export",
+        stream.Tracker.Find(500)->Signaled && !stream.Tracker.Find(501)->Signaled &&
+            stream.Tracker.Find(500)->Queue == QUEUE);
+  clEnqueueWaitSemaphoresKHRCommand wait;
+  wait.m_command_queue.Key = QUEUE;
+  wait.m_sema_objects.Key = {500};
+  stream.Add(wait);
+  Check("a wait unsignals the payload", !stream.Tracker.Find(500)->Signaled);
+
+  clReleaseSemaphoreKHRCommand release;
+  release.m_sema_object.Key = 500;
+  stream.Add(release);
+  const StateTracker::RestorePlan plan = stream.Tracker.Plan();
+  Check("the exporting semaphore of a live import is restored",
+        plan.Released == std::vector<GITSKey>({500}) &&
+            std::find(plan.Live.begin(), plan.Live.end(), 501) != plan.Live.end());
 }
 
 void TestCompaction() {
@@ -383,9 +504,12 @@ int main() {
   TestUserEvents();
   TestFailedCommands();
   TestMaps();
+  TestImageOfBuffer();
   TestUses();
   TestRangeStart();
   TestAllocations();
+  TestReleasedContextOfAllocation();
+  TestSemaphores();
   TestCompaction();
   if (g_Failures != 0) {
     std::cout << g_Failures << " state tracker test(s) failed" << std::endl;

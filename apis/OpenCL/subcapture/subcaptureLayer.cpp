@@ -142,16 +142,14 @@ void SubcaptureLayer::CheckUses(const Command& command) {
     if (object == nullptr || !object->BeforeRange) {
       continue;
     }
-    if (object->IsImage() || object->IsPipe()) {
+    if (object->IsPipe()) {
       Discard();
       throw std::runtime_error(
-          std::string("Subcapture: ") + command.GetName() + " in the range uses the " +
-          (object->IsPipe() ? "pipe " : "image ") + std::to_string(key) +
-          ", which was created before the range. The state restore does not restore the "
-          "contents of " +
-          (object->IsPipe() ? "pipes, which the host cannot read back"
-                            : "images yet, so the subcapture would replay differently") +
-          ". Subcapture a range that starts before the object was created.");
+          std::string("Subcapture: ") + command.GetName() + " in the range uses the pipe " +
+          std::to_string(key) +
+          ", which was created before the range. The state restore cannot restore the "
+          "contents of pipes, which the host cannot read back, so the subcapture would replay "
+          "differently. Subcapture a range that starts before the pipe was created.");
     }
     if (m_AnalysisPass) {
       m_Analysis.Used.insert(key);

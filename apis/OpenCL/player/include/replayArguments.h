@@ -220,6 +220,11 @@ inline void TranslateAddresses(const char* command,
   TranslateAddresses(command, data.data(), data.size(), destination);
 }
 
+// The same for `data`, which `command` writes to the start of a memory object, which is no
+// shared virtual memory or unified shared memory and is aligned at least as an address is (see
+// SvmService::TranslateValueAddresses).
+void TranslateBufferAddresses(const char* command, std::vector<uint8_t>& data);
+
 // The inverse for the `size` bytes at `data`, read from `source`, which a plugin compares with
 // what the recorder read (see SvmService::RecordedAddresses); nothing changes when
 // OpenCL.Player.TranslateStoredSvmAddresses is off. Returns how many words changed and adds the

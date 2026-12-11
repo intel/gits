@@ -52,6 +52,8 @@ public:
   void Post(UsmMemoryUpdateCommand& command) override;
   void Pre(UsmWriterEventCommand& command) override;
   void Post(UsmWriterEventCommand& command) override;
+  void Pre(BufferContentsCommand& command) override;
+  void Post(BufferContentsCommand& command) override;
 
 private:
   FastOStream& m_PreStream;

@@ -212,6 +212,8 @@ void clEnqueueSVMFreeRunner::Run() {
     return new UsmMemoryUpdateRunner();
   case CommandId::ID_META_USM_WRITER_EVENT:
     return new UsmWriterEventRunner();
+  case CommandId::ID_META_BUFFER_CONTENTS:
+    return new BufferContentsRunner();
 """, factory)
         self.assertIn("""\
   case CommandId::ID_CLRELEASECONTEXT:
@@ -221,7 +223,7 @@ void clEnqueueSVMFreeRunner::Run() {
   default:
     return nullptr;
 """, factory)
-        self.assertEqual(factory.count('  case CommandId::'), len(self.enabled) + 4)
+        self.assertEqual(factory.count('  case CommandId::'), len(self.enabled) + 5)
 
 
 class CommandListsTest(LayerInterfaceTestCase):

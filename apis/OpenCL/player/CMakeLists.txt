@@ -19,6 +19,7 @@ add_library(OpenCL_player STATIC
   ${GENERATED_SRC}
   include/blockingCallReturnedRunner.h
   include/blockingCallService.h
+  include/bufferContentsRunner.h
   include/commandRunnerBase.h
   include/hostMemoryService.h
   include/logClErrorLayer.h
@@ -32,6 +33,7 @@ add_library(OpenCL_player STATIC
   include/usmMemoryUpdateRunner.h
   blockingCallReturnedRunner.cpp
   blockingCallService.cpp
+  bufferContentsRunner.cpp
   commandRunnerBase.cpp
   commandRunnersCustom.cpp
   hostMemoryService.cpp

@@ -431,6 +431,13 @@ void TranslateAddresses(const char* command, uint8_t* data, size_t size, const v
   });
 }
 
+void TranslateBufferAddresses(const char* command, std::vector<uint8_t>& data) {
+  const auto what = [] { return std::string("the contents of a buffer"); };
+  TranslateAndLog(command, what, [&](size_t* ambiguous) {
+    return SvmService::Get().TranslateValueAddresses(data.data(), data.size(), ambiguous);
+  });
+}
+
 size_t StreamAddresses(uint8_t* data, size_t size, const void* source, size_t* ambiguous) {
   if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
     return 0;

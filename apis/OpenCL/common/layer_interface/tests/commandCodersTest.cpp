@@ -999,6 +999,29 @@ void TestUsmWriterEventCommand(CoderTest& test) {
                  decoded.m_Queue.Key == 4 && decoded.m_Event.Key == 5);
 }
 
+void TestBufferContentsCommand(CoderTest& test) {
+  const char* name = "buffer contents";
+  BufferContentsCommand command(7);
+  command.m_Key = 9;
+  command.m_Queue.Key = 4;
+  command.m_Buffer.Key = 5;
+  command.m_Data.HasValue = true;
+  command.m_Data.Data = {1, 2};
+  const BufferContentsCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread, queue, buffer and bytes",
+             bytes == Bytes(uint64_t{9}, uint32_t{7}, uint64_t{4}, uint64_t{5}, uint8_t{1},
+                            uint64_t{2}, uint8_t{1}, uint8_t{2}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x100005 && command.GetId() == CommandId::ID_META_BUFFER_CONTENTS);
+
+  BufferContentsCommand decoded;
+  Decode(bytes.data(), decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 9 && decoded.m_ThreadId == 7 && decoded.m_Queue.Key == 4 &&
+                 decoded.m_Buffer.Key == 5 && decoded.m_Data.Data == std::vector<uint8_t>{1, 2});
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -1038,6 +1061,7 @@ int main(int argc, char** argv) {
   TestBlockingCallReturnedCommand(test);
   TestUsmMemoryUpdateCommand(test);
   TestUsmWriterEventCommand(test);
+  TestBufferContentsCommand(test);
 
   unsigned commands = 0;
   for (unsigned pass = 0; pass < passes; ++pass) {

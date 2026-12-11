@@ -94,6 +94,15 @@ uint64_t ArgumentIndex(const Command& command) {
   return static_cast<const T&>(command).m_arg_index.Value;
 }
 
+// Removes the region of `maps` mapped last at `address`.
+void Unmap(std::vector<StateTracker::MappedRegion>& maps, uint64_t address) {
+  const auto region = std::find_if(maps.rbegin(), maps.rend(),
+                                   [address](const auto& map) { return map.Address == address; });
+  if (region != maps.rend()) {
+    maps.erase(std::next(region).base());
+  }
+}
+
 // The keys of the objects that `predicate` holds for, in their order.
 template <typename PredicateT>
 std::vector<GITSKey> SortedKeys(const std::unordered_map<GITSKey, StateTracker::Object>& objects,
@@ -133,7 +142,6 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
   if (Failed(command)) {
     return;
   }
-  TrackAllocations(command);
   ObjectList objects;
   VisitObjects(command, objects);
   const CommandId id = command.GetId();
@@ -151,6 +159,7 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     kept->Objects = objects.Taken();
     return StreamCommandPtr(std::move(kept));
   };
+  TrackAllocations(command, objects.First(ObjectRole::Lookup, CONTEXT), keep);
 
   StreamCommandPtr creation;
   for (const ObjectList::Entry& entry : objects.Entries) {
@@ -164,6 +173,14 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
       object.References = 1;
       object.Context = objects.First(ObjectRole::Lookup, CONTEXT);
       object.Parent = objects.First(ObjectRole::Parent, MEM);
+      if (object.Parent == 0 && entry.Type == MEM && !enqueue) {
+        // An image made of a buffer or another image, by its description.
+        object.Parent = objects.First(ObjectRole::Lookup, MEM);
+      }
+      if (const auto parent = m_Objects.find(object.Parent);
+          object.Context == 0 && parent != m_Objects.end()) {
+        object.Context = parent->second.Context;
+      }
       if (enqueue) {
         // The event of an enqueued command, which the state restore synthesizes.
         object.Queue = objects.First(ObjectRole::Lookup, QUEUE);
@@ -173,6 +190,13 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
         break;
       }
       object.UserEvent = id == CommandId::ID_CLCREATEUSEREVENT;
+      if (id == CommandId::ID_CLCREATESEMAPHOREWITHPROPERTIESKHR) {
+        for (const GITSKey exportKey :
+             static_cast<const clCreateSemaphoreWithPropertiesKHRCommand&>(command)
+                 .m_sema_props.ExportKeys) {
+          object.ImportedExport = object.ImportedExport != 0 ? object.ImportedExport : exportKey;
+        }
+      }
       if (!creation) {
         creation = keep();
       }
@@ -205,23 +229,50 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     if (enqueue) {
       for (const GITSKey event : objects.Taken()) {
         const auto waited = m_Objects.find(event);
-        if (waited != m_Objects.end() && waited->second.UserEvent && !waited->second.StatusSet) {
-          waited->second.Waited = true;
+        if (waited != m_Objects.end() && waited->second.UserEvent && !waited->second.StatusSet &&
+            waited->second.WaitedBy == 0) {
+          waited->second.WaitedBy = command.m_Key;
         }
       }
     }
+    const auto memory = m_Objects.find(objects.First(ObjectRole::Lookup, MEM));
+    auto setPayloads = [&](const HandleArrayArgument<cl_semaphore_khr>& semaphores, bool signaled) {
+      for (const GITSKey key : semaphores.Key) {
+        if (const auto owner = m_Objects.find(PayloadOwner(key)); owner != m_Objects.end()) {
+          owner->second.Signaled = signaled;
+          if (signaled) {
+            owner->second.Queue = objects.First(ObjectRole::Lookup, QUEUE);
+          }
+        }
+      }
+    };
     switch (id) {
+    case CommandId::ID_CLENQUEUESIGNALSEMAPHORESKHR:
+      setPayloads(static_cast<const clEnqueueSignalSemaphoresKHRCommand&>(command).m_sema_objects,
+                  true);
+      break;
+    case CommandId::ID_CLENQUEUEWAITSEMAPHORESKHR:
+      setPayloads(static_cast<const clEnqueueWaitSemaphoresKHRCommand&>(command).m_sema_objects,
+                  false);
+      break;
     case CommandId::ID_CLENQUEUEMAPBUFFER:
+      if (memory != m_Objects.end()) {
+        const auto& map = static_cast<const clEnqueueMapBufferCommand&>(command);
+        memory->second.Maps.push_back(
+            {map.m_Return.Value, std::make_shared<clEnqueueMapBufferCommand>(map)});
+      }
+      break;
     case CommandId::ID_CLENQUEUEMAPIMAGE:
-      if (const auto object = m_Objects.find(objects.First(ObjectRole::Lookup, MEM));
-          object != m_Objects.end()) {
-        ++object->second.Maps;
+      if (memory != m_Objects.end()) {
+        const auto& map = static_cast<const clEnqueueMapImageCommand&>(command);
+        memory->second.Maps.push_back(
+            {map.m_Return.Value, std::make_shared<clEnqueueMapImageCommand>(map)});
       }
       break;
     case CommandId::ID_CLENQUEUEUNMAPMEMOBJECT:
-      if (const auto object = m_Objects.find(objects.First(ObjectRole::Lookup, MEM));
-          object != m_Objects.end() && object->second.Maps != 0) {
-        --object->second.Maps;
+      if (memory != m_Objects.end()) {
+        Unmap(memory->second.Maps,
+              static_cast<const clEnqueueUnmapMemObjectCommand&>(command).m_mapped_ptr.Value);
       }
       break;
     default:
@@ -266,7 +317,13 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
   case CommandId::ID_CLSETUSEREVENTSTATUS:
     object.Commands.push_back(keep());
     object.StatusSet = true;
-    object.Waited = false;
+    object.WaitedBy = 0;
+    break;
+  case CommandId::ID_CLGETSEMAPHOREHANDLEFORTYPEKHR:
+    // The player keeps the handle by the key of the command, which the importers name.
+    object.Commands.push_back(keep());
+    object.Exports.push_back(command.m_Key);
+    m_SemaphoreExports[command.m_Key] = changed;
     break;
   default:
     // The state restore synthesizes events after the commands it writes again.
@@ -278,37 +335,93 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
   }
 }
 
-void StateTracker::TrackAllocations(const Command& command) {
-  auto allocated = [this](uint64_t address) {
-    if (address != 0) {
-      m_SvmAllocations.insert(address);
+template <typename KeepT>
+void StateTracker::TrackAllocations(const Command& command, GITSKey context, KeepT&& keep) {
+  auto allocated = [&](const auto& alloc) {
+    if (alloc.m_Return.Value != 0) {
+      m_Allocations[alloc.m_Return.Value] = {alloc.m_size.Value, context, keep(), {}};
     }
   };
   switch (command.GetId()) {
   case CommandId::ID_CLSVMALLOC:
-    allocated(static_cast<const clSVMAllocCommand&>(command).m_Return.Value);
+    allocated(static_cast<const clSVMAllocCommand&>(command));
     break;
   case CommandId::ID_CLHOSTMEMALLOCINTEL:
-    allocated(static_cast<const clHostMemAllocINTELCommand&>(command).m_Return.Value);
+    allocated(static_cast<const clHostMemAllocINTELCommand&>(command));
     break;
   case CommandId::ID_CLDEVICEMEMALLOCINTEL:
-    allocated(static_cast<const clDeviceMemAllocINTELCommand&>(command).m_Return.Value);
+    allocated(static_cast<const clDeviceMemAllocINTELCommand&>(command));
     break;
   case CommandId::ID_CLSHAREDMEMALLOCINTEL:
-    allocated(static_cast<const clSharedMemAllocINTELCommand&>(command).m_Return.Value);
+    allocated(static_cast<const clSharedMemAllocINTELCommand&>(command));
     break;
   case CommandId::ID_CLSVMFREE:
-    m_SvmAllocations.erase(static_cast<const clSVMFreeCommand&>(command).m_svm_pointer.Value);
+    Freed(static_cast<const clSVMFreeCommand&>(command).m_svm_pointer.Value);
     break;
   case CommandId::ID_CLMEMFREEINTEL:
-    m_SvmAllocations.erase(static_cast<const clMemFreeINTELCommand&>(command).m_ptr.Value);
+    Freed(static_cast<const clMemFreeINTELCommand&>(command).m_ptr.Value);
     break;
   case CommandId::ID_CLMEMBLOCKINGFREEINTEL:
-    m_SvmAllocations.erase(static_cast<const clMemBlockingFreeINTELCommand&>(command).m_ptr.Value);
+    Freed(static_cast<const clMemBlockingFreeINTELCommand&>(command).m_ptr.Value);
     break;
+  case CommandId::ID_CLENQUEUESVMFREE:
+    for (const uint64_t address :
+         static_cast<const clEnqueueSVMFreeCommand&>(command).m_svm_pointers.Value) {
+      Freed(address);
+    }
+    break;
+  case CommandId::ID_CLENQUEUESVMMAP: {
+    const auto& map = static_cast<const clEnqueueSVMMapCommand&>(command);
+    if (Allocation* allocation = AllocationOf(map.m_svm_ptr.Value)) {
+      allocation->Maps.push_back(
+          {map.m_svm_ptr.Value, std::make_shared<clEnqueueSVMMapCommand>(map)});
+    }
+    break;
+  }
+  case CommandId::ID_CLENQUEUESVMUNMAP: {
+    const uint64_t address = static_cast<const clEnqueueSVMUnmapCommand&>(command).m_svm_ptr.Value;
+    if (Allocation* allocation = AllocationOf(address)) {
+      Unmap(allocation->Maps, address);
+    }
+    break;
+  }
   default:
     break;
   }
+}
+
+void StateTracker::Freed(uint64_t address) {
+  m_Allocations.erase(address);
+}
+
+StateTracker::Allocation* StateTracker::AllocationOf(uint64_t address) {
+  auto allocation = m_Allocations.upper_bound(address);
+  if (allocation == m_Allocations.begin()) {
+    return nullptr;
+  }
+  --allocation;
+  return address - allocation->first < std::max<uint64_t>(allocation->second.Size, 1)
+             ? &allocation->second
+             : nullptr;
+}
+
+std::vector<GITSKey> StateTracker::Roots() const {
+  std::vector<GITSKey> keys;
+  for (const auto& [key, object] : m_Objects) {
+    if (object.IsLive()) {
+      keys.push_back(key);
+    }
+  }
+  for (const auto& [address, allocation] : m_Allocations) {
+    for (const GITSKey key : allocation.AllocatedBy->Objects) {
+      if (m_Objects.contains(key)) {
+        keys.push_back(key);
+      }
+    }
+  }
+  std::sort(keys.begin(), keys.end());
+  keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+  return keys;
 }
 
 bool StateTracker::Object::IsImage() const {
@@ -365,14 +478,7 @@ void StateTracker::MarkRangeStart() {
 }
 
 std::vector<GITSKey> StateTracker::Mapped() const {
-  std::vector<GITSKey> keys;
-  for (const auto& [key, object] : m_Objects) {
-    if (object.Maps != 0) {
-      keys.push_back(key);
-    }
-  }
-  std::sort(keys.begin(), keys.end());
-  return keys;
+  return SortedKeys(m_Objects, [](const Object& object) { return !object.Maps.empty(); });
 }
 
 void StateTracker::Release(GITSKey key) {
@@ -389,11 +495,9 @@ void StateTracker::Compact() {
   if (m_Released < 1024 || m_Released < m_Objects.size() - m_Released) {
     return;
   }
-  std::vector<GITSKey> kept;
-  for (const auto& [key, object] : m_Objects) {
-    if (object.IsLive() || object.Waited) {
-      kept.push_back(key);
-    }
+  std::vector<GITSKey> kept = PendingUserEvents();
+  for (const GITSKey key : Roots()) {
+    kept.push_back(key);
   }
   const std::vector<GITSKey> needed = Needed(std::move(kept));
   const std::unordered_set<GITSKey> keep(needed.begin(), needed.end());
@@ -420,10 +524,12 @@ std::vector<GITSKey> StateTracker::Needed(std::vector<GITSKey> keys) const {
     if (object == m_Objects.end()) {
       continue;
     }
-    if (object->second.Parent != 0 && m_Objects.contains(object->second.Parent) &&
-        seen.insert(object->second.Parent).second) {
-      keys.push_back(object->second.Parent);
-      pending.push_back(object->second.Parent);
+    // A semaphore that imported a payload needs the semaphore that exported it.
+    const GITSKey owner = object->second.ImportedExport != 0 ? PayloadOwner(key) : 0;
+    for (const GITSKey other : {object->second.Parent, owner}) {
+      if (other != 0) {
+        need(other);
+      }
     }
     ForEachCommand(object->second, [&](const StreamCommandPtr& kept) {
       for (const GITSKey taken : kept->Objects) {
@@ -435,14 +541,8 @@ std::vector<GITSKey> StateTracker::Needed(std::vector<GITSKey> keys) const {
 }
 
 StateTracker::RestorePlan StateTracker::Plan() const {
-  std::vector<GITSKey> live;
-  for (const auto& [key, object] : m_Objects) {
-    if (object.IsLive()) {
-      live.push_back(key);
-    }
-  }
   RestorePlan plan;
-  std::vector<GITSKey> needed = Needed(live);
+  std::vector<GITSKey> needed = Needed(Roots());
   std::sort(needed.begin(), needed.end());
   std::set<const StreamCommand*> written;
   auto write = [&](const StreamCommandPtr& kept) {
@@ -452,6 +552,9 @@ StateTracker::RestorePlan StateTracker::Plan() const {
   };
   for (const auto& kept : m_Commands) {
     write(kept);
+  }
+  for (const auto& [address, allocation] : m_Allocations) {
+    write(allocation.AllocatedBy);
   }
   for (const GITSKey key : needed) {
     const Object& object = m_Objects.at(key);
@@ -475,15 +578,17 @@ std::vector<GITSKey> StateTracker::Live(size_t type) const {
       m_Objects, [type](const Object& object) { return object.Type == type && object.IsLive(); });
 }
 
-std::vector<GITSKey> StateTracker::PendingUserEvents() const {
-  std::vector<GITSKey> keys;
-  for (const auto& [key, object] : m_Objects) {
-    if (object.Waited) {
-      keys.push_back(key);
-    }
+GITSKey StateTracker::PayloadOwner(GITSKey key) const {
+  const Object* semaphore = Find(key);
+  if (semaphore == nullptr || semaphore->ImportedExport == 0) {
+    return semaphore != nullptr ? key : 0;
   }
-  std::sort(keys.begin(), keys.end());
-  return keys;
+  const auto exporter = m_SemaphoreExports.find(semaphore->ImportedExport);
+  return exporter != m_SemaphoreExports.end() ? exporter->second : 0;
+}
+
+std::vector<GITSKey> StateTracker::PendingUserEvents() const {
+  return SortedKeys(m_Objects, [](const Object& object) { return object.WaitedBy != 0; });
 }
 
 size_t StateTracker::ReleasedCount() const {

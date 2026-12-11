@@ -186,6 +186,7 @@ class GeneratedCommandIdsTest(unittest.TestCase):
         self.assertIn('  ID_META_BLOCKING_CALL_RETURNED = 0x100002,\n', text)
         self.assertIn('  ID_META_USM_MEMORY_UPDATE = 0x100003,\n', text)
         self.assertIn('  ID_META_USM_WRITER_EVENT = 0x100004,\n', text)
+        self.assertIn('  ID_META_BUFFER_CONTENTS = 0x100005,\n', text)
         self.assertIn('  ID_CL_BEGIN = 0x100500,\n  ID_CLFLUSH = 0x100500,\n'
                       '  ID_CLFINISH = 0x100501,\n', text)
         self.assertIn('  ID_CL_SUPPLEMENTARY_BEGIN = 0x104500,\n  ID_CLEXTRATEST = 0x104500,\n',

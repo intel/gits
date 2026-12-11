@@ -68,6 +68,12 @@ public:
   virtual void Post(UsmWriterEventCommand& command) {
     static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
   }
+  virtual void Pre(BufferContentsCommand& command) {
+    static_cast<LayerBase&>(*this).Pre(static_cast<Command&>(command));
+  }
+  virtual void Post(BufferContentsCommand& command) {
+    static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
+  }
 };
 
 } // namespace gits::opencl
