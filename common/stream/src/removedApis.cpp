@@ -16,6 +16,8 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace gits {
@@ -211,9 +213,66 @@ const char* FindRemovedApi(const std::filesystem::path& streamPath) {
   return RemovedApiName(FindFirstApiToken(ReadLegacyTokenData(stream, version)));
 }
 
+// The version a stream starts with, such as GITS_02.00.11.000: '#' stands for a digit.
+constexpr std::string_view VERSION_FORMAT = "GITS_##.##.##.###";
+
+// Whether `read`, the bytes a file starts with, are those of a version, as far as they go.
+bool StartsAsVersion(std::string_view read) {
+  for (size_t i = 0; i < read.size(); ++i) {
+    const bool digit = read[i] >= '0' && read[i] <= '9';
+    if (VERSION_FORMAT[i] == '#' ? !digit : read[i] != VERSION_FORMAT[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Returns the error to report for a stream that cannot be opened, for a file that is not a GITS
+// stream, and for a stream that ends within its header or right after it, as one does whose
+// recording did not finish: the recorder writes the header when it starts and the commands in
+// blocks, so a recorded application that crashes or is ended early can leave either. Returns
+// std::nullopt for other streams, whose header it read into StreamHeader::Get().
+std::optional<std::string> FindIncompleteStreamError(const std::filesystem::path& streamPath) {
+  std::ifstream stream(streamPath, std::ios::in | std::ios::binary);
+  if (!stream.is_open()) {
+    return "The stream " + streamPath.string() +
+           " cannot be opened: it does not exist, or it cannot be read.";
+  }
+  std::string version(VERSION_FORMAT.size(), '\0');
+  stream.read(version.data(), static_cast<std::streamsize>(version.size()));
+  version.resize(static_cast<size_t>(stream.gcount()));
+  if (!StartsAsVersion(version)) {
+    return "The file " + streamPath.string() + " is not a GITS stream: it does not start with " +
+           "the version of the stream format (" + std::string(VERSION_FORMAT) + ").";
+  }
+  const std::string incomplete =
+      "The stream is incomplete: it ends within its header, so its recording did not finish, "
+      "for example because the recorded application crashed or was ended. The log of the "
+      "recorder may say why.";
+  if (version.size() < VERSION_FORMAT.size()) {
+    return incomplete;
+  }
+  stream.clear();
+  stream.seekg(0);
+  StreamHeader::Get().ReadHeader(stream);
+  if (!stream) {
+    return incomplete;
+  }
+  if (stream.peek() == std::ifstream::traits_type::eof()) {
+    return "The stream holds no commands: it ends after its header. Either its recording did "
+           "not finish, for example because the recorded application crashed or was ended, or "
+           "the application made no calls that GITS records. The log of the recorder may say "
+           "why.";
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 std::optional<std::string> FindRemovedApiError(const std::filesystem::path& streamPath) {
+  if (auto error = FindIncompleteStreamError(streamPath)) {
+    return error;
+  }
   if (!IsRemovedApiStream(streamPath)) {
     return std::nullopt;
   }

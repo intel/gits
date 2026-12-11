@@ -106,3 +106,12 @@ add_executable(stream_reader_test
 )
 target_link_libraries(stream_reader_test PRIVATE stream configuration log)
 set_target_properties(stream_reader_test PROPERTIES FOLDER "common")
+
+# Host-only gate for what the player reports about a file it cannot replay from its start: one it
+# cannot open, one that is not a GITS stream, and a stream that ends within its header. Run the
+# executable; it prints failures and exits non-zero.
+add_executable(stream_removed_apis_test
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/removedApisTest.cpp
+)
+target_link_libraries(stream_removed_apis_test PRIVATE stream configuration log)
+set_target_properties(stream_removed_apis_test PROPERTIES FOLDER "common")
