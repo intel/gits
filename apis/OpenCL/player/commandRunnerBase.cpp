@@ -8,6 +8,8 @@
 
 #include "commandRunnerBase.h"
 
+#include "playerManager.h"
+
 #include <exception>
 #include <stdexcept>
 
@@ -28,6 +30,7 @@ void CommandRunnerBase::DecodeCommand() {
 }
 
 void CommandRunnerBase::CheckDecoded() const {
+  PlayerManager::Get().GetBlockingCallService().LaunchDeferred(ReturnedCall());
   if (!m_DecodeError.empty()) {
     throw std::runtime_error(std::string("The stream is damaged or was recorded by another "
                                          "version of GITS. The command ") +

@@ -135,12 +135,17 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
 ```
 23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [0]) = O4
 24 T4660 UnsupportedCommand("clCreateImage")
+31 T4660 BlockingCallReturnedCommand(27)
 ```
 
 A line starts with the position of the command in the stream and the thread that called it.
 An object is shown by its key (`O4`), which is the same wherever the stream names that
 object; `O0` is a null handle. Enumerants and error codes are shown as numbers. A command
-that is in the stream by its name only is shown as `UnsupportedCommand`.
+that is in the stream by its name only is shown as `UnsupportedCommand`. A read, write, copy
+or map the application called blocking, and a `clFinish`, is in the stream where it was
+called, and a `BlockingCallReturnedCommand` with its position where the call returned, after
+what other threads did while it waited; the replay waits for the command, or for the commands
+the queue got before the `clFinish`, there.
 
 The recorder writes the same trace of the calls of an application, in the same format, if
 `Common.Shared.Trace.Enabled` is set in the `gits_config.yml` it reads. The file is named

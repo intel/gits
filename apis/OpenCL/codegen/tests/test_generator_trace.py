@@ -72,10 +72,11 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
                     command.enabled)
         self.assertTrue(self.enabled)
 
-    def test_layer_declares_the_hooks_of_the_marker(self):
+    def test_layer_declares_the_hooks_of_the_markers(self):
         header = self.files['layers/trace/traceLayerAuto.h']
-        self.assertIn('  void Pre(UnsupportedCommand& command) override;\n', header)
-        self.assertIn('  void Post(UnsupportedCommand& command) override;\n', header)
+        for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand'):
+            self.assertIn(f'  void Pre({marker}& command) override;\n', header)
+            self.assertIn(f'  void Post({marker}& command) override;\n', header)
 
     def test_printer_of_a_command(self):
         self.assertIn("""\

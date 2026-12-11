@@ -49,8 +49,11 @@ public:
   // driver, so that the commands of different threads are in the stream in the order in
   // which the application made them. A command that waits for other commands reserves it
   // when the driver returned, after the commands other threads made while it waited (see
-  // WAITING_COMMANDS in codegen/generator_recorder.py). Every key must reach RecordCommand
-  // or RecordUnsupportedCommand, because the stream is written in the order of the keys.
+  // WAITING_COMMANDS in codegen/generator_recorder.py); a blocking call of an enqueue, or
+  // clFinish, keeps its key and is followed by a BlockingCallReturnedCommand
+  // (RecordBlockingCallReturned).
+  // Every key must reach RecordCommand or RecordUnsupportedCommand, because the stream is
+  // written in the order of the keys.
   [[nodiscard]] uint64_t CreateCommandKey() {
     return m_Recorder ? stream::RecordingSession::Get().CreateCommandKey()
                       : m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -74,6 +77,11 @@ public:
   // Gives the marker of a call of `name`, a command that is not enabled for capture, to
   // the layers, which write it to the stream at the position `key`.
   void RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId);
+
+  // Gives the marker of where the blocking call `call` of an enqueue, or of clFinish, returned
+  // to the layers, which write it to the stream at a new key (see BlockingCallReturnedCommand).
+  // A wrapper calls it after it gave the call to the layers, whether or not the call succeeded.
+  void RecordBlockingCallReturned(const Command& call);
 
   // A new key for an object of the application, by which a stream names the object (see
   // handleArgumentUpdaters.h). The numbering is separate from that of the command keys

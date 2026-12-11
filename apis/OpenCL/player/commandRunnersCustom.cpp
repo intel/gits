@@ -8,7 +8,9 @@
 
 // The runners codegen/generator_player.py lists in CUSTOM_RUNNER_COMMANDS. They do what the
 // generated runners do (see commandRunnersAuto.cpp) and keep the memory the driver uses
-// after the command returned (see hostMemoryService.h), make the function a lookup of an
+// after the command returned (see hostMemoryService.h), give a read, write, copy or map the
+// application called blocking to the driver (see Deferred) and to the Post of the layers
+// where the call returned (see blockingCallService.h), make the function a lookup of an
 // extension function returned the one the commands after it are given to, or keep the shared
 // virtual memory the driver allocated (see svmService.h). Of what the stream holds an unmap or
 // a copy writes to shared virtual memory, the addresses in such memory are those of the
@@ -27,8 +29,11 @@
 #include "svmService.h"
 
 #include <algorithm>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -37,17 +42,6 @@
 namespace gits::opencl {
 
 namespace {
-
-// A blocking read that succeeded has filled the memory when the layers get the command; the
-// layers may look at it until the runner returns.
-template <typename CommandT>
-void ExposeRead(CommandT& command, const std::vector<uint8_t>& memory, cl_bool blocking) {
-  if (command.m_Return.Value == CL_SUCCESS && blocking == CL_TRUE && command.m_ptr.Value != 0 &&
-      !memory.empty()) {
-    command.m_HostMemory = memory.data();
-    command.m_HostMemorySize = memory.size();
-  }
-}
 
 // A buffer or an image created with CL_MEM_USE_HOST_PTR uses the memory it was created with
 // for as long as it exists.
@@ -60,26 +54,122 @@ void KeepHostMemory(PlayerManager& manager, CommandT& command) {
   }
 }
 
-// After the runner returned, the driver may still read or fill the memory of a non-blocking
-// read or write that succeeded.
-template <typename CommandT>
-void KeepUntilFinished(PlayerManager& manager,
-                       const CommandT& command,
-                       cl_bool blocking,
-                       std::vector<uint8_t>& memory) {
-  if (manager.ExecuteCommands() && command.m_Return.Value == CL_SUCCESS && blocking == CL_FALSE &&
-      !memory.empty()) {
-    manager.GetHostMemoryService().KeepUntilFinished(command.m_command_queue.Key,
-                                                     std::move(memory));
+// The blocking argument the driver is given for a command the application called with
+// `recorded`: a blocking call is enqueued without blocking, but where the next command of the
+// stream is the BlockingCallReturnedCommand of the call (see blockingCallService.h). A call is
+// blocking with any value other than CL_FALSE, as the recorder and the drivers take it.
+cl_bool NonBlocking(cl_bool recorded) {
+  if (recorded == CL_FALSE) {
+    return CL_FALSE;
   }
+  return PlayerManager::Get().GetBlockingCallService().LaunchingBlocking() ? CL_TRUE : CL_FALSE;
 }
 
-// A blocking command that succeeded is a point at which the application waited.
-template <typename CommandT>
-void WaitedIfBlocking(PlayerManager& manager, const CommandT& command, cl_bool blocking) {
-  if (manager.ExecuteCommands() && command.m_Return.Value == CL_SUCCESS && blocking == CL_TRUE) {
-    manager.GetHostMemoryService().Waited();
+// The runner of a command whose launch was deferred: it holds the command it is given.
+template <typename RunnerT, typename CommandT>
+class DeferredRunner : public RunnerT {
+public:
+  explicit DeferredRunner(CommandT&& deferred) {
+    this->command = std::move(deferred);
   }
+};
+
+// Whether the runner given leaves `command`, which the application called with `blocking`, to
+// the BlockingCallService to launch before the next command of the stream runs, when a runner
+// of the same type runs it. A call is deferred if it is blocking and the replay gives it to a
+// driver.
+template <typename RunnerT, typename CommandT>
+bool Deferred(const RunnerT&, CommandT& command, cl_bool blocking) {
+  auto& manager = PlayerManager::Get();
+  auto& service = manager.GetBlockingCallService();
+  if (!manager.ExecuteCommands() || blocking == CL_FALSE || service.Launching()) {
+    return false;
+  }
+  const BlockingCallService::Call call{command.m_ThreadId, command.m_Key};
+  auto deferred = std::make_shared<DeferredRunner<RunnerT, CommandT>>(std::move(command));
+  service.Defer(call, [deferred] { deferred->Run(); });
+  return true;
+}
+
+// The event the driver is given for a command the application called with `blocking`: the one
+// the application asked for, if it did, or else, for a blocking call, `own`, which the player
+// waits for where the call returned.
+cl_event* EventOf(HandleArrayArgument<cl_event>& event, cl_bool blocking, cl_event& own) {
+  return event.HasValue || blocking == CL_FALSE ? OutputHandles(event, 1) : &own;
+}
+
+// What a runner gave the driver with an enqueue, besides the arguments its command holds.
+struct EnqueuedMemory {
+  // The memory of the host the command fills, of which the layers see `Exposed` bytes once a
+  // blocking call completed (Command::m_HostMemory).
+  std::vector<uint8_t> Filled;
+  std::optional<size_t> Exposed;
+  // The memory of the host the command reads, which the command holds, if any.
+  std::vector<uint8_t>* Read{};
+};
+
+// Gives `command`, an enqueue the runner gave to the driver without blocking, to the Post of the
+// layers. The application called it with `blocking`; the driver returned `succeeded`, and
+// `own` if the runner gave it the event (EventOf).
+//
+// For a call that did not block, the layers get the command at once; the driver may still read
+// or fill the memory afterwards, which is kept until the queue finished. For a blocking call the
+// layers get it where the call returned, after the command completed (see
+// blockingCallService.h), which is a point at which the application waited.
+template <typename CommandT>
+void PostEnqueue(PlayerManager& manager,
+                 CommandT& command,
+                 cl_bool blocking,
+                 bool succeeded,
+                 cl_event own,
+                 EnqueuedMemory memory = {}) {
+  const bool executed = manager.ExecuteCommands() && succeeded;
+  if (blocking == CL_FALSE) {
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    for (std::vector<uint8_t>* kept : {&memory.Filled, memory.Read}) {
+      if (executed && kept != nullptr && !kept->empty()) {
+        manager.GetHostMemoryService().KeepUntilFinished(command.m_command_queue.Key,
+                                                         std::move(*kept));
+      }
+    }
+    return;
+  }
+  cl_event event = nullptr;
+  if (executed) {
+    event =
+        command.m_event.HasValue && !command.m_event.Value.empty() ? command.m_event.Value[0] : own;
+  }
+  struct Call {
+    CommandT Command;
+    std::vector<uint8_t> Filled;
+  };
+  // Moving a vector keeps the address of its elements, which the driver was given.
+  auto call = std::make_shared<Call>(Call{std::move(command), std::move(memory.Filled)});
+  const std::optional<size_t> exposed = memory.Exposed;
+  auto finish = [call, exposed](bool completed) {
+    auto& manager = PlayerManager::Get();
+    if (completed) {
+      if (exposed && !call->Filled.empty()) {
+        call->Command.m_HostMemory = call->Filled.data();
+        call->Command.m_HostMemorySize = *exposed;
+      }
+      manager.GetHostMemoryService().Waited();
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(call->Command);
+    }
+  };
+  cl_int* returned = nullptr;
+  if constexpr (std::is_same_v<decltype(call->Command.m_Return.Value), cl_int>) {
+    returned = &call->Command.m_Return.Value;
+  } else if (call->Command.m_errcode_ret.HasValue && !call->Command.m_errcode_ret.Data.empty()) {
+    returned = &call->Command.m_errcode_ret.Data[0];
+  }
+  manager.GetBlockingCallService().Called(call->Command.GetName(), call->Command.m_ThreadId,
+                                          call->Command.m_Key, event, own != nullptr,
+                                          std::move(finish), returned);
 }
 
 // Logs `message` followed by `name`, once per distinct text.
@@ -354,6 +444,9 @@ void clCreateImage3DRunner::Run() {
 
 void clEnqueueReadBufferRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_read.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -363,33 +456,35 @@ void clEnqueueReadBufferRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
-  std::vector<uint8_t> memory;
+  const cl_bool blocking = command.m_blocking_read.Value;
+  EnqueuedMemory memory;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     void* ptr = nullptr;
     if (command.m_ptr.Value != 0) {
-      memory.resize(std::max<size_t>(command.m_size.Value, 1));
-      ptr = memory.data();
+      memory.Filled.resize(std::max<size_t>(command.m_size.Value, 1));
+      memory.Exposed = memory.Filled.size();
+      ptr = memory.Filled.data();
     }
     command.m_Return.Value = g_DispatchTable.clEnqueueReadBuffer.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_buffer.Value, command.m_blocking_read.Value,
+        command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
         command.m_offset.Value, command.m_size.Value, ptr, command.m_num_events_in_wait_list.Value,
-        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+        InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueReadBuffer", command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
-    ExposeRead(command, memory, command.m_blocking_read.Value);
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_read.Value, memory);
-  WaitedIfBlocking(manager, command, command.m_blocking_read.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              std::move(memory));
 }
 
 void clEnqueueWriteBufferRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_write.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -399,23 +494,22 @@ void clEnqueueWriteBufferRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  const cl_bool blocking = command.m_blocking_write.Value;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     command.m_Return.Value = g_DispatchTable.clEnqueueWriteBuffer.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_buffer.Value, command.m_blocking_write.Value,
+        command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
         command.m_offset.Value, command.m_size.Value, InputPointer(command.m_ptr),
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
-        OutputHandles(command.m_event, 1));
+        EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueWriteBuffer", command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_write.Value, command.m_ptr.Data);
-  WaitedIfBlocking(manager, command, command.m_blocking_write.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              {.Read = &command.m_ptr.Data});
 }
 
 namespace {
@@ -458,6 +552,9 @@ size_t PitchOf(const ArrayArgument<uint64_t>& pitch) {
 
 void clEnqueueReadImageRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_read.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -467,38 +564,40 @@ void clEnqueueReadImageRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
-  std::vector<uint8_t> memory;
+  const cl_bool blocking = command.m_blocking_read.Value;
+  EnqueuedMemory memory;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     void* ptr = nullptr;
     if (command.m_ptr.Value != 0) {
-      memory = MemoryOfImageRead(command.m_image.Value, command.m_region, command.m_row_pitch.Value,
-                                 command.m_slice_pitch.Value);
-      ptr = memory.data();
+      memory.Filled = MemoryOfImageRead(command.m_image.Value, command.m_region,
+                                        command.m_row_pitch.Value, command.m_slice_pitch.Value);
+      memory.Exposed = memory.Filled.size();
+      ptr = memory.Filled.data();
     }
     size_t origin[3]{};
     size_t region[3]{};
     command.m_Return.Value = g_DispatchTable.clEnqueueReadImage.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_image.Value, command.m_blocking_read.Value,
+        command.m_command_queue.Value, command.m_image.Value, NonBlocking(blocking),
         Coordinates(command.m_origin, origin) ? origin : nullptr,
         Coordinates(command.m_region, region) ? region : nullptr, command.m_row_pitch.Value,
         command.m_slice_pitch.Value, ptr, command.m_num_events_in_wait_list.Value,
-        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+        InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueReadImage", command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
-    ExposeRead(command, memory, command.m_blocking_read.Value);
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_read.Value, memory);
-  WaitedIfBlocking(manager, command, command.m_blocking_read.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              std::move(memory));
 }
 
 void clEnqueueWriteImageRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_write.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -508,31 +607,33 @@ void clEnqueueWriteImageRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  const cl_bool blocking = command.m_blocking_write.Value;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     size_t origin[3]{};
     size_t region[3]{};
     command.m_Return.Value = g_DispatchTable.clEnqueueWriteImage.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_image.Value, command.m_blocking_write.Value,
+        command.m_command_queue.Value, command.m_image.Value, NonBlocking(blocking),
         Coordinates(command.m_origin, origin) ? origin : nullptr,
         Coordinates(command.m_region, region) ? region : nullptr, command.m_input_row_pitch.Value,
         command.m_input_slice_pitch.Value, InputPointer(command.m_ptr),
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
-        OutputHandles(command.m_event, 1));
+        EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueWriteImage", command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_write.Value, command.m_ptr.Data);
-  WaitedIfBlocking(manager, command, command.m_blocking_write.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              {.Read = &command.m_ptr.Data});
 }
 
 void clEnqueueReadBufferRectRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_read.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -542,7 +643,9 @@ void clEnqueueReadBufferRectRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
-  std::vector<uint8_t> memory;
+  const cl_bool blocking = command.m_blocking_read.Value;
+  EnqueuedMemory memory;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     size_t bufferOrigin[3]{};
     size_t hostOrigin[3]{};
@@ -556,34 +659,34 @@ void clEnqueueReadBufferRectRunner::Run() {
                                ? HostRectBytes(hostOrigin, region, command.m_host_row_pitch.Value,
                                                command.m_host_slice_pitch.Value)
                                : 0;
-      memory.resize(std::max<size_t>(bytes, 1));
-      ptr = memory.data();
+      memory.Filled.resize(std::max<size_t>(bytes, 1));
+      memory.Exposed = memory.Filled.size();
+      ptr = memory.Filled.data();
     }
     command.m_Return.Value =
         g_DispatchTable.clEnqueueReadBufferRect.load(std::memory_order_acquire)(
-            command.m_command_queue.Value, command.m_buffer.Value, command.m_blocking_read.Value,
+            command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
             command.m_buffer_origin.HasValue ? bufferOrigin : nullptr,
             command.m_host_origin.HasValue ? hostOrigin : nullptr,
             command.m_region.HasValue ? region : nullptr, command.m_buffer_row_pitch.Value,
             command.m_buffer_slice_pitch.Value, command.m_host_row_pitch.Value,
             command.m_host_slice_pitch.Value, ptr, command.m_num_events_in_wait_list.Value,
-            InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+            InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueReadBufferRect", command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
-    ExposeRead(command, memory, command.m_blocking_read.Value);
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_read.Value, memory);
-  WaitedIfBlocking(manager, command, command.m_blocking_read.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              std::move(memory));
 }
 
 void clEnqueueWriteBufferRectRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_write.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -593,6 +696,8 @@ void clEnqueueWriteBufferRectRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  const cl_bool blocking = command.m_blocking_write.Value;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     size_t bufferOrigin[3]{};
     size_t hostOrigin[3]{};
@@ -602,31 +707,31 @@ void clEnqueueWriteBufferRectRunner::Run() {
     Coordinates(command.m_region, region);
     command.m_Return.Value =
         g_DispatchTable.clEnqueueWriteBufferRect.load(std::memory_order_acquire)(
-            command.m_command_queue.Value, command.m_buffer.Value, command.m_blocking_write.Value,
+            command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
             command.m_buffer_origin.HasValue ? bufferOrigin : nullptr,
             command.m_host_origin.HasValue ? hostOrigin : nullptr,
             command.m_region.HasValue ? region : nullptr, command.m_buffer_row_pitch.Value,
             command.m_buffer_slice_pitch.Value, command.m_host_row_pitch.Value,
             command.m_host_slice_pitch.Value, InputPointer(command.m_ptr),
             command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
-            OutputHandles(command.m_event, 1));
+            EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueWriteBufferRect", command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_write.Value, command.m_ptr.Data);
-  WaitedIfBlocking(manager, command, command.m_blocking_write.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              {.Read = &command.m_ptr.Data});
 }
 
 // The command keeps the address the map of the stream returned, which the unmap of the
 // stream names; the driver's address is kept by HostMemoryService.
 void clEnqueueMapImageRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_map.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -636,6 +741,9 @@ void clEnqueueMapImageRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  const cl_bool blocking = command.m_blocking_map.Value;
+  cl_event own = nullptr;
+  bool succeeded = false;
   if (manager.ExecuteCommands()) {
     size_t origin[3]{};
     size_t region[3]{};
@@ -643,12 +751,13 @@ void clEnqueueMapImageRunner::Run() {
     mappedRegion.RecordedRowPitch = PitchOf(command.m_image_row_pitch);
     mappedRegion.RecordedSlicePitch = PitchOf(command.m_image_slice_pitch);
     void* mapped = g_DispatchTable.clEnqueueMapImage.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_image.Value, command.m_blocking_map.Value,
+        command.m_command_queue.Value, command.m_image.Value, NonBlocking(blocking),
         command.m_map_flags.Value, Coordinates(command.m_origin, origin) ? origin : nullptr,
         Coordinates(command.m_region, region) ? region : nullptr,
         OutputPointer(command.m_image_row_pitch, 1), OutputPointer(command.m_image_slice_pitch, 1),
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
-        OutputHandles(command.m_event, 1), OutputPointer(command.m_errcode_ret, 1));
+        EventOf(command.m_event, blocking, own), OutputPointer(command.m_errcode_ret, 1));
+    succeeded = mapped != nullptr;
     if (mapped != nullptr) {
       UpdateCreatedHandles("clEnqueueMapImage", command.m_event);
       mappedRegion.Address = mapped;
@@ -665,9 +774,6 @@ void clEnqueueMapImageRunner::Run() {
       }
       manager.GetHostMemoryService().Mapped(command.m_image.Key, command.m_Return.Value,
                                             mappedRegion);
-      if (command.m_blocking_map.Value == CL_TRUE) {
-        manager.GetHostMemoryService().Waited();
-      }
     } else {
       if (command.m_Return.Value != 0) {
         LOG_WARNING << "clEnqueueMapImage: the map of the object O" << command.m_image.Key
@@ -679,15 +785,16 @@ void clEnqueueMapImageRunner::Run() {
       DiscardOutput(command.m_image_slice_pitch);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
+  PostEnqueue(manager, command, blocking, succeeded, own);
 }
 
 // The command keeps the address the map of the stream returned, which the unmap of the
 // stream names; the driver's address is kept by HostMemoryService.
 void clEnqueueMapBufferRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_map.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -697,19 +804,20 @@ void clEnqueueMapBufferRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  const cl_bool blocking = command.m_blocking_map.Value;
+  cl_event own = nullptr;
+  bool succeeded = false;
   if (manager.ExecuteCommands()) {
     void* mapped = g_DispatchTable.clEnqueueMapBuffer.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_buffer.Value, command.m_blocking_map.Value,
+        command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
         command.m_map_flags.Value, command.m_offset.Value, command.m_size.Value,
         command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
-        OutputHandles(command.m_event, 1), OutputPointer(command.m_errcode_ret, 1));
+        EventOf(command.m_event, blocking, own), OutputPointer(command.m_errcode_ret, 1));
+    succeeded = mapped != nullptr;
     if (mapped != nullptr) {
       UpdateCreatedHandles("clEnqueueMapBuffer", command.m_event);
       manager.GetHostMemoryService().Mapped(command.m_buffer.Key, command.m_Return.Value,
                                             MappedRegion{mapped});
-      if (command.m_blocking_map.Value == CL_TRUE) {
-        manager.GetHostMemoryService().Waited();
-      }
     } else {
       if (command.m_Return.Value != 0) {
         LOG_WARNING << "clEnqueueMapBuffer: the map of the object O" << command.m_buffer.Key
@@ -719,9 +827,7 @@ void clEnqueueMapBufferRunner::Run() {
       DiscardOutput(command.m_event);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
+  PostEnqueue(manager, command, blocking, succeeded, own);
 }
 
 void clEnqueueUnmapMemObjectRunner::Run() {
@@ -830,6 +936,9 @@ void clSVMFreeRunner::Run() {
 // The unmap of the region finds the region the driver mapped by the address of the stream.
 void clEnqueueSVMMapRunner::Run() {
   CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_map.Value)) {
+    return;
+  }
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -838,26 +947,23 @@ void clEnqueueSVMMapRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  const cl_bool blocking = command.m_blocking_map.Value;
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     void* address = InputPointer(command.m_svm_ptr);
     command.m_Return.Value = g_DispatchTable.clEnqueueSVMMap.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_blocking_map.Value, command.m_flags.Value, address,
+        command.m_command_queue.Value, NonBlocking(blocking), command.m_flags.Value, address,
         command.m_size.Value, command.m_num_events_in_wait_list.Value,
-        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+        InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueSVMMap", command.m_event);
       manager.GetHostMemoryService().Mapped(SVM_REGIONS, command.m_svm_ptr.Value,
                                             MappedRegion{address});
-      if (command.m_blocking_map.Value == CL_TRUE) {
-        manager.GetHostMemoryService().Waited();
-      }
     } else {
       DiscardOutput(command.m_event);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own);
 }
 
 void clEnqueueSVMUnmapRunner::Run() {
@@ -1020,8 +1126,7 @@ void* CopyDestination(const SvmOrHostPointerArgument& arg,
 
 } // namespace
 
-// The layers may look at the memory of the host a blocking copy that succeeded filled until the
-// runner returns.
+// The layers see the memory of the host a blocking copy that succeeded filled.
 void clEnqueueSVMMemcpyRunner::Run() {
   CheckDecoded();
   auto& manager = PlayerManager::Get();
@@ -1032,35 +1137,36 @@ void clEnqueueSVMMemcpyRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
-  std::vector<uint8_t> destination;
+  const cl_bool blocking = command.m_blocking_copy.Value;
+  EnqueuedMemory memory{.Read = &command.m_src_ptr.Data};
+  cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
-    void* dst = CopyDestination(command.m_dst_ptr, destination, command.m_size.Value);
+    void* dst = CopyDestination(command.m_dst_ptr, memory.Filled, command.m_size.Value);
+    if (!memory.Filled.empty()) {
+      memory.Exposed = command.m_size.Value;
+    }
     auto& source = command.m_src_ptr;
     if (source.InHostMemory) {
       TranslateAddresses("clEnqueueSVMMemcpy", source.Data, dst);
     }
     command.m_Return.Value = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, command.m_blocking_copy.Value, dst, InputPointer(source),
+        command.m_command_queue.Value, NonBlocking(blocking), dst, InputPointer(source),
         command.m_size.Value, command.m_num_events_in_wait_list.Value,
-        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+        InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
       UpdateCreatedHandles("clEnqueueSVMMemcpy", command.m_event);
-      if (command.m_blocking_copy.Value == CL_TRUE && !destination.empty()) {
-        command.m_HostMemory = destination.data();
-        command.m_HostMemorySize = command.m_size.Value;
-      }
     } else {
       DiscardOutput(command.m_event);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
-  KeepUntilFinished(manager, command, command.m_blocking_copy.Value, destination);
-  KeepUntilFinished(manager, command, command.m_blocking_copy.Value, command.m_src_ptr.Data);
-  WaitedIfBlocking(manager, command, command.m_blocking_copy.Value);
+  PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
+              std::move(memory));
 }
 
+// clFinish waits for the commands its queue got before the call, and not for those other
+// threads enqueued while it waited, which the stream holds before the
+// BlockingCallReturnedCommand of the call. The runner enqueues a marker at the call and waits
+// for it there, where the layers get the command (see blockingCallService.h).
 void clFinishRunner::Run() {
   CheckDecoded();
   auto& manager = PlayerManager::Get();
@@ -1070,16 +1176,30 @@ void clFinishRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
+  cl_event marker = nullptr;
   if (manager.ExecuteCommands()) {
-    command.m_Return.Value =
-        g_DispatchTable.clFinish.load(std::memory_order_acquire)(command.m_command_queue.Value);
-    if (command.m_Return.Value == CL_SUCCESS) {
-      manager.GetHostMemoryService().Finished(command.m_command_queue.Key);
+    const cl_command_queue queue = command.m_command_queue.Value;
+    command.m_Return.Value = g_DispatchTable.clEnqueueMarkerWithWaitList.load(
+        std::memory_order_acquire)(queue, 0, nullptr, &marker);
+    if (command.m_Return.Value != CL_SUCCESS) {
+      marker = nullptr;
+    } else {
+      command.m_Return.Value = g_DispatchTable.clFlush.load(std::memory_order_acquire)(queue);
     }
   }
-  for (Layer* layer : manager.GetPostLayers()) {
-    layer->Post(command);
-  }
+  auto call = std::make_shared<clFinishCommand>(std::move(command));
+  auto finish = [call](bool completed) {
+    auto& manager = PlayerManager::Get();
+    if (completed) {
+      manager.GetHostMemoryService().Waited();
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(*call);
+    }
+  };
+  manager.GetBlockingCallService().Called(call->GetName(), call->m_ThreadId, call->m_Key, marker,
+                                          marker != nullptr, std::move(finish),
+                                          &call->m_Return.Value);
 }
 
 void clWaitForEventsRunner::Run() {

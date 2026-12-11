@@ -709,6 +709,24 @@ void TestUnsupportedCommand(CoderTest& test) {
              decoded.m_Key == 3 && decoded.m_ThreadId == 7 && decoded.m_Name == "clFinish");
 }
 
+void TestBlockingCallReturnedCommand(CoderTest& test) {
+  const char* name = "blocking call returned";
+  BlockingCallReturnedCommand command(7, 5);
+  command.m_Key = 9;
+  const BlockingCallReturnedCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread and key of the call",
+             bytes == Bytes(uint64_t{9}, uint32_t{7}, uint64_t{5}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x100002 &&
+                 command.GetId() == CommandId::ID_META_BLOCKING_CALL_RETURNED);
+
+  BlockingCallReturnedCommand decoded;
+  Decode(bytes.data(), decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 9 && decoded.m_ThreadId == 7 && decoded.m_CallKey == 5);
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -739,6 +757,7 @@ int main(int argc, char** argv) {
   TestInfoQuery(test);
   TestKernelArgValue(test);
   TestUnsupportedCommand(test);
+  TestBlockingCallReturnedCommand(test);
 
   unsigned commands = 0;
   for (unsigned pass = 0; pass < passes; ++pass) {

@@ -50,6 +50,12 @@ public:
   virtual void Post(UnsupportedCommand& command) {
     static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
   }
+  virtual void Pre(BlockingCallReturnedCommand& command) {
+    static_cast<LayerBase&>(*this).Pre(static_cast<Command&>(command));
+  }
+  virtual void Post(BlockingCallReturnedCommand& command) {
+    static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
+  }
 };
 
 } // namespace gits::opencl

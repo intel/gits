@@ -56,8 +56,9 @@ void CopyToMappedRegion(const MappedRegion& region, const std::vector<uint8_t>& 
 // The application releasing its last reference does not mean that the commands that use the
 // memory completed. The memory of a released object is freed at the next point at which the
 // application waited for commands: a clFinish, a clWaitForEvents or a blocking command that
-// succeeded. Such a point waits for one queue or for some events only; that the commands
-// using the memory are among them is what the application relied on when it recorded.
+// succeeded, or a query that found an event complete. Such a point waits for one queue or for
+// some events only; that the commands using the memory are among them is what the application
+// relied on when it recorded.
 //
 // The runners run on one thread.
 class HostMemoryService {
@@ -70,7 +71,8 @@ public:
   // of released objects.
   void Finished(GITSKey queue);
 
-  // A clWaitForEvents or a blocking command succeeded; frees the memory of released objects.
+  // A clWaitForEvents or a blocking command succeeded, or a query found an event complete;
+  // frees the memory of released objects.
   void Waited();
 
   // Keeps `memory`, which the buffer `buffer` uses, as long as the buffer exists.

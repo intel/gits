@@ -45,9 +45,10 @@ from generator_dispatch import (
     unroutable_call_statements,
 )
 from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
+from generator_helpers import blocking_param
 from generator_interceptor import windows_export_commands
 from generator_player import (COMMANDS_WITHOUT_CALLBACK, CUSTOM_RUNNER_COMMANDS,
-                              generate_player_files, runner_replay)
+                              WAITING_QUERIES, generate_player_files, runner_replay)
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
                                 WAITING_COMMANDS, generate_recorder_files,
                                 generated_wrapper_commands, wrapper_capture)
@@ -349,6 +350,20 @@ class RealRegistryTest(unittest.TestCase):
                          {'CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE_KHR',
                           'CL_KERNEL_SUB_GROUP_COUNT_FOR_NDRANGE_KHR'})
 
+    def test_a_query_of_the_status_of_an_event_waits_for_the_recorded_status(self):
+        self.assertIn('clGetEventInfo', WAITING_COMMANDS)
+        replay = runner_replay(self.registry.command('clGetEventInfo'),
+                               self.capture['clGetEventInfo'])
+        self.assertEqual(replay.before_call[-1], WAITING_QUERIES['clGetEventInfo'])
+        self.assertIn('OutputPointer(command.m_param_value, command.m_param_value_size.Value)',
+                      replay.call_arguments)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, 'Queries that wait have no generated '
+                                                    'runner: clGetEventInfo'):
+                generate_player_files(self.commands, self.capture, Path(directory),
+                                      custom_runners=CUSTOM_RUNNER_COMMANDS | {
+                                          'clGetEventInfo': ''})
+
     def test_waiting_commands_take_their_key_when_they_returned(self):
         for name in WAITING_COMMANDS:
             capture = wrapper_capture(self.registry.command(name), self.capture[name], True)
@@ -361,6 +376,79 @@ class RealRegistryTest(unittest.TestCase):
             wrapper = wrappers[start:wrappers.index('\n}\n', start)]
             self.assertLess(wrapper.index('realFunction('),
                             wrapper.index('command.m_Key = manager.CreateCommandKey();'), name)
+
+    def test_blocking_calls_record_where_they_returned(self):
+        generated = {command.name: blocking_param(command)
+                     for command in generated_wrapper_commands(self.commands)
+                     if command.enabled and blocking_param(command)}
+        self.assertLessEqual({'clEnqueueReadBuffer': 'blocking_read',
+                              'clEnqueueWriteBuffer': 'blocking_write',
+                              'clEnqueueReadBufferRect': 'blocking_read',
+                              'clEnqueueWriteBufferRect': 'blocking_write',
+                              'clEnqueueReadImage': 'blocking_read'}.items(), generated.items())
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+        custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
+        written_by_hand = {name: blocking_param(self.registry.command(name))
+                           for name in CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS
+                           if blocking_param(self.registry.command(name))}
+        self.assertEqual(set(written_by_hand), {
+            'clEnqueueMapBuffer', 'clEnqueueWriteImage', 'clEnqueueMapImage',
+            'clEnqueueSVMMemcpy', 'clEnqueueSVMMap'})
+        def body_of(text, start):
+            start = text.index(start)
+            return text[start:text.index('\n}\n', start)]
+
+        # The command takes its key before the call; the marker of where the call returned
+        # follows the Post of the layers.
+        for name, param in (generated | written_by_hand).items():
+            wrapper = body_of(wrappers if name in generated else custom, f'Wrapper_{name}(')
+            key = wrapper.index('const uint64_t key = manager.CreateCommandKey();\n')
+            call = wrapper.index('realFunction(', wrapper.index('layer->Pre(command);'))
+            post = wrapper.index('layer->Post(command);')
+            returned = wrapper.index(f'    if ({param} != CL_FALSE) {{\n'
+                                     f'      manager.RecordBlockingCallReturned(command);\n'
+                                     f'    }}\n')
+            self.assertLess(key, call, name)
+            self.assertLess(post, returned, name)
+        # The player enqueues the command without blocking and gives it to the Post of the
+        # layers where the call returned.
+        runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
+        for name, param in (generated | written_by_hand).items():
+            self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
+            runner = body_of(runners, f'void {name}Runner::Run() {{')
+            self.assertIn(f'const cl_bool blocking = command.m_{param}.Value;\n', runner, name)
+            self.assertIn('NonBlocking(blocking)', runner, name)
+            self.assertIn('EventOf(command.m_event, blocking, own)', runner, name)
+            self.assertIn('PostEnqueue(manager, command, blocking, ', runner, name)
+            self.assertNotIn('layer->Post(command);', runner, name)
+
+    def test_a_finish_keeps_its_key_and_records_where_it_returned(self):
+        self.assertNotIn('clFinish', WAITING_COMMANDS)
+        capture = wrapper_capture(self.registry.command('clFinish'), self.capture['clFinish'])
+        self.assertFalse(capture.key_after_call)
+        self.assertTrue(capture.marks_return)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+        start = wrappers.index('Wrapper_clFinish(')
+        wrapper = wrappers[start:wrappers.index('\n}\n', start)]
+        key = wrapper.index('const uint64_t key = manager.CreateCommandKey();\n')
+        call = wrapper.index('realFunction(', wrapper.index('layer->Pre(command);'))
+        post = wrapper.index('layer->Post(command);')
+        returned = wrapper.index('    }\n    manager.RecordBlockingCallReturned(command);\n')
+        self.assertLess(key, call)
+        self.assertLess(post, returned)
+        # The player enqueues a marker at the call and waits for it where the call returned.
+        runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
+        self.assertIn('clFinish', CUSTOM_RUNNER_COMMANDS)
+        start = runners.index('void clFinishRunner::Run() {')
+        runner = runners[start:runners.index('\n}\n', start)]
+        self.assertIn('clEnqueueMarkerWithWaitList', runner)
+        self.assertIn('GetBlockingCallService().Called(', runner)
+        self.assertNotIn('g_DispatchTable.clFinish', runner)
+        self.assertNotIn('layer->Post(command);', runner)
 
     def test_origins_regions_and_colours_have_the_count_the_command_fixes(self):
         expected = {

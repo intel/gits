@@ -9,8 +9,10 @@
 #pragma once
 
 #include "argumentCoders.h"
+#include "blockingCallService.h"
 #include "commandRunner.h"
 
+#include <optional>
 #include <string>
 
 namespace gits::opencl {
@@ -26,8 +28,15 @@ protected:
   // Decodes the command from `data`, the bytes the stream holds of it.
   virtual void DecodeFrom(const char* data) = 0;
 
-  // Throws if the command was not decoded. Run() calls it first.
+  // Launches the blocking call whose launch a runner before deferred (see
+  // BlockingCallService::LaunchDeferred), then throws if the command was not decoded. Run()
+  // calls it first.
   void CheckDecoded() const;
+
+  // The call whose BlockingCallReturnedCommand the command is, if it is one.
+  virtual std::optional<BlockingCallService::Call> ReturnedCall() const {
+    return std::nullopt;
+  }
 
   // For a command the player cannot give to a driver yet (see NOT_REPLAYED_COMMANDS in
   // codegen/generator_player.py).

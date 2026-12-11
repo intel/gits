@@ -14,6 +14,7 @@
 #include "referenceCountService.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -392,6 +393,21 @@ void UpdateCreatedHandles(const char* command, HandleArrayArgument<T>& arg) {
 // the `capacity` bytes it had, as many as `written` says if it is not null. The objects
 // among the value are those the stream has keys for.
 void UpdateInfoQueryOutput(InfoQueryArgument& arg, size_t capacity, const uint64_t* written);
+
+// How long the player waits for an event to reach the status the application found.
+inline constexpr std::chrono::seconds EVENT_STATUS_TIMEOUT{60};
+
+// Before a query of CL_EVENT_COMMAND_EXECUTION_STATUS of `event` that succeeded when it was
+// recorded (`recordedResult`), waits until the event of the replay has the status the query
+// found then (`recordedValue`), or a later one: the application relied on it. A recorded error
+// waits for the event to end. An event that ended otherwise than the recorded status says, and
+// one that did not reach it within EVENT_STATUS_TIMEOUT, are reported as errors; the query
+// then returns the status of the replay. An event found complete is a point at which the
+// application waited (see hostMemoryService.h).
+void WaitForEventStatus(const HandleArgument<cl_event>& event,
+                        cl_event_info name,
+                        const InfoQueryArgument& recordedValue,
+                        cl_int recordedResult);
 
 // Reports a build or compilation that returned `replayed` where the recording has `recorded`,
 // with the directories its options name with -I whose files the stream does not hold.

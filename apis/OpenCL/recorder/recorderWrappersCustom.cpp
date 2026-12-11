@@ -38,6 +38,11 @@
 // the region it mapped before it unmaps it; a region mapped for reading only is not written
 // back.
 //
+// After a blocking call of clEnqueueMapBuffer, clEnqueueWriteImage, clEnqueueMapImage,
+// clEnqueueSVMMemcpy or clEnqueueSVMMap, the wrapper records where the call returned, as the
+// generated wrappers of blocking calls do (see WAITING_COMMANDS in
+// codegen/generator_recorder.py).
+//
 // clSVMAlloc, clEnqueueSVMMap and clEnqueueSVMUnmap: the application reaches coarse-grained
 // shared virtual memory through maps, recorded as those of memory objects. It writes to
 // fine-grained shared virtual memory without a command, which a stream cannot hold, so a
@@ -462,6 +467,9 @@ void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
     }
+    if (blocking_map != CL_FALSE) {
+      manager.RecordBlockingCallReturned(command);
+    }
     return mapped;
   });
 }
@@ -513,14 +521,12 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
     command.m_Return.Value =
         realFunction(command_queue, image, blocking_write, origin, region, input_row_pitch,
                      input_slice_pitch, ptr, num_events_in_wait_list, event_wait_list, event);
-    if (command.m_Return.Value == CL_SUCCESS) {
-      command.m_event.Capture(event, 1);
-      UpdateOutputHandle(manager, command.m_event);
-    } else {
-      command.m_event.Capture(event, 0);
-    }
+    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
+    }
+    if (blocking_write != CL_FALSE) {
+      manager.RecordBlockingCallReturned(command);
     }
     return command.m_Return.Value;
   });
@@ -581,6 +587,9 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
+    }
+    if (blocking_map != CL_FALSE) {
+      manager.RecordBlockingCallReturned(command);
     }
     return mapped;
   });
@@ -802,14 +811,12 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMemcpy(cl_command_queue command_queue,
     }
     command.m_Return.Value = realFunction(command_queue, blocking_copy, dst_ptr, src_ptr, size,
                                           num_events_in_wait_list, event_wait_list, event);
-    if (command.m_Return.Value == CL_SUCCESS) {
-      command.m_event.Capture(event, 1);
-      UpdateOutputHandle(manager, command.m_event);
-    } else {
-      command.m_event.Capture(event, 0);
-    }
+    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
+    }
+    if (blocking_copy != CL_FALSE) {
+      manager.RecordBlockingCallReturned(command);
     }
     return command.m_Return.Value;
   });
@@ -906,15 +913,15 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMap(cl_command_queue command_queue,
     }
     command.m_Return.Value = realFunction(command_queue, blocking_map, flags, svm_ptr, size,
                                           num_events_in_wait_list, event_wait_list, event);
+    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
     if (command.m_Return.Value == CL_SUCCESS) {
-      command.m_event.Capture(event, 1);
-      UpdateOutputHandle(manager, command.m_event);
       GetMappedRegions().Mapped(nullptr, svm_ptr, size, flags);
-    } else {
-      command.m_event.Capture(event, 0);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
+    }
+    if (blocking_map != CL_FALSE) {
+      manager.RecordBlockingCallReturned(command);
     }
     return command.m_Return.Value;
   });

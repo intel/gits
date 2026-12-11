@@ -15,7 +15,12 @@ from pathlib import Path
 
 from command_ids import command_id_name
 from command_support import ArgumentKind, CommandCapture, success_condition
-from generator_helpers import BUILD_OPTION_COMMANDS, enabled_commands, mako_write
+from generator_helpers import (
+    BUILD_OPTION_COMMANDS,
+    blocking_param,
+    enabled_commands,
+    mako_write,
+)
 from generator_layer_interface import member_name
 from handle_metadata import RETURN, HandleRole
 from intermediates import Command
@@ -55,8 +60,9 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
                                 'returned.',
     'clEnqueueMapImage': 'The driver maps the region at an address of its own, which the '
                          'unmap of the region is given in place of the recorded one.',
-    'clFinish': 'The commands of the queue completed, and the memory kept for them and that of '
-                'released objects is freed.',
+    'clFinish': 'The runner enqueues a marker at the call and waits for it where the call '
+                'returned, after the commands of other threads meanwhile; the application '
+                'waited for commands then.',
     'clWaitForEvents': 'The application waited for commands, and the memory of released '
                        'objects is freed.',
     'clEnqueueMapBuffer': 'The driver maps the region at an address of its own, which the '
@@ -99,6 +105,15 @@ COMMANDS_WITHOUT_CALLBACK: dict[str, str] = {
     'clLinkProgram': 'Given a callback, the command may return before the link completed, and '
                      'the commands after it in the stream would use a program that is not '
                      'linked yet.',
+}
+
+# Queries of the status of commands, with the statement that waits before the query until the
+# replay reached the status the query found when it was recorded. The application relied on
+# that status, as it relies on a wait: it may write to the region of a non-blocking map once
+# the map completed.
+WAITING_QUERIES: dict[str, str] = {
+    'clGetEventInfo': 'WaitForEventStatus(command.m_event, command.m_param_name.Value, '
+                      'command.m_param_value, command.m_Return.Value);',
 }
 
 
@@ -257,6 +272,8 @@ def runner_replay(command: Command, capture: CommandCapture,
         else:
             raise refuse(param.name, 'an array that the command writes')
 
+    if command.name in WAITING_QUERIES:
+        before.append(WAITING_QUERIES[command.name])
     if command.name in BUILD_OPTION_COMMANDS:
         options = f'command.{member_name(BUILD_OPTION_COMMANDS[command.name])}'
         before.append(f'const cl_int recordedResult = command.{member_name(RETURN)}.Value;')
@@ -309,8 +326,17 @@ def generate_player_files(commands: list[Command], capture: dict[str, CommandCap
     if both:
         raise ValueError(f'Commands with hand-written runners are not replayed: '
                          f'{", ".join(both)}')
+    waiting = sorted(set(WAITING_QUERIES) & (set(custom_runners) | set(not_replayed)))
+    if waiting:
+        raise ValueError(f'Queries that wait have no generated runner: {", ".join(waiting)}')
     generated = [command for command in enabled
                  if command.name not in custom_runners and command.name not in not_replayed]
+    # The runner of a blocking call enqueues the command without blocking and finishes it
+    # where the call returned (player/include/blockingCallService.h).
+    blocking = sorted(command.name for command in generated if blocking_param(command))
+    if blocking:
+        raise ValueError(f'Commands that may be called blocking have no generated runner: '
+                         f'{", ".join(blocking)}')
     no_callback = sorted(set(without_callback) - {
         command.name for command in generated
         if any(param.is_callback for param in command.params)})

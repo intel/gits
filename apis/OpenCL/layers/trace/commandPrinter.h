@@ -41,6 +41,11 @@ public:
     PrintText(m_Stream, text);
   }
 
+  void AddNumber(uint64_t value) {
+    Separate();
+    PrintNumber(m_Stream, value);
+  }
+
   template <typename T>
   void Result(const T& value) {
     m_Stream << ") = ";

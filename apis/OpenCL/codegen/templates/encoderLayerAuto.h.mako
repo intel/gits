@@ -35,6 +35,7 @@ public:
 % endif
 % endfor
   void Post(UnsupportedCommand& command) override;
+  void Post(BlockingCallReturnedCommand& command) override;
 
 private:
   CaptureManager& m_Manager;

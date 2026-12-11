@@ -48,9 +48,14 @@ again. The layout of the commands in a stream may still change.
   is the only capture gate.
 - A stream has every call of the application, in the order of the calls. A wrapper reserves
   the command key before it calls the driver and records the command after the driver
-  returned; every reserved key is recorded. A call of a command that is not enabled is
-  recorded as an `UnsupportedCommand` with a warning once per name. Do not drop such a call
-  from the stream, and do not record guessed arguments for it.
+  returned; every reserved key is recorded. A command that waits (`WAITING_COMMANDS` in
+  `codegen/generator_recorder.py`) reserves it when the driver returned. A blocking call of an
+  enqueue keeps the key of its call, so that its queue gets the commands in the order of the
+  stream, and is followed by a `BlockingCallReturnedCommand` where it returned, at which the
+  player waits for the command it enqueued without blocking. `clFinish` does the same
+  (`QUEUE_WAITS`); the player waits there for a marker it enqueued at the call. A call of a
+  command that is not enabled is recorded as an `UnsupportedCommand` with a warning once per
+  name. Do not drop such a call from the stream, and do not record guessed arguments for it.
 - The wrapper of an enabled command copies what the command reads before it calls the driver
   and what the command wrote after the driver returned. It captures the output of a failed
   command only where the OpenCL specification defines it: the error code and the returned

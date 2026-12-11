@@ -107,6 +107,13 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
     }
+% if capture.blocking_parameter:
+    if (${capture.blocking_parameter} != CL_FALSE) {
+      manager.RecordBlockingCallReturned(command);
+    }
+% elif capture.marks_return:
+    manager.RecordBlockingCallReturned(command);
+% endif
 % if capture.after_layers:
     if (${capture.succeeded}) {
 % for line in capture.after_layers:

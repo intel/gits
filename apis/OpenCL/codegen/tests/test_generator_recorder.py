@@ -14,9 +14,11 @@ from pathlib import Path
 from registry_fixture import CUSTOM_WRAPPER_COMMANDS
 from test_generator_layer_interface import LayerInterfaceTestCase
 
+from generator_helpers import blocking_param
 from generator_recorder import generate_recorder_files, wrapper_capture
 from handle_metadata import HandleRole
 from info_query_metadata import InfoValue, InfoValueKind
+from intermediates import Parameter
 
 
 class WrapperCaptureTest(LayerInterfaceTestCase):
@@ -119,6 +121,39 @@ class WrapperCaptureTest(LayerInterfaceTestCase):
         capture = replace(self.capture['clReleaseContext'], return_value=None)
         with self.assertRaisesRegex(ValueError, 'clReleaseContext retains or releases'):
             wrapper_capture(self.registry.command('clReleaseContext'), capture)
+
+    def test_a_blocking_call_records_where_it_returned(self):
+        command = self.registry.command('clEnqueueWriteBuffer')
+        self.assertIsNone(blocking_param(command))
+        self.assertIsNone(self.wrapper('clEnqueueWriteBuffer').blocking_parameter)
+
+        def declared(name: str, type_: str, pointer_depth: int = 0) -> Parameter:
+            return Parameter(name=name, declaration=f'{type_} {name}', type=type_,
+                             base_type='cl_bool', pointer_depth=pointer_depth)
+
+        for name in ('blocking', 'blocking_write'):
+            blocking = replace(command, params=[declared(name, 'cl_bool'), *command.params])
+            self.assertEqual(blocking_param(blocking), name)
+        for param in (declared('blocking_write', 'cl_bool*', 1),
+                      declared('non_blocking', 'cl_bool')):
+            self.assertIsNone(blocking_param(replace(command, params=[param])))
+        blocking = replace(command, params=[declared('blocking_write', 'cl_bool'),
+                                            *command.params])
+        capture = self.capture['clEnqueueWriteBuffer']
+        recorded = wrapper_capture(blocking, capture)
+        self.assertEqual(recorded.blocking_parameter, 'blocking_write')
+        self.assertFalse(recorded.key_after_call)
+        # A command that waits takes its key when the driver returned whatever the call.
+        waiting = wrapper_capture(blocking, capture, True)
+        self.assertTrue(waiting.key_after_call)
+        self.assertIsNone(waiting.blocking_parameter)
+        # clFinish records where any call returned, and keeps its key at the call.
+        self.assertFalse(recorded.marks_return)
+        finish = wrapper_capture(replace(command, name='clFinish'), capture)
+        self.assertTrue(finish.marks_return)
+        self.assertFalse(finish.key_after_call)
+        self.assertFalse(wrapper_capture(replace(command, name='clFinish'), capture,
+                                         True).marks_return)
 
     def test_command_that_writes_and_reports_no_failure_is_rejected(self):
         capture = replace(self.capture['clGetContextInfo'], return_value=None)
@@ -273,14 +308,16 @@ num_events_in_wait_list, event_wait_list, event);
                           f'  m_Manager.RecordCommand(command, new {name}CommandSerializer('
                           f'command));\n'
                           f'}}\n', source)
-        # And the marker of a command that is not enabled.
-        self.assertIn('  void Post(UnsupportedCommand& command) override;\n', header)
-        self.assertIn('void EncoderLayer::Post(UnsupportedCommand& command) {\n'
-                      '  m_Manager.RecordCommand(command, '
-                      'new UnsupportedCommandSerializer(command));\n'
-                      '}\n', source)
-        self.assertEqual(header.count('void Post('), len(self.enabled) + 1)
-        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled) + 1)
+        # And the marker of a command that is not enabled, and that of where a blocking call
+        # returned.
+        for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand'):
+            self.assertIn(f'  void Post({marker}& command) override;\n', header)
+            self.assertIn(f'void EncoderLayer::Post({marker}& command) {{\n'
+                          f'  m_Manager.RecordCommand(command, '
+                          f'new {marker}Serializer(command));\n'
+                          f'}}\n', source)
+        self.assertEqual(header.count('void Post('), len(self.enabled) + 2)
+        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled) + 2)
 
     def test_hand_written_wrapper_that_records_needs_its_command_enabled(self):
         with tempfile.TemporaryDirectory() as directory:

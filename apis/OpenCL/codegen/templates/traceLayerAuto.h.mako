@@ -46,6 +46,8 @@ public:
   // Written by hand in traceLayerCustom.cpp.
   void Pre(UnsupportedCommand& command) override;
   void Post(UnsupportedCommand& command) override;
+  void Pre(BlockingCallReturnedCommand& command) override;
+  void Post(BlockingCallReturnedCommand& command) override;
 
 private:
   FastOStream& m_PreStream;

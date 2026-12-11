@@ -74,4 +74,57 @@ public:
   }
 };
 
+// Marks where a blocking call of an enqueue returned: a read, write, copy or map whose
+// blocking_read, blocking_write, blocking_copy or blocking_map is not CL_FALSE. The enqueue
+// is in the stream at its call, in the order in which its queue got the commands. The call
+// waits in its thread until the command completed, which may take a command another thread
+// makes meanwhile, such as the clSetUserEventStatus of an event the command waits for; the
+// stream has this marker after the commands the other threads made while it waited, before
+// the next command of the thread. The player enqueues the command without blocking and waits
+// for it at the marker.
+class BlockingCallReturnedCommand : public Command {
+public:
+  BlockingCallReturnedCommand() : Command(CommandId::ID_META_BLOCKING_CALL_RETURNED) {}
+  BlockingCallReturnedCommand(uint32_t threadId, uint64_t callKey)
+      : Command(CommandId::ID_META_BLOCKING_CALL_RETURNED, threadId), m_CallKey(callKey) {}
+
+  const char* GetName() const override {
+    return "BlockingCallReturnedCommand";
+  }
+
+  // The key of the enqueue whose call returned.
+  uint64_t m_CallKey{};
+};
+
+inline uint64_t GetSize(const BlockingCallReturnedCommand& command) {
+  return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_CallKey);
+}
+
+inline void Encode(const BlockingCallReturnedCommand& command, char* dest) {
+  uint64_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_CallKey);
+}
+
+inline void Decode(const char* src, BlockingCallReturnedCommand& command) {
+  uint64_t offset = 0;
+  Decode(src, offset, command.m_Key);
+  Decode(src, offset, command.m_ThreadId);
+  Decode(src, offset, command.m_CallKey);
+}
+
+class BlockingCallReturnedCommandSerializer : public stream::CommandSerializer {
+public:
+  explicit BlockingCallReturnedCommandSerializer(const BlockingCallReturnedCommand& command) {
+    m_DataSize = GetSize(command);
+    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
+    Encode(command, m_Data.get());
+  }
+
+  unsigned Id() const override {
+    return static_cast<unsigned>(CommandId::ID_META_BLOCKING_CALL_RETURNED);
+  }
+};
+
 } // namespace gits::opencl

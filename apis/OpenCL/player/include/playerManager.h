@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "blockingCallService.h"
 #include "hostMemoryService.h"
 #include "playerLayerManager.h"
 
@@ -26,7 +27,8 @@ public:
   // Throws if the OpenCL library cannot be loaded.
   static PlayerManager& Get();
 
-  // Idempotent. Ends the layers; called when the player exits and by the destructor.
+  // Idempotent. Finishes the pending calls and ends the layers; called when the player exits,
+  // after the plugins, and by the destructor. The pending calls finish before the plugins.
   void Shutdown();
 
   // Whether the runners call the driver (Common.Player.Execute).
@@ -36,6 +38,10 @@ public:
 
   HostMemoryService& GetHostMemoryService() {
     return m_HostMemoryService;
+  }
+
+  BlockingCallService& GetBlockingCallService() {
+    return m_BlockingCallService;
   }
 
   const std::vector<Layer*>& GetPreLayers() const {
@@ -53,6 +59,7 @@ private:
 
   bool m_ExecuteCommands{false};
   HostMemoryService m_HostMemoryService;
+  BlockingCallService m_BlockingCallService;
   PlayerLayerManager m_LayerManager;
   bool m_Shutdown{false};
 };

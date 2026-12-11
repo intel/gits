@@ -8,11 +8,13 @@
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from test_generator_layer_interface import LayerInterfaceTestCase
 
 from generator_player import generate_player_files, runner_replay
+from intermediates import Parameter
 
 # The commands of the test registry the generated runners cannot pass the arguments of.
 CUSTOM_RUNNERS = {'clSVMFree': 'Its pointer is a value only.'}
@@ -204,6 +206,8 @@ void clEnqueueSVMFreeRunner::Run() {
         self.assertIn("""\
   case CommandId::ID_META_UNSUPPORTED_COMMAND:
     return new UnsupportedCommandRunner();
+  case CommandId::ID_META_BLOCKING_CALL_RETURNED:
+    return new BlockingCallReturnedRunner();
 """, factory)
         self.assertIn("""\
   case CommandId::ID_CLRELEASECONTEXT:
@@ -213,7 +217,7 @@ void clEnqueueSVMFreeRunner::Run() {
   default:
     return nullptr;
 """, factory)
-        self.assertEqual(factory.count('  case CommandId::'), len(self.enabled) + 1)
+        self.assertEqual(factory.count('  case CommandId::'), len(self.enabled) + 2)
 
 
 class CommandListsTest(LayerInterfaceTestCase):
@@ -247,6 +251,22 @@ class CommandListsTest(LayerInterfaceTestCase):
                                                 'clReleaseContext'):
             self.generate(**lists, without_callback={'clReleaseContext': ''})
         self.generate(**lists, without_callback={'clCreateContext': ''})
+
+    def test_a_command_that_may_be_called_blocking_has_a_hand_written_runner(self):
+        blocking = Parameter(name='blocking_write', declaration='cl_bool blocking_write',
+                             type='cl_bool', base_type='cl_bool')
+        commands = [replace(command, params=[blocking, *command.params])
+                    if command.name == 'clEnqueueWriteBuffer' else command
+                    for command in self.selection.intercepted]
+        lists = {'not_replayed': NOT_REPLAYED, 'without_callback': {}}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, 'may be called blocking have no generated '
+                                                    'runner: clEnqueueWriteBuffer'):
+                generate_player_files(commands, self.capture, Path(directory),
+                                      custom_runners=CUSTOM_RUNNERS, **lists)
+            generate_player_files(commands, self.capture, Path(directory),
+                                  custom_runners=CUSTOM_RUNNERS | {'clEnqueueWriteBuffer': ''},
+                                  **lists)
 
 
 if __name__ == '__main__':

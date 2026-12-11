@@ -17,6 +17,8 @@ source_group("Generated Files" FILES ${GENERATED_SRC})
 # Linked into the GITS player library, which gives it the OpenCL commands of a stream.
 add_library(OpenCL_player STATIC
   ${GENERATED_SRC}
+  include/blockingCallReturnedRunner.h
+  include/blockingCallService.h
   include/commandRunnerBase.h
   include/hostMemoryService.h
   include/openCLCommandFactory.h
@@ -25,6 +27,8 @@ add_library(OpenCL_player STATIC
   include/playerManager.h
   include/replayArguments.h
   include/unsupportedCommandRunner.h
+  blockingCallReturnedRunner.cpp
+  blockingCallService.cpp
   commandRunnerBase.cpp
   commandRunnersCustom.cpp
   hostMemoryService.cpp
@@ -48,3 +52,19 @@ target_link_libraries(OpenCL_player
 )
 
 set_target_properties(OpenCL_player PROPERTIES FOLDER OpenCL)
+
+# Checks when the player launches the blocking calls whose launch the runners deferred, and
+# whether blocking. It needs no OpenCL driver, so it compiles the service instead of linking
+# the player. Run the executable; it prints failures and exits non-zero.
+add_executable(OpenCL_blocking_call_service_test
+  tests/blockingCallServiceTest.cpp
+  blockingCallService.cpp
+)
+target_include_directories(OpenCL_blocking_call_service_test PRIVATE include)
+target_link_libraries(OpenCL_blocking_call_service_test PRIVATE
+  OpenCL_layer_interface
+  OpenCL_dispatch
+  OpenCL_services
+  log
+)
+set_target_properties(OpenCL_blocking_call_service_test PROPERTIES FOLDER OpenCL)

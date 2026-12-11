@@ -23,6 +23,16 @@ void PrintUnsupportedCommand(FastOStream& stream,
   printer.Finish(flush);
 }
 
+// Prints the key of the enqueue whose call returned.
+void PrintBlockingCallReturnedCommand(FastOStream& stream,
+                                      std::mutex& mutex,
+                                      bool flush,
+                                      const BlockingCallReturnedCommand& command) {
+  CommandPrinter printer(stream, mutex, command, "BlockingCallReturnedCommand");
+  printer.AddNumber(command.m_CallKey);
+  printer.Finish(flush);
+}
+
 } // namespace
 
 void TraceLayer::Pre(UnsupportedCommand& command) {
@@ -31,6 +41,14 @@ void TraceLayer::Pre(UnsupportedCommand& command) {
 
 void TraceLayer::Post(UnsupportedCommand& command) {
   PrintUnsupportedCommand(m_PostStream, m_Mutex, m_Flush, command);
+}
+
+void TraceLayer::Pre(BlockingCallReturnedCommand& command) {
+  PrintBlockingCallReturnedCommand(m_PreStream, m_Mutex, m_Flush, command);
+}
+
+void TraceLayer::Post(BlockingCallReturnedCommand& command) {
+  PrintBlockingCallReturnedCommand(m_PostStream, m_Mutex, m_Flush, command);
 }
 
 } // namespace gits::opencl

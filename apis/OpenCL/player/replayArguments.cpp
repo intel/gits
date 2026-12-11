@@ -9,6 +9,7 @@
 #include "replayArguments.h"
 
 #include "buildOptions.h"
+#include "clDispatchAuto.h"
 #include "log.h"
 #include "playerManager.h"
 #include "svmService.h"
@@ -16,12 +17,14 @@
 #include <process.h>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -274,6 +277,58 @@ const char* InputPointer(BuildOptionsArgument& arg) {
     arg.Replayed = ReplaceIncludeDirectories(arg.Data.data(), paths);
   }
   return arg.Replayed->c_str();
+}
+
+void WaitForEventStatus(const HandleArgument<cl_event>& event,
+                        cl_event_info name,
+                        const InfoQueryArgument& recordedValue,
+                        cl_int recordedResult) {
+  if (name != CL_EVENT_COMMAND_EXECUTION_STATUS || recordedResult != CL_SUCCESS ||
+      !recordedValue.HasValue || recordedValue.Data.size() < sizeof(cl_int)) {
+    return;
+  }
+  cl_int recorded = CL_COMPLETE;
+  std::memcpy(&recorded, recordedValue.Data.data(), sizeof(recorded));
+  // The status goes down from CL_QUEUED to CL_COMPLETE; an error is negative and ends an event.
+  const cl_int target = std::max<cl_int>(recorded, CL_COMPLETE);
+  const auto getEventInfo = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire);
+  // A driver need not start a command that was enqueued without blocking before its queue is
+  // flushed. A user event has no queue.
+  cl_command_queue queue = nullptr;
+  if (getEventInfo(event.Value, CL_EVENT_COMMAND_QUEUE, sizeof(queue), &queue, nullptr) ==
+          CL_SUCCESS &&
+      queue != nullptr) {
+    g_DispatchTable.clFlush.load(std::memory_order_acquire)(queue);
+  }
+  const auto deadline = std::chrono::steady_clock::now() + EVENT_STATUS_TIMEOUT;
+  cl_int status = CL_QUEUED;
+  for (;;) {
+    if (getEventInfo(event.Value, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status,
+                     nullptr) != CL_SUCCESS) {
+      // The query after the wait fails in the same way.
+      return;
+    }
+    if (status <= target) {
+      break;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      LOG_ERROR << "clGetEventInfo: the event O" << event.Key << " has the status " << status
+                << " after " << EVENT_STATUS_TIMEOUT.count()
+                << " seconds in the replay, but the application found the status " << recorded
+                << " when the stream was recorded. The commands after it may use results "
+                   "that are not complete.";
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if ((status < 0 || recorded < 0) && status != recorded) {
+    LOG_ERROR << "clGetEventInfo: the event O" << event.Key << " ended with the status " << status
+              << " in the replay, but the application found the status " << recorded
+              << " when the stream was recorded.";
+  }
+  if (status == CL_COMPLETE && recorded == CL_COMPLETE) {
+    PlayerManager::Get().GetHostMemoryService().Waited();
+  }
 }
 
 void ReportBuildResult(const char* command,

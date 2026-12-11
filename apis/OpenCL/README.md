@@ -281,7 +281,8 @@ none.
   It refuses, with an exception, only what it could not hold: a content type it does not
   know, and a count whose size in bytes does not fit.
 - **Layers.** `layerAuto.h` declares `Layer`, with a `Pre` and a `Post` function for each enabled
-  command and for `UnsupportedCommand`, called before and after the driver.
+  command, for `UnsupportedCommand` and for `BlockingCallReturnedCommand`, called before and
+  after the driver.
 - **Test.** `OpenCL_command_coders_test` checks the layout: the bytes of each argument class
   against bytes written out in the test, and for every enabled command that decoding what was
   encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
@@ -300,7 +301,18 @@ it is by default. Otherwise it forwards the calls and records nothing.
 - **Order.** A wrapper reserves the position of its command in the stream, the command key,
   before it calls the driver, and records the command after the driver returned. The stream
   therefore has the commands of all threads in the order in which the application called
-  them, each with the thread that made the call.
+  them, each with the thread that made the call. A command that waits for others reserves
+  its key when the driver returned instead, after the commands other threads made while it
+  waited: `clWaitForEvents` and `clGetEventInfo`. The player plays the stream in order and
+  would otherwise wait for a command it has not reached, such as the `clSetUserEventStatus`
+  of another thread. A blocking call of an enqueue (`blocking_read`, `blocking_write`,
+  `blocking_map` or `blocking_copy` other than `CL_FALSE`) keeps the key of its call, so that
+  its queue gets the commands in the order of the stream, and the recorder adds a
+  `BlockingCallReturnedCommand` where the call returned, as DirectX 12 streams have a
+  `WaitForFenceSignaledCommand` where a wait for a fence ended (see [Player](#player), Blocking
+  calls). So does `clFinish`, which waits for the commands its queue got before the call and
+  not for those other threads enqueue while it waits (`QUEUE_WAITS` in
+  `codegen/generator_recorder.py`).
 - **Commands that are enabled.** The wrapper of an enabled command records it with its
   arguments. It constructs the command class, which copies what the command reads, calls the
   driver, and copies what the command wrote. An error code and the object a command returns
@@ -394,10 +406,12 @@ With `Common.Shared.Trace.Enabled`, the commands are written to a trace file, a 
 ```
 23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [0]) = O4
 24 T4660 UnsupportedCommand("clCreateImage")
+31 T4660 BlockingCallReturnedCommand(27)
 ```
 
 A line has the key of the command, the thread that made the call, the name of the command, its
-arguments in the order of the members of the command class, and what it returned. An object
+arguments in the order of the members of the command class, and what it returned; the marker
+of where a blocking call returned has the key of the call. An object
 is printed as `O` and its key, as in the traces of Vulkan and DirectX (`O4`; `O0` for a null
 handle), an array in brackets, text in quotes, the value of a pointer in hexadecimal, and the
 contents of memory as the number of bytes only (`data[count=256]`). Numbers are printed as
@@ -514,18 +528,44 @@ backends. The factory creates a runner for each command of the stream from its i
   runners count the references as the recorder's wrappers do (`ReferenceCountService`). A
   command that uses the memory may not have completed at the last reference, so the memory
   of a released object is freed at the next point at which the application waited for
-  commands: a `clFinish`, a `clWaitForEvents` or a blocking command that succeeded.
+  commands: a `clFinish`, a `clWaitForEvents` or a blocking command that succeeded, or a
+  query that found an event complete.
   The memory a read fills is the player's own; the stream does not hold what the
   application read.
 - **Mapped buffers.** The driver of the replay maps a region at an address of its own. The
   runner of `clEnqueueMapBuffer` therefore keeps that address for the buffer and the
   recorded address (`HostMemoryService`), and the runner of `clEnqueueUnmapMemObject`
   passes it in place of the recorded one, after it copied what the stream holds of the
-  region to it. A map is as blocking as it was recorded; the application waited for a
-  non-blocking map before it wrote to the region, and so does the replay. An unmap of an
+  region to it. The application waited for a map before it wrote to the region, and so does
+  the replay, for a blocking map where the call returned (see Blocking calls). An unmap of an
   address the replay did not map passes a null pointer, so that it fails as it did. The rows
   and slices of a region of an image are copied one by one, as far apart as the pitches of
   the recorded map and those of the replay say.
+- **Blocking calls.** The runner of a read, write, copy or map the application called blocking
+  gives it to the driver without blocking, with the event the application asked for or one of
+  its own, and leaves the command and the memory of the host it uses to `BlockingCallService`.
+  At the `BlockingCallReturnedCommand` of the call, after the commands other threads made
+  while it waited, the player waits for the event; then the layers get the command, with the
+  memory a read filled, and the call counts as a point at which the application waited. The
+  `Post` of a layer therefore comes after the `Pre` of the commands up to there. The runner of
+  `clFinish` enqueues a marker to the queue at the call and flushes the queue, and waits for
+  the marker at the `BlockingCallReturnedCommand` of the call, so that the replay waits for
+  the commands the queue got before the call, as the application did.
+  Most blocking calls are followed in the stream by their `BlockingCallReturnedCommand`
+  directly, and a driver may copy a small blocking transfer on the CPU, at a fraction of the
+  cost of one enqueued without blocking (about 1 against 100 microseconds on an integrated
+  GPU). The runner of a blocking read, write, copy or map therefore defers its command until
+  the next OpenCL command of the stream runs, and gives it to the driver blocking if that command is
+  the `BlockingCallReturnedCommand` of the call, since nothing else runs while the call waits
+  then, and without blocking otherwise. The order of the calls to the driver and to the layers
+  stays the same.
+- **Polled events.** An application may wait for a command by querying the status of its
+  event (`CL_EVENT_COMMAND_EXECUTION_STATUS`) until it is complete. Before such a query the
+  player waits until the event of the replay has the status the query found when it was
+  recorded (`WAITING_QUERIES` in `generator_player.py`), for at most a minute; an event that
+  ends otherwise, or does not get there in time, is reported as an error. The recorder
+  records the query where it returned, as it records `clWaitForEvents`, so that a command of
+  another thread that the query found completed is before it in the stream.
 - **Commands not replayed yet.** A command enabled for capture whose arguments the generated
   runners cannot pass is listed in `NOT_REPLAYED_COMMANDS` in `generator_player.py`, which is
   empty so far. With execution its runner throws an error that says so; without it the
@@ -581,7 +621,8 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   means a coder lost something. A replay with `Execute` on and the driver that recorded gives
   the same lines again, with what the driver returned.
 - **What is missing.** `Common.Player.Plugins=[Statistics]` writes `statistics.yml`; the
-  `UnsupportedCommand` entry counts the commands the stream holds by their name only.
+  `UnsupportedCommand` entry counts the commands the stream holds by their name only. The
+  markers of where blocking calls returned are not counted.
 - **The data.** The `Dump` plugin (`plugins/OpenCL/dump`) writes a hash of the contents of
   memory, in the recorder and in the player, so that the two files can be compared:
 

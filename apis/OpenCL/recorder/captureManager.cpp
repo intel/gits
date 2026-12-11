@@ -88,4 +88,15 @@ void CaptureManager::RecordUnsupportedCommand(const char* name, uint64_t key, ui
   }
 }
 
+void CaptureManager::RecordBlockingCallReturned(const Command& call) {
+  BlockingCallReturnedCommand command(call.m_ThreadId, call.m_Key);
+  command.m_Key = CreateCommandKey();
+  for (Layer* layer : m_PreLayers) {
+    layer->Pre(command);
+  }
+  for (Layer* layer : m_PostLayers) {
+    layer->Post(command);
+  }
+}
+
 } // namespace gits::opencl

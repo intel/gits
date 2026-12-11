@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from command_support import ArgumentKind, CommandCapture, success_condition
-from generator_helpers import BUILD_OPTION_COMMANDS, enabled_commands, mako_write
+from generator_helpers import (
+    BUILD_OPTION_COMMANDS,
+    blocking_param,
+    enabled_commands,
+    mako_write,
+)
 from generator_layer_interface import constructor_params, member_name
 from handle_metadata import RETURN, HandleRole
 from info_query_metadata import InfoValueKind
@@ -68,12 +73,26 @@ CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
     'clEnqueueWriteImage', 'clSVMAlloc', 'clSVMFree', 'clEnqueueSVMFree', 'clEnqueueSVMMap',
     'clEnqueueSVMUnmap', 'clEnqueueSVMMemcpy', 'clCreateBuffer', 'clCreateBufferWithProperties'})
 
+# Commands that wait in the calling thread until the commands their queue got before the call
+# completed. Such a command takes its place at the call, where it divides the commands of its
+# queue, and the wrapper records a BlockingCallReturnedCommand where the call returned, as for
+# a blocking call of an enqueue (see WAITING_COMMANDS). The player enqueues a marker at the
+# call and waits for it at the BlockingCallReturnedCommand (see commandRunnersCustom.cpp).
+QUEUE_WAITS: frozenset[str] = frozenset({'clFinish'})
+
 # Commands that wait in the calling thread for commands to complete, which may take a
 # command another thread makes meanwhile, such as the one that sets the status of a user
 # event. The stream holds such a command where it returned, after what other threads did
 # while it waited: the player executes the stream in order and would otherwise wait for a
-# command it has not reached.
-WAITING_COMMANDS: frozenset[str] = frozenset({'clWaitForEvents', 'clFinish'})
+# command it has not reached. The player also waits at a query of the status of an event
+# until the event has the status the query found (WAITING_QUERIES in generator_player.py).
+#
+# A blocking call of an enqueue (see blocking_param) waits as well, but its command takes its
+# place at the call, in the order in which its queue got the commands. After the layers got
+# it, the wrapper records a BlockingCallReturnedCommand where the call returned, at which the
+# player waits for the command it enqueued without blocking (see commandsCustom.h). The
+# wrappers written by hand do the same, and so do those of QUEUE_WAITS.
+WAITING_COMMANDS: frozenset[str] = frozenset({'clWaitForEvents', 'clGetEventInfo'})
 
 
 def generated_wrapper_commands(
@@ -110,6 +129,11 @@ class WrapperCapture:
     # Whether the command takes its place in the stream when the driver returned rather
     # than before the call; the layers before the call see no key then.
     key_after_call: bool = False
+    # The parameter with which the application makes the call blocking (see blocking_param),
+    # after whose blocking call the wrapper records where the call returned.
+    blocking_parameter: str | None = None
+    # Whether the wrapper records where any call returned (QUEUE_WAITS).
+    marks_return: bool = False
 
 
 def _handle_update(role: HandleRole | None) -> str:
@@ -227,7 +251,9 @@ def wrapper_capture(command: Command, capture: CommandCapture,
         after_success=tuple(after_success),
         after_failure=tuple(after_failure),
         after_layers=tuple(after_layers),
-        key_after_call=waits)
+        key_after_call=waits,
+        blocking_parameter=None if waits else blocking_param(command),
+        marks_return=not waits and command.name in QUEUE_WAITS)
 
 
 def generate_recorder_files(

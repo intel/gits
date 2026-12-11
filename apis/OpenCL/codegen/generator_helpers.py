@@ -48,6 +48,16 @@ def enabled_commands(commands: list[Command]) -> list[Command]:
     return [command for command in commands if command.enabled]
 
 
+def blocking_param(command: Command) -> str | None:
+    """Return the parameter of `command` with which the application makes the call wait
+    until the command it enqueues completed (blocking_read, blocking_map, ...), or None."""
+    for param in command.params:
+        if (param.base_type == 'cl_bool' and not param.is_pointer
+                and (param.name == 'blocking' or param.name.startswith('blocking_'))):
+            return param.name
+    return None
+
+
 def param_declarations(command: Command) -> str:
     """Parameter list of a function definition: 'cl_context context, cl_int* errcode_ret'."""
     return ', '.join(param.declaration for param in command.params)

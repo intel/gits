@@ -73,6 +73,14 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
   if (m_ExecuteCommands) {
     g_RealLibrary = OpenRealLibrary();
   }
+  // The bus calls subscribers in the order they subscribed, and the plugins write what they
+  // found when the player exits, so the calls the stream ends within finish before.
+  MessageBus::get().subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
+                              [this](Topic, const MessagePtr&) {
+                                if (!m_Shutdown) {
+                                  m_BlockingCallService.FinishAll();
+                                }
+                              });
   m_LayerManager.LoadLayers();
   MessageBus::get().subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
                               [this](Topic, const MessagePtr&) { Shutdown(); });
@@ -87,6 +95,7 @@ void PlayerManager::Shutdown() {
     return;
   }
   m_Shutdown = true;
+  m_BlockingCallService.FinishAll();
   m_LayerManager.Shutdown();
 }
 

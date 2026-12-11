@@ -34,4 +34,8 @@ void EncoderLayer::Post(UnsupportedCommand& command) {
   m_Manager.RecordCommand(command, new UnsupportedCommandSerializer(command));
 }
 
+void EncoderLayer::Post(BlockingCallReturnedCommand& command) {
+  m_Manager.RecordCommand(command, new BlockingCallReturnedCommandSerializer(command));
+}
+
 } // namespace gits::opencl
