@@ -27,6 +27,7 @@ add_library(OpenCL_player STATIC
   include/platformSelection.h
   include/playerLayerManager.h
   include/playerManager.h
+  include/programSubstitutionLayer.h
   include/queryText.h
   include/replayArguments.h
   include/skippedCommand.h
@@ -42,6 +43,7 @@ add_library(OpenCL_player STATIC
   platformSelection.cpp
   playerLayerManager.cpp
   playerManager.cpp
+  programSubstitutionLayer.cpp
   replayArguments.cpp
   skippedCommand.cpp
   unsupportedCommandRunner.cpp
@@ -104,6 +106,19 @@ target_link_libraries(OpenCL_replay_arguments_test PRIVATE
   log
 )
 set_target_properties(OpenCL_replay_arguments_test PROPERTIES FOLDER OpenCL)
+
+# Checks what the player gives the driver with OpenCL.Player.ProgramSubstitution, and when it
+# stops, without an OpenCL driver.
+add_executable(OpenCL_program_substitution_test
+  tests/programSubstitutionLayerTest.cpp
+  programSubstitutionLayer.cpp
+)
+target_include_directories(OpenCL_program_substitution_test PRIVATE include)
+target_link_libraries(OpenCL_program_substitution_test PRIVATE
+  OpenCL_layer_interface
+  log
+)
+set_target_properties(OpenCL_program_substitution_test PROPERTIES FOLDER OpenCL)
 
 # Checks what the player enqueues in the place of a command a layer skipped, without an OpenCL
 # driver.

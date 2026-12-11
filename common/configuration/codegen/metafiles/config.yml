@@ -1151,6 +1151,24 @@ Configuration:
                 Type: uint32_t
                 Default: 0
                 Description: Index of the device to use
+          - Name: ProgramSubstitution
+            Type: Group
+            Description:
+              "Create each program from the file of Directory that has the name the DumpPrograms
+              plugin gives its source, intermediate language or binaries, such as
+              O3_0123456789abcdef.cl, instead of from what the stream holds. This changes the
+              replay. Each file used is logged. The player stops if a file is missing or empty,
+              or if a program created or built when the stream was recorded fails to be created,
+              built or compiled from its files. Subcaptures keep the programs of the stream."
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description: Whether program substitution is enabled or not
+              - Name: directory
+                Type: std::filesystem::path
+                Default: ""
+                Description: The directory of the files, such as one the DumpPrograms plugin wrote
           - Name: translateStoredSvmAddresses
             Type: bool
             Default: true

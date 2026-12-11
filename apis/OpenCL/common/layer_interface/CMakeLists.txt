@@ -36,6 +36,8 @@ add_library(OpenCL_layer_interface STATIC
   launchNumbering.h
   pluginDriver.h
   layerBase.h
+  programFiles.h
+  programFiles.cpp
 )
 
 add_dependencies(OpenCL_layer_interface OpenCL_codegen)
@@ -45,6 +47,8 @@ target_include_directories(OpenCL_layer_interface PUBLIC ${CMAKE_CURRENT_SOURCE_
 target_link_libraries(OpenCL_layer_interface PUBLIC
   OpenCL_types
   stream
+PRIVATE
+  xxhash
 )
 
 set_target_properties(OpenCL_layer_interface PROPERTIES FOLDER OpenCL)

@@ -42,6 +42,7 @@ Plugins that select or count kernel launches number them alike: launch N is the 
 | `Benchmark` | `benchmark` | Writes the CPU time between kernel launches to a CSV file and logs the launch rate. Enabled by default during recording. |
 | `BuildOptions` | `buildOptions` | Removes, appends or replaces the options of `clBuildProgram`, `clCompileProgram` and `clLinkProgram` in the player. |
 | `Dump` | `dump` | Writes a hash of the contents of memory objects after kernel launches and of blocking reads, to compare a recording with its replay. |
+| `DumpPrograms` | `dumpPrograms` | Writes the sources, IL and binaries of the programs, with their build options, to files that `OpenCL.Player.ProgramSubstitution` can replace. |
 | `LaunchOverride` | `launchOverride` | Skips kernel launches, or changes their work sizes, in the player. |
 | `Statistics` | `statistics` | Counts the OpenCL commands by name in a YAML report. |
 
@@ -85,6 +86,47 @@ BuildOptions - clCompileProgram (command 10): options "-DFACTOR=3" replaced with
 ```
 
 A build that fails in the replay, but did not in the recording, is reported with the build log, as without the plugin. The stream is not changed, and a subcapture of the replay holds the recorded options.
+
+## DumpPrograms
+
+The **DumpPrograms** plugin writes a file for each program the recorder or the player creates, with the data the application gave the driver, and changes no command:
+
+| Command | File |
+|---------|------|
+| `clCreateProgramWithSource` | `O<program>_<hash>.cl`, the strings joined |
+| `clCreateProgramWithIL` | `O<program>_<hash>.spv` |
+| `clCreateProgramWithBinary` | `O<program>_<index>_<hash>.bin`, a file for each device, `<index>` its place in the device list |
+
+`<program>` is the key of the program in the stream and `<hash>` the 64-bit XXH3 hash of the file, as 16 hexadecimal digits, so that a recording and its replay name the files alike. Programs whose creation failed have no file. A binary that the application got with `clGetProgramInfo` from another program of the stream has a file in the recorder only: the player passes the binary that the replay built for that program, so it writes no file for it and substitutes none, and an edited file of that program also changes the binary.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `OutputDir` | `opencl_programs` | Directory of the files. A relative path is in `Common.Recorder.DumpDirectoryPath` in the recorder and in the working directory in the player. |
+
+The directory also has `programs.yml`, a list of the files and of the commands that build programs, in the order of the stream, with their options and, for `clCompileProgram`, the headers and, for `clLinkProgram`, the input programs:
+
+```
+- {Kind: Source, Program: O6, Key: 6, File: O6_efb647eca24c5098.cl}
+- {Kind: Build, Program: O6, Key: 7, Command: clBuildProgram, Options: "-cl-std=CL2.0"}
+```
+
+The headers of the directories of `-I` options are not written: the stream holds them, and the player writes them to a temporary directory.
+
+## Program substitution
+
+`OpenCL.Player.ProgramSubstitution` makes the player create the programs from the files `DumpPrograms` wrote, edited or not, to try a change of a kernel on a stream. It is a player option, not a plugin, and is off by default:
+
+``` bat
+gitsPlayer.exe --OpenCL.Player.ProgramSubstitution.Enabled --OpenCL.Player.ProgramSubstitution.Directory=<directory of the files> <stream directory>
+```
+
+The player looks for the file of each `clCreateProgramWithSource`, `clCreateProgramWithIL` and `clCreateProgramWithBinary`, except for the binaries described in [DumpPrograms](#dumpprograms), in the directory under the name of the recording, and logs each file it uses and whether it was edited:
+
+```
+OpenCL.Player.ProgramSubstitution: clCreateProgramWithSource (command 6) creates O6 from <directory>\O6_efb647eca24c5098.cl, which was edited
+```
+
+The replay stops with an error if the directory or the file of a program is missing or the file is empty, and if creating, building or compiling a program from the files fails where it succeeded in the recording; a failed build is reported with its build log. The replay is not the one the stream describes, and a subcapture of the replay holds the programs of the stream.
 
 ## LaunchOverride
 

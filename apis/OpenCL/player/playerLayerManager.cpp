@@ -14,6 +14,7 @@
 #include "logClErrorLayer.h"
 #include "makePluginDriver.h"
 #include "pluginService.h"
+#include "programSubstitutionLayer.h"
 #include "replayArguments.h"
 #include "subcaptureLayer.h"
 #include "subcaptureSession.h"
@@ -81,6 +82,13 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
       m_PreLayers.push_back(layer);
       m_PostLayers.push_back(layer);
     }
+  }
+
+  // After the plugins, which thus see the programs of the stream, as the DumpPrograms plugin
+  // names its files after them.
+  const auto& substitution = cfg.opencl.player.programSubstitution;
+  if (substitution.enabled && cfg.common.player.execute) {
+    AddLayer(std::make_unique<ProgramSubstitutionLayer>(substitution.directory), true, true);
   }
 }
 
