@@ -16,6 +16,8 @@
 
 #include "yaml-cpp/yaml.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -56,12 +58,31 @@ public:
       const YAML::Node config = cfgYaml["Config"];
       DumpConfig dumpConfig{};
       dumpConfig.Output = config["Output"].as<std::string>();
+      if (!m_Context.isPlayer) {
+        const auto& dumpPath = m_Context.config->common.recorder.dumpPath;
+        dumpConfig.Output = (dumpPath / dumpConfig.Output).string();
+      }
       dumpConfig.Kernels = config["Kernels"].as<std::string>();
       dumpConfig.Reads = config["Reads"].as<bool>();
       dumpConfig.OmitReadOnly = config["OmitReadOnly"].as<bool>();
       dumpConfig.RawData = config["RawData"].as<bool>();
       if (config["MaxPendingBytes"]) {
         dumpConfig.MaxPendingBytes = config["MaxPendingBytes"].as<uint64_t>();
+      }
+      if (config["Images"]) {
+        dumpConfig.Images = config["Images"].as<bool>();
+      }
+      if (config["ImageFormat"]) {
+        std::string format = config["ImageFormat"].as<std::string>();
+        std::transform(format.begin(), format.end(), format.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (format == "PNG") {
+          dumpConfig.ImageFormat = ImageFileFormat::Png;
+        } else if (format == "JPEG") {
+          dumpConfig.ImageFormat = ImageFileFormat::Jpeg;
+        } else {
+          throw std::runtime_error("Dump - ImageFormat must be PNG or JPEG, not " + format);
+        }
       }
       m_PluginLayer =
           std::make_unique<DumpLayer>(dumpConfig, *m_Context.clDriver, m_Context.isPlayer);

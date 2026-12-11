@@ -41,7 +41,7 @@ Plugins that select or count kernel launches number them alike: launch N is the 
 |------|--------|---------|
 | `Benchmark` | `benchmark` | Writes the CPU time between kernel launches to a CSV file and logs the launch rate. Enabled by default during recording. |
 | `BuildOptions` | `buildOptions` | Removes, appends or replaces the options of `clBuildProgram`, `clCompileProgram` and `clLinkProgram` in the player. |
-| `Dump` | `dump` | Writes a hash of the contents of memory objects after kernel launches and of blocking reads, to compare a recording with its replay. |
+| `Dump` | `dump` | Writes a hash of the contents of memory objects after kernel launches and of what the application reads, to compare a recording with its replay, and optionally the images as image files. |
 | `DumpPrograms` | `dumpPrograms` | Writes the sources, IL and binaries of the programs, with their build options, to files that `OpenCL.Player.ProgramSubstitution` can replace. |
 | `LaunchOverride` | `launchOverride` | Skips kernel launches, or changes their work sizes, in the player. |
 | `Statistics` | `statistics` | Counts the OpenCL commands by name in a YAML report. |

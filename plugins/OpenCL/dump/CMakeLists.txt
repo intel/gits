@@ -10,11 +10,15 @@
 add_library(OpenCL_dump_layer STATIC
   dumpLayer.h
   dumpLayer.cpp
+  imageFile.h
+  imageFile.cpp
 )
 
 target_include_directories(OpenCL_dump_layer
 PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
+PRIVATE
+  ${STB_DIR}
 )
 
 target_link_libraries(OpenCL_dump_layer
@@ -24,6 +28,7 @@ PUBLIC
 PRIVATE
   log
   xxhash
+  stb_implementation
 )
 
 add_dependencies(OpenCL_dump_layer OpenCL_codegen)

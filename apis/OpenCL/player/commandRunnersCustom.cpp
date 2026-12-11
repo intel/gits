@@ -209,7 +209,7 @@ struct EnqueuedMemory {
   // The memory of the host the command reads, which the command holds, if any.
   std::vector<uint8_t>* Read{};
   // The region a map for reading returned, of which the layers see `MappedSize` bytes once a
-  // blocking call completed (Command::m_HostMemory).
+  // blocking call completed, or at once for a call that did not block (Command::m_HostMemory).
   const void* Mapped{};
   uint64_t MappedSize{};
 };
@@ -231,6 +231,10 @@ void PostEnqueue(PlayerManager& manager,
                  EnqueuedMemory memory = {}) {
   const bool executed = manager.ExecuteCommands() && succeeded;
   if (blocking == CL_FALSE) {
+    if (memory.Mapped != nullptr) {
+      command.m_HostMemory = memory.Mapped;
+      command.m_HostMemorySize = memory.MappedSize;
+    }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
     }

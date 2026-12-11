@@ -10,6 +10,7 @@
 
 #include "bit_range.h"
 #include "commandsAuto.h"
+#include "imageFile.h"
 #include "launchNumbering.h"
 #include "layerAuto.h"
 #include "pluginDriver.h"
@@ -42,6 +43,10 @@ struct DumpConfig {
   bool OmitReadOnly{false};
   // Whether the bytes are written to files too, not only their hash.
   bool RawData{false};
+  // Whether the 2D images, the layers of 2D image arrays and the slices of 3D images that are
+  // read are written to image files too, in `ImageFormat` (see imageFile.h).
+  bool Images{false};
+  ImageFileFormat ImageFormat{ImageFileFormat::Png};
   // The most bytes the reads that did not complete may hold. An object that does not fit is
   // not read, unless no read is pending.
   uint64_t MaxPendingBytes{uint64_t{1} << 30};
@@ -66,8 +71,18 @@ struct DumpConfig {
 //    for a user event, does not block it. On an out-of-order queue, the objects are read only
 //    after a launch that has an event and waits for no events; the entries of the others say
 //    why they were skipped.
-//  - Read: what a blocking read of the application got, or the region a blocking map of a
-//    buffer or an image for reading (CL_MAP_READ) returned, when the map returned.
+//  - Read: what a read of a buffer or an image of the application got, or the region a map for
+//    reading (CL_MAP_READ) of a buffer, an image or shared virtual memory returned. A blocking
+//    read into memory of the host and a blocking map are recorded when they return. The layer
+//    reads the region of a read that does not block, or that fills shared virtual or unified
+//    shared memory, again after it, as it reads the objects after a launch; the entry is
+//    written once that read completed. The region of a map that does not block is recorded
+//    once the map completed, which the layer checks after each command and before the unmap:
+//    a region unmapped before that is skipped.
+//
+// With `Images`, the 2D images that are read are also written to image files, named as the
+// resource dumps of the other APIs name them: command_<key>_image_O<object>, where <key> is
+// that of the launch or of the read.
 //
 // The recorder gives the layer the commands as the application makes them, the player as it
 // replays them from the stream; the keys of the commands and the objects are those of the
@@ -135,8 +150,38 @@ public:
   void Post(clEnqueueReadBufferCommand& command) override;
   void Post(clEnqueueReadImageCommand& command) override;
   void Post(clEnqueueReadBufferRectCommand& command) override;
+  // The region of a map that did not complete is recorded before it is unmapped, if the map
+  // completed meanwhile.
+  void Pre(clEnqueueUnmapMemObjectCommand& command) override;
+  void Pre(clEnqueueSVMUnmapCommand& command) override;
 
 private:
+  // Where the rows of a read of a buffer were in the buffer, which aligns the words the player
+  // gives the addresses of the stream (see MapToStreamAddresses).
+  struct BufferRows {
+    uint64_t Offset{};
+    size_t RowPitch{};
+    size_t SlicePitch{};
+  };
+
+  // What an entry of a read of the application says of what it read, besides its bytes.
+  struct ReadEntry {
+    uint64_t Key{};
+    const char* Command{};
+    // The object, as the entry names it.
+    std::string Object;
+    uint64_t Offset{};
+    size_t RowBytes{};
+    size_t Rows{};
+    size_t Slices{};
+    std::optional<BufferRows> Buffer;
+    // The image that is read, its key, and the region of it, in texels, at the slice
+    // `FirstSlice`.
+    std::optional<ImageLayout> Image;
+    GITSKey ImageKey{};
+    size_t Region[3]{};
+    size_t FirstSlice{};
+  };
   // A memory object, or an address in unified shared memory (USM): `Usm` as the stream holds
   // it and `UsmAddress` in this process.
   struct KernelArgument {
@@ -157,6 +202,7 @@ private:
     // What is read of an image.
     bool IsImage{false};
     size_t Region[3]{};
+    ImageLayout Image;
     // The allocation of USM or of fine-grained shared virtual memory (`Svm`) that is read, the
     // offset of the argument in it, and where the allocation starts in the stream.
     const void* UsmBase{};
@@ -177,12 +223,14 @@ private:
     const char* ExecInfo{};
   };
 
-  // The reads after a launch, which are written as entries once all of them completed.
+  // The reads after a launch, which are written as entries once all of them completed, or the
+  // read of the region a read of the application read (`Read`).
   struct PendingLaunch {
     uint64_t Key{};
     uint64_t Launch{};
     std::string Name;
     std::vector<ArgumentRead> Reads;
+    std::optional<ReadEntry> Read;
     // An error for all the reads, such as that of the barrier after them, or why none is read.
     cl_int Error{CL_SUCCESS};
     const char* Skipped{};
@@ -211,6 +259,18 @@ private:
     bool Claimed{false};
   };
 
+  // A map that did not block, whose region is recorded once the map completed.
+  struct PendingMap {
+    ReadEntry Entry;
+    const uint8_t* Memory{};
+    size_t RowPitch{};
+    size_t SlicePitch{};
+    // The address of the stream that the unmap is given.
+    uint64_t Mapped{};
+    // A reference to the event of the map, or to a marker after it.
+    cl_event Event{};
+  };
+
   // Leaves the queue to the other threads when destroyed, and removes it if it is empty.
   class QueueClaim {
   public:
@@ -225,6 +285,37 @@ private:
   };
 
   void Launched(const clEnqueueNDRangeKernelCommand& command);
+  // Enqueues the reads of `pending` after the command that it is of, enqueued to `queue`, which
+  // gave out `event`, if any, and waits for `waitCount` events, and keeps them until they
+  // complete. `prepare()` allocates the bytes of the reads and returns whether any is read;
+  // `enqueue(queue, after)` enqueues them to wait for the event `after`.
+  template <typename Prepare, typename Enqueue>
+  void Schedule(std::unique_ptr<PendingLaunch> pending,
+                const HandleArgument<cl_command_queue>& queue,
+                cl_event event,
+                cl_uint waitCount,
+                Prepare prepare,
+                Enqueue enqueue);
+  // How a log calls a launch, or a read of the application.
+  static std::string Describe(const PendingLaunch& launch);
+  // Reads `object` again after the read of the application that `entry` describes, enqueued to
+  // `queue`: `enqueue(queue, bytes, after, event)` enqueues a read of the same region into
+  // `bytes`, which waits for the event `after`.
+  template <typename ReadCommand, typename Enqueue>
+  void ReadAgain(const ReadCommand& command, ReadEntry entry, GITSKey object, Enqueue enqueue);
+  // Records the region of a map for reading, at `memory`, whose rows and slices lie `rowPitch`
+  // and `slicePitch` apart: at once if the map blocked, else once it completed.
+  template <typename MapCommand>
+  void RecordMap(const MapCommand& command,
+                 ReadEntry entry,
+                 const void* memory,
+                 size_t rowPitch,
+                 size_t slicePitch,
+                 uint64_t mapped);
+  // Records the regions of the maps that completed. With `skipped`, writes the entries of those
+  // that did not, which say Skipped: `skipped`, of the address `unmapped` of the stream, or of
+  // any if it is zero. Returns the number of maps left, of which other threads check some.
+  size_t PollMaps(const char* skipped = nullptr, uint64_t unmapped = 0);
   // The argument at `index` is no object, such as an address in shared virtual memory or in
   // unified shared memory.
   void ForgetArgument(cl_kernel kernel, cl_uint index);
@@ -307,54 +398,45 @@ private:
   void Retire(PendingLaunch& launch);
   void WriteLaunch(const PendingLaunch& launch);
 
-  // Where the rows of a read of a buffer were in the buffer, which aligns the words the player
-  // gives the addresses of the stream (see MapToStreamAddresses).
-  struct BufferRows {
-    uint64_t Offset{};
-    size_t RowPitch{};
-    size_t SlicePitch{};
-  };
-  // The bytes of `rows` rows of `rowBytes` bytes, `rowPitch` apart, in `slices` slices,
-  // `slicePitch` apart; the padding between the rows is not part of the contents. A pitch of
-  // zero means no padding. The player maps the addresses in the rows of a buffer back, not
-  // those of an image.
-  void RecordRead(uint64_t key,
-                  const char* command,
-                  GITSKey object,
+  // Records what `entry` describes: `entry.Rows` rows of `entry.RowBytes` bytes at `memory`,
+  // `rowPitch` apart, in `entry.Slices` slices, `slicePitch` apart; the padding between the
+  // rows is not part of the contents. A pitch of zero means no padding. The player maps the
+  // addresses in the rows of a buffer back, not those of an image.
+  void RecordRead(const ReadEntry& entry,
                   const uint8_t* memory,
-                  size_t rowBytes,
-                  size_t rows,
-                  size_t slices,
                   size_t rowPitch,
-                  size_t slicePitch,
-                  uint64_t offset,
-                  std::optional<BufferRows> buffer);
-  // Whether a read blocks, so that its memory is filled; warns once of those that do not.
-  bool IsBlockingRead(cl_bool blocking);
-  // Whether a read fills memory of the host rather than shared virtual memory, which the stream
-  // holds by address; warns once of those that do not.
-  bool ReadsIntoHostMemory(bool inHostMemory);
-  // The memory a read of the command filled and the layer records, or null if there is none.
+                  size_t slicePitch);
+  // Writes the entry of a read that is not recorded, which says why, or the error.
+  void WriteUnread(const ReadEntry& entry, const char* skipped, cl_int error);
+  // Whether a read of the command is recorded, and so whether its memory was filled when it
+  // returned (`filled`).
   template <typename ReadCommand>
-  const void* FilledReadMemory(const ReadCommand& command);
+  bool IsRecordedRead(const ReadCommand& command, bool& filled);
   // The region a map for reading of the command returned and the layer records, or null if
   // there is none.
   template <typename MapCommand>
   const void* MappedReadMemory(const MapCommand& command);
-  // Records `memory`, what a command read of `region` of the image `image`, whose rows and
-  // slices lie `rowPitch` and `slicePitch` apart.
-  void RecordImageRead(uint64_t key,
-                       const char* command,
-                       const HandleArgument<cl_mem>& image,
-                       const ArrayArgument<uint64_t>& region,
-                       const void* memory,
-                       size_t rowPitch,
-                       size_t slicePitch);
+  // The entry of a read of `region` at `origin` of the image `image`, or none if the image
+  // cannot be queried.
+  std::optional<ReadEntry> ImageReadEntry(uint64_t key,
+                                          const char* command,
+                                          const HandleArgument<cl_mem>& image,
+                                          const ArrayArgument<uint64_t>& origin,
+                                          const ArrayArgument<uint64_t>& region);
+  // Writes the image files of `texels`, the tightly packed region `region` at the slice
+  // `firstSlice` of an image, named after the command `key` and the object `object`.
+  // Called with m_Mutex held.
+  void WriteImages(uint64_t key,
+                   GITSKey object,
+                   const ImageLayout& image,
+                   const uint8_t* texels,
+                   const size_t (&region)[3],
+                   size_t firstSlice);
   // Append and WriteRaw are called with m_Mutex held.
   void Append(const std::string& line);
   void WriteRaw(const std::string& name, const std::vector<uint8_t>& bytes);
   std::string KernelName(cl_kernel kernel);
-  bool QueryImage(cl_mem image, size_t& elementSize, cl_mem_object_type& type);
+  bool QueryImage(cl_mem image, size_t& elementSize, ImageLayout& layout);
 
   const DumpConfig m_Config;
   const PluginDriverFunctions m_Driver;
@@ -375,8 +457,8 @@ private:
   std::map<uint64_t, uint64_t> m_FineGrainedSvm;
   LaunchCounter m_Launches;
   std::atomic<bool> m_Stopped{false};
-  std::atomic<bool> m_WarnedNonBlocking{false};
-  std::atomic<bool> m_WarnedAllocationRead{false};
+  // The formats of images that have no conversion to an image file, which are logged once.
+  std::set<std::pair<cl_channel_order, cl_channel_type>> m_UnconvertedFormats;
 
   // Held while the queues are flushed and while a queue is noted as released, so that no queue
   // is flushed after its release. Taken before m_PendingMutex when both are.
@@ -392,6 +474,13 @@ private:
   // References to the events that the application set callbacks for, in the recorder, until
   // the layer finds them ended.
   std::vector<cl_event> m_CallbackEvents;
+
+  // Guards what follows it. Taken before m_Mutex when both are. PollMaps holds it while it
+  // queries events, so a command that a callback makes meanwhile on the same thread does not
+  // take it (see g_Polling).
+  std::mutex m_MapMutex;
+  std::vector<PendingMap> m_PendingMaps;
+  std::atomic<bool> m_HasPendingMaps{false};
 
   std::atomic<uint64_t> m_PendingBytes{0};
   std::atomic<uint64_t> m_SkippedLaunches{0};

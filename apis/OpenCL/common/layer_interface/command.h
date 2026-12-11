@@ -49,9 +49,11 @@ public:
 
   // The memory a command that read through a pointer filled, in this process: the player's
   // memory for a replayed read, or the region a replayed map for reading returned. Set only for
-  // a blocking read or map that succeeded, and only for the layers that get the command after
-  // the driver returned; the memory is gone, or unmapped, afterwards. The recorder leaves it
-  // unset: the application's memory is at the address the command holds, or returned.
+  // a blocking read or map that succeeded, and for a map that did not block, whose region is
+  // filled once the map completed and stays until the unmap of the stream; only for the layers
+  // that get the command after the driver returned; the memory of a read is gone afterwards.
+  // The recorder leaves it unset: the application's memory is at the address the command holds,
+  // or returned.
   const void* m_HostMemory{};
   uint64_t m_HostMemorySize{};
 

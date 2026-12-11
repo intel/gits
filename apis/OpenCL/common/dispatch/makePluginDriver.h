@@ -65,6 +65,8 @@ inline PluginDriverFunctions MakePluginDriverFunctions() {
   functions.clEnqueueReadBuffer =
       g_DispatchTable.clEnqueueReadBuffer.load(std::memory_order_acquire);
   functions.clEnqueueReadImage = g_DispatchTable.clEnqueueReadImage.load(std::memory_order_acquire);
+  functions.clEnqueueReadBufferRect =
+      g_DispatchTable.clEnqueueReadBufferRect.load(std::memory_order_acquire);
   functions.clGetCommandQueueInfo =
       g_DispatchTable.clGetCommandQueueInfo.load(std::memory_order_acquire);
   functions.clRetainCommandQueue =

@@ -24,6 +24,7 @@ struct PluginDriverFunctions {
   decltype(&::clGetKernelInfo) clGetKernelInfo{};
   decltype(&::clEnqueueReadBuffer) clEnqueueReadBuffer{};
   decltype(&::clEnqueueReadImage) clEnqueueReadImage{};
+  decltype(&::clEnqueueReadBufferRect) clEnqueueReadBufferRect{};
   decltype(&::clGetCommandQueueInfo) clGetCommandQueueInfo{};
   decltype(&::clRetainCommandQueue) clRetainCommandQueue{};
   decltype(&::clReleaseCommandQueue) clReleaseCommandQueue{};

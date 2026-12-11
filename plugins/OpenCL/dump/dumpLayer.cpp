@@ -33,6 +33,7 @@ const char* const SKIPPED_OUT_OF_HOST_MEMORY = "OutOfHostMemory";
 const char* const SKIPPED_MEMORY_LIMIT = "MemoryLimit";
 const char* const SKIPPED_AMBIGUOUS_ADDRESS = "AmbiguousAddress";
 const char* const SKIPPED_NOT_COMPLETE_AT_EXIT = "NotCompleteAtExit";
+const char* const SKIPPED_NOT_COMPLETE_AT_UNMAP = "NotCompleteAtUnmap";
 // What the entries call the lists of CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and
 // CL_KERNEL_EXEC_INFO_SVM_PTRS.
 const char* const EXEC_INFO_USM = "ExecInfo";
@@ -159,13 +160,17 @@ DumpLayer::DumpLayer(const DumpConfig& config, const PluginDriverFunctions& driv
       m_Config(config),
       m_Driver(driver),
       m_IsPlayer(isPlayer),
-      m_Kernels(config.Kernels),
-      m_File(config.Output, std::ios::trunc) {
+      m_Kernels(config.Kernels) {
+  std::error_code error;
+  const std::filesystem::path directory = std::filesystem::path(config.Output).parent_path();
+  if (!directory.empty()) {
+    std::filesystem::create_directories(directory, error);
+  }
+  m_File.open(config.Output, std::ios::trunc);
   if (!m_File) {
     LOG_ERROR << "Dump - cannot write " << config.Output;
   }
-  if (m_Config.RawData) {
-    std::error_code error;
+  if (m_Config.RawData || m_Config.Images) {
     std::filesystem::create_directories(config.Output + ".data", error);
   }
 }
@@ -383,11 +388,16 @@ std::string DumpLayer::KernelName(cl_kernel kernel) {
   return name;
 }
 
-bool DumpLayer::QueryImage(cl_mem image, size_t& elementSize, cl_mem_object_type& type) {
+bool DumpLayer::QueryImage(cl_mem image, size_t& elementSize, ImageLayout& layout) {
+  // Only the image files need the format.
+  if (m_Config.Images && m_Driver.clGetImageInfo(image, CL_IMAGE_FORMAT, sizeof(layout.Format),
+                                                 &layout.Format, nullptr) != CL_SUCCESS) {
+    layout.Format = {};
+  }
   return m_Driver.clGetImageInfo(image, CL_IMAGE_ELEMENT_SIZE, sizeof(elementSize), &elementSize,
                                  nullptr) == CL_SUCCESS &&
-         m_Driver.clGetMemObjectInfo(image, CL_MEM_TYPE, sizeof(type), &type, nullptr) ==
-             CL_SUCCESS;
+         m_Driver.clGetMemObjectInfo(image, CL_MEM_TYPE, sizeof(layout.Type), &layout.Type,
+                                     nullptr) == CL_SUCCESS;
 }
 
 bool DumpLayer::Reserve(uint64_t bytes, ObjectContents& contents) {
@@ -454,6 +464,12 @@ void DumpLayer::PrepareRead(cl_mem object, ObjectContents& contents) {
         query(CL_IMAGE_HEIGHT, height) && query(CL_IMAGE_DEPTH, depth) &&
         query(CL_IMAGE_ARRAY_SIZE, arraySize))) {
     return;
+  }
+  contents.Image.Type = type;
+  if (m_Config.Images &&
+      m_Driver.clGetImageInfo(object, CL_IMAGE_FORMAT, sizeof(contents.Image.Format),
+                              &contents.Image.Format, nullptr) != CL_SUCCESS) {
+    contents.Image.Format = {};
   }
   size_t* region = contents.Region;
   region[0] = width;
@@ -573,13 +589,13 @@ void DumpLayer::WaitForUsmReads(uint64_t allocation,
   const auto start = std::chrono::steady_clock::now();
   auto nextWarning = start + RELEASE_WARNING_INTERVAL;
   bool flushed = false;
-  // The launches whose reads the commands enqueued to `queue` from now on wait for.
+  // The keys of the launches whose reads the commands enqueued to `queue` from now on wait for.
   std::set<uint64_t> ordered;
   const auto waitsFor = [&](GITSKey key, const PendingLaunch& launch) {
     // The reads on the queue of the command precede it, and so do those on an out-of-order queue,
     // through the barrier after them (see Launched).
     const bool sameQueue = queue != nullptr && key == queueKey && launch.Error == CL_SUCCESS;
-    return ReadsUsm(launch, allocation) && !sameQueue && ordered.count(launch.Launch) == 0;
+    return ReadsUsm(launch, allocation) && !sameQueue && ordered.count(launch.Key) == 0;
   };
   while (true) {
     bool othersClaimed = false;
@@ -639,14 +655,14 @@ void DumpLayer::WaitForUsmReads(uint64_t allocation,
       if (m_Driver.clEnqueueBarrierWithWaitList(queue, static_cast<cl_uint>(events.size()),
                                                 events.data(), nullptr) == CL_SUCCESS) {
         for (const PendingLaunch* launch : incomplete) {
-          ordered.insert(launch->Launch);
+          ordered.insert(launch->Key);
         }
         incomplete.clear();
       }
     }
     std::string waiting;
     for (const PendingLaunch* launch : incomplete) {
-      waiting += (waiting.empty() ? "" : ", ") + std::to_string(launch->Launch);
+      waiting += (waiting.empty() ? "" : ", ") + Describe(*launch);
     }
     claims.clear();
     if (waiting.empty() && !othersClaimed) {
@@ -656,7 +672,7 @@ void DumpLayer::WaitForUsmReads(uint64_t allocation,
     if (!waiting.empty() && now >= nextWarning) {
       LOG_WARNING << "Dump - waiting "
                   << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
-                  << " s for the reads after launches " << waiting << " of the allocation at "
+                  << " s for the reads after " << waiting << " of the allocation at "
                   << Hex(allocation) << " before " << command;
       nextWarning = now + RELEASE_WARNING_INTERVAL;
     }
@@ -780,81 +796,104 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
     return;
   }
 
-  const cl_command_queue queue = command.m_command_queue.Value;
   const cl_event launchEvent = command.m_event.Value.empty() ? nullptr : command.m_event.Value[0];
+  const auto prepare = [&](PendingLaunch& launched) {
+    cl_context context = nullptr;
+    if (anyUsm && m_Driver.clGetKernelInfo(kernel, CL_KERNEL_CONTEXT, sizeof(context), &context,
+                                           nullptr) != CL_SUCCESS) {
+      context = nullptr;
+    }
+    bool anyRead = false;
+    for (ArgumentRead& read : launched.Reads) {
+      if (read.Handle != nullptr) {
+        PrepareRead(read.Handle, read.Contents);
+      } else if (const auto svm = FineGrainedSvmAt(read.Usm)) {
+        PrepareSvmRead(read.UsmAddress, read.Usm - svm->first, svm->second, read.Contents);
+        read.Contents.UsmAllocation = svm->first;
+      } else {
+        PrepareUsmRead(context, read.UsmAddress, read.Contents);
+        read.Contents.UsmAllocation = read.Usm - read.Contents.UsmOffset;
+      }
+      launched.Bytes += read.Contents.Bytes.size();
+      anyRead = anyRead || !read.Contents.Bytes.empty();
+    }
+    return anyRead;
+  };
+  const auto enqueue = [this](PendingLaunch& launched, cl_command_queue queue, cl_event after) {
+    for (ArgumentRead& read : launched.Reads) {
+      EnqueueRead(queue, read.Handle, after, read.Contents);
+    }
+  };
+  Schedule(std::move(pending), command.m_command_queue, launchEvent,
+           command.m_num_events_in_wait_list.Value, prepare, enqueue);
+}
+
+std::string DumpLayer::Describe(const PendingLaunch& launch) {
+  return launch.Read ? "the read of command " + std::to_string(launch.Key)
+                     : "launch " + std::to_string(launch.Launch);
+}
+
+template <typename Prepare, typename Enqueue>
+void DumpLayer::Schedule(std::unique_ptr<PendingLaunch> pending,
+                         const HandleArgument<cl_command_queue>& queue,
+                         cl_event event,
+                         cl_uint waitCount,
+                         Prepare prepare,
+                         Enqueue enqueue) {
   cl_command_queue_properties properties = 0;
   const cl_int queueError = m_Driver.clGetCommandQueueInfo(
-      queue, CL_QUEUE_PROPERTIES, sizeof(properties), &properties, nullptr);
+      queue.Value, CL_QUEUE_PROPERTIES, sizeof(properties), &properties, nullptr);
   if (queueError != CL_SUCCESS) {
-    LOG_ERROR << "Dump - cannot query the queue of launch " << launch << " (error " << queueError
-              << "), so the objects of its arguments are not read";
+    LOG_ERROR << "Dump - cannot query the queue of " << Describe(*pending) << " (error "
+              << queueError << "), so the objects are not read";
     pending->Error = queueError;
     Retire(*pending);
     return;
   }
   const bool outOfOrder = (properties & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE) != 0;
-  if (outOfOrder && (launchEvent == nullptr || command.m_num_events_in_wait_list.Value != 0)) {
+  if (outOfOrder && (event == nullptr || waitCount != 0)) {
     // On an out-of-order queue, the reads need the barrier after them, which makes every later
-    // command wait for the launch. Without the event of the launch, the reads could only wait
-    // for a marker of all earlier commands; and a launch that waits for events may wait for the
+    // command wait for the command they follow. Without its event, the reads could only wait for
+    // a marker of all earlier commands; and a command that waits for events may wait for the
     // application, which may wait for a later command. Either could hang the application.
     pending->Skipped =
-        launchEvent == nullptr ? SKIPPED_OUT_OF_ORDER_NO_EVENT : SKIPPED_OUT_OF_ORDER_WAIT_LIST;
+        event == nullptr ? SKIPPED_OUT_OF_ORDER_NO_EVENT : SKIPPED_OUT_OF_ORDER_WAIT_LIST;
     ++m_SkippedLaunches;
     if (!m_WarnedOutOfOrder.exchange(true)) {
       LOG_WARNING << "Dump - on an out-of-order queue, the objects are dumped only after a launch "
-                     "that has an event and waits for no events, so that the reads cannot make "
-                     "the application wait. Launch "
-                  << launch
-                  << " is the first not dumped; the entries of such launches say Skipped: "
+                     "or a read that has an event and waits for no events, so that the reads "
+                     "cannot make the application wait. "
+                  << Describe(*pending)
+                  << " is the first not dumped; the entries of such launches and reads say "
+                     "Skipped: "
                   << SKIPPED_OUT_OF_ORDER_NO_EVENT << " or " << SKIPPED_OUT_OF_ORDER_WAIT_LIST;
     }
     Retire(*pending);
     return;
   }
-
-  cl_context context = nullptr;
-  if (anyUsm && m_Driver.clGetKernelInfo(kernel, CL_KERNEL_CONTEXT, sizeof(context), &context,
-                                         nullptr) != CL_SUCCESS) {
-    context = nullptr;
-  }
-  bool anyRead = false;
-  for (ArgumentRead& read : pending->Reads) {
-    if (read.Handle != nullptr) {
-      PrepareRead(read.Handle, read.Contents);
-    } else if (const auto svm = FineGrainedSvmAt(read.Usm)) {
-      PrepareSvmRead(read.UsmAddress, read.Usm - svm->first, svm->second, read.Contents);
-      read.Contents.UsmAllocation = svm->first;
-    } else {
-      PrepareUsmRead(context, read.UsmAddress, read.Contents);
-      read.Contents.UsmAllocation = read.Usm - read.Contents.UsmOffset;
-    }
-    pending->Bytes += read.Contents.Bytes.size();
-    anyRead = anyRead || !read.Contents.Bytes.empty();
-  }
-  if (!anyRead) {
+  if (!prepare(*pending)) {
     Retire(*pending);
     return;
   }
-  // The reads wait for the launch through its event, or for a marker after it, rather than
+  // The reads wait for the command through its event, or for a marker after it, rather than
   // through the order of the queue alone, which has not kept every read from starting before a
   // launch that waits for an event.
-  cl_event after = launchEvent;
+  cl_event after = event;
   cl_event marker = nullptr;
   if (after == nullptr) {
-    const cl_int error = m_Driver.clEnqueueMarkerWithWaitList(queue, 0, nullptr, &marker);
+    const cl_int error = m_Driver.clEnqueueMarkerWithWaitList(queue.Value, 0, nullptr, &marker);
     if (error != CL_SUCCESS) {
-      LOG_ERROR << "Dump - cannot enqueue a marker after launch " << launch << " (error " << error
-                << "), so the objects of its arguments are not read";
+      LOG_ERROR << "Dump - cannot enqueue a marker after " << Describe(*pending) << " (error "
+                << error << "), so the objects are not read";
       pending->Error = error;
       Retire(*pending);
       return;
     }
     after = marker;
   }
+  enqueue(*pending, queue.Value, after);
   std::vector<cl_event> events;
-  for (ArgumentRead& read : pending->Reads) {
-    EnqueueRead(queue, read.Handle, after, read.Contents);
+  for (const ArgumentRead& read : pending->Reads) {
     if (read.Contents.Event != nullptr) {
       events.push_back(read.Contents.Event);
     }
@@ -868,24 +907,25 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
     return;
   }
   if (outOfOrder) {
-    // The later commands wait for the reads, which wait only for the launch, which waits for no
+    // The later commands wait for the reads, which wait only for the command, which waits for no
     // event, so the barrier makes no command wait for the application.
     const cl_int error = m_Driver.clEnqueueBarrierWithWaitList(
-        queue, static_cast<cl_uint>(events.size()), events.data(), nullptr);
+        queue.Value, static_cast<cl_uint>(events.size()), events.data(), nullptr);
     if (error != CL_SUCCESS) {
-      LOG_ERROR << "Dump - cannot enqueue a barrier after the reads of launch " << launch
+      LOG_ERROR << "Dump - cannot enqueue a barrier after the reads of " << Describe(*pending)
                 << " (error " << error
                 << "), so later commands may change the objects first; they are not dumped";
       pending->Error = error;
     }
   }
   const std::lock_guard lock(m_PendingMutex);
-  PendingQueue& pendingQueue = m_Pending[command.m_command_queue.Key];
-  pendingQueue.Handle = queue;
+  PendingQueue& pendingQueue = m_Pending[queue.Key];
+  pendingQueue.Handle = queue.Value;
   auto& launches = pendingQueue.Launches;
-  // In the order of the launches, also when threads launch on the queue at once.
+  // In the order of the stream, also when threads enqueue to the queue at once.
+  const uint64_t key = pending->Key;
   const auto position = std::find_if(launches.rbegin(), launches.rend(), [&](const auto& other) {
-                          return other->Launch < launch;
+                          return other->Key < key;
                         }).base();
   launches.insert(position, std::move(pending));
   m_HasPending.store(true, std::memory_order_release);
@@ -917,7 +957,8 @@ bool DumpLayer::HasCompleted(PendingLaunch& launch) {
 }
 
 void DumpLayer::Retire(PendingLaunch& launch) {
-  if (launch.Error == CL_SUCCESS && launch.Skipped == nullptr) {
+  // RecordRead maps the addresses in a read of the application back.
+  if (!launch.Read && launch.Error == CL_SUCCESS && launch.Skipped == nullptr) {
     for (ArgumentRead& read : launch.Reads) {
       const size_t ambiguous = MapToStreamAddresses(read.Contents);
       if (ambiguous != 0) {
@@ -936,8 +977,20 @@ void DumpLayer::Retire(PendingLaunch& launch) {
 }
 
 void DumpLayer::WriteLaunch(const PendingLaunch& launch) {
+  if (launch.Read) {
+    const ObjectContents& contents = launch.Reads.front().Contents;
+    const char* skipped = launch.Skipped != nullptr ? launch.Skipped : contents.Skipped;
+    const cl_int error = launch.Error != CL_SUCCESS ? launch.Error : contents.Error;
+    if (skipped != nullptr || error != CL_SUCCESS) {
+      WriteUnread(*launch.Read, skipped, error);
+    } else {
+      RecordRead(*launch.Read, contents.Bytes.data(), 0, 0);
+    }
+    return;
+  }
   std::vector<std::string> lines;
   std::vector<std::pair<std::string, const std::vector<uint8_t>*>> rawFiles;
+  std::vector<const ArgumentRead*> images;
   for (const ArgumentRead& read : launch.Reads) {
     const ObjectContents& contents = read.Contents;
     std::string line = "- {Kind: Kernel, Key: " + std::to_string(launch.Key) +
@@ -969,12 +1022,19 @@ void DumpLayer::WriteLaunch(const PendingLaunch& launch) {
                                   ".bin",
                               &contents.Bytes);
       }
+      if (m_Config.Images && contents.IsImage) {
+        images.push_back(&read);
+      }
     }
     lines.push_back(std::move(line));
   }
   const std::lock_guard lock(m_Mutex);
   for (const auto& [fileName, bytes] : rawFiles) {
     WriteRaw(fileName, *bytes);
+  }
+  for (const ArgumentRead* read : images) {
+    WriteImages(launch.Key, read->Object, read->Contents.Image, read->Contents.Bytes.data(),
+                read->Contents.Region, 0);
   }
   for (const std::string& line : lines) {
     Append(line);
@@ -1011,7 +1071,13 @@ std::unique_ptr<DumpLayer::PendingLaunch> DumpLayer::Remove(GITSKey key,
 }
 
 void DumpLayer::Poll() {
-  if (g_Polling || !m_HasPending.load(std::memory_order_acquire)) {
+  if (g_Polling) {
+    return;
+  }
+  if (m_HasPendingMaps.load(std::memory_order_acquire)) {
+    PollMaps();
+  }
+  if (!m_HasPending.load(std::memory_order_acquire)) {
     return;
   }
   const PollingScope polling;
@@ -1165,15 +1231,15 @@ size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
   claims.clear();
   std::string numbers;
   for (const auto& launch : lost) {
-    numbers += (numbers.empty() ? "" : ", ") + std::to_string(launch->Launch);
+    numbers += (numbers.empty() ? "" : ", ") + Describe(*launch);
     launch->Skipped = SKIPPED_NOT_COMPLETE_AT_EXIT;
     WriteLaunch(*launch);
   }
   if (!lost.empty()) {
     LOG_ERROR << "Dump - the reads after " << lost.size()
-              << " kernel launches did not complete before the exit, so they are not dumped: "
-              << "launches " << numbers
-              << "; their entries say Skipped: " << SKIPPED_NOT_COMPLETE_AT_EXIT;
+              << " kernel launches and reads did not complete before the exit, so they are not "
+                 "dumped: "
+              << numbers << "; their entries say Skipped: " << SKIPPED_NOT_COMPLETE_AT_EXIT;
   }
   size_t others = 0;
   {
@@ -1184,13 +1250,14 @@ size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
   }
   if (others != 0) {
     LOG_ERROR << "Dump - " << others
-              << " kernel launches that another thread was checking, or that were launched "
-                 "after the exit began, are not dumped";
+              << " kernel launches and reads that another thread was checking, or that were "
+                 "made after the exit began, are not dumped";
   }
+  const size_t maps = PollMaps(SKIPPED_NOT_COMPLETE_AT_EXIT);
   if (m_SkippedLaunches != 0 || m_SkippedObjects != 0) {
     LOG_ERROR
         << "Dump - not dumped: the objects of " << m_SkippedLaunches.load()
-        << " kernel launches on out-of-order queues and " << m_SkippedObjects.load()
+        << " kernel launches and reads on out-of-order queues and " << m_SkippedObjects.load()
         << " objects that did not fit in the memory for pending reads or in the memory of the "
            "host";
   }
@@ -1199,7 +1266,7 @@ size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
   for (auto& launch : lost) {
     static_cast<void>(launch.release());
   }
-  return lost.size() + others;
+  return lost.size() + others + maps;
 }
 
 void DumpLayer::Synchronized(bool waits) {
@@ -1215,7 +1282,7 @@ std::string DumpLayer::ReleasedLaunches() {
   for (const auto& [key, queue] : m_Pending) {
     for (const auto& launch : queue.Launches) {
       if (!launch->Released.empty()) {
-        launches += (launches.empty() ? "" : ", ") + std::to_string(launch->Launch);
+        launches += (launches.empty() ? "" : ", ") + Describe(*launch);
       }
     }
   }
@@ -1278,7 +1345,7 @@ void DumpLayer::WaitForReleasedReads() {
         Retire(*launch);
         Remove(key, launch);
       } else {
-        waiting += (waiting.empty() ? "" : ", ") + std::to_string(launch->Launch);
+        waiting += (waiting.empty() ? "" : ", ") + Describe(*launch);
       }
     }
     if (!waiting.empty() && !flushed) {
@@ -1294,7 +1361,7 @@ void DumpLayer::WaitForReleasedReads() {
     if (!waiting.empty() && now >= nextWarning) {
       LOG_WARNING << "Dump - waiting "
                   << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
-                  << " s for the reads after launches " << waiting
+                  << " s for the reads after " << waiting
                   << " of objects created with CL_MEM_USE_HOST_PTR that the application "
                      "released, whose memory it may free once they ended";
       nextWarning = now + RELEASE_WARNING_INTERVAL;
@@ -1335,10 +1402,10 @@ void DumpLayer::Post(clSetEventCallbackCommand& command) {
   if (!launches.empty()) {
     throw std::runtime_error(
         "Dump - the application sets an event callback while the plugin reads objects created "
-        "with CL_MEM_USE_HOST_PTR that it released, after launches " +
+        "with CL_MEM_USE_HOST_PTR that it released, after " +
         launches +
         ": the callback may free their memory while the reads read it, and the plugin cannot "
-        "wait in a callback. Leave these launches out of Kernels.");
+        "wait in a callback. Leave these launches out of Kernels (or, for reads, turn off Reads).");
   }
   HasPendingCallbacks();
   if (m_Driver.clRetainEvent(command.m_event.Value) == CL_SUCCESS) {
@@ -1375,33 +1442,8 @@ void DumpLayer::Post(clEnqueueWriteBufferRectCommand& command) {
   Synchronized(command.m_blocking_write.Value != CL_FALSE);
 }
 
-void DumpLayer::Post(clEnqueueMapBufferCommand& command) {
-  Synchronized(command.m_blocking_map.Value != CL_FALSE);
-  const void* memory = MappedReadMemory(command);
-  if (memory == nullptr) {
-    return;
-  }
-  RecordRead(command.m_Key, "clEnqueueMapBuffer", command.m_buffer.Key,
-             static_cast<const uint8_t*>(memory), static_cast<size_t>(command.m_size.Value), 1, 1,
-             0, 0, command.m_offset.Value, BufferRows{command.m_offset.Value});
-}
-
-void DumpLayer::Post(clEnqueueMapImageCommand& command) {
-  Synchronized(command.m_blocking_map.Value != CL_FALSE);
-  const void* memory = MappedReadMemory(command);
-  const auto pitch = [](const ArrayArgument<uint64_t>& arg) {
-    return arg.HasValue && !arg.Data.empty() ? static_cast<size_t>(arg.Data[0]) : 0;
-  };
-  RecordImageRead(command.m_Key, "clEnqueueMapImage", command.m_image, command.m_region, memory,
-                  pitch(command.m_image_row_pitch), pitch(command.m_image_slice_pitch));
-}
-
 void DumpLayer::Post(clEnqueueSVMMemcpyCommand& command) {
   Synchronized(command.m_blocking_copy.Value != CL_FALSE);
-}
-
-void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
-  Synchronized(command.m_blocking_map.Value != CL_FALSE);
 }
 
 void DumpLayer::Post(clEnqueueMemcpyINTELCommand& command) {
@@ -1472,7 +1514,7 @@ void DumpLayer::Pre(clReleaseMemObjectCommand& command) {
           if (held) {
             launch->Held.push_back(held);
           }
-          launches += (launches.empty() ? "" : ", ") + std::to_string(launch->Launch);
+          launches += (launches.empty() ? "" : ", ") + Describe(*launch);
         }
       }
     }
@@ -1484,10 +1526,10 @@ void DumpLayer::Pre(clReleaseMemObjectCommand& command) {
     throw std::runtime_error(
         "Dump - the application releases " + Object(object) +
         ", created with CL_MEM_USE_HOST_PTR, in a callback that the driver runs while the plugin "
-        "checks its reads, after launches " +
+        "checks its reads, after " +
         launches +
         ": the application may free its memory while they read it, and the plugin cannot wait "
-        "there. Leave these launches out of Kernels.");
+        "there. Leave these launches out of Kernels (or, for reads, turn off Reads).");
   }
   WaitForReleasedReads();
   // The application may free the memory once the launches left ended, which it learns where the
@@ -1498,7 +1540,7 @@ void DumpLayer::Pre(clReleaseMemObjectCommand& command) {
     for (const auto& [key, queue] : m_Pending) {
       for (const auto& launch : queue.Launches) {
         if (launch->Released.count(object) != 0) {
-          launches += (launches.empty() ? "" : ", ") + std::to_string(launch->Launch);
+          launches += (launches.empty() ? "" : ", ") + Describe(*launch);
         }
       }
     }
@@ -1507,11 +1549,11 @@ void DumpLayer::Pre(clReleaseMemObjectCommand& command) {
     throw std::runtime_error(
         "Dump - the application releases " + Object(object) +
         ", created with CL_MEM_USE_HOST_PTR, before the launches after which the plugin reads it "
-        "ended (launches " +
+        "ended (" +
         launches +
         "), while an event callback of the application may still run: the callback may free the "
         "memory of the object while the reads read it, and the plugin cannot wait in a "
-        "callback. Leave these launches out of Kernels.");
+        "callback. Leave these launches out of Kernels (or, for reads, turn off Reads).");
   }
 }
 
@@ -1519,109 +1561,295 @@ void DumpLayer::Post(Command&) {
   Poll();
 }
 
-void DumpLayer::RecordRead(uint64_t key,
-                           const char* command,
-                           GITSKey object,
+void DumpLayer::RecordRead(const ReadEntry& entry,
                            const uint8_t* memory,
-                           size_t rowBytes,
-                           size_t rows,
-                           size_t slices,
                            size_t rowPitch,
-                           size_t slicePitch,
-                           uint64_t offset,
-                           std::optional<BufferRows> buffer) {
-  if (m_Stopped.load(std::memory_order_relaxed)) {
-    return;
-  }
-  DefaultPitches(rowBytes, rows, rowPitch, slicePitch);
+                           size_t slicePitch) {
+  DefaultPitches(entry.RowBytes, entry.Rows, rowPitch, slicePitch);
   XXH3_state_t* state = XXH3_createState();
   XXH3_64bits_reset(state);
-  std::vector<uint8_t> raw;
+  // The rows without the padding between them, for the files.
+  const bool images = m_Config.Images && entry.Image.has_value();
+  std::vector<uint8_t> packed;
   std::vector<uint8_t> mapped;
   uint64_t size = 0;
   size_t ambiguous = 0;
-  for (size_t slice = 0; slice < slices; ++slice) {
-    for (size_t row = 0; row < rows; ++row) {
+  const std::optional<BufferRows>& buffer = entry.Buffer;
+  for (size_t slice = 0; slice < entry.Slices; ++slice) {
+    for (size_t row = 0; row < entry.Rows; ++row) {
       const uint8_t* bytes = memory + slice * slicePitch + row * rowPitch;
       if (buffer && m_Driver.StreamAddresses != nullptr) {
-        mapped.assign(bytes, bytes + rowBytes);
+        mapped.assign(bytes, bytes + entry.RowBytes);
         const uint64_t at = buffer->Offset + slice * buffer->SlicePitch + row * buffer->RowPitch;
-        m_Driver.StreamAddresses(mapped.data(), rowBytes,
+        m_Driver.StreamAddresses(mapped.data(), entry.RowBytes,
                                  reinterpret_cast<const void*>(static_cast<uintptr_t>(at)),
                                  &ambiguous);
         bytes = mapped.data();
       }
-      XXH3_64bits_update(state, bytes, rowBytes);
-      size += rowBytes;
-      if (m_Config.RawData) {
-        raw.insert(raw.end(), bytes, bytes + rowBytes);
+      XXH3_64bits_update(state, bytes, entry.RowBytes);
+      size += entry.RowBytes;
+      if (m_Config.RawData || images) {
+        packed.insert(packed.end(), bytes, bytes + entry.RowBytes);
       }
     }
   }
   const uint64_t hash = XXH3_64bits_digest(state);
   XXH3_freeState(state);
-  std::string line = "- {Kind: Read, Key: " + std::to_string(key) + ", Command: " + command +
-                     ", Object: " + Object(object) + ", Offset: " + std::to_string(offset);
+  std::string line = "- {Kind: Read, Key: " + std::to_string(entry.Key) +
+                     ", Command: " + entry.Command + ", Object: " + entry.Object +
+                     ", Offset: " + std::to_string(entry.Offset);
   if (ambiguous != 0) {
-    Ambiguous(ambiguous, "the read of command " + std::to_string(key) + " (" + command + ")");
+    Ambiguous(ambiguous,
+              "the read of command " + std::to_string(entry.Key) + " (" + entry.Command + ")");
     line += std::string(", Skipped: ") + SKIPPED_AMBIGUOUS_ADDRESS + "}";
-    raw.clear();
+    packed.clear();
   } else {
     line += ", Size: " + std::to_string(size) + ", Hash: " + Hex(hash) + "}";
   }
   const std::lock_guard lock(m_Mutex);
-  WriteRaw("R" + std::to_string(key) + ".bin", raw);
+  WriteRaw("R" + std::to_string(entry.Key) + ".bin", packed);
+  if (images && !packed.empty()) {
+    WriteImages(entry.Key, entry.ImageKey, *entry.Image, packed.data(), entry.Region,
+                entry.FirstSlice);
+  }
   Append(line);
 }
 
+void DumpLayer::WriteUnread(const ReadEntry& entry, const char* skipped, cl_int error) {
+  std::string line = "- {Kind: Read, Key: " + std::to_string(entry.Key) +
+                     ", Command: " + entry.Command + ", Object: " + entry.Object +
+                     ", Offset: " + std::to_string(entry.Offset);
+  if (skipped != nullptr) {
+    line += std::string(", Skipped: ") + skipped + "}";
+  } else {
+    line += ", Error: " + std::to_string(error) + "}";
+  }
+  const std::lock_guard lock(m_Mutex);
+  Append(line);
+}
+
+void DumpLayer::WriteImages(uint64_t key,
+                            GITSKey object,
+                            const ImageLayout& image,
+                            const uint8_t* texels,
+                            const size_t (&region)[3],
+                            size_t firstSlice) {
+  const std::filesystem::path name =
+      std::filesystem::path(m_Config.Output + ".data") /
+      ("command_" + std::to_string(key) + "_image_O" + std::to_string(object));
+  switch (WriteImageFiles(name, image, m_Config.ImageFormat, texels, region[0], region[1],
+                          region[2], firstSlice)) {
+  case ImageFileResult::Written:
+  case ImageFileResult::NotTwoDimensional:
+    break;
+  case ImageFileResult::NoConversion:
+    if (m_UnconvertedFormats
+            .insert({image.Format.image_channel_order, image.Format.image_channel_data_type})
+            .second) {
+      LOG_INFO << "Dump - images of channel order 0x" << std::hex
+               << image.Format.image_channel_order << " and channel type 0x"
+               << image.Format.image_channel_data_type << std::dec
+               << " have no conversion to an image file, so they are written to none; RawData "
+                  "writes their bytes";
+    }
+    break;
+  case ImageFileResult::WriteFailed:
+    LOG_ERROR << "Dump - cannot write the image files of " << name.string();
+    break;
+  }
+}
+
 template <typename ReadCommand>
-const void* DumpLayer::FilledReadMemory(const ReadCommand& command) {
+bool DumpLayer::IsRecordedRead(const ReadCommand& command, bool& filled) {
   Synchronized(command.m_blocking_read.Value != CL_FALSE);
-  if (!m_Config.Reads || command.m_Return.Value != CL_SUCCESS) {
-    return nullptr;
+  if (!m_Config.Reads || m_Stopped.load(std::memory_order_relaxed) ||
+      command.m_Return.Value != CL_SUCCESS) {
+    return false;
   }
-  if (!IsBlockingRead(command.m_blocking_read.Value) ||
-      !ReadsIntoHostMemory(command.m_ptr.InHostMemory)) {
-    return nullptr;
-  }
-  return ReadMemory(command, m_IsPlayer);
+  // The stream holds shared virtual or unified shared memory by address, which the memory of
+  // the host may not reach.
+  filled = command.m_blocking_read.Value != CL_FALSE && command.m_ptr.InHostMemory;
+  return true;
 }
 
-bool DumpLayer::IsBlockingRead(cl_bool blocking) {
-  if (blocking != CL_FALSE) {
+template <typename ReadCommand, typename Enqueue>
+void DumpLayer::ReadAgain(const ReadCommand& command,
+                          ReadEntry entry,
+                          GITSKey object,
+                          Enqueue enqueue) {
+  auto pending = std::make_unique<PendingLaunch>();
+  pending->Key = entry.Key;
+  pending->Read = std::move(entry);
+  ArgumentRead read;
+  read.Object = object;
+  pending->Reads.push_back(std::move(read));
+  const auto prepare = [this](PendingLaunch& launch) {
+    const ReadEntry& region = *launch.Read;
+    const uint64_t bytes = static_cast<uint64_t>(region.RowBytes) * region.Rows * region.Slices;
+    if (bytes == 0 || !Reserve(bytes, launch.Reads.front().Contents)) {
+      return false;
+    }
+    launch.Bytes = bytes;
     return true;
-  }
-  if (!m_WarnedNonBlocking.exchange(true)) {
-    LOG_WARNING << "Dump - reads that do not block are not recorded: the memory is not "
-                   "filled when the command returns.";
-  }
-  return false;
-}
-
-bool DumpLayer::ReadsIntoHostMemory(bool inHostMemory) {
-  if (inHostMemory) {
-    return true;
-  }
-  if (!m_WarnedAllocationRead.exchange(true)) {
-    LOG_WARNING << "Dump - reads into shared virtual memory are not recorded yet.";
-  }
-  return false;
+  };
+  const auto enqueueRead = [&enqueue](PendingLaunch& launch, cl_command_queue queue,
+                                      cl_event after) {
+    ObjectContents& contents = launch.Reads.front().Contents;
+    contents.Error = enqueue(queue, contents.Bytes.data(), after, &contents.Event);
+  };
+  const cl_event event = command.m_event.Value.empty() ? nullptr : command.m_event.Value[0];
+  Schedule(std::move(pending), command.m_command_queue, event,
+           command.m_num_events_in_wait_list.Value, prepare, enqueueRead);
 }
 
 void DumpLayer::Post(clEnqueueReadBufferCommand& command) {
-  const void* memory = FilledReadMemory(command);
-  if (memory == nullptr) {
+  bool filled = false;
+  if (!IsRecordedRead(command, filled)) {
     return;
   }
-  RecordRead(command.m_Key, "clEnqueueReadBuffer", command.m_buffer.Key,
-             static_cast<const uint8_t*>(memory), static_cast<size_t>(command.m_size.Value), 1, 1,
-             0, 0, command.m_offset.Value, BufferRows{command.m_offset.Value});
+  const uint64_t offset = command.m_offset.Value;
+  const size_t size = static_cast<size_t>(command.m_size.Value);
+  ReadEntry entry;
+  entry.Key = command.m_Key;
+  entry.Command = "clEnqueueReadBuffer";
+  entry.Object = Object(command.m_buffer.Key);
+  entry.Offset = offset;
+  entry.RowBytes = size;
+  entry.Rows = 1;
+  entry.Slices = 1;
+  entry.Buffer = BufferRows{offset};
+  if (filled) {
+    if (const void* memory = ReadMemory(command, m_IsPlayer)) {
+      RecordRead(entry, static_cast<const uint8_t*>(memory), 0, 0);
+    }
+    return;
+  }
+  const cl_mem buffer = command.m_buffer.Value;
+  ReadAgain(command, std::move(entry), command.m_buffer.Key,
+            [&](cl_command_queue queue, void* bytes, cl_event after, cl_event* event) {
+              return m_Driver.clEnqueueReadBuffer(queue, buffer, CL_FALSE,
+                                                  static_cast<size_t>(offset), size, bytes, 1,
+                                                  &after, event);
+            });
+}
+
+std::optional<DumpLayer::ReadEntry> DumpLayer::ImageReadEntry(
+    uint64_t key,
+    const char* command,
+    const HandleArgument<cl_mem>& image,
+    const ArrayArgument<uint64_t>& origin,
+    const ArrayArgument<uint64_t>& region) {
+  size_t elementSize = 0;
+  ImageLayout layout;
+  if (!region.HasValue || region.Data.size() < 3 || !QueryImage(image.Value, elementSize, layout)) {
+    return std::nullopt;
+  }
+  const auto& size = region.Data;
+  // The region of a 1D array counts its images in the second coordinate, which lie a slice
+  // pitch apart.
+  const bool oneDimensionalArray = layout.Type == CL_MEM_OBJECT_IMAGE1D_ARRAY;
+  ReadEntry entry;
+  entry.Key = key;
+  entry.Command = command;
+  entry.Object = Object(image.Key);
+  entry.RowBytes = static_cast<size_t>(size[0]) * elementSize;
+  entry.Rows = oneDimensionalArray ? 1 : static_cast<size_t>(size[1]);
+  entry.Slices = oneDimensionalArray ? static_cast<size_t>(size[1]) : static_cast<size_t>(size[2]);
+  entry.Image = layout;
+  entry.ImageKey = image.Key;
+  for (size_t i = 0; i < 3; ++i) {
+    entry.Region[i] = static_cast<size_t>(size[i]);
+  }
+  if (origin.HasValue && origin.Data.size() >= 3) {
+    entry.FirstSlice = static_cast<size_t>(origin.Data[2]);
+  }
+  return entry;
+}
+
+void DumpLayer::Post(clEnqueueReadImageCommand& command) {
+  bool filled = false;
+  if (!IsRecordedRead(command, filled)) {
+    return;
+  }
+  std::optional<ReadEntry> entry = ImageReadEntry(
+      command.m_Key, "clEnqueueReadImage", command.m_image, command.m_origin, command.m_region);
+  if (!entry) {
+    return;
+  }
+  if (filled) {
+    if (const void* memory = ReadMemory(command, m_IsPlayer)) {
+      RecordRead(*entry, static_cast<const uint8_t*>(memory),
+                 static_cast<size_t>(command.m_row_pitch.Value),
+                 static_cast<size_t>(command.m_slice_pitch.Value));
+    }
+    return;
+  }
+  size_t origin[3]{};
+  for (size_t i = 0; i < 3 && i < command.m_origin.Data.size(); ++i) {
+    origin[i] = static_cast<size_t>(command.m_origin.Data[i]);
+  }
+  const size_t region[3] = {entry->Region[0], entry->Region[1], entry->Region[2]};
+  const cl_mem image = command.m_image.Value;
+  ReadAgain(command, std::move(*entry), command.m_image.Key,
+            [&](cl_command_queue queue, void* bytes, cl_event after, cl_event* event) {
+              return m_Driver.clEnqueueReadImage(queue, image, CL_FALSE, origin, region, 0, 0,
+                                                 bytes, 1, &after, event);
+            });
+}
+
+void DumpLayer::Post(clEnqueueReadBufferRectCommand& command) {
+  bool filled = false;
+  if (!IsRecordedRead(command, filled) || command.m_region.Data.size() < 3 ||
+      command.m_host_origin.Data.size() < 3 || command.m_buffer_origin.Data.size() < 3) {
+    return;
+  }
+  size_t region[3]{};
+  size_t bufferOrigin[3]{};
+  for (size_t i = 0; i < 3; ++i) {
+    region[i] = static_cast<size_t>(command.m_region.Data[i]);
+    bufferOrigin[i] = static_cast<size_t>(command.m_buffer_origin.Data[i]);
+  }
+  const auto& origin = command.m_host_origin.Data;
+  size_t rowPitch = static_cast<size_t>(command.m_host_row_pitch.Value);
+  size_t slicePitch = static_cast<size_t>(command.m_host_slice_pitch.Value);
+  DefaultPitches(region[0], region[1], rowPitch, slicePitch);
+  // Only the rows of the region: the memory around them is not filled by the command.
+  const size_t start = static_cast<size_t>(origin[2]) * slicePitch +
+                       static_cast<size_t>(origin[1]) * rowPitch + static_cast<size_t>(origin[0]);
+  BufferRows buffer{0, static_cast<size_t>(command.m_buffer_row_pitch.Value),
+                    static_cast<size_t>(command.m_buffer_slice_pitch.Value)};
+  DefaultPitches(region[0], region[1], buffer.RowPitch, buffer.SlicePitch);
+  buffer.Offset =
+      bufferOrigin[2] * buffer.SlicePitch + bufferOrigin[1] * buffer.RowPitch + bufferOrigin[0];
+  ReadEntry entry;
+  entry.Key = command.m_Key;
+  entry.Command = "clEnqueueReadBufferRect";
+  entry.Object = Object(command.m_buffer.Key);
+  entry.Offset = start;
+  entry.RowBytes = region[0];
+  entry.Rows = region[1];
+  entry.Slices = region[2];
+  entry.Buffer = buffer;
+  if (filled) {
+    if (const void* memory = ReadMemory(command, m_IsPlayer)) {
+      RecordRead(entry, static_cast<const uint8_t*>(memory) + start, rowPitch, slicePitch);
+    }
+    return;
+  }
+  const cl_mem handle = command.m_buffer.Value;
+  ReadAgain(command, std::move(entry), command.m_buffer.Key,
+            [&](cl_command_queue queue, void* bytes, cl_event after, cl_event* event) {
+              const size_t hostOrigin[3] = {0, 0, 0};
+              return m_Driver.clEnqueueReadBufferRect(
+                  queue, handle, CL_FALSE, bufferOrigin, hostOrigin, region, buffer.RowPitch,
+                  buffer.SlicePitch, 0, 0, bytes, 1, &after, event);
+            });
 }
 
 template <typename MapCommand>
 const void* DumpLayer::MappedReadMemory(const MapCommand& command) {
-  if (!m_Config.Reads || (command.m_map_flags.Value & CL_MAP_READ) == 0 ||
-      !IsBlockingRead(command.m_blocking_map.Value)) {
+  if (!m_Config.Reads || m_Stopped.load(std::memory_order_relaxed) ||
+      (command.m_map_flags.Value & CL_MAP_READ) == 0) {
     return nullptr;
   }
   if (m_IsPlayer) {
@@ -1633,64 +1861,131 @@ const void* DumpLayer::MappedReadMemory(const MapCommand& command) {
   return reinterpret_cast<const void*>(static_cast<uintptr_t>(command.m_Return.Value));
 }
 
-void DumpLayer::RecordImageRead(uint64_t key,
-                                const char* command,
-                                const HandleArgument<cl_mem>& image,
-                                const ArrayArgument<uint64_t>& region,
-                                const void* memory,
-                                size_t rowPitch,
-                                size_t slicePitch) {
-  size_t elementSize = 0;
-  cl_mem_object_type type = 0;
-  if (memory == nullptr || !region.HasValue || region.Data.size() < 3 ||
-      !QueryImage(image.Value, elementSize, type)) {
+template <typename MapCommand>
+void DumpLayer::RecordMap(const MapCommand& command,
+                          ReadEntry entry,
+                          const void* memory,
+                          size_t rowPitch,
+                          size_t slicePitch,
+                          uint64_t mapped) {
+  const auto* bytes = static_cast<const uint8_t*>(memory);
+  if (command.m_blocking_map.Value != CL_FALSE) {
+    RecordRead(entry, bytes, rowPitch, slicePitch);
     return;
   }
-  const auto& size = region.Data;
-  // The region of a 1D array counts its images in the second coordinate, which lie a slice
-  // pitch apart.
-  const bool oneDimensionalArray = type == CL_MEM_OBJECT_IMAGE1D_ARRAY;
-  RecordRead(key, command, image.Key, static_cast<const uint8_t*>(memory),
-             static_cast<size_t>(size[0]) * elementSize,
-             oneDimensionalArray ? 1 : static_cast<size_t>(size[1]),
-             oneDimensionalArray ? static_cast<size_t>(size[1]) : static_cast<size_t>(size[2]),
-             rowPitch, slicePitch, 0, std::nullopt);
+  cl_event event = command.m_event.Value.empty() ? nullptr : command.m_event.Value[0];
+  if (event != nullptr && m_Driver.clRetainEvent(event) != CL_SUCCESS) {
+    event = nullptr;
+  }
+  if (event == nullptr) {
+    const cl_int error =
+        m_Driver.clEnqueueMarkerWithWaitList(command.m_command_queue.Value, 0, nullptr, &event);
+    if (error != CL_SUCCESS) {
+      WriteUnread(entry, nullptr, error);
+      return;
+    }
+  }
+  const std::lock_guard lock(m_MapMutex);
+  m_PendingMaps.push_back({std::move(entry), bytes, rowPitch, slicePitch, mapped, event});
+  m_HasPendingMaps.store(true, std::memory_order_release);
 }
 
-void DumpLayer::Post(clEnqueueReadImageCommand& command) {
-  RecordImageRead(command.m_Key, "clEnqueueReadImage", command.m_image, command.m_region,
-                  FilledReadMemory(command), static_cast<size_t>(command.m_row_pitch.Value),
-                  static_cast<size_t>(command.m_slice_pitch.Value));
+size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped) {
+  const PollingScope polling;
+  // Held while the regions are read, so that no region is unmapped meanwhile.
+  const std::lock_guard lock(m_MapMutex);
+  std::vector<PendingMap> left;
+  for (PendingMap& map : m_PendingMaps) {
+    cl_int status = CL_QUEUED;
+    const cl_int error = m_Driver.clGetEventInfo(map.Event, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                                 sizeof(status), &status, nullptr);
+    if (error != CL_SUCCESS || status < 0) {
+      WriteUnread(map.Entry, nullptr, error != CL_SUCCESS ? error : status);
+    } else if (status == CL_COMPLETE) {
+      RecordRead(map.Entry, map.Memory, map.RowPitch, map.SlicePitch);
+    } else if (skipped != nullptr && (unmapped == 0 || map.Mapped == unmapped)) {
+      WriteUnread(map.Entry, skipped, CL_SUCCESS);
+    } else {
+      left.push_back(std::move(map));
+      continue;
+    }
+    m_Driver.clReleaseEvent(map.Event);
+  }
+  m_PendingMaps = std::move(left);
+  m_HasPendingMaps.store(!m_PendingMaps.empty(), std::memory_order_release);
+  return m_PendingMaps.size();
 }
 
-void DumpLayer::Post(clEnqueueReadBufferRectCommand& command) {
-  const void* memory = FilledReadMemory(command);
-  if (memory == nullptr || command.m_region.Data.size() < 3 ||
-      command.m_host_origin.Data.size() < 3) {
+void DumpLayer::Post(clEnqueueMapBufferCommand& command) {
+  Synchronized(command.m_blocking_map.Value != CL_FALSE);
+  const void* memory = MappedReadMemory(command);
+  if (memory == nullptr) {
     return;
   }
-  const auto& region = command.m_region.Data;
-  const auto& origin = command.m_host_origin.Data;
-  size_t rowPitch = static_cast<size_t>(command.m_host_row_pitch.Value);
-  size_t slicePitch = static_cast<size_t>(command.m_host_slice_pitch.Value);
-  DefaultPitches(static_cast<size_t>(region[0]), static_cast<size_t>(region[1]), rowPitch,
-                 slicePitch);
-  // Only the rows of the region: the memory around them is not filled by the command.
-  const size_t start = static_cast<size_t>(origin[2]) * slicePitch +
-                       static_cast<size_t>(origin[1]) * rowPitch + static_cast<size_t>(origin[0]);
-  BufferRows buffer{0, static_cast<size_t>(command.m_buffer_row_pitch.Value),
-                    static_cast<size_t>(command.m_buffer_slice_pitch.Value)};
-  DefaultPitches(static_cast<size_t>(region[0]), static_cast<size_t>(region[1]), buffer.RowPitch,
-                 buffer.SlicePitch);
-  if (command.m_buffer_origin.Data.size() >= 3) {
-    const auto& bufferOrigin = command.m_buffer_origin.Data;
-    buffer.Offset =
-        bufferOrigin[2] * buffer.SlicePitch + bufferOrigin[1] * buffer.RowPitch + bufferOrigin[0];
+  ReadEntry entry;
+  entry.Key = command.m_Key;
+  entry.Command = "clEnqueueMapBuffer";
+  entry.Object = Object(command.m_buffer.Key);
+  entry.Offset = command.m_offset.Value;
+  entry.RowBytes = static_cast<size_t>(command.m_size.Value);
+  entry.Rows = 1;
+  entry.Slices = 1;
+  entry.Buffer = BufferRows{command.m_offset.Value};
+  RecordMap(command, std::move(entry), memory, 0, 0, command.m_Return.Value);
+}
+
+void DumpLayer::Post(clEnqueueMapImageCommand& command) {
+  Synchronized(command.m_blocking_map.Value != CL_FALSE);
+  const void* memory = MappedReadMemory(command);
+  if (memory == nullptr) {
+    return;
   }
-  RecordRead(command.m_Key, "clEnqueueReadBufferRect", command.m_buffer.Key,
-             static_cast<const uint8_t*>(memory) + start, static_cast<size_t>(region[0]),
-             static_cast<size_t>(region[1]), static_cast<size_t>(region[2]), rowPitch, slicePitch,
-             start, buffer);
+  std::optional<ReadEntry> entry = ImageReadEntry(
+      command.m_Key, "clEnqueueMapImage", command.m_image, command.m_origin, command.m_region);
+  if (!entry) {
+    return;
+  }
+  const auto pitch = [](const ArrayArgument<uint64_t>& arg) {
+    return arg.HasValue && !arg.Data.empty() ? static_cast<size_t>(arg.Data[0]) : 0;
+  };
+  RecordMap(command, std::move(*entry), memory, pitch(command.m_image_row_pitch),
+            pitch(command.m_image_slice_pitch), command.m_Return.Value);
+}
+
+void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
+  Synchronized(command.m_blocking_map.Value != CL_FALSE);
+  if (!m_Config.Reads || m_Stopped.load(std::memory_order_relaxed) ||
+      (command.m_flags.Value & CL_MAP_READ) == 0 || command.m_Return.Value != CL_SUCCESS) {
+    return;
+  }
+  const uint64_t address = command.m_svm_ptr.Value;
+  const void* memory = m_IsPlayer ? command.m_svm_ptr.Replayed
+                                  : reinterpret_cast<const void*>(static_cast<uintptr_t>(address));
+  if (memory == nullptr) {
+    return;
+  }
+  ReadEntry entry;
+  entry.Key = command.m_Key;
+  entry.Command = "clEnqueueSVMMap";
+  entry.Object = Hex(address);
+  entry.RowBytes = static_cast<size_t>(command.m_size.Value);
+  entry.Rows = 1;
+  entry.Slices = 1;
+  entry.Buffer = BufferRows{reinterpret_cast<uintptr_t>(memory)};
+  RecordMap(command, std::move(entry), memory, 0, 0, address);
+}
+
+void DumpLayer::Pre(clEnqueueUnmapMemObjectCommand& command) {
+  // A callback that the driver runs while this thread checks the maps cannot wait for them.
+  if (!g_Polling && m_HasPendingMaps.load(std::memory_order_acquire)) {
+    PollMaps(SKIPPED_NOT_COMPLETE_AT_UNMAP, command.m_mapped_ptr.Value);
+  }
+}
+
+void DumpLayer::Pre(clEnqueueSVMUnmapCommand& command) {
+  if (!g_Polling && m_HasPendingMaps.load(std::memory_order_acquire)) {
+    PollMaps(SKIPPED_NOT_COMPLETE_AT_UNMAP, command.m_svm_ptr.Value);
+  }
 }
 
 } // namespace gits::opencl

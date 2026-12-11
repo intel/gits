@@ -13,16 +13,25 @@ Info:
 # Each option can be overridden for one run with GITS_PLUGIN_DUMP_<OPTION>, such as
 # GITS_PLUGIN_DUMP_KERNELS=+ (see docs/documentation/Plugins.md).
 Config:
-  Output: 'opencl_dump.yml' # The file the entries are appended to.
+  # The file of the entries. A relative path is in Common.Recorder.DumpDirectoryPath in the
+  # recorder and in the working directory in the player.
+  Output: 'opencl_dump.yml'
   # Launches of kernels after which the objects of their arguments are read: '-' none, '+' all,
   # or a range such as '1-7,14'. An argument in USM or in fine-grained shared virtual memory, or
   # an address of CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL or, in fine-grained shared virtual memory,
   # of CL_KERNEL_EXEC_INFO_SVM_PTRS, is read as its whole allocation. Launch N is the N-th
   # clEnqueueNDRangeKernel, failed ones included; only those that succeeded are read.
   Kernels: '-'
-  Reads: false # Record what blocking reads and blocking maps for reading of the application got.
+  # Record what the reads of buffers and images and the maps for reading of the application got.
+  # A read that does not block, or that fills shared virtual or unified shared memory, is read
+  # again after it; the region of a map that does not block is recorded once the map completed.
+  Reads: false
   OmitReadOnly: false # Leave out objects created with CL_MEM_READ_ONLY.
   RawData: false # Write the bytes to files next to the output as well.
+  # Write the 2D images, the layers of 2D image arrays and the slices of 3D images that are read
+  # to image files next to the output as well, named command_<key>_image_O<object>.
+  Images: false
+  ImageFormat: 'PNG' # PNG or JPEG.
   # The most bytes the reads after launches that did not complete yet may hold. An object that
   # does not fit is not read while others are pending; its entry says Skipped: MemoryLimit.
   MaxPendingBytes: 1073741824

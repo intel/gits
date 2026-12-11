@@ -50,6 +50,7 @@ struct FakeObject {
   size_t ElementSize{4};
   size_t Width{0};
   size_t Height{0};
+  cl_image_format Format{CL_RGBA, CL_UNORM_INT8};
   cl_uint References{1};
 };
 
@@ -190,6 +191,8 @@ FakeGetImageInfo(cl_mem object, cl_image_info name, size_t size, void* value, si
   case CL_IMAGE_DEPTH:
   case CL_IMAGE_ARRAY_SIZE:
     return Answer(size_t{0}, size, value, sizeRet);
+  case CL_IMAGE_FORMAT:
+    return Answer(found->second.Format, size, value, sizeRet);
   default:
     return CL_INVALID_VALUE;
   }
@@ -314,6 +317,46 @@ cl_int CL_API_CALL FakeReadBuffer(cl_command_queue,
     return CL_INVALID_VALUE;
   }
   std::memcpy(ptr, found->second.Bytes.data() + offset, size);
+  NewRead(blocking, waitCount, waitList, event);
+  return CL_SUCCESS;
+}
+
+cl_int CL_API_CALL FakeReadBufferRect(cl_command_queue,
+                                      cl_mem buffer,
+                                      cl_bool blocking,
+                                      const size_t* bufferOrigin,
+                                      const size_t* hostOrigin,
+                                      const size_t* region,
+                                      size_t bufferRowPitch,
+                                      size_t bufferSlicePitch,
+                                      size_t hostRowPitch,
+                                      size_t hostSlicePitch,
+                                      void* ptr,
+                                      cl_uint waitCount,
+                                      const cl_event* waitList,
+                                      cl_event* event) {
+  const auto found = g_Objects.find(buffer);
+  if (found == g_Objects.end()) {
+    return CL_INVALID_VALUE;
+  }
+  const auto pitches = [&](size_t& rowPitch, size_t& slicePitch) {
+    rowPitch = rowPitch != 0 ? rowPitch : region[0];
+    slicePitch = slicePitch != 0 ? slicePitch : rowPitch * region[1];
+  };
+  pitches(bufferRowPitch, bufferSlicePitch);
+  pitches(hostRowPitch, hostSlicePitch);
+  for (size_t z = 0; z < region[2]; ++z) {
+    for (size_t y = 0; y < region[1]; ++y) {
+      const size_t from = (bufferOrigin[2] + z) * bufferSlicePitch +
+                          (bufferOrigin[1] + y) * bufferRowPitch + bufferOrigin[0];
+      const size_t to =
+          (hostOrigin[2] + z) * hostSlicePitch + (hostOrigin[1] + y) * hostRowPitch + hostOrigin[0];
+      if (from + region[0] > found->second.Bytes.size()) {
+        return CL_INVALID_VALUE;
+      }
+      std::memcpy(static_cast<uint8_t*>(ptr) + to, found->second.Bytes.data() + from, region[0]);
+    }
+  }
   NewRead(blocking, waitCount, waitList, event);
   return CL_SUCCESS;
 }
@@ -444,6 +487,7 @@ PluginDriverFunctions FakeDriver(bool isPlayer) {
   driver.clGetKernelInfo = &FakeGetKernelInfo;
   driver.clEnqueueReadBuffer = &FakeReadBuffer;
   driver.clEnqueueReadImage = &FakeReadImage;
+  driver.clEnqueueReadBufferRect = &FakeReadBufferRect;
   driver.clGetCommandQueueInfo = &FakeGetCommandQueueInfo;
   driver.clEnqueueMarkerWithWaitList = &FakeMarker;
   driver.clEnqueueBarrierWithWaitList = &FakeBarrier;
@@ -1132,7 +1176,7 @@ void TestHostMemoryReleaseAndCallbacks() {
   fixture.Launch(Kernel(0), 100);
   std::string error = ReleaseObject(fixture, 0, 10);
   Check("the release before the launch ended stops while an event callback may still run",
-        Has(error, "event callback") && Has(error, "(launches 1)"));
+        Has(error, "event callback") && Has(error, "(launch 1)"));
   Check("and the layer released the event whose callback ran",
         g_EventReferences[ran] == 0 && g_EventReferences[gate] == 1);
   CompleteReads();
@@ -1145,7 +1189,7 @@ void TestHostMemoryReleaseAndCallbacks() {
         error.empty() && ApplicationEventsReleased());
   error = SetCallback(fixture, ApplicationEvent(2));
   Check("a callback set while the reads of a released object wait for a launch stops",
-        Has(error, "sets an event callback") && Has(error, "launches 2:"));
+        Has(error, "sets an event callback") && Has(error, "launch 2:"));
   CompleteReads();
   OtherCommand(*fixture.layer);
   Check("a callback set once the reads completed does not stop",
@@ -1561,17 +1605,12 @@ void TestReads() {
                             "Object: O12, Offset: 2, Size: 4") &&
               Has(lines[0], "Hash: " + Hex(bytes)));
 
-    clEnqueueReadBufferCommand nonBlocking(1, Queue(), Mem(0), CL_FALSE, 0, 4,
-                                           const_cast<uint8_t*>(bytes.data()), 0, nullptr);
-    nonBlocking.m_ptr.InHostMemory = true;
-    nonBlocking.m_Return.Value = CL_SUCCESS;
-    fixture.layer->Post(nonBlocking);
     clEnqueueReadBufferCommand failed(1, Queue(), Mem(0), CL_TRUE, 0, 4,
                                       const_cast<uint8_t*>(bytes.data()), 0, nullptr);
     failed.m_ptr.InHostMemory = true;
     failed.m_Return.Value = CL_INVALID_VALUE;
     fixture.layer->Post(failed);
-    Check("a read that does not block or failed is not recorded", Lines(fixture.path).size() == 1);
+    Check("a read that failed is not recorded", Lines(fixture.path).size() == 1);
 
     // Any value other than CL_FALSE blocks.
     clEnqueueReadBufferCommand otherTrue(1, Queue(), Mem(0), 2, 0, 4,
@@ -1582,14 +1621,8 @@ void TestReads() {
     fixture.layer->Post(otherTrue);
     const auto blocking = Lines(fixture.path);
     Check("a read with a blocking value other than CL_TRUE is recorded",
-          blocking.size() == 2 && Has(blocking[1], "Kind: Read, Key: 44,"));
-
-    clEnqueueReadBufferCommand intoAllocation(1, Queue(), Mem(0), CL_TRUE, 0, 4,
-                                              const_cast<uint8_t*>(bytes.data()), 0, nullptr);
-    intoAllocation.m_Return.Value = CL_SUCCESS;
-    fixture.layer->Post(intoAllocation);
-    Check("a read into an allocation the stream holds by address is not recorded",
-          Lines(fixture.path).size() == 2);
+          blocking.size() == 2 && Has(blocking[1], "Kind: Read, Key: 44,") && g_Markers == 0 &&
+              g_Enqueued.empty());
   }
 
   {
@@ -1678,6 +1711,165 @@ void TestReads() {
   }
 }
 
+template <typename ReadCommand>
+void Succeeded(ReadCommand& command, uint64_t key) {
+  command.m_Key = key;
+  command.m_command_queue.Key = 1000;
+  command.m_Return.Value = CL_SUCCESS;
+}
+
+void TestReadsReadAgain() {
+  DumpConfig config;
+  config.Reads = true;
+  std::vector<uint8_t> host(16, 0);
+
+  {
+    Fixture fixture("reads_again.yml", config, false);
+    g_Objects[Mem(0)].Bytes = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    g_NewReadStatus = CL_QUEUED;
+    clEnqueueReadBufferCommand nonBlocking(1, Queue(), Mem(0), CL_FALSE, 2, 4, host.data(), 0,
+                                           nullptr);
+    nonBlocking.m_ptr.InHostMemory = true;
+    nonBlocking.m_buffer.Key = 12;
+    Succeeded(nonBlocking, 60);
+    fixture.layer->Post(nonBlocking);
+    Check("a read that does not block is read again after a marker, without blocking",
+          g_Markers == 1 && g_ReadsAfterMarker == 1 && g_BlockingReads == 0 &&
+              Lines(fixture.path).empty());
+    CompleteReads();
+    OtherCommand(*fixture.layer);
+    auto lines = Lines(fixture.path);
+    Check("its entry is written once the read again completed",
+          lines.size() == 1 &&
+              Has(lines[0], "Kind: Read, Key: 60, Command: clEnqueueReadBuffer, Object: O12, "
+                            "Offset: 2, Size: 4") &&
+              Has(lines[0], "Hash: " + Hex({2, 3, 4, 5})));
+    Check("and the events are released", g_Events.empty());
+
+    g_NewReadStatus = CL_COMPLETE;
+    clEnqueueReadBufferCommand intoAllocation(1, Queue(), Mem(0), CL_TRUE, 0, 4, nullptr, 0,
+                                              nullptr);
+    intoAllocation.m_ptr.Value = 0x5000;
+    intoAllocation.m_buffer.Key = 12;
+    Succeeded(intoAllocation, 61);
+    fixture.layer->Post(intoAllocation);
+    OtherCommand(*fixture.layer);
+    lines = Lines(fixture.path);
+    Check("a read into shared virtual or unified shared memory is read again",
+          lines.size() == 2 && Has(lines[1], "Key: 61, Command: clEnqueueReadBuffer") &&
+              Has(lines[1], "Hash: " + Hex({0, 1, 2, 3})));
+
+    // Rows of 4 bytes in the buffer: the rectangle of 2 x 2 bytes at (1, 1) is 5, 6, 9, 10.
+    const size_t bufferOrigin[3] = {1, 1, 0};
+    const size_t hostOrigin[3] = {0, 0, 0};
+    const size_t region[3] = {2, 2, 1};
+    clEnqueueReadBufferRectCommand rect(1, Queue(), Mem(0), CL_FALSE, bufferOrigin, hostOrigin,
+                                        region, 4, 0, 0, 0, host.data(), 0, nullptr);
+    rect.m_ptr.InHostMemory = true;
+    rect.m_buffer.Key = 12;
+    Succeeded(rect, 62);
+    fixture.layer->Post(rect);
+    OtherCommand(*fixture.layer);
+    lines = Lines(fixture.path);
+    Check("a rectangle is read again by its rows",
+          lines.size() == 3 &&
+              Has(lines[2], "Key: 62, Command: clEnqueueReadBufferRect, Object: O12, Offset: 0, "
+                            "Size: 4") &&
+              Has(lines[2], "Hash: " + Hex({5, 6, 9, 10})));
+
+    FakeObject& image = g_Objects[Mem(1)];
+    image.Type = CL_MEM_OBJECT_IMAGE2D;
+    image.Width = 2;
+    image.Height = 1;
+    image.Bytes = {1, 2, 3, 4, 5, 6, 7, 8};
+    const size_t imageOrigin[3] = {0, 0, 0};
+    const size_t imageRegion[3] = {2, 1, 1};
+    clEnqueueReadImageCommand readImage(1, Queue(), Mem(1), CL_FALSE, imageOrigin, imageRegion, 0,
+                                        0, host.data(), 0, nullptr);
+    readImage.m_ptr.InHostMemory = true;
+    readImage.m_image.Key = 13;
+    Succeeded(readImage, 63);
+    fixture.layer->Post(readImage);
+    OtherCommand(*fixture.layer);
+    lines = Lines(fixture.path);
+    Check("an image is read again",
+          lines.size() == 4 &&
+              Has(lines[3], "Key: 63, Command: clEnqueueReadImage, Object: O13, Offset: 0, "
+                            "Size: 8") &&
+              Has(lines[3], "Hash: " + Hex(image.Bytes)));
+
+    clEnqueueReadBufferCommand outside(1, Queue(), Mem(0), CL_FALSE, 10, 4, host.data(), 0,
+                                       nullptr);
+    outside.m_ptr.InHostMemory = true;
+    outside.m_buffer.Key = 12;
+    Succeeded(outside, 64);
+    fixture.layer->Post(outside);
+    lines = Lines(fixture.path);
+    Check("a read again that the driver refuses is an entry with the error",
+          lines.size() == 5 && Has(lines[4], "Key: 64, Command: clEnqueueReadBuffer") &&
+              Has(lines[4], "Error: " + std::to_string(CL_INVALID_VALUE) + "}"));
+
+    g_NewReadStatus = CL_RUNNING;
+    clEnqueueReadBufferCommand last(1, Queue(), Mem(0), CL_FALSE, 0, 4, host.data(), 0, nullptr);
+    last.m_ptr.InHostMemory = true;
+    last.m_buffer.Key = 12;
+    Succeeded(last, 65);
+    fixture.layer->Post(last);
+    Check("a read again that did not complete is counted at the exit",
+          fixture.layer->Drain(std::chrono::milliseconds(0)) == 1);
+    lines = Lines(fixture.path);
+    Check("and its entry says it is not dumped",
+          lines.size() == 6 && Has(lines[5], "Key: 65, Command: clEnqueueReadBuffer, Object: O12, "
+                                             "Offset: 0, Skipped: NotCompleteAtExit}"));
+  }
+
+  {
+    Fixture fixture("reads_again_out_of_order.yml", config, false);
+    g_QueueProperties = CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;
+    g_Objects[Mem(0)].Bytes = {1, 2, 3, 4};
+    clEnqueueReadBufferCommand read(1, Queue(), Mem(0), CL_FALSE, 0, 4, host.data(), 0, nullptr);
+    read.m_ptr.InHostMemory = true;
+    read.m_buffer.Key = 12;
+    Succeeded(read, 70);
+    fixture.layer->Post(read);
+    auto lines = Lines(fixture.path);
+    Check("on an out-of-order queue, a read without an event is skipped",
+          g_Enqueued.empty() && lines.size() == 1 &&
+              Has(lines[0], "Key: 70, Command: clEnqueueReadBuffer, Object: O12, Offset: 0, "
+                            "Skipped: OutOfOrderNoEvent}"));
+    cl_event event = ApplicationEvent(0);
+    read.m_event.Capture(&event, 1);
+    read.m_Key = 71;
+    fixture.layer->Post(read);
+    OtherCommand(*fixture.layer);
+    lines = Lines(fixture.path);
+    Check("one with an event is read again after it, and a barrier after that",
+          g_ReadsAfterLaunch == 1 && g_Enqueued == "RB" && lines.size() == 2 &&
+              Has(lines[1], "Key: 71,") && Has(lines[1], "Hash: " + Hex({1, 2, 3, 4})) &&
+              ApplicationEventsReleased());
+  }
+
+  {
+    Fixture fixture("reads_again_player.yml", config, true);
+    std::vector<uint8_t> words(24);
+    std::memcpy(words.data() + 8, &REPLAYED_ADDRESS, sizeof(REPLAYED_ADDRESS));
+    g_Objects[Mem(0)].Bytes = words;
+    clEnqueueReadBufferCommand read(1, Queue(), Mem(0), CL_FALSE, 8, 16, nullptr, 0, nullptr);
+    read.m_ptr.Value = 0x1234;
+    read.m_ptr.InHostMemory = true;
+    Succeeded(read, 80);
+    g_StreamAddressSources.clear();
+    fixture.layer->Post(read);
+    OtherCommand(*fixture.layer);
+    std::vector<uint8_t> expected(16);
+    std::memcpy(expected.data(), &STREAM_ADDRESS, sizeof(STREAM_ADDRESS));
+    const auto lines = Lines(fixture.path);
+    Check("the player hashes the addresses of the stream in a read again, aligned in the buffer",
+          lines.size() == 1 && Has(lines[0], "Hash: " + Hex(expected)) &&
+              g_StreamAddressSources == std::vector<uintptr_t>{8});
+  }
+}
+
 void TestMapReads() {
   DumpConfig config;
   config.Reads = true;
@@ -1703,15 +1895,109 @@ void TestMapReads() {
 
     auto write = map(CL_TRUE, CL_MAP_WRITE);
     fixture.layer->Post(write);
-    auto nonBlocking = map(CL_FALSE, CL_MAP_READ);
-    fixture.layer->Post(nonBlocking);
     auto failed = map(CL_TRUE, CL_MAP_READ);
     const cl_int error = CL_MAP_FAILURE;
     failed.m_errcode_ret = ArrayArgument<cl_int>(&error, 1);
     failed.m_Return.Value = 0;
     fixture.layer->Post(failed);
-    Check("a map that is not for reading, does not block or failed is not recorded",
+    Check("a map that is not for reading or failed is not recorded",
           Lines(fixture.path).size() == 1);
+  }
+
+  {
+    Fixture fixture("map_reads_non_blocking.yml", config, false);
+    // The markers after the maps start with this status.
+    g_LaunchStatus = CL_QUEUED;
+    auto first = map(CL_FALSE, CL_MAP_READ | CL_MAP_WRITE);
+    fixture.layer->Post(first);
+    OtherCommand(*fixture.layer);
+    Check("the region of a map that does not block is not recorded before the map completed",
+          g_Markers == 1 && Lines(fixture.path).empty());
+    CompleteReads();
+    OtherCommand(*fixture.layer);
+    auto lines = Lines(fixture.path);
+    Check("but once it completed, which a marker after it shows",
+          lines.size() == 1 &&
+              Has(lines[0], "Kind: Read, Key: 50, Command: clEnqueueMapBuffer, "
+                            "Object: O12, Offset: 2, Size: 4") &&
+              Has(lines[0], "Hash: " + Hex(bytes)) && g_Events.empty());
+
+    cl_event event = ApplicationEvent(0);
+    g_ApplicationStatus[event] = CL_SUBMITTED;
+    auto second = map(CL_FALSE, CL_MAP_READ);
+    second.m_Key = 52;
+    second.m_event.Capture(&event, 1);
+    fixture.layer->Post(second);
+    OtherCommand(*fixture.layer);
+    Check("a map with an event waits for it, with no marker",
+          g_Markers == 1 && Lines(fixture.path).size() == 1);
+    g_ApplicationStatus[event] = CL_COMPLETE;
+    OtherCommand(*fixture.layer);
+    lines = Lines(fixture.path);
+    Check("and is recorded once it completed",
+          lines.size() == 2 && Has(lines[1], "Key: 52,") && ApplicationEventsReleased());
+
+    auto third = map(CL_FALSE, CL_MAP_READ);
+    third.m_Key = 53;
+    fixture.layer->Post(third);
+    std::vector<uint8_t> other(4);
+    auto fourth = map(CL_FALSE, CL_MAP_READ);
+    fourth.m_Key = 54;
+    fourth.m_Return.Value = reinterpret_cast<uintptr_t>(other.data());
+    fixture.layer->Post(fourth);
+    clEnqueueUnmapMemObjectCommand unmap(1, Queue(), Mem(0), bytes.data(), 0, nullptr);
+    fixture.layer->Pre(unmap);
+    lines = Lines(fixture.path);
+    Check("a region unmapped before the map completed is skipped",
+          lines.size() == 3 &&
+              Has(lines[2], "Key: 53, Command: clEnqueueMapBuffer, Object: O12, Offset: 2, "
+                            "Skipped: NotCompleteAtUnmap}"));
+    Check("the maps of other regions are not counted at the exit",
+          fixture.layer->Drain(std::chrono::milliseconds(0)) == 0);
+    lines = Lines(fixture.path);
+    Check("but written, saying they did not complete",
+          lines.size() == 4 && Has(lines[3], "Key: 54,") &&
+              Has(lines[3], "Skipped: NotCompleteAtExit}") && g_Events.empty());
+  }
+
+  {
+    Fixture fixture("svm_map_reads.yml", config, false);
+    std::vector<uint8_t> svm = {9, 8, 7, 6};
+    clEnqueueSVMMapCommand command(1, Queue(), CL_TRUE, CL_MAP_READ, svm.data(), svm.size(), 0,
+                                   nullptr);
+    command.m_Key = 55;
+    command.m_Return.Value = CL_SUCCESS;
+    fixture.layer->Post(command);
+    const auto lines = Lines(fixture.path);
+    Check("the recorder reads the region of shared virtual memory a blocking map returned",
+          lines.size() == 1 &&
+              Has(lines[0], "Kind: Read, Key: 55, Command: clEnqueueSVMMap, Object: " +
+                                StreamAddress(svm.data()) + ", Offset: 0, Size: 4") &&
+              Has(lines[0], "Hash: " + Hex(svm)));
+  }
+
+  {
+    Fixture fixture("svm_map_reads_player.yml", config, true);
+    std::vector<uint8_t> words(16);
+    std::memcpy(words.data(), &REPLAYED_ADDRESS, sizeof(REPLAYED_ADDRESS));
+    clEnqueueSVMMapCommand command(1, Queue(), CL_FALSE, CL_MAP_READ, nullptr, words.size(), 0,
+                                   nullptr);
+    command.m_svm_ptr.Value = 0x7000;
+    command.m_svm_ptr.Replayed = words.data();
+    command.m_Key = 56;
+    command.m_Return.Value = CL_SUCCESS;
+    fixture.layer->Post(command);
+    g_StreamAddressSources.clear();
+    OtherCommand(*fixture.layer);
+    std::vector<uint8_t> expected(words.size());
+    std::memcpy(expected.data(), &STREAM_ADDRESS, sizeof(STREAM_ADDRESS));
+    const auto lines = Lines(fixture.path);
+    Check("the player records the region of shared virtual memory once the map completed, with "
+          "the addresses of the stream",
+          lines.size() == 1 && Has(lines[0], "Object: 0x0000000000007000, Offset: 0, Size: 16") &&
+              Has(lines[0], "Hash: " + Hex(expected)) &&
+              g_StreamAddressSources ==
+                  std::vector<uintptr_t>{reinterpret_cast<uintptr_t>(words.data())});
   }
 
   {
@@ -1776,6 +2062,115 @@ void TestRawData() {
   Check("the bytes are written to a file", content == std::string("\x01\x02\x03", 3));
 }
 
+// Whether the file starts as `signature` does.
+bool StartsWith(const std::filesystem::path& path, const std::string& signature) {
+  std::ifstream file(path, std::ios::binary);
+  std::string start(signature.size(), '\0');
+  file.read(start.data(), static_cast<std::streamsize>(start.size()));
+  return file && start == signature;
+}
+
+const std::string PNG_SIGNATURE("\x89PNG\r\n\x1a\n", 8);
+
+void TestImageFiles() {
+  DumpConfig config;
+  config.Kernels = "+";
+  config.Reads = true;
+  config.Images = true;
+  {
+    Fixture fixture("images.yml", config);
+    const std::filesystem::path data = fixture.path + ".data";
+    for (const char* name : {"command_77_image_O10.png", "command_78_image_O12.png",
+                             "command_90_image_O11_array_3.png", "command_90_image_O11_array_4.png",
+                             "command_90_image_O11_array_5.png"}) {
+      std::filesystem::remove(data / name);
+    }
+    FakeObject& image = g_Objects[Mem(0)];
+    image.Type = CL_MEM_OBJECT_IMAGE2D;
+    image.Width = 2;
+    image.Height = 1;
+    image.Format = {CL_BGRA, CL_UNORM_INT8};
+    image.Bytes = {1, 2, 3, 4, 5, 6, 7, 8};
+    fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+    fixture.Launch(Kernel(0), 77);
+    Check("a 2D image argument is written to a PNG file named as resource dumps are",
+          StartsWith(data / "command_77_image_O10.png", PNG_SIGNATURE));
+
+    FakeObject& integers = g_Objects[Mem(2)];
+    integers.Type = CL_MEM_OBJECT_IMAGE2D;
+    integers.Width = 1;
+    integers.Height = 1;
+    integers.Format = {CL_RGBA, CL_UNSIGNED_INT8};
+    integers.Bytes = {1, 2, 3, 4};
+    fixture.SetObject(Kernel(1), 0, Mem(2), 12);
+    fixture.Launch(Kernel(1), 78);
+    Check("an image of integers, which has no conversion, is written to no file",
+          !std::filesystem::exists(data / "command_78_image_O12.png"));
+
+    // Two layers of a 2D image array, from layer 3.
+    FakeObject& array = g_Objects[Mem(1)];
+    array.Type = CL_MEM_OBJECT_IMAGE2D_ARRAY;
+    std::vector<uint8_t> texels(16, 200);
+    const size_t origin[3] = {0, 0, 3};
+    const size_t region[3] = {2, 1, 2};
+    clEnqueueReadImageCommand read(1, Queue(), Mem(1), CL_TRUE, origin, region, 0, 0, texels.data(),
+                                   0, nullptr);
+    read.m_ptr.InHostMemory = true;
+    read.m_image.Key = 11;
+    Succeeded(read, 90);
+    fixture.layer->Post(read);
+    Check("each layer that a read of a 2D image array got is a file",
+          StartsWith(data / "command_90_image_O11_array_3.png", PNG_SIGNATURE) &&
+              StartsWith(data / "command_90_image_O11_array_4.png", PNG_SIGNATURE) &&
+              !std::filesystem::exists(data / "command_90_image_O11_array_5.png"));
+    Check("and the entries are written as without image files", Lines(fixture.path).size() == 3);
+  }
+  {
+    config.ImageFormat = ImageFileFormat::Jpeg;
+    Fixture fixture("images_jpeg.yml", config);
+    const std::filesystem::path file =
+        std::filesystem::path(fixture.path + ".data") / "command_79_image_O10.jpg";
+    std::filesystem::remove(file);
+    FakeObject& image = g_Objects[Mem(0)];
+    image.Type = CL_MEM_OBJECT_IMAGE2D;
+    image.Width = 1;
+    image.Height = 1;
+    image.Bytes = {1, 2, 3, 4};
+    fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+    fixture.Launch(Kernel(0), 79);
+    Check("ImageFormat JPEG writes JPEG files", StartsWith(file, std::string("\xff\xd8", 2)));
+  }
+}
+
+void TestImageConversion() {
+  std::vector<uint8_t> rgb;
+  const uint8_t bgra[4] = {1, 2, 3, 4};
+  Check("BGRA is converted to RGB", ConvertToRgb8({CL_BGRA, CL_UNORM_INT8}, bgra, 1, 1, rgb) &&
+                                        rgb == std::vector<uint8_t>{3, 2, 1});
+  const uint8_t argb[4] = {9, 1, 2, 3};
+  Check("ARGB drops alpha", ConvertToRgb8({CL_ARGB, CL_UNORM_INT8}, argb, 1, 1, rgb) &&
+                                rgb == std::vector<uint8_t>{1, 2, 3});
+  const float red = 0.5f;
+  Check("a single channel of floats is written to red",
+        ConvertToRgb8({CL_R, CL_FLOAT}, reinterpret_cast<const uint8_t*>(&red), 1, 1, rgb) &&
+            rgb == std::vector<uint8_t>{128, 0, 0});
+  const uint16_t one = 0x3c00;
+  Check("half floats are clamped to 0-1",
+        ConvertToRgb8({CL_R, CL_HALF_FLOAT}, reinterpret_cast<const uint8_t*>(&one), 1, 1, rgb) &&
+            rgb == std::vector<uint8_t>{255, 0, 0});
+  const int8_t snorm[2] = {-127, 127};
+  Check("signed normalized values map from -1-1",
+        ConvertToRgb8({CL_RG, CL_SNORM_INT8}, reinterpret_cast<const uint8_t*>(snorm), 1, 1, rgb) &&
+            rgb == std::vector<uint8_t>{0, 255, 0});
+  const uint32_t packed = (0x3ffu << 20) | (0x200u << 10);
+  Check("CL_UNORM_INT_101010 keeps the high bits of each channel",
+        ConvertToRgb8({CL_RGB, CL_UNORM_INT_101010}, reinterpret_cast<const uint8_t*>(&packed), 1,
+                      1, rgb) &&
+            rgb == std::vector<uint8_t>{255, 128, 0});
+  Check("integers have no conversion",
+        !ConvertToRgb8({CL_RGBA, CL_UNSIGNED_INT8}, bgra, 1, 1, rgb));
+}
+
 } // namespace
 } // namespace gits::opencl
 
@@ -1811,8 +2206,11 @@ int main() {
   gits::opencl::TestFineGrainedSvmInPlayer();
   gits::opencl::TestStreamAddressesInPlayer();
   gits::opencl::TestReads();
+  gits::opencl::TestReadsReadAgain();
   gits::opencl::TestMapReads();
   gits::opencl::TestRawData();
+  gits::opencl::TestImageFiles();
+  gits::opencl::TestImageConversion();
   if (gits::opencl::g_Failures != 0) {
     std::cout << gits::opencl::g_Failures << " checks failed" << std::endl;
     return 1;

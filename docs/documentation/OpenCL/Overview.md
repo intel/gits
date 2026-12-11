@@ -289,13 +289,29 @@ read, and a kernel that reaches memory only through the indirect access flags re
 In the replay, the plugin gives the addresses it reads back the addresses of the stream before
 it hashes them.
 
+With `Reads`, the plugin also hashes what the application read: each read of a buffer or an
+image and each map for reading of a buffer, an image or SVM. A blocking read into host memory and
+a blocking map are hashed when they return. A read that does not block, or that fills SVM or USM,
+is read again by the plugin after it, the way kernel arguments are read, and its entry is written
+once that read completed. The region of a map that does not block is hashed once the map
+completed, which the plugin checks after each command and before the unmap.
+
+With `Images`, the 2D images, the layers of 2D image arrays and the slices of 3D images that the
+plugin reads are also written to image files next to `Output`, in `ImageFormat` (`PNG` or
+`JPEG`), named as the resource dumps of Vulkan and DirectX 12 name theirs:
+`command_<key>_image_O<object>`, with `_array_<layer>` or `_slice_<slice>`, where `<key>` is that
+of the launch or of the read. As in Vulkan, the texels are written as 8-bit RGB, normalized and
+floating-point channels scaled to 0-255; formats of integers have no image file, and `RawData`
+writes their bytes.
+
 The options are in `Plugins/OpenCL/dump/config.yml`: `Output`, `Kernels` (the launches to read,
-such as `+` or `1-7,14`), `Reads`, `OmitReadOnly`, `RawData` and `MaxPendingBytes`. An entry that
-was not read says why in `Skipped:`: `OutOfOrderNoEvent` or `OutOfOrderWaitList` for a launch on
-an out-of-order queue, `MemoryLimit` or `OutOfHostMemory` for an object that did not fit,
-`AmbiguousAddress` for memory with a word that may be either of two addresses of the stream, and
-`NotCompleteAtExit` for reads that did not complete within 5 seconds of the exit, at which the
-plugin logs an error. When a plugin closes the recorder before the application exits, the
+such as `+` or `1-7,14`), `Reads`, `OmitReadOnly`, `RawData`, `Images`, `ImageFormat` and
+`MaxPendingBytes`. An entry that was not read says why in `Skipped:`: `OutOfOrderNoEvent` or
+`OutOfOrderWaitList` for a launch or a read on an out-of-order queue, `MemoryLimit` or
+`OutOfHostMemory` for an object that did not fit, `AmbiguousAddress` for memory with a word that
+may be either of two addresses of the stream, `NotCompleteAtUnmap` for a map unmapped before the
+plugin saw it complete, and `NotCompleteAtExit` for reads that did not complete within 5 seconds
+of the exit, at which the plugin logs an error. When a plugin closes the recorder before the application exits, the
 launches and reads after the close are not dumped, as they are not in the stream; the `Statistics`
 plugin likewise counts the commands up to the close.
 
