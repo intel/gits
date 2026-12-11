@@ -109,6 +109,8 @@ void PatchService::PreBuildRTAS(
       command.m_pDesc.Value->Inputs.NumDescs == 0) {
     return;
   }
+  GITS_ASSERT(command.m_pDesc.Value->Inputs.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY,
+              "CpuPatch - array of pointers instance layout is not supported");
 
   ID3D12GraphicsCommandList* commandList = command.m_Object.Value;
   if (!m_Initialized) {
@@ -398,9 +400,6 @@ void PatchService::PatchBuild(
     const std::vector<CapturePlayerGpuAddressService::GpuAddressMapping>& gpuAddressMappings) {
   std::filesystem::path path = m_Path / "instances_dump" / std::to_string(patchInfo.Command->Key);
   std::vector<char> patchedData = ReadFile(path);
-  if (patchedData.empty()) {
-    return;
-  }
 
   if (patchedData.size() > m_PatchBufferSize) {
     LOG_ERROR << "CpuPatch - patch buffer is too small!";
@@ -410,7 +409,10 @@ void PatchService::PatchBuild(
   auto* command =
       static_cast<ID3D12GraphicsCommandList4BuildRaytracingAccelerationStructureCommand*>(
           patchInfo.Command.get());
-  for (unsigned i = 0; i < command->m_pDesc.Value->Inputs.NumDescs; ++i) {
+  const unsigned numDescs = command->m_pDesc.Value->Inputs.NumDescs;
+  GITS_ASSERT(patchedData.size() >= numDescs * sizeof(D3D12_RAYTRACING_INSTANCE_DESC),
+              "CpuPatch - instances dump is too small: " + path.string());
+  for (unsigned i = 0; i < numDescs; ++i) {
     D3D12_RAYTRACING_INSTANCE_DESC* instance = reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(
         reinterpret_cast<char*>(patchedData.data()) + sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * i);
     if (!instance->AccelerationStructure) {
@@ -451,11 +453,10 @@ void PatchService::PatchDispatchRays(
     std::filesystem::path path =
         m_Path / "binding_table_dump" / (std::to_string(patchInfo.Command->Key) + "-" + type);
     std::vector<char> patchedData = ReadFile(path);
-    if (patchedData.empty()) {
-      return;
-    }
+    GITS_ASSERT(patchedData.size() >= stride * count,
+                "CpuPatch - binding table dump is too small: " + path.string());
 
-    if (patchedData.size() > m_PatchBufferSize) {
+    if (patchBufferOffset + patchedData.size() > m_PatchBufferSize) {
       LOG_ERROR << "CpuPatch - patch buffer is too small!";
       exit(EXIT_FAILURE);
     }
@@ -476,7 +477,7 @@ void PatchService::PatchDispatchRays(
         }
 
         unsigned byteOffset = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
-        while (byteOffset < stride) {
+        while (byteOffset + sizeof(UINT64) <= stride) {
           UINT64* address = reinterpret_cast<UINT64*>(p + byteOffset);
           if (!*address) {
             byteOffset += sizeof(UINT64);
@@ -587,11 +588,10 @@ void PatchService::PatchExecuteIndirect(
         m_Path / "execute_indirect_dump" / "binding_tables" /
         (std::to_string(patchInfo.Command->Key) + "-" + std::to_string(index) + "-" + type);
     std::vector<char> patchedData = ReadFile(path);
-    if (patchedData.empty()) {
-      return;
-    }
+    GITS_ASSERT(patchedData.size() >= stride * count,
+                "CpuPatch - binding table dump is too small: " + path.string());
 
-    if (patchedData.size() > m_PatchBufferSize) {
+    if (raytracingPatchBufferOffset + patchedData.size() > m_PatchBufferSize) {
       LOG_ERROR << "CpuPatch - patch buffer is too small!";
       exit(EXIT_FAILURE);
     }
@@ -612,7 +612,7 @@ void PatchService::PatchExecuteIndirect(
         }
 
         unsigned byteOffset = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
-        while (byteOffset < stride) {
+        while (byteOffset + sizeof(UINT64) <= stride) {
           UINT64* address = reinterpret_cast<UINT64*>(p + byteOffset);
           if (!*address) {
             byteOffset += sizeof(UINT64);
@@ -693,9 +693,6 @@ void PatchService::PatchExecuteIndirect(
     std::filesystem::path path = m_Path / "execute_indirect_dump" /
                                  (std::to_string(patchInfo.Command->Key) + "-ArgumentBuffer");
     std::vector<char> patchedData = ReadFile(path);
-    if (patchedData.empty()) {
-      return;
-    }
 
     if (patchedData.size() > m_PatchBufferSize) {
       LOG_ERROR << "CpuPatch - patch buffer is too small!";
@@ -704,11 +701,13 @@ void PatchService::PatchExecuteIndirect(
 
     unsigned stride = commandSignature.ByteStride;
     unsigned argumentCount = command->m_MaxCommandCount.Value;
+    GITS_ASSERT(patchedData.size() >= static_cast<size_t>(stride) * argumentCount,
+                "CpuPatch - argument buffer dump is too small: " + path.string());
     for (unsigned argumentIndex = 0; argumentIndex < argumentCount; ++argumentIndex) {
       uint8_t* const p = reinterpret_cast<uint8_t*>(patchedData.data()) + argumentIndex * stride;
 
       unsigned byteOffset = 0;
-      while (byteOffset < stride) {
+      while (byteOffset + sizeof(UINT64) <= stride) {
         UINT64* address = reinterpret_cast<UINT64*>(p + byteOffset);
         if (!*address) {
           byteOffset += sizeof(UINT32);
@@ -744,25 +743,15 @@ void PatchService::PatchExecuteIndirect(
 }
 
 std::vector<char> PatchService::ReadFile(const std::filesystem::path& path) {
-  std::vector<char> data;
-
-  if (!std::filesystem::exists(path)) {
-    LOG_ERROR << "CpuPatch - missing file: " << path.string();
-    return data;
-  }
+  GITS_ASSERT(std::filesystem::exists(path), "CpuPatch - missing file: " + path.string());
   std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file.good()) {
-    LOG_ERROR << "CpuPatch - failed to open file: " << path.string();
-    return data;
-  }
+  GITS_ASSERT(file.good(), "CpuPatch - failed to open file: " + path.string());
   std::streamsize size = file.tellg();
   file.seekg(0, std::ios::beg);
 
-  data.resize(size);
-  if (!file.read(data.data(), size)) {
-    LOG_ERROR << "CpuPatch - failed to read file: " << path.string();
-    return data;
-  }
+  std::vector<char> data(size);
+  const bool read = static_cast<bool>(file.read(data.data(), size));
+  GITS_ASSERT(read, "CpuPatch - failed to read file: " + path.string());
 
   return data;
 }

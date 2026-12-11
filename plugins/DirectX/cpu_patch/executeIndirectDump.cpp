@@ -209,9 +209,8 @@ void ExecuteIndirectDump::Initialize() {
     return;
   }
 
-  if (!m_DumpDir.empty() && !std::filesystem::exists(m_DumpDir)) {
-    std::filesystem::create_directories(m_DumpDir);
-    std::filesystem::create_directory(m_DumpDir / "binding_tables");
+  if (!m_DumpDir.empty()) {
+    std::filesystem::create_directories(m_DumpDir / "binding_tables");
   }
 
   LoadExecuteIndirectDispatchRays();
