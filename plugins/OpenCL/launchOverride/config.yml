@@ -1,0 +1,28 @@
+## ===================== begin_copyright_notice ============================
+##
+## Copyright (C) 2023-2026 Intel Corporation
+##
+## SPDX-License-Identifier: MIT
+##
+## ===================== end_copyright_notice ==============================
+
+Info:
+  Name: 'LaunchOverride'
+  Description: 'Skips kernel launches, or changes their work sizes, in the player.'
+
+# Each option can be overridden for one run with GITS_PLUGIN_LAUNCHOVERRIDE_<OPTION>, such as
+# GITS_PLUGIN_LAUNCHOVERRIDE_SKIPLAUNCHES=3-5 (see docs/documentation/Plugins.md). The player
+# only: the recorder gives the driver the launches of the application. Each skipped or changed
+# launch is logged. Launch N is the N-th clEnqueueNDRangeKernel, failed ones included;
+# clEnqueueTask is not numbered.
+Config:
+  # Launches the player skips: '-' none, '+' all, or a range such as '1-7,14'. A marker that
+  # waits for the events the launch waits for takes its place and gives out its event.
+  SkipLaunches: '-'
+  # Launches whose work sizes GlobalWorkSize and LocalWorkSize change, in the same form.
+  WorkSizeLaunches: '-'
+  # '' keeps the recorded size; a size such as '64' applies to every dimension; sizes such as
+  # '256,4' apply to the dimensions in order, and the other dimensions keep their recorded
+  # sizes. LocalWorkSize 'null' lets the driver choose the local work size.
+  GlobalWorkSize: ''
+  LocalWorkSize: ''

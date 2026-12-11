@@ -25,6 +25,7 @@ ${AUTO_GENERATED_HEADER}
 #include "layerAuto.h"
 #include "playerManager.h"
 #include "replayArguments.h"
+#include "skippedCommand.h"
 
 namespace gits::opencl {
 
@@ -60,6 +61,12 @@ void ${cmd.name}Runner::Run() {
 % endfor
 % if cmd.return_value.type == 'void':
     ${real_function}(${replay.argument_lines});
+% elif replay.skipped_call:
+    if (command.m_Skip) {
+      command.m_Return.Value = ${replay.skipped_call};
+    } else {
+      command.m_Return.Value = ${real_function}(${replay.argument_lines});
+    }
 % else:
     command.m_Return.Value = ${real_function}(${replay.argument_lines});
 % endif

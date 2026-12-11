@@ -40,7 +40,9 @@ Plugins that select or count kernel launches number them alike: launch N is the 
 | Name | Folder | Summary |
 |------|--------|---------|
 | `Benchmark` | `benchmark` | Writes the CPU time between kernel launches to a CSV file and logs the launch rate. Enabled by default during recording. |
+| `BuildOptions` | `buildOptions` | Removes, appends or replaces the options of `clBuildProgram`, `clCompileProgram` and `clLinkProgram` in the player. |
 | `Dump` | `dump` | Writes a hash of the contents of memory objects after kernel launches and of blocking reads, to compare a recording with its replay. |
+| `LaunchOverride` | `launchOverride` | Skips kernel launches, or changes their work sizes, in the player. |
 | `Statistics` | `statistics` | Counts the OpenCL commands by name in a YAML report. |
 
 ## Benchmark
@@ -62,3 +64,46 @@ Benchmark: 97 commands in 0.219048 s, from the start of the first to the end of 
 The times are taken in the plugin's layer, before and after the driver calls, so they include what the layers between them do; in the recorder, that is copying the outputs of the commands into the stream. With `Common.Player.Execute` off, they are the times of decoding the stream.
 
 The plugin does not measure GPU time, as those of the other APIs do not: event profiling would need `CL_QUEUE_PROFILING_ENABLE` on the command queues and events the application did not ask for, which changes the replay.
+
+## BuildOptions
+
+The **BuildOptions** plugin changes the options of program builds in the player, before the driver gets them, to try a compiler option on a stream or to find the option that breaks a build. The recorder gives the driver the options of the application, with a warning that the plugin does nothing there.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `Remove` | `''` | Options removed from the recorded ones, separated by spaces. `-D NAME` and `-DNAME` are the same option; an option that ends with `*` removes every option that begins with the text before it, such as `-cl-std=*` or `-DFACTOR=*`. |
+| `Append` | `''` | Options added after the recorded ones. |
+| `Replace` | `false` | `Append` takes the place of the recorded options. |
+| `Commands` | `'clBuildProgram clCompileProgram clLinkProgram'` | The commands whose options are changed. `clLinkProgram` takes linker options only. |
+
+The `-I` options of the recording are never removed and stay in their order, also with `Replace`: the stream holds the headers of their directories, and the player gives the nth `-I` the directory to which it wrote the nth of them. An `-I` in `Append` is passed as it is.
+
+Each change is logged with the command, its position in the stream and the options before and after it:
+
+```
+BuildOptions - clCompileProgram (command 10): options "-DFACTOR=3" replaced with "-DFACTOR=5 -cl-opt-disable"
+```
+
+A build that fails in the replay, but did not in the recording, is reported with the build log, as without the plugin. The stream is not changed, and a subcapture of the replay holds the recorded options.
+
+## LaunchOverride
+
+The **LaunchOverride** plugin skips kernel launches, or changes their work sizes, in the player, to find the launch that hangs or that writes what it should not, or to try other work-group sizes. Launches are numbered as [Launch numbers](#launch-numbers) says. The recorder gives the driver the launches of the application, with a warning that the plugin does nothing there.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `SkipLaunches` | `'-'` | Launches the player skips: `-` none, `+` all, or a range such as `1-7,14`. |
+| `WorkSizeLaunches` | `'-'` | Launches whose work sizes `GlobalWorkSize` and `LocalWorkSize` change, in the same form. |
+| `GlobalWorkSize` | `''` | `''` keeps the recorded size; a size such as `64` applies to every dimension; sizes such as `256,4` apply to the dimensions in order, and the other dimensions keep their recorded sizes. |
+| `LocalWorkSize` | `''` | As `GlobalWorkSize`; `null` lets the driver choose the local work size. |
+
+A skipped launch is replaced with `clEnqueueMarkerWithWaitList` on its queue, with its wait list and its event, so the commands that wait for its event, or follow it in its queue, still run. The marker waits only for that wait list, so on an out-of-order queue it does not wait for the commands before it that the launch did not wait for. A launch selected by both ranges is skipped. Sizes after the dimensions of a launch are ignored; a launch whose recorded local work size is `NULL` keeps its work sizes, with a warning, if `LocalWorkSize` lists fewer sizes than it has dimensions. Work sizes the device does not accept make the launch fail in the replay, which is reported as a failure of the replay.
+
+Each skipped or changed launch is logged with its number, its position in the stream and its kernel:
+
+```
+LaunchOverride - launch 3 (command 26, kernel triple) skipped: a marker takes its place
+LaunchOverride - launch 4 (command 28, kernel triple): global work size 256 -> 128, local work size 32 -> null
+```
+
+The stream is not changed, and a subcapture of the replay holds the recorded launches. The `Dump` plugin still reads the arguments of a skipped launch where it selects it.

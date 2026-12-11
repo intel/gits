@@ -124,8 +124,9 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
 - `Common.Player.Execute` set to `false` makes the player read the stream without calling a
   driver, which shows what a stream holds on a system without an OpenCL driver.
 - Plugins in `Plugins/OpenCL/`, named in `Common.Player.Plugins`, measure the CPU time between
-  kernel launches (`Benchmark`), count the commands (`Statistics`) and hash the memory
-  kernels used (`Dump`); see [OpenCL plugins](Plugins.md).
+  kernel launches (`Benchmark`), change the options of program builds (`BuildOptions`),
+  skip launches or change their work sizes (`LaunchOverride`), count the commands
+  (`Statistics`) and hash the memory kernels used (`Dump`); see [OpenCL plugins](Plugins.md).
 - Shared virtual memory and unified shared memory are allocated at other addresses in the
   replay, and the player translates the addresses stored in them (see
   [Addresses in memory](#addresses-in-memory)).

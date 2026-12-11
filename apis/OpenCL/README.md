@@ -805,6 +805,23 @@ backends. The factory creates a runner for each command of the stream from its i
   strings of a program source are passed with their lengths, because the stream holds them
   without terminators. A memory object or sampler passed as the value of a kernel argument is
   passed as its handle in the player.
+- **Skipped commands.** A layer of the player may set `Command::m_Skip` in its `Pre` hook on a
+  command of `SKIPPABLE_COMMANDS` in `generator_player.py`, which has `clEnqueueNDRangeKernel`
+  only. The runner then calls `EnqueueSkippedCommand` (`skippedCommand.h`) instead, which
+  enqueues `clEnqueueMarkerWithWaitList` with the queue, the wait list and the event of the
+  command, so that the commands that wait for the event, or follow the command in its queue,
+  still run, and the event of the stream is the marker's. The marker waits only for the wait
+  list of the command: without one, it waits for a user event that is already complete, as a
+  marker without a wait list would also wait for all commands before it in an out-of-order
+  queue. The recorder ignores the flag. The `LaunchOverride` plugin (`plugins/OpenCL/launchOverride`)
+  skips the launches `SkipLaunches` selects, and gives those `WorkSizeLaunches` selects the
+  work sizes `GlobalWorkSize` and `LocalWorkSize`, numbering launches as the `Dump` plugin does
+  and logging each change; a subcapture of the replay holds the recorded launches:
+
+  ```
+  set GITS_PLUGIN_LAUNCHOVERRIDE_SKIPLAUNCHES=3-5
+  gitsPlayer.exe --Common.Player.Plugins=[LaunchOverride] <stream directory>
+  ```
 - **Callbacks.** The player has none of the callbacks of the application: a command given one
   gets a function that does nothing. The pointer passed back to it (`user_data`) points to
   memory of the player where the application passed one and is null otherwise, so that a
@@ -836,6 +853,18 @@ backends. The factory creates a runner for each command of the stream from its i
   reason; without a stream it is named in a warning once. The player writes the files of each
   group to a new directory under the directory for temporary files, passes options that
   name that one instead (`BuildOptionsArgument`), and removes its directories when it exits.
+- **Changing build options.** The `BuildOptions` plugin (`plugins/OpenCL/buildOptions`)
+  changes the options of `clBuildProgram`, `clCompileProgram` and `clLinkProgram` in its `Pre`
+  hook, before the runner passes them to the driver: `Remove` takes options out, `Append`
+  adds options after them, and `Replace` makes `Append` take their place. The `-I` options of
+  the recording are kept in their order, so that the player still gives the nth of them the
+  directory of the nth held in the stream. Each change is logged with the options before and
+  after it. The stream, and a subcapture of the replay, keep the recorded options:
+
+  ```
+  set GITS_PLUGIN_BUILDOPTIONS_APPEND=-cl-opt-disable
+  gitsPlayer.exe --Common.Player.Plugins=[BuildOptions] <stream directory>
+  ```
 - **Failures in the replay.** A command that fails in the replay with an error code other than
   the one it returned or wrote to `errcode_ret` when it was recorded is reported as an error,
   `<key> <name> failed in the replay with <code>; it returned <code> when the stream was

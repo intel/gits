@@ -53,6 +53,8 @@ if(BUILD_OPENCL_PLUGINS)
   add_subdirectory(OpenCL/statistics)
   add_subdirectory(OpenCL/dump)
   add_subdirectory(OpenCL/benchmark)
+  add_subdirectory(OpenCL/buildOptions)
+  add_subdirectory(OpenCL/launchOverride)
 endif()
 
 if(BUILD_OPENGL_PLUGINS)

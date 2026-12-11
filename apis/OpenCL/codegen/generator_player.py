@@ -182,6 +182,20 @@ HANDLE_EXPORTS: dict[str, str] = {
         'command.m_handle_ptr, command.m_Key);',
 }
 
+# Commands that a layer of the player may skip by setting Command::m_Skip before the driver is
+# called, with the reason for each. The runner of a skipped command enqueues a marker instead
+# (EnqueueSkippedCommand in skippedCommand.h), which waits only for the events the command waits
+# for and gives out the event of the command, so that the commands after it that wait for that
+# event, or follow it in its queue, still run.
+SKIPPABLE_COMMANDS: dict[str, str] = {
+    'clEnqueueNDRangeKernel': 'The LaunchOverride plugin skips kernel launches, to find the one '
+                              'that hangs or that writes what it should not.',
+}
+
+# The parameters a skippable command passes to the marker that takes its place.
+MARKER_PARAMS: tuple[str, ...] = ('command_queue', 'num_events_in_wait_list', 'event_wait_list',
+                                  'event')
+
 
 @dataclass(frozen=True, kw_only=True)
 class RunnerReplay:
@@ -200,6 +214,9 @@ class RunnerReplay:
     # Statements that run if not `succeeded`: the stream holds nothing of what a failed
     # command wrote through the pointers it writes through only on success.
     after_failure: tuple[str, ...]
+    # The call of the marker that takes the place of the command when a layer skipped it, or
+    # None if the command cannot be skipped (SKIPPABLE_COMMANDS).
+    skipped_call: str | None = None
 
     @property
     def argument_lines(self) -> str:
@@ -359,6 +376,15 @@ def runner_replay(command: Command, capture: CommandCapture,
         after.extend(PROGRAM_BINARY_COMMANDS[command.name][1])
     if command.name in HANDLE_EXPORTS:
         after_success.append(HANDLE_EXPORTS[command.name])
+    skipped_call = None
+    if command.name in SKIPPABLE_COMMANDS:
+        if (command.return_value.type != 'cl_int'
+                or any(name not in call_arguments for name in MARKER_PARAMS)):
+            raise ValueError(f'{command.name} cannot be skipped: a marker takes the place of a '
+                             f'command that returns cl_int and has the parameters '
+                             f'{", ".join(MARKER_PARAMS)}')
+        skipped_call = (f'EnqueueSkippedCommand('
+                        f'{", ".join(call_arguments[name] for name in MARKER_PARAMS)})')
 
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
@@ -376,7 +402,8 @@ def runner_replay(command: Command, capture: CommandCapture,
         succeeded=succeeded,
         after_call=tuple(after),
         after_success=tuple(after_success),
-        after_failure=tuple(after_failure))
+        after_failure=tuple(after_failure),
+        skipped_call=skipped_call)
 
 
 def _check_commands(names: dict[str, str], what: str, enabled: list[Command]) -> None:
@@ -421,6 +448,10 @@ def generate_player_files(commands: list[Command], capture: dict[str, CommandCap
     if exports:
         raise ValueError(f'Commands that export handles have no generated runner: '
                          f'{", ".join(exports)}')
+    skippable = sorted(set(SKIPPABLE_COMMANDS) & (set(custom_runners) | set(not_replayed)))
+    if skippable:
+        raise ValueError(f'Commands that may be skipped have no generated runner: '
+                         f'{", ".join(skippable)}')
     generated = [command for command in enabled
                  if command.name not in custom_runners and command.name not in not_replayed]
     # The runner of a blocking call enqueues the command without blocking and finishes it

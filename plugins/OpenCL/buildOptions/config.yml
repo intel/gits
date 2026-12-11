@@ -1,0 +1,29 @@
+## ===================== begin_copyright_notice ============================
+##
+## Copyright (C) 2023-2026 Intel Corporation
+##
+## SPDX-License-Identifier: MIT
+##
+## ===================== end_copyright_notice ==============================
+
+Info:
+  Name: 'BuildOptions'
+  Description: 'Changes the options of clBuildProgram, clCompileProgram and clLinkProgram in the player.'
+
+# Each option can be overridden for one run with GITS_PLUGIN_BUILDOPTIONS_<OPTION>, such as
+# GITS_PLUGIN_BUILDOPTIONS_APPEND=-cl-opt-disable (see docs/documentation/Plugins.md). The
+# player only: the recorder gives the driver the options of the application. Each change is
+# logged with the options before and after it.
+Config:
+  # Options removed from the recorded ones, separated by spaces, such as '-cl-mad-enable -DN=4'.
+  # '-D NAME' and '-DNAME' are the same option; an option that ends with '*' removes every
+  # option that begins with the text before it, such as '-cl-std=*'. The -I options of the
+  # recording are never removed: the stream holds their headers.
+  Remove: ''
+  # Options added after the recorded ones, such as '-cl-opt-disable'.
+  Append: ''
+  # Whether Append takes the place of the recorded options, except their -I options.
+  Replace: false
+  # The commands whose options are changed, separated by spaces. clLinkProgram takes linker
+  # options only, so leave it out to change compiler options.
+  Commands: 'clBuildProgram clCompileProgram clLinkProgram'

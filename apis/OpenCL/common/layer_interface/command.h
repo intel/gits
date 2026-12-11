@@ -54,6 +54,11 @@ public:
   // unset: the application's memory is at the address the command holds, or returned.
   const void* m_HostMemory{};
   uint64_t m_HostMemorySize{};
+
+  // Set by a layer of the player before the driver is called, for a command that the player
+  // then replaces with a marker, which waits for what the command waits for and gives out its
+  // event (SKIPPABLE_COMMANDS in codegen/generator_player.py). The recorder ignores it.
+  bool m_Skip{};
 };
 
 } // namespace gits::opencl

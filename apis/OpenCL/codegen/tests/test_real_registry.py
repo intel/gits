@@ -49,8 +49,8 @@ from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_helpers import blocking_param
 from generator_interceptor import windows_export_commands
 from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
-                              CUSTOM_RUNNER_COMMANDS, WAITING_QUERIES, generate_player_files,
-                              runner_replay)
+                              CUSTOM_RUNNER_COMMANDS, SKIPPABLE_COMMANDS, WAITING_QUERIES,
+                              generate_player_files, runner_replay)
 from generator_player import HANDLE_EXPORTS as REPLAYED_HANDLE_EXPORTS
 from generator_recorder import HANDLE_EXPORTS as RECORDED_HANDLE_EXPORTS
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
@@ -189,6 +189,21 @@ class RealRegistryTest(unittest.TestCase):
             generate_player_files(self.commands, self.capture, Path(directory))
             runners = (Path(directory) / 'player' / 'commandRunnersAuto.cpp').read_text()
         self.assertNotIn('ThrowNotReplayed', runners)
+
+    def test_a_skipped_launch_is_replaced_with_a_marker(self):
+        self.assertEqual(list(SKIPPABLE_COMMANDS), ['clEnqueueNDRangeKernel'])
+        launch = runner_replay(self.registry.command('clEnqueueNDRangeKernel'),
+                               self.capture['clEnqueueNDRangeKernel'])
+        self.assertEqual(launch.skipped_call, (
+            'EnqueueSkippedCommand('
+            'command.m_command_queue.Value, command.m_num_events_in_wait_list.Value, '
+            'InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1))'))
+        task = runner_replay(self.registry.command('clEnqueueTask'), self.capture['clEnqueueTask'])
+        self.assertIsNone(task.skipped_call)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_player_files(self.commands, self.capture, Path(directory))
+            runners = (Path(directory) / 'player' / 'commandRunnersAuto.cpp').read_text()
+        self.assertEqual(runners.count('if (command.m_Skip) {'), 1)
 
     def test_the_pattern_of_a_fill_is_captured_and_replayed(self):
         capture = self.capture['clEnqueueFillBuffer']

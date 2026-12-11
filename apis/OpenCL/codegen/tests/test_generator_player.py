@@ -10,9 +10,11 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from test_generator_layer_interface import LayerInterfaceTestCase
 
+import generator_player
 from generator_player import generate_player_files, runner_replay
 from intermediates import Parameter
 
@@ -82,6 +84,17 @@ class RunnerReplayTest(LayerInterfaceTestCase):
         self.assertEqual(replay.after_failure, (
             'DiscardOutput(command.m_param_value);',
             'DiscardOutput(command.m_param_value_size_ret);'))
+
+    def test_a_skippable_command_takes_what_a_marker_takes(self):
+        with patch.dict(generator_player.SKIPPABLE_COMMANDS,
+                        {'clEnqueueWriteBuffer': '', 'clReleaseContext': ''}):
+            self.assertEqual(self.replay('clEnqueueWriteBuffer').skipped_call, (
+                'EnqueueSkippedCommand('
+                'command.m_command_queue.Value, command.m_num_events_in_wait_list.Value, '
+                'InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1))'))
+            with self.assertRaisesRegex(ValueError, 'clReleaseContext cannot be skipped'):
+                self.replay('clReleaseContext')
+        self.assertIsNone(self.replay('clEnqueueWriteBuffer').skipped_call)
 
     def test_arguments_it_cannot_pass_need_a_hand_written_runner(self):
         with self.assertRaisesRegex(ValueError, r'clSVMFree\.svm_pointer: .*pointer whose '
@@ -247,6 +260,12 @@ class CommandListsTest(LayerInterfaceTestCase):
         with self.assertRaisesRegex(ValueError, 'hand-written runners are not replayed: '
                                                 'clSVMFree'):
             self.generate(custom_runners=CUSTOM_RUNNERS, not_replayed=NOT_REPLAYED | CUSTOM_RUNNERS)
+
+    def test_a_skippable_command_has_a_generated_runner(self):
+        with patch.dict(generator_player.SKIPPABLE_COMMANDS, {'clSVMFree': ''}):
+            with self.assertRaisesRegex(ValueError, 'may be skipped have no generated runner: '
+                                                    'clSVMFree'):
+                self.generate(custom_runners=CUSTOM_RUNNERS, not_replayed=NOT_REPLAYED)
 
     def test_commands_given_no_callback_take_one(self):
         lists = {'custom_runners': CUSTOM_RUNNERS, 'not_replayed': NOT_REPLAYED}

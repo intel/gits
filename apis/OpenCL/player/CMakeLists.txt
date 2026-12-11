@@ -29,6 +29,7 @@ add_library(OpenCL_player STATIC
   include/playerManager.h
   include/queryText.h
   include/replayArguments.h
+  include/skippedCommand.h
   include/unsupportedCommandRunner.h
   include/usmMemoryUpdateRunner.h
   blockingCallReturnedRunner.cpp
@@ -42,6 +43,7 @@ add_library(OpenCL_player STATIC
   playerLayerManager.cpp
   playerManager.cpp
   replayArguments.cpp
+  skippedCommand.cpp
   unsupportedCommandRunner.cpp
   usmMemoryUpdateRunner.cpp
 )
@@ -102,3 +104,16 @@ target_link_libraries(OpenCL_replay_arguments_test PRIVATE
   log
 )
 set_target_properties(OpenCL_replay_arguments_test PROPERTIES FOLDER OpenCL)
+
+# Checks what the player enqueues in the place of a command a layer skipped, without an OpenCL
+# driver.
+add_executable(OpenCL_skipped_command_test
+  tests/skippedCommandTest.cpp
+  skippedCommand.cpp
+)
+target_include_directories(OpenCL_skipped_command_test PRIVATE include)
+target_link_libraries(OpenCL_skipped_command_test PRIVATE
+  OpenCL_layer_interface
+  OpenCL_dispatch
+)
+set_target_properties(OpenCL_skipped_command_test PROPERTIES FOLDER OpenCL)
