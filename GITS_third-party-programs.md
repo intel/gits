@@ -197,6 +197,18 @@ sources. They are licensed under the Apache License, Version 2.0
 (SPDX-License-Identifier: Apache-2.0). The license text is provided above in the
 KhronosGroup/vulkan-headers section.
 
+## Khronos OpenCL API registry and headers (OpenCL-Docs, OpenCL-Headers)
+https://github.com/KhronosGroup/OpenCL-Docs
+https://github.com/KhronosGroup/OpenCL-Headers
+
+Copyright 2013-2026 The Khronos Group Inc. (cl.xml)
+Copyright 2008-2026 The Khronos Group Inc. (OpenCL headers)
+
+The API registry file cl.xml is used to generate the OpenCL sources, which are compiled
+against the OpenCL headers. Both are licensed under the Apache License, Version 2.0
+(SPDX-License-Identifier: Apache-2.0). The license text is provided above in the
+KhronosGroup/vulkan-headers section.
+
 ## Intel Graphics Extensions SDK (d3dext-sdk)
 https://github.com/GameTechDev/d3dext-sdk (commit b63d3fcb8c98f77ad4d32d243da50b2132aca44c)
 

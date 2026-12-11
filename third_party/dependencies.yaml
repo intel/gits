@@ -41,6 +41,17 @@ dependencies:
       url: https://github.com/KhronosGroup/EGL-Registry.git
       branch: main
       sparse_checkout: api
+    - name: OpenCL-Docs
+      argument: cldocs
+      commit_id: d920d07d948f92e39a2e757a7fc37acf5b19e23b
+      url: https://github.com/KhronosGroup/OpenCL-Docs.git
+      branch: main
+      sparse_checkout: xml
+    - name: OpenCL-Headers
+      argument: clheaders
+      commit_id: 82f60316cc142e7b21dc1d8983b26de18858fbd9
+      url: https://github.com/KhronosGroup/OpenCL-Headers.git
+      branch: main
     - name: Detours
       url: https://github.com/microsoft/Detours.git
       branch: main
