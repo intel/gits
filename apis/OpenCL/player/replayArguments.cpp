@@ -10,6 +10,7 @@
 
 #include "buildOptions.h"
 #include "clDispatchAuto.h"
+#include "contextProperties.h"
 #include "log.h"
 #include "playerManager.h"
 #include "queryText.h"
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -136,6 +138,12 @@ IncludeDirectoryWriter& IncludeDirectories() {
 } // namespace
 
 void UpdateHandle(ContextPropertiesArgument& arg) {
+  if (const char* property = InteropContextPropertyName(arg.Value.data(), arg.Value.size())) {
+    throw std::runtime_error(
+        std::string("The stream creates an OpenCL context with ") + property +
+        ", which shares an object of another API with it. GITS did not record that API, so "
+        "the player has no such object to give the driver: the stream cannot be replayed.");
+  }
   for (size_t i = 1; i < arg.Value.size(); i += 2) {
     if (arg.Value[i - 1] == CL_CONTEXT_PLATFORM) {
       arg.Value[i] = reinterpret_cast<cl_context_properties>(

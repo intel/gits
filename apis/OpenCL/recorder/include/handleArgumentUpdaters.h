@@ -10,12 +10,16 @@
 
 #include "arguments.h"
 #include "captureManager.h"
+#include "contextProperties.h"
 #include "handleMapService.h"
 #include "kernelArgKindService.h"
+#include "log.h"
+#include "recorderWrappers.h"
 #include "referenceCountService.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 
 // Gives the arguments of a command the keys of the objects they hold, and keeps the
 // mapping between handles and keys (HandleMapService) up to date with the objects of the
@@ -63,8 +67,25 @@ void UpdateHandle(CaptureManager& manager, HandleArrayArgument<T>& arg) {
   }
 }
 
+// A property that shares an object of another API with a context holds a handle of that API,
+// which GITS does not record and a player could not give a driver. Why a stream cannot hold a
+// context with `properties`, naming such a property; empty if it can.
+inline std::string InteropContextRefusal(const cl_context_properties* properties, size_t count) {
+  const char* property = InteropContextPropertyName(properties, count);
+  if (property == nullptr) {
+    return {};
+  }
+  return std::string("The application creates an OpenCL context with ") + property +
+         ", which shares an object of another API with it. GITS does not record that API.";
+}
+
 // The platform among the properties of a context.
 inline void UpdateHandle(CaptureManager& manager, ContextPropertiesArgument& arg) {
+  const std::string refusal = InteropContextRefusal(arg.Value.data(), arg.Value.size());
+  if (!refusal.empty()) {
+    RefuseForStream("the command that creates the context", refusal,
+                    "is given to the trace and plugins as usual");
+  }
   arg.PlatformKey = GetHandleKey(manager, arg.GetPlatform());
 }
 

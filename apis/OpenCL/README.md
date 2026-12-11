@@ -16,7 +16,7 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 | Folder             | Contents |
 | ------------------ | -------- |
 | `codegen/`         | The code generator: Python modules, Mako templates, the supplementary registry and the generator tests. |
-| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, `contextProperties.h`, which finds the platform in a list of context properties, and `memProperties.h`, which finds the devices in a list of the properties of a memory object. |
+| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, `contextProperties.h`, which finds the platform in a list of context properties and the properties that share an object of another API with the context, and `memProperties.h`, which finds the devices in a list of the properties of a memory object. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
 | `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
 | `common/services/` | The mapping between the handles of the objects of an application and their keys in a stream, in both directions. |
@@ -711,6 +711,12 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   creates at the address is recorded with the key of the earlier one. Enabling the commands
   that create objects closes this.
 - Frames: a stream has none.
+- Sharing with other APIs: a context created with a property that shares an object of
+  OpenGL, EGL, Direct3D, DXVA or VA-API with it (`INTEROP_CONTEXT_PROPERTIES` in
+  `contextProperties.h`). When a stream is recorded, the recorder stops at the command that
+  creates it with an error that names the property; the player stops there too, for a stream
+  recorded before. Without a stream the command is captured for the trace and plugins, with a
+  warning once.
 - CCode and subcapture.
 - Names in a trace: enumerants, flags and error codes are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the

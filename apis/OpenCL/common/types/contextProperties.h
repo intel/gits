@@ -38,4 +38,47 @@ inline bool IsContextPlatformValue(const cl_context_properties* properties, size
   return index % 2 == 1 && properties[index - 1] == CL_CONTEXT_PLATFORM;
 }
 
+// Context properties that share an object of another API with the context: an OpenGL context,
+// a display or a device context, or a Direct3D, DXVA or VA-API device. The value of such a
+// property is a handle of the other API, which GITS does not record. The names have the values
+// of the Khronos headers, as a platform does not include the headers of all of them.
+struct InteropContextProperty {
+  cl_context_properties Name;
+  const char* Text;
+};
+inline constexpr InteropContextProperty INTEROP_CONTEXT_PROPERTIES[] = {
+    {0x2008, "CL_GL_CONTEXT_KHR"},
+    {0x2009, "CL_EGL_DISPLAY_KHR"},
+    {0x200A, "CL_GLX_DISPLAY_KHR"},
+    {0x200B, "CL_WGL_HDC_KHR"},
+    {0x200C, "CL_CGL_SHAREGROUP_KHR"},
+    {0x2025, "CL_CONTEXT_ADAPTER_D3D9_KHR"},
+    {0x2026, "CL_CONTEXT_ADAPTER_D3D9EX_KHR"},
+    {0x2027, "CL_CONTEXT_ADAPTER_DXVA_KHR"},
+    {0x4014, "CL_CONTEXT_D3D10_DEVICE_KHR"},
+    {0x401D, "CL_CONTEXT_D3D11_DEVICE_KHR"},
+    {0x4026, "CL_CONTEXT_D3D9_DEVICE_INTEL"},
+    {0x4072, "CL_CONTEXT_D3D9EX_DEVICE_INTEL"},
+    {0x4073, "CL_CONTEXT_DXVA_DEVICE_INTEL"},
+    {0x4097, "CL_CONTEXT_VA_API_DISPLAY_INTEL"},
+};
+
+// The name of the first property in a list of context properties that shares an object of
+// another API with the context (INTEROP_CONTEXT_PROPERTIES), or null if there is none. The
+// list is read as by PlatformOfContextProperties.
+inline const char* InteropContextPropertyName(const cl_context_properties* properties,
+                                              size_t count = SIZE_MAX) noexcept {
+  if (properties == nullptr) {
+    return nullptr;
+  }
+  for (size_t i = 0; i + 1 < count && properties[i] != 0; i += 2) {
+    for (const InteropContextProperty& property : INTEROP_CONTEXT_PROPERTIES) {
+      if (properties[i] == property.Name) {
+        return property.Text;
+      }
+    }
+  }
+  return nullptr;
+}
+
 } // namespace gits::opencl

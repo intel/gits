@@ -14,6 +14,8 @@
 #include <atomic>
 #include <cstdint>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -274,6 +276,62 @@ void TestWrittenCount() {
         WrittenCount(4, static_cast<const cl_uint*>(nullptr)) == 4);
 }
 
+void TestInteropContextProperties() {
+  const auto platform = reinterpret_cast<cl_context_properties>(&g_Failures);
+  const cl_context_properties none[] = {CL_CONTEXT_PLATFORM, platform, 0};
+  const cl_context_properties shared[] = {
+      CL_CONTEXT_PLATFORM, platform, CL_GL_CONTEXT_KHR, platform, CL_WGL_HDC_KHR, platform, 0};
+  Check("a list without a property of another API names none",
+        InteropContextPropertyName(none) == nullptr &&
+            InteropContextPropertyName(nullptr) == nullptr);
+  Check("the first property of another API is named",
+        std::string_view(InteropContextPropertyName(shared)) == "CL_GL_CONTEXT_KHR");
+  Check("no more elements than the list has are read",
+        InteropContextPropertyName(shared, 3) == nullptr);
+  const cl_context_properties value[] = {CL_CONTEXT_PLATFORM, CL_GL_CONTEXT_KHR, 0};
+  Check("a value is not taken for a property of another API",
+        InteropContextPropertyName(value) == nullptr);
+  Check("a context shared with another API is refused, naming the property",
+        InteropContextRefusal(shared, 7).find("CL_GL_CONTEXT_KHR") != std::string::npos);
+  Check("a context without a property of another API is recorded",
+        InteropContextRefusal(none, 3).empty() && InteropContextRefusal(nullptr, 0).empty());
+
+  // The names have the values of the headers this platform includes.
+  struct Declared {
+    cl_context_properties Name;
+    const char* Text;
+  };
+  const Declared declared[] = {
+      {CL_GL_CONTEXT_KHR, "CL_GL_CONTEXT_KHR"},
+      {CL_EGL_DISPLAY_KHR, "CL_EGL_DISPLAY_KHR"},
+      {CL_GLX_DISPLAY_KHR, "CL_GLX_DISPLAY_KHR"},
+      {CL_WGL_HDC_KHR, "CL_WGL_HDC_KHR"},
+      {CL_CGL_SHAREGROUP_KHR, "CL_CGL_SHAREGROUP_KHR"},
+#ifdef CL_CONTEXT_ADAPTER_D3D9_KHR
+      {CL_CONTEXT_ADAPTER_D3D9_KHR, "CL_CONTEXT_ADAPTER_D3D9_KHR"},
+      {CL_CONTEXT_ADAPTER_D3D9EX_KHR, "CL_CONTEXT_ADAPTER_D3D9EX_KHR"},
+      {CL_CONTEXT_ADAPTER_DXVA_KHR, "CL_CONTEXT_ADAPTER_DXVA_KHR"},
+      {CL_CONTEXT_D3D9_DEVICE_INTEL, "CL_CONTEXT_D3D9_DEVICE_INTEL"},
+      {CL_CONTEXT_D3D9EX_DEVICE_INTEL, "CL_CONTEXT_D3D9EX_DEVICE_INTEL"},
+      {CL_CONTEXT_DXVA_DEVICE_INTEL, "CL_CONTEXT_DXVA_DEVICE_INTEL"},
+#endif
+#ifdef CL_CONTEXT_D3D10_DEVICE_KHR
+      {CL_CONTEXT_D3D10_DEVICE_KHR, "CL_CONTEXT_D3D10_DEVICE_KHR"},
+#endif
+#ifdef CL_CONTEXT_D3D11_DEVICE_KHR
+      {CL_CONTEXT_D3D11_DEVICE_KHR, "CL_CONTEXT_D3D11_DEVICE_KHR"},
+#endif
+#ifdef CL_CONTEXT_VA_API_DISPLAY_INTEL
+      {CL_CONTEXT_VA_API_DISPLAY_INTEL, "CL_CONTEXT_VA_API_DISPLAY_INTEL"},
+#endif
+  };
+  for (const Declared& property : declared) {
+    const cl_context_properties list[] = {property.Name, platform, 0};
+    const char* name = InteropContextPropertyName(list);
+    Check(property.Text, name != nullptr && std::string_view(name) == property.Text);
+  }
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -288,6 +346,7 @@ int main() {
   TestKernelArgKinds();
   TestKernelArgKindsOfKernels();
   TestWrittenCount();
+  TestInteropContextProperties();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;
