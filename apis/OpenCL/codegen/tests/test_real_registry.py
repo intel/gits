@@ -54,8 +54,8 @@ from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
 from generator_player import HANDLE_EXPORTS as REPLAYED_HANDLE_EXPORTS
 from generator_recorder import HANDLE_EXPORTS as RECORDED_HANDLE_EXPORTS
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
-                                PROGRAM_BINARY_QUERIES, SYSTEM_SVM_CHECKS, USM_CAPTURE_POINTS,
-                                WAITING_COMMANDS,
+                                HOST_PTR_CAPTURE_POINTS, PROGRAM_BINARY_QUERIES,
+                                SYSTEM_SVM_CHECKS, USM_CAPTURE_POINTS, WAITING_COMMANDS,
                                 generate_recorder_files, generated_wrapper_commands,
                                 wrapper_capture)
 from generator_layer_interface import command_members
@@ -389,6 +389,32 @@ class RealRegistryTest(unittest.TestCase):
                                     ('RecordBufferWithProperties(', 'CaptureUsmOfMemObject(')):
             body = custom[custom.index(function):]
             self.assertLess(body.index(statement), body.index('CreateCommandKey()'), function)
+
+    def test_host_ptr_memory_is_checked_before_the_key_of_the_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+            for name, statement in HOST_PTR_CAPTURE_POINTS.items():
+                body = wrappers[wrappers.index(f'Wrapper_{name}('):]
+                self.assertLess(body.index(f'    {statement}\n'),
+                                body.index('CreateCommandKey()'), name)
+        custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
+        for name, argument in (('clEnqueueMapBuffer', 'buffer'), ('clEnqueueMapImage', 'image'),
+                               ('clEnqueueUnmapMemObject', 'memobj'),
+                               ('clEnqueueWriteImage', 'image')):
+            body = custom[custom.index(f'Wrapper_{name}('):]
+            self.assertLess(body.index(f'CheckHostPtrOf("{name}", {argument});'),
+                            body.index('CreateCommandKey()'), name)
+        # Every recorded enqueue that takes a memory object the application may have created
+        # with CL_MEM_USE_HOST_PTR; objects shared with other APIs cannot be such objects.
+        custom_names = {'clEnqueueMapBuffer', 'clEnqueueMapImage', 'clEnqueueUnmapMemObject',
+                        'clEnqueueWriteImage'}
+        for command in self.commands:
+            if (self.capture[command.name].enabled and command.name.startswith('clEnqueue')
+                    and 'cl_mem' in {param.type for param in command.params}
+                    and 'Acquire' not in command.name and 'Release' not in command.name):
+                self.assertTrue(command.name in HOST_PTR_CAPTURE_POINTS
+                                or command.name in custom_names, command.name)
 
     def test_every_recorded_kernel_run_is_a_capture_point(self):
         for command in self.commands:

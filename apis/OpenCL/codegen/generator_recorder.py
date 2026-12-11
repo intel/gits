@@ -168,6 +168,40 @@ USM_CAPTURE_POINTS: dict[str, str] = {
     'clCreateImage3D': 'CaptureUsmOfMemObject("clCreateImage3D", flags, host_ptr);',
 }
 
+# Commands through which a device may use the memory of the host that a memory object created
+# with CL_MEM_USE_HOST_PTR uses, with the statement that checks, before the key of the command is
+# reserved, that the host did not write the memory without a command (see
+# hostPtrMemoryCapture.h). The wrappers of maps, unmaps and image writes, written by hand, do
+# the same.
+HOST_PTR_CAPTURE_POINTS: dict[str, str] = {
+    'clEnqueueNDRangeKernel': 'CheckHostPtrOfKernel("clEnqueueNDRangeKernel", kernel);',
+    'clEnqueueTask': 'CheckHostPtrOfKernel("clEnqueueTask", kernel);',
+    'clEnqueueReadBuffer': 'CheckHostPtrOf("clEnqueueReadBuffer", buffer);',
+    'clEnqueueReadBufferRect': 'CheckHostPtrOf("clEnqueueReadBufferRect", buffer);',
+    'clEnqueueWriteBuffer': 'CheckHostPtrOf("clEnqueueWriteBuffer", buffer);',
+    'clEnqueueWriteBufferRect': 'CheckHostPtrOf("clEnqueueWriteBufferRect", buffer);',
+    'clEnqueueFillBuffer': 'CheckHostPtrOf("clEnqueueFillBuffer", buffer);',
+    'clEnqueueCopyBuffer':
+        'CheckHostPtrOf("clEnqueueCopyBuffer", src_buffer); '
+        'CheckHostPtrOf("clEnqueueCopyBuffer", dst_buffer);',
+    'clEnqueueCopyBufferRect':
+        'CheckHostPtrOf("clEnqueueCopyBufferRect", src_buffer); '
+        'CheckHostPtrOf("clEnqueueCopyBufferRect", dst_buffer);',
+    'clEnqueueReadImage': 'CheckHostPtrOf("clEnqueueReadImage", image);',
+    'clEnqueueCopyImage':
+        'CheckHostPtrOf("clEnqueueCopyImage", src_image); '
+        'CheckHostPtrOf("clEnqueueCopyImage", dst_image);',
+    'clEnqueueFillImage': 'CheckHostPtrOf("clEnqueueFillImage", image);',
+    'clEnqueueCopyImageToBuffer':
+        'CheckHostPtrOf("clEnqueueCopyImageToBuffer", src_image); '
+        'CheckHostPtrOf("clEnqueueCopyImageToBuffer", dst_buffer);',
+    'clEnqueueCopyBufferToImage':
+        'CheckHostPtrOf("clEnqueueCopyBufferToImage", src_buffer); '
+        'CheckHostPtrOf("clEnqueueCopyBufferToImage", dst_image);',
+    'clEnqueueMigrateMemObjects':
+        'CheckHostPtrOfEach("clEnqueueMigrateMemObjects", num_mem_objects, mem_objects);',
+}
+
 # Commands that give a kernel or a queue an address that a device with fine-grained system
 # shared virtual memory may take for one in memory of the host, which a stream cannot hold, with
 # the statement that refuses that before the call (see hostMemoryCheck.h). The wrappers of the
@@ -335,11 +369,13 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
                     binary_query: tuple[str, str] | None = None,
                     system_svm_check: str | None = None,
                     usm_capture_point: str | None = None,
-                    handle_export: str | None = None) -> WrapperCapture:
+                    handle_export: str | None = None,
+                    host_ptr_capture_point: str | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
     is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES,
     `system_svm_check` its statement in SYSTEM_SVM_CHECKS, `usm_capture_point` its statement
-    in USM_CAPTURE_POINTS, `handle_export` its statement in HANDLE_EXPORTS."""
+    in USM_CAPTURE_POINTS, `handle_export` its statement in HANDLE_EXPORTS,
+    `host_ptr_capture_point` its statement in HOST_PTR_CAPTURE_POINTS."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     succeeded = success_condition(capture.return_value)
@@ -460,7 +496,8 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
     return WrapperCapture(
         constructor_arguments=', '.join(constructor),
         host_memory_checks=tuple(host_memory_checks(command, capture)),
-        before_key=() if usm_capture_point is None else (usm_capture_point,),
+        before_key=tuple(statement for statement in (usm_capture_point, host_ptr_capture_point)
+                         if statement is not None),
         before_call=tuple(before),
         call_arguments=', '.join(call_arguments[param.name] for param in command.params),
         succeeded=succeeded,
@@ -482,6 +519,7 @@ def generate_recorder_files(
         system_svm_checks: dict[str, str] = SYSTEM_SVM_CHECKS,
         usm_capture_points: dict[str, str] = USM_CAPTURE_POINTS,
         handle_exports: dict[str, str] = HANDLE_EXPORTS,
+        host_ptr_capture_points: dict[str, str] = HOST_PTR_CAPTURE_POINTS,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
@@ -492,8 +530,9 @@ def generate_recorder_files(
     returned, `binary_queries` the queries of program binaries with their statements,
     `system_svm_checks` the commands with their checks of system shared virtual memory,
     `usm_capture_points` those with their capture of unified shared memory, `handle_exports`
-    those that export handles with their statements; all need a generated wrapper and their
-    command enabled.
+    those that export handles with their statements, `host_ptr_capture_points` those with their
+    checks of memory objects created with CL_MEM_USE_HOST_PTR; all need a generated wrapper and
+    their command enabled.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -514,7 +553,9 @@ def generate_recorder_files(
             (usm_capture_points, 'Capture points of unified shared memory without a generated '
                                  'wrapper that records the command'),
             (handle_exports,
-             'Exports of handles without a generated wrapper that records the command')):
+             'Exports of handles without a generated wrapper that records the command'),
+            (host_ptr_capture_points, 'Checks of memory objects created with CL_MEM_USE_HOST_PTR '
+                                      'without a generated wrapper that records the command')):
         not_recorded = sorted(set(names) - recorded)
         if not_recorded:
             raise ValueError(f'{description}: {", ".join(not_recorded)}')
@@ -526,7 +567,8 @@ def generate_recorder_files(
                                                        binary_queries.get(command.name),
                                                        system_svm_checks.get(command.name),
                                                        usm_capture_points.get(command.name),
-                                                       handle_exports.get(command.name))
+                                                       handle_exports.get(command.name),
+                                                       host_ptr_capture_points.get(command.name))
                          for command in wrappers if command.enabled})
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):

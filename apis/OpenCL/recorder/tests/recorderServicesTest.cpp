@@ -8,6 +8,7 @@
 
 #include "handleArgumentUpdaters.h"
 #include "handleMapService.h"
+#include "hostPtrObjectService.h"
 #include "kernelArgKindService.h"
 #include "programBinaryService.h"
 #include "referenceCountService.h"
@@ -147,6 +148,63 @@ void TestSubBufferKeepsItsBuffer() {
   Check("a buffer that is not counted keeps its mapping when its sub-buffer ends",
         ReleaseHandle(unknownSub) && handleMap.TryGetKey(unknown.Value) == 505);
   handleMap.RemoveHandle(unknown.Value, unknown.Key);
+}
+
+void TestHostPtrObjects() {
+  HostPtrObjectService objects;
+  Check("no object is kept at first", !objects.HasObjects() && !objects.Find(10));
+  objects.Created(10, 0x10000, 4096, 77);
+  objects.Derived(11, 10, 64);
+  objects.Derived(12, 11, 16);
+  objects.Derived(13, 99, 0);
+  const auto sub = objects.Find(12);
+  Check("an object made of a sub-buffer uses the memory of the buffer at both offsets",
+        sub && sub->Root == 10 && sub->Address == 0x10000 && sub->Size == 4096 &&
+            sub->Offset == 80);
+  Check("an object made of an object that is not kept is not kept", !objects.Find(13));
+
+  objects.SetKernelArg(5, 0, 11);
+  objects.SetKernelArg(5, 1, 99);
+  objects.SetKernelArg(5, 2, 12);
+  objects.CloneKernel(5, 6);
+  Check("a kernel reaches the kept objects of its arguments",
+        objects.KernelObjects(5) == std::vector<GITSKey>{11, 12} &&
+            objects.KernelObjects(6) == std::vector<GITSKey>{11, 12});
+  objects.ClearKernelArg(5, 0);
+  objects.SetKernelArg(5, 2, 99);
+  Check("an argument set to another value no longer reaches the object",
+        objects.KernelObjects(5).empty() && objects.KernelObjects(6).size() == 2);
+  objects.RemoveKernel(6);
+  Check("a removed kernel reaches nothing", objects.KernelObjects(6).empty());
+
+  const auto unchecked = objects.TakeUnchecked(11);
+  Check("the first use of any object of the memory takes its hash at creation",
+        unchecked && unchecked->Address == 0x10000 && unchecked->Size == 4096 &&
+            unchecked->Hash == 77);
+  Check("later uses check nothing", !objects.TakeUnchecked(10) && !objects.TakeUnchecked(12));
+
+  objects.Released(11);
+  Check("a released sub-buffer is no longer kept", !objects.Find(11) && objects.Find(12));
+  objects.Released(10);
+  Check("objects made of a released buffer are no longer kept", !objects.Find(12));
+  Check("the hash is that of the bytes",
+        HostPtrObjectService::Hash("abc", 3) == HostPtrObjectService::Hash("abc", 3) &&
+            HostPtrObjectService::Hash("abc", 3) != HostPtrObjectService::Hash("abd", 3));
+
+  // The recorder forgets the memory with the object, also when a sub-buffer ends it.
+  auto& kept = HostPtrObjectService::Get();
+  const auto buffer = Object<cl_mem>(0x7400, 601);
+  const auto subBuffer = Object<cl_mem>(0x7500, 602);
+  Create(buffer);
+  Create(subBuffer);
+  HoldParent(subBuffer, buffer);
+  kept.Created(601, 0x20000, 100, 1);
+  kept.Derived(602, 601, 0);
+  ReleaseHandle(buffer);
+  Check("a buffer a sub-buffer holds keeps its memory", kept.Find(601).has_value());
+  ReleaseHandle(subBuffer);
+  Check("the last release of the sub-buffer forgets the memory",
+        !kept.Find(601) && !kept.Find(602));
 }
 
 // Threads retain and release one object the application holds a reference to: the object
@@ -1217,6 +1275,7 @@ int main() {
   TestReferenceCounts();
   TestMappingEndsWithObject();
   TestSubBufferKeepsItsBuffer();
+  TestHostPtrObjects();
   TestSharedObjectFromThreads();
   TestRetainAndReleaseOnDifferentThreads();
   TestKernelArgKinds();

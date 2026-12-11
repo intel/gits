@@ -11,6 +11,7 @@
 #include "commandsCustom.h"
 #include "configurator.h"
 #include "encoderLayerAuto.h"
+#include "hostPtrMemoryCapture.h"
 #include "makePluginDriver.h"
 #include "memoryZeroingLayer.h"
 #include "messageBus.h"
@@ -52,10 +53,12 @@ CaptureManager::CaptureManager() {
     m_PostLayers.push_back(m_TraceLayer.get());
   }
   // The layer that writes the stream is there only when a stream is recorded, and so is the
-  // one that follows host and shared memory of unified shared memory for it.
+  // ones that follow host and shared memory of unified shared memory and the memory objects
+  // created with CL_MEM_USE_HOST_PTR for it.
   if (RecordingEnabled()) {
     m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
     m_UsmMemoryLayer = CreateUsmMemoryLayer();
+    m_HostPtrMemoryLayer = CreateHostPtrMemoryLayer();
     m_EncoderLayer = std::make_unique<EncoderLayer>(*this);
   }
   // Before the other layers, which thus see the memory zeroed.
@@ -67,6 +70,9 @@ CaptureManager::CaptureManager() {
   }
   if (m_UsmMemoryLayer) {
     m_PostLayers.push_back(m_UsmMemoryLayer.get());
+  }
+  if (m_HostPtrMemoryLayer) {
+    m_PostLayers.push_back(m_HostPtrMemoryLayer.get());
   }
   if (m_EncoderLayer) {
     m_PostLayers.push_back(m_EncoderLayer.get());

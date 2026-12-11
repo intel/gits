@@ -102,6 +102,7 @@ private:
   std::unique_ptr<Layer> m_TraceLayer;
   std::unique_ptr<Layer> m_MemoryZeroingLayer;
   std::unique_ptr<Layer> m_UsmMemoryLayer;
+  std::unique_ptr<Layer> m_HostPtrMemoryLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
   std::unique_ptr<PluginService> m_PluginService;
   std::vector<Layer*> m_PreLayers;

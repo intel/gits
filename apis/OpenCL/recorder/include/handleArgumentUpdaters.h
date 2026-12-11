@@ -13,6 +13,7 @@
 #include "contextProperties.h"
 #include "glObjects.h"
 #include "handleMapService.h"
+#include "hostPtrObjectService.h"
 #include "kernelArgKindService.h"
 #include "log.h"
 #include "programBinaryService.h"
@@ -282,8 +283,16 @@ bool ReleaseHandle(const HandleArgument<T>& arg) {
   auto& handleMap = HandleMapService::Get();
   handleMap.RemoveHandle(arg.Value, arg.Key);
   handleMap.RemoveKey<T>(arg.Key);
-  if (const GITSKey parent = counts.ReleaseParent(arg.Key); parent != 0) {
+  const GITSKey parent = counts.ReleaseParent(arg.Key);
+  if (parent != 0) {
     handleMap.RemoveKey<T>(parent);
+  }
+  if constexpr (std::is_same_v<T, cl_mem>) {
+    auto& hostPtrObjects = HostPtrObjectService::Get();
+    hostPtrObjects.Released(arg.Key);
+    if (parent != 0) {
+      hostPtrObjects.Released(parent);
+    }
   }
   return true;
 }
@@ -295,6 +304,7 @@ inline bool ReleaseHandle(const HandleArgument<cl_kernel>& arg) {
   }
   KernelArgKindService::Get().RemoveKernel(arg.Key);
   UsmMemoryService::Get().RemoveKernel(arg.Key);
+  HostPtrObjectService::Get().RemoveKernel(arg.Key);
   return true;
 }
 

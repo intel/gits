@@ -232,7 +232,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
         generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
                                 cls.custom_wrappers, frozenset({'clUnloadCompiler'}),
-                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, {}, {})
+                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, {}, {}, {})
         cls.files = {path.name: path.read_text()
                      for path in Path(cls.directory.name).rglob('*Auto.*')}
         cls.enabled = [c.name for c in cls.commands if c.enabled]

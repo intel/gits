@@ -669,6 +669,12 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     thread keeps the recorder busy; the error asks for a system with more memory;
   - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host, shared or fine-grained
     memory, which commands write through the object and the host writes without one;
+  - at the first command that uses a buffer or image created with `CL_MEM_USE_HOST_PTR` in
+    other memory of the host, in a context with a device that shares memory with the host
+    (`CL_DEVICE_HOST_UNIFIED_MEMORY`), if the host wrote the memory without a command since the
+    object was created (see `hostPtrMemoryCapture.h`): the device sees what the host wrote, and
+    the stream holds the memory as it was at the creation. A device that does not share memory
+    works on a copy the driver made at the creation, as the stream holds it;
   - where the driver refuses a marker that follows a command that may write such memory;
   - on a device that reports `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`, where the application sets
     `CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM` to `CL_TRUE`, and where it passes an address in

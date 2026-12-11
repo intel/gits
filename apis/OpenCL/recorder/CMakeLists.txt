@@ -20,6 +20,8 @@ add_library(OpenCL_recorder STATIC
   include/captureManager.h
   include/handleArgumentUpdaters.h
   include/hostMemoryCheck.h
+  include/hostPtrMemoryCapture.h
+  include/hostPtrObjectService.h
   include/includeDirectories.h
   include/kernelArgKindService.h
   include/programBinaryCapture.h
@@ -33,6 +35,8 @@ add_library(OpenCL_recorder STATIC
   externalHandleCapture.cpp
   glObjectCapture.cpp
   hostMemoryCheck.cpp
+  hostPtrMemoryCapture.cpp
+  hostPtrObjectService.cpp
   kernelArgKindService.cpp
   programBinaryService.cpp
   recorder.cpp
@@ -63,12 +67,13 @@ set_target_properties(OpenCL_recorder PROPERTIES FOLDER OpenCL)
 
 # Checks what the recorder keeps about the objects of an application: reference counts,
 # also from several threads, what kernel arguments take, the counts of written elements,
-# the programs binaries came from, and what the host wrote to host and shared memory of
-# unified shared memory. It needs no OpenCL driver and records no stream, so it compiles the
-# sources it tests instead of linking the recorder. Run the executable; it prints failures
-# and exits non-zero.
+# the programs binaries came from, what the host wrote to host and shared memory of unified
+# shared memory, and the memory objects created with CL_MEM_USE_HOST_PTR. It needs no OpenCL
+# driver and records no stream, so it compiles the sources it tests instead of linking the
+# recorder. Run the executable; it prints failures and exits non-zero.
 add_executable(OpenCL_recorder_services_test
   tests/recorderServicesTest.cpp
+  hostPtrObjectService.cpp
   kernelArgKindService.cpp
   programBinaryService.cpp
   usmMemoryService.cpp

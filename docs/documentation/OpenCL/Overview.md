@@ -275,6 +275,10 @@ stream recorded (`Common.Recorder.Enabled` set to `false`), it logs a warning in
   write such memory ended;
 - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host or shared USM or in
   fine-grained SVM, which commands and the host both write;
+- at the first command that uses a buffer or image created with `CL_MEM_USE_HOST_PTR` in other
+  memory of the host, on a device that shares memory with the host, if the application wrote
+  the memory without a command since it created the object: the device sees those writes, and
+  the stream holds the memory as it was when the object was created;
 - on a device with fine-grained system SVM (`CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`), where the
   application lets kernels use any memory of the host, or passes an address in no allocation of
   SVM or USM to a kernel or a command that takes such addresses.
@@ -299,6 +303,8 @@ back the addresses of the stream before it hashes them.
 - What the host writes while kernels run, on devices with concurrent access or to fine-grained
   SVM with atomics, is not recorded.
 - Fine-grained system SVM is not recorded.
+- What the host writes to the memory of a buffer or image created with `CL_MEM_USE_HOST_PTR`
+  without a command, after the first command that uses it, is not recorded.
 - Numbers that look like addresses are translated too, and addresses stored in another form,
   such as offsets, are not.
 - Streams recorded by earlier builds of this backend end where those builds stopped at memory
