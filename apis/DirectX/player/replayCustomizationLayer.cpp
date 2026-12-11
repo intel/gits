@@ -904,7 +904,7 @@ void ReplayCustomizationLayer::Post(ID3D12Device4CreateHeap1Command& c) {
 }
 
 void ReplayCustomizationLayer::Post(INTC_D3D12_CreateHeapCommand& c) {
-  if (c.Skip || m_UseAddressPinning) {
+  if (c.Skip || c.m_Result.Value != S_OK || m_UseAddressPinning) {
     return;
   }
 
@@ -922,7 +922,7 @@ void ReplayCustomizationLayer::Pre(ID3D12Device3OpenExistingHeapFromAddressComma
 }
 
 void ReplayCustomizationLayer::Post(ID3D12Device3OpenExistingHeapFromAddressCommand& c) {
-  if (c.Skip || m_UseAddressPinning) {
+  if (c.Skip || c.m_Result.Value != S_OK || m_UseAddressPinning) {
     return;
   }
 
@@ -940,7 +940,7 @@ void ReplayCustomizationLayer::Pre(ID3D12Device13OpenExistingHeapFromAddress1Com
 }
 
 void ReplayCustomizationLayer::Post(ID3D12Device13OpenExistingHeapFromAddress1Command& c) {
-  if (c.Skip || m_UseAddressPinning) {
+  if (c.Skip || c.m_Result.Value != S_OK || m_UseAddressPinning) {
     return;
   }
 
