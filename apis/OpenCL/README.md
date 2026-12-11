@@ -443,8 +443,9 @@ it is by default. Otherwise it forwards the calls and records nothing.
   [SVM and USM](#shared-virtual-memory-and-unified-shared-memory).
 - **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
-  take, the counts of written elements, and the pages of unified shared memory the host wrote.
-  They need no OpenCL driver. Build the targets and run the executables.
+  take, the counts of written elements, the pages of unified shared memory the host wrote, and
+  the memory and image writes of objects created with `CL_MEM_USE_HOST_PTR`. They need no
+  OpenCL driver. Build the targets and run the executables.
 - **Commands that are not enabled.** Each call is recorded as an `UnsupportedCommand`
   (`common/layer_interface/commandsCustom.h`), which holds the name of the command. The
   recorder logs a warning once per name as well:
@@ -670,11 +671,21 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
   - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host, shared or fine-grained
     memory, which commands write through the object and the host writes without one;
   - at the first command that uses a buffer or image created with `CL_MEM_USE_HOST_PTR` in
-    other memory of the host, in a context with a device that shares memory with the host
+    other memory of the host, in a context where only some devices share memory with the host
     (`CL_DEVICE_HOST_UNIFIED_MEMORY`), if the host wrote the memory without a command since the
-    object was created (see `hostPtrMemoryCapture.h`): the device sees what the host wrote, and
-    the stream holds the memory as it was at the creation. A device that does not share memory
-    works on a copy the driver made at the creation, as the stream holds it;
+    object was created: the replay of the writes would show them to all devices. In a context
+    whose devices all share memory with the host, what the host writes is recorded as writes to
+    the object before each command that uses it (they block, except on an in-order queue while a
+    user event of the application is not set), unless reading the object on a queue of the
+    recorder shows that the driver works on a copy, as for an image or for memory it cannot use
+    in place; the recording stops if the object has `CL_MEM_HOST_READ_ONLY` or
+    `CL_MEM_HOST_NO_ACCESS`, which the writes would fail on in the replay. A device that does not
+    share memory works on the copy the driver made at the creation, as the stream holds it (see
+    `hostPtrMemoryCapture.h`). The writes hold whole pages, also with
+    `OpenCL.Recorder.UsmHostWritesOnly`: kernels often write such memory whole, and copies of it
+    would make each wait take several times as long. The recorder hashes the pages on all cores
+    (`std::execution::par`), at the wait after each command that may write them and before each
+    command that uses them: about 35 ms per GiB each on a UHD 770 system (i9-14900K);
   - where the driver refuses a marker that follows a command that may write such memory;
   - on a device that reports `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`, where the application sets
     `CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM` to `CL_TRUE`, and where it passes an address in

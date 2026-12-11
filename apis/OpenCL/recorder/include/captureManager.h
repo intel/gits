@@ -55,8 +55,12 @@ public:
   // Every key must reach RecordCommand or RecordUnsupportedCommand, because the stream is
   // written in the order of the keys.
   [[nodiscard]] uint64_t CreateCommandKey() {
-    return m_Recorder ? stream::RecordingSession::Get().CreateCommandKey()
-                      : m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
+    return CreateCommandKeys(1);
+  }
+  // The first of `count` keys in a row, which no other thread takes keys between.
+  [[nodiscard]] uint64_t CreateCommandKeys(uint64_t count) {
+    return m_Recorder ? stream::RecordingSession::Get().CreateCommandKeyRange(count)
+                      : m_CommandKey.fetch_add(count, std::memory_order_relaxed) + 1;
   }
 
   // The layers a wrapper gives its command to before it calls the driver and after the
@@ -83,7 +87,9 @@ public:
   // Gives the marker of where the blocking call `call` of an enqueue, or of clFinish, returned
   // to the layers, which write it to the stream at a new key (see BlockingCallReturnedCommand).
   // A wrapper calls it after it gave the call to the layers, whether or not the call succeeded.
+  // The recorder may give the key it reserved for the marker.
   void RecordBlockingCallReturned(const Command& call);
+  void RecordBlockingCallReturned(const Command& call, uint64_t key);
 
   // A new key for an object of the application, by which a stream names the object (see
   // handleArgumentUpdaters.h). The numbering is separate from that of the command keys

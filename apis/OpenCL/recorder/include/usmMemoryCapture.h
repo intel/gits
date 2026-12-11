@@ -26,9 +26,40 @@
 
 namespace gits::opencl {
 
-// The memory `kernel` reaches, and the allocation the byte at `address` is in.
-void CaptureUsmOfKernel(cl_kernel kernel);
-void CaptureUsmAt(const void* address);
+// The memory `kernel` reaches, and the allocation the byte at `address` is in, for a command of
+// `queue`. Without a queue the memory of memory objects is left out (see
+// UsmMemoryService::AllocatedForMemObject), whose updates the stream writes on the queue; a
+// command that only takes a pointer into such memory passes none, as it does not use the object,
+// which may belong to another context. They are left out as well for a kernel of another context
+// than that of `queue`, whose enqueue fails (see QueueOfContext).
+void CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue = nullptr);
+void CaptureUsmAt(const void* address, cl_command_queue queue = nullptr);
+
+// Whether the driver reports `context` as the context of `queue`. An enqueue on a queue of
+// another context, or on no valid queue, fails without using memory objects, so its capture
+// point leaves what the host wrote to their memory to the next command that uses them, the
+// checks of hostPtrMemoryCapture.h leave them to it as well, and the driver returns its error to
+// the application. Every capture point and check of memory objects before an enqueue asks this.
+bool QueueOfContext(cl_command_queue queue, cl_context context);
+
+// A command `command` of `queue`, whose key is `queueKey`, that may write the memory at
+// `address` of a memory object (see UsmMemoryService::WrittenAt) was enqueued, with the event
+// `event` or none, and returned once it ended if `blocking`.
+void UsmWrittenAt(const char* command,
+                  uint64_t address,
+                  cl_command_queue queue,
+                  GITSKey queueKey,
+                  cl_event event,
+                  bool blocking);
+
+// A command `command` of `queue`, whose key is `queueKey`, that does not block and reads the
+// memory at `address` of a memory object (see UsmMemoryService::ReadByCommandAt) was enqueued,
+// with the event `event` or none.
+void UsmReadByCommandAt(const char* command,
+                        uint64_t address,
+                        cl_command_queue queue,
+                        GITSKey queueKey,
+                        cl_event event);
 
 // For the command `command`, which creates a memory object with `flags` from the memory at
 // `hostPtr`: the memory is captured if the command copies it. An object that uses host or shared

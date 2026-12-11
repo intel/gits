@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <execution>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -47,12 +48,30 @@ const uint8_t* Bytes(uint64_t address) {
   return reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(address));
 }
 
-// The hashes of the pages of the `size` bytes at `address`, one for each of `hashes`.
+// Whether the calling thread holds the lock of a service or reads memory for it, where a fault of
+// its own access must not take the lock again.
+thread_local bool t_InService = false;
+
+// The hashes of the pages of the `size` bytes at `address`, one for each of `hashes`. Memory of
+// at least PARALLEL_PAGES pages is hashed on all cores, which read it about twice as fast as one
+// (see usmMemoryService.h).
 void HashPages(uint64_t address, size_t size, std::vector<uint64_t>& hashes) {
+  constexpr size_t PARALLEL_PAGES = 1024;
   const uint8_t* bytes = Bytes(address);
-  for (size_t page = 0; page < hashes.size(); ++page) {
-    hashes[page] = HashPage(bytes + page * UsmMemoryService::PAGE_SIZE, PageBytes(size, page));
+  const auto hash = [&](uint64_t& each) {
+    const size_t page = &each - hashes.data();
+    each = HashPage(bytes + page * UsmMemoryService::PAGE_SIZE, PageBytes(size, page));
+  };
+  if (hashes.size() < PARALLEL_PAGES) {
+    std::for_each(hashes.begin(), hashes.end(), hash);
+    return;
   }
+  std::for_each(std::execution::par, hashes.begin(), hashes.end(), [&](uint64_t& each) {
+    // A fault of the read is one of the service on every thread that reads (see Faulted).
+    const bool inService = std::exchange(t_InService, true);
+    hash(each);
+    t_InService = inService;
+  });
 }
 
 // Copies the `size` bytes at `source` to `copy` and hashes each page of the copy, which is still
@@ -151,10 +170,6 @@ std::string WithOption(const std::string& reason) {
                   "host wrote whole instead, with what a device wrote to it, which can hide the "
                   "results of the replay.";
 }
-
-// Whether the calling thread holds the lock of a service or reads memory for it, where a fault of
-// its own access must not take the lock again.
-thread_local bool t_InService = false;
 
 // Takes `lock` unless other threads hold it for 10 ms (see UsmMemoryService::Faulted).
 bool TryLockBriefly(std::unique_lock<std::mutex>& lock) {
@@ -266,6 +281,29 @@ void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared) {
   m_Count.store(m_Allocations.size(), std::memory_order_relaxed);
 }
 
+uint64_t UsmMemoryService::AllocatedForMemObject(uint64_t address, size_t size, GITSKey memObject) {
+  // No device wrote the memory yet, so it needs no copy (see SetHostWritesOnly).
+  std::vector<uint64_t> hashes(PageCount(size));
+  HashPages(address, size, hashes);
+  const Lock lock(*this);
+  const auto next = m_Allocations.lower_bound(address);
+  if ((next != m_Allocations.end() && next->first - address < std::max<uint64_t>(size, 1)) ||
+      (next != m_Allocations.begin() &&
+       address - std::prev(next)->first < std::prev(next)->second.Size)) {
+    return 0;
+  }
+  Allocation allocation;
+  allocation.Size = size;
+  allocation.MemObject = memObject;
+  allocation.Id = ++m_LastId;
+  allocation.Reused = m_ReusedBase + m_Reused.size();
+  allocation.Hashes = std::move(hashes);
+  const uint64_t id = allocation.Id;
+  m_Allocations[address] = std::move(allocation);
+  m_Count.store(m_Allocations.size(), std::memory_order_relaxed);
+  return id;
+}
+
 void UsmMemoryService::Placed(uint64_t address, size_t size) {
   const Lock lock(*this);
   PlacedLocked(address, size);
@@ -313,7 +351,7 @@ void UsmMemoryService::Freed(uint64_t address) {
 uint64_t UsmMemoryService::AllocationAt(uint64_t address) {
   const std::lock_guard lock(m_Mutex);
   const auto it = m_Allocations.find(address);
-  return it != m_Allocations.end() ? it->second.Id : 0;
+  return it != m_Allocations.end() && it->second.MemObject == 0 ? it->second.Id : 0;
 }
 
 void UsmMemoryService::Freed(uint64_t address, uint64_t id) {
@@ -326,7 +364,8 @@ void UsmMemoryService::Freed(uint64_t address, uint64_t id) {
 
 bool UsmMemoryService::Contains(uint64_t address) {
   const std::lock_guard lock(m_Mutex);
-  return FindLocked(address) != m_Allocations.end();
+  const auto it = FindLocked(address);
+  return it != m_Allocations.end() && it->second.MemObject == 0;
 }
 
 void UsmMemoryService::SetKernelArg(GITSKey kernel, uint32_t index, uint64_t address) {
@@ -371,12 +410,16 @@ void UsmMemoryService::RemoveKernel(GITSKey kernel) {
   m_Kernels.erase(kernel);
 }
 
-std::vector<UsmMemoryService::Update> UsmMemoryService::CaptureKernel(GITSKey kernel) {
-  return Capture([this, kernel] { return ReachLocked(kernel); });
+std::vector<UsmMemoryService::Update> UsmMemoryService::CaptureKernel(GITSKey kernel,
+                                                                      bool memObjects) {
+  return Capture(
+      [this, kernel, memObjects] { return MemObjectsIf(memObjects, ReachLocked(kernel)); });
 }
 
-std::vector<UsmMemoryService::Update> UsmMemoryService::CaptureAt(uint64_t address) {
-  return Capture([this, address] { return AllocationLocked(address); });
+std::vector<UsmMemoryService::Update> UsmMemoryService::CaptureAt(uint64_t address,
+                                                                  bool memObjects) {
+  return Capture(
+      [this, address, memObjects] { return MemObjectsIf(memObjects, AllocationLocked(address)); });
 }
 
 bool UsmMemoryService::WrittenByKernel(
@@ -384,10 +427,43 @@ bool UsmMemoryService::WrittenByKernel(
   return Written([this, kernel] { return ReachLocked(kernel); }, queue, queueKey, event, ended);
 }
 
-bool UsmMemoryService::WrittenAt(
-    uint64_t address, cl_command_queue queue, GITSKey queueKey, cl_event event, bool ended) {
-  return Written([this, address] { return AllocationLocked(address); }, queue, queueKey, event,
-                 ended);
+bool UsmMemoryService::WrittenAt(uint64_t address,
+                                 cl_command_queue queue,
+                                 GITSKey queueKey,
+                                 cl_event event,
+                                 bool ended,
+                                 bool memObjects) {
+  return Written(
+      [this, address, memObjects] { return MemObjectsIf(memObjects, AllocationLocked(address)); },
+      queue, queueKey, event, ended);
+}
+
+void UsmMemoryService::WrittenThroughPointer(uint64_t address, uint64_t source, bool ended) {
+  const std::lock_guard lock(m_Mutex);
+  const auto it = FindLocked(address);
+  if (it != m_Allocations.end() && it->second.MemObject != 0 &&
+      (source == 0 || FindLocked(source) != it)) {
+    it->second.PointerWritten = true;
+    it->second.PointerWriteRunning |= !ended;
+    // A read of the memory meanwhile may have missed what the command wrote.
+    ++it->second.Generation;
+  }
+}
+
+bool UsmMemoryService::RehashedLocked(Allocation& allocation) {
+  if (allocation.PointerWriteRunning && !m_Failure) {
+    m_Failure = "A command that does not block wrote through a pointer to the memory of the "
+                "memory object O" +
+                std::to_string(allocation.MemObject) +
+                ", created with CL_MEM_USE_HOST_PTR, what it read from other memory, and a "
+                "command that writes the object ended before the OpenCL recorder recorded it. "
+                "The command may still write the memory then, and the replay does not write "
+                "through the pointer into the memory, so the stream could lack what the command "
+                "wrote. The OpenCL recorder does not support such writes after a command that "
+                "writes the object, without a wait for both between them.";
+  }
+  allocation.PointerWriteRunning = false;
+  return !allocation.PointerWritten;
 }
 
 std::vector<UsmMemoryService::EventRecord> UsmMemoryService::TakeEventRecords(bool releases) {
@@ -395,7 +471,7 @@ std::vector<UsmMemoryService::EventRecord> UsmMemoryService::TakeEventRecords(bo
   auto records = std::exchange(m_Kept, {});
   if (releases) {
     for (const uint64_t kept : std::exchange(m_Released, {})) {
-      records.push_back({m_Driver.CreateCommandKey(), kept, 0, nullptr});
+      records.push_back({m_Driver.CreateCommandKeys(1), kept, 0, nullptr});
     }
   }
   return records;
@@ -472,7 +548,7 @@ bool UsmMemoryService::Faulted(uint64_t address) {
   const uint64_t id = it->second.Id;
   const uint64_t generation = it->second.Generation;
   std::unique_ptr<uint8_t[]> copy;
-  if (m_HostWritesOnly && size != 0) {
+  if (m_HostWritesOnly && size != 0 && it->second.MemObject == 0) {
     copy = TakeCopyLocked(size);
   }
   lock.unlock();
@@ -494,7 +570,9 @@ bool UsmMemoryService::Faulted(uint64_t address) {
     KeepSpareLocked(std::move(copy), size);
     return false;
   }
-  it->second.Hashes = std::move(hashes);
+  if (RehashedLocked(it->second)) {
+    it->second.Hashes = std::move(hashes);
+  }
   if (copy) {
     KeepSpareLocked(std::exchange(it->second.Copy, std::move(copy)), size);
   }
@@ -519,6 +597,15 @@ std::vector<UsmMemoryService::Allocations::iterator> UsmMemoryService::Allocatio
     return {};
   }
   return {it};
+}
+
+std::vector<UsmMemoryService::Allocations::iterator> UsmMemoryService::MemObjectsIf(
+    bool memObjects, std::vector<Allocations::iterator> allocations) {
+  if (memObjects) {
+    return allocations;
+  }
+  std::erase_if(allocations, [](Allocations::iterator it) { return it->second.MemObject != 0; });
+  return allocations;
 }
 
 std::vector<UsmMemoryService::Update> UsmMemoryService::Capture(const Reach& reach) {
@@ -641,7 +728,8 @@ std::vector<UsmMemoryService::Allocations::iterator> UsmMemoryService::ReachLock
   }
   if (reach.IndirectHost || reach.IndirectShared) {
     for (auto it = m_Allocations.begin(); it != m_Allocations.end(); ++it) {
-      if (it->second.Shared ? reach.IndirectShared : reach.IndirectHost) {
+      if (it->second.MemObject == 0 &&
+          (it->second.Shared ? reach.IndirectShared : reach.IndirectHost)) {
         add(it);
       }
     }
@@ -688,7 +776,8 @@ void UsmMemoryService::Read(
       read.Reused.assign(m_Reused.begin() + from, m_Reused.end());
       read.ReusedCount = reused;
     }
-    if (read.Rehash && m_HostWritesOnly && !read.Copied && read.Size != 0) {
+    if (read.Rehash && m_HostWritesOnly && !read.Copied && read.Size != 0 &&
+        allocation.MemObject == 0) {
       read.Copy = TakeCopyLocked(read.Size);
     }
     ReadPages(lock, read);
@@ -713,11 +802,13 @@ void UsmMemoryService::ReadPages(Lock& lock, PageRead& read) {
   } else if (read.Rehash && !read.Copied) {
     HashPages(read.Address, read.Size, read.Hashes);
   } else {
+    std::vector<uint64_t> hashes(read.Hashes.size());
+    HashPages(read.Address, read.Size, hashes);
     uint8_t page[PAGE_SIZE];
     for (size_t index = 0; index < read.Hashes.size(); ++index) {
       const size_t offset = index * PAGE_SIZE;
       const size_t size = PageBytes(read.Size, index);
-      const bool same = HashPage(bytes + offset, size) == read.Hashes[index];
+      const bool same = hashes[index] == read.Hashes[index];
       if (same && read.Reused.empty()) {
         continue;
       }
@@ -752,8 +843,13 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
     return false;
   }
   if (read.Rehash) {
+    const bool rehashed = RehashedLocked(allocation);
     ++allocation.Generation;
     allocation.Stale = false;
+    if (!rehashed) {
+      KeepSpareLocked(std::move(read.Copy), read.Size);
+      return false;
+    }
     allocation.Hashes = std::move(read.Hashes);
     if (read.Copy) {
       KeepSpareLocked(std::exchange(allocation.Copy, std::move(read.Copy)), read.Size);
@@ -769,6 +865,7 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
   }
   Update update;
   update.Address = read.Address;
+  update.MemObject = allocation.MemObject;
   if (allocation.Copy) {
     size_t at = 0;
     for (const size_t index : read.Changed) {
@@ -788,14 +885,20 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
   }
   allocation.Reused = std::max(allocation.Reused, read.ReusedCount);
   allocation.Hashes = std::move(read.Hashes);
+  allocation.PointerWritten = false;
+  allocation.PointerWriteRunning = false;
   update.Events = std::move(allocation.WriterEventKeys);
   allocation.WriterEventKeys.clear();
   update.Events.insert(update.Events.end(), allocation.ReaderEventKeys.begin(),
                        allocation.ReaderEventKeys.end());
   allocation.ReaderEventKeys.clear();
   // The key of the update comes before the releases of the events it waits for.
-  if (!update.Regions.empty() && m_Driver.CreateCommandKey) {
-    update.Key = m_Driver.CreateCommandKey();
+  if (!update.Regions.empty() && m_Driver.CreateCommandKeys) {
+    const uint64_t more = update.MemObject != 0 ? 2 * update.Regions.size() : 0;
+    update.Key = m_Driver.CreateCommandKeys(1 + more);
+    for (uint64_t i = 1; i <= more; ++i) {
+      update.MoreKeys.push_back(update.Key + i);
+    }
   }
   for (const uint64_t kept : update.Events) {
     ReleaseKeptLocked(kept);
@@ -1012,10 +1115,10 @@ void UsmMemoryService::CheckMissedFaultsLocked() {
 }
 
 uint64_t UsmMemoryService::KeepLocked(GITSKey queueKey, cl_event event, size_t uses) {
-  if (!m_Driver.CreateCommandKey) {
+  if (!m_Driver.CreateCommandKeys) {
     return 0;
   }
-  const uint64_t key = m_Driver.CreateCommandKey();
+  const uint64_t key = m_Driver.CreateCommandKeys(1);
   m_Kept.push_back({key, 0, queueKey, event});
   m_KeptUses[key] = uses;
   return key;

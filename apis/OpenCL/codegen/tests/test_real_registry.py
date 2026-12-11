@@ -382,6 +382,10 @@ class RealRegistryTest(unittest.TestCase):
                                                     'the command: clCreateBuffer'):
                 generate_recorder_files(self.commands, self.capture, Path(directory),
                                         usm_capture_points={'clCreateBuffer': 'Capture();'})
+        # A pointer into the memory of a memory object does not use the object.
+        for name, statement in USM_CAPTURE_POINTS.items():
+            if statement.startswith('CaptureUsmAt('):
+                self.assertNotIn('command_queue', statement, name)
         custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
         for function, statement in (('RecordCopy', 'CaptureUsmAt(src_ptr);'),
                                     ('Wrapper_clEnqueueWriteImage', 'CaptureUsmAt(ptr);'),
@@ -399,12 +403,17 @@ class RealRegistryTest(unittest.TestCase):
                 self.assertLess(body.index(f'    {statement}\n'),
                                 body.index('CreateCommandKey()'), name)
         custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
-        for name, argument in (('clEnqueueMapBuffer', 'buffer'), ('clEnqueueMapImage', 'image'),
-                               ('clEnqueueUnmapMemObject', 'memobj'),
-                               ('clEnqueueWriteImage', 'image')):
+        for name, statement in (
+                ('clEnqueueMapBuffer',
+                 'CaptureHostPtrOf("clEnqueueMapBuffer", command_queue, buffer);'),
+                ('clEnqueueMapImage',
+                 'CaptureHostPtrOf("clEnqueueMapImage", command_queue, image);'),
+                ('clEnqueueUnmapMemObject',
+                 'CheckHostPtrOf("clEnqueueUnmapMemObject", command_queue, memobj);'),
+                ('clEnqueueWriteImage',
+                 'CaptureHostPtrOf("clEnqueueWriteImage", command_queue, image);')):
             body = custom[custom.index(f'Wrapper_{name}('):]
-            self.assertLess(body.index(f'CheckHostPtrOf("{name}", {argument});'),
-                            body.index('CreateCommandKey()'), name)
+            self.assertLess(body.index(statement), body.index('CreateCommandKey()'), name)
         # Every recorded enqueue that takes a memory object the application may have created
         # with CL_MEM_USE_HOST_PTR; objects shared with other APIs cannot be such objects.
         custom_names = {'clEnqueueMapBuffer', 'clEnqueueMapImage', 'clEnqueueUnmapMemObject',

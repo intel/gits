@@ -252,6 +252,14 @@ a system with more memory. Set to `false`, the option records each page the host
 with what a device wrote to it; the replay then writes the recorded values over the results of
 its own commands, which can hide them.
 
+The memory of a buffer or image created with `CL_MEM_USE_HOST_PTR`, which the recorder follows in
+contexts whose devices all share memory with the host (see below), is recorded by whole pages
+also with this option: kernels often write such memory whole, and copies of it would make each
+wait take several times as long. The recorder compares it on all cores at each wait after a
+command that may write it and before each command that uses it, which takes about 35 ms per GiB
+each time on a system with a UHD 770, so an application that waits after each kernel that uses a
+large buffer records more slowly than it runs.
+
 ## Addresses in memory
 
 Memory gets other addresses in the replay, and the application may store addresses in memory.
@@ -283,9 +291,17 @@ stream recorded (`Common.Recorder.Enabled` set to `false`), it logs a warning in
 - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host or shared USM or in
   fine-grained SVM, which commands and the host both write;
 - at the first command that uses a buffer or image created with `CL_MEM_USE_HOST_PTR` in other
-  memory of the host, on a device that shares memory with the host, if the application wrote
-  the memory without a command since it created the object: the device sees those writes, and
-  the stream holds the memory as it was when the object was created;
+  memory of the host, in a context where only some devices share memory with the host, if the
+  application wrote the memory without a command since it created the object: the replay of
+  those writes would show them to all devices. In a context whose devices all share memory with
+  the host, what the application writes is recorded as writes to the object before each command
+  that uses it, unless the driver works on a copy of the memory, as for an image or for
+  memory it cannot use in place; devices that do not share memory work on the copy made when
+  the object was created, as the stream holds it;
+- at the first command after such a write that uses an object created with
+  `CL_MEM_USE_HOST_PTR` and `CL_MEM_HOST_READ_ONLY` or `CL_MEM_HOST_NO_ACCESS`, in a context whose
+  devices all share memory with the host: the stream would replay the write as a write to the
+  object, which the host may not write;
 - on a device with fine-grained system SVM (`CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`), where the
   application lets kernels use any memory of the host, or passes an address in no allocation of
   SVM or USM to a kernel or a command that takes such addresses.
@@ -311,7 +327,8 @@ back the addresses of the stream before it hashes them.
   SVM with atomics, is not recorded.
 - Fine-grained system SVM is not recorded.
 - What the host writes to the memory of a buffer or image created with `CL_MEM_USE_HOST_PTR`
-  without a command, after the first command that uses it, is not recorded.
+  without a command is recorded only in contexts whose devices all share memory with the host,
+  and not while a command that writes the object runs.
 - Numbers that look like addresses are translated too, and addresses stored in another form,
   such as offsets, are not.
 - Streams recorded by earlier builds of this backend end where those builds stopped at memory

@@ -29,9 +29,9 @@ namespace gits::opencl {
 // The calls of the driver UsmMemoryService makes, and the keys it takes in the stream, which a
 // test replaces.
 struct UsmDriver {
-  // A new key of a command in the stream. Without it the service records no events
-  // (EventRecord), and its updates have no keys.
-  std::function<uint64_t()> CreateCommandKey;
+  // The first of `count` new keys of commands in the stream, in a row. Without it the service
+  // records no events (EventRecord), and its updates have no keys.
+  std::function<uint64_t(uint64_t count)> CreateCommandKeys;
   // Whether the command of `event` ended, completed or failed; not if the driver does not
   // report its status.
   std::function<bool(cl_event)> Ended;
@@ -92,7 +92,8 @@ struct UsmDriver {
 // calls Waited before the application's callback of an event runs, so what the device wrote is
 // not recorded even if the callback writes the same page. Otherwise a callback is not followed,
 // and the next update holds the whole pages the device and the host wrote. An allocation no
-// device wrote has no copy, and its changed pages are recorded whole.
+// device wrote has no copy, and its changed pages are recorded whole, as are those of memory
+// objects (see below).
 //
 // Addresses allocated again (Placed): the player translates an address when it writes the word,
 // to the allocation at that address then. Once memory is allocated where earlier memory was, a
@@ -127,6 +128,26 @@ struct UsmDriver {
 // CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and CL_KERNEL_EXEC_INFO_SVM_PTRS, and all host or all shared
 // allocations if CL_KERNEL_EXEC_INFO_INDIRECT_HOST_ACCESS_INTEL or
 // CL_KERNEL_EXEC_INFO_INDIRECT_SHARED_ACCESS_INTEL is set. Kernels are known by their keys.
+//
+// Memory of memory objects (AllocatedForMemObject): the memory of the host a memory object was
+// created with (CL_MEM_USE_HOST_PTR) on devices that share memory with the host is kept as an
+// allocation of the object, whose pages are hashed at once, as the stream holds them when the
+// object is created. Its updates name the object (Update::MemObject), which the stream writes
+// to on a queue, so only the capture points that have one reach it. It is no memory of the
+// stream at an address: Contains, AllocationAt and the indirect accesses of kernels leave it out.
+// A command that writes through a pointer into it, such as a read into the memory, writes it as
+// the host does, which the replay does not, so WrittenAt leaves it out unless the command writes
+// the object: the next capture point records what the command wrote. A sync point of a writer of
+// the object before that capture point keeps the hashes then, so that capture point records the
+// changed pages, what the writer wrote as well; it stops the recording if the command does not
+// block, as it may still write (WrittenThroughPointer).
+// It has no copy even with host writes only, and its changed pages are recorded whole: such
+// memory is often large and written whole by each kernel, and copying it at each sync point
+// would take several times as long as hashing it.
+//
+// Large allocations are hashed on all cores, about twice as fast as on one: an application that
+// waits after each kernel has its memory hashed twice per kernel, after the kernel and before the
+// next one, which takes about 35 ms per GiB each on a system with a UHD 770 (i9-14900K).
 class UsmMemoryService {
 public:
   // Constructed by the first call that asks for it and never destroyed: other threads may
@@ -161,6 +182,11 @@ public:
   // memory, was allocated at the `size` bytes at `address` (see above). Allocated calls it too.
   void Placed(uint64_t address, size_t size);
 
+  // The `size` bytes at `address` are the memory of the memory object `memObject` (see above).
+  // Returns the identity of the allocation, for Freed, or 0, keeping nothing, if the bytes
+  // overlap a kept allocation.
+  uint64_t AllocatedForMemObject(uint64_t address, size_t size, GITSKey memObject);
+
   // The memory at `address` was freed. No-op for an address at which no allocation starts.
   void Freed(uint64_t address);
 
@@ -191,9 +217,15 @@ public:
 
   // What the host wrote to an allocation.
   struct Update {
-    // The key of the command in the stream (see UsmDriver::CreateCommandKey).
+    // The key of the command in the stream (see UsmDriver::CreateCommandKeys).
     uint64_t Key{};
+    // Of the memory of a memory object, the keys of the commands after the first that write the
+    // update, two for each region, which follow Key so that no command of another thread comes
+    // between them in the stream.
+    std::vector<uint64_t> MoreKeys;
     uint64_t Address{};
+    // The memory object of the memory, 0 for unified shared memory (see above).
+    GITSKey MemObject{};
     // The events, by their keys in the stream, of the commands that may have written the memory
     // too (see above).
     std::vector<uint64_t> Events;
@@ -205,19 +237,34 @@ public:
   };
 
   // The updates of the allocations `kernel` reaches, and of the allocation the byte at
-  // `address` is in, at a capture point. An allocation with no changed page has none.
-  std::vector<Update> CaptureKernel(GITSKey kernel);
-  std::vector<Update> CaptureAt(uint64_t address);
+  // `address` is in, at a capture point. An allocation with no changed page has none. The
+  // memory of memory objects is left out unless `memObjects`.
+  std::vector<Update> CaptureKernel(GITSKey kernel, bool memObjects = false);
+  std::vector<Update> CaptureAt(uint64_t address, bool memObjects = false);
 
   // A command of `queue`, whose key is `queueKey`, that may write the allocations `kernel`
   // reaches, or the allocation at `address`, was enqueued. `event` is the event of the command,
   // or null if the application asked for none; the service then enqueues a marker after the
-  // command. If `ended`, the command ended before the call returned, as a blocking one does.
-  // Returns false if the driver refused the marker.
+  // command. If `ended`, the command ended before the call returned, as a blocking one does. The
+  // memory of memory objects is left out of WrittenAt unless `memObjects`, for a command that
+  // writes the object (see above). Returns false if the driver refused the marker.
   bool WrittenByKernel(
       GITSKey kernel, cl_command_queue queue, GITSKey queueKey, cl_event event, bool ended);
-  bool WrittenAt(
-      uint64_t address, cl_command_queue queue, GITSKey queueKey, cl_event event, bool ended);
+  bool WrittenAt(uint64_t address,
+                 cl_command_queue queue,
+                 GITSKey queueKey,
+                 cl_event event,
+                 bool ended,
+                 bool memObjects = false);
+
+  // A command wrote, through a pointer, to the memory at `address` what it read from the memory
+  // at `source`, 0 for none; `ended` if it ended before the call returned, as a blocking one
+  // does. Into the memory of a memory object it writes as the host does (see above), which a sync
+  // point that takes the memory as its writers left it would hide: the sync point keeps the
+  // hashes instead, or, if the command did not end, the recording stops (Failure), unless a
+  // capture point recorded the memory before. A command that reads the same allocation, as a
+  // read of an object into its own memory, writes back what the writers left, and is left out.
+  void WrittenThroughPointer(uint64_t address, uint64_t source, bool ended);
 
   // A command of `queue`, whose key is `queueKey`, that does not block and reads the allocation
   // at `address`, was enqueued (see Readers above). `event` is as for WrittenAt. Returns false if
@@ -272,6 +319,8 @@ private:
   struct Allocation {
     size_t Size{};
     bool Shared{};
+    // See AllocatedForMemObject; 0 for unified shared memory.
+    GITSKey MemObject{};
     // See AllocationAt.
     uint64_t Id{};
     std::vector<uint64_t> Hashes;
@@ -283,6 +332,11 @@ private:
     // Whether the commands that may have written the allocation ended since it was last hashed,
     // so that it is to be hashed again rather than compared (see above).
     bool Stale{};
+    // Whether a command wrote through a pointer to the memory of a memory object what it read
+    // from other memory since a capture point last recorded it, and whether such a command did
+    // not end before its call returned (see WrittenThroughPointer).
+    bool PointerWritten{};
+    bool PointerWriteRunning{};
     // The number of times memory was allocated again (m_Reused) that its words were checked for.
     uint64_t Reused{};
     std::vector<PendingCommand> Pending;
@@ -346,6 +400,9 @@ private:
   void PlacedLocked(uint64_t address, size_t size);
   // The allocation the byte at `address` is in, if any.
   std::vector<Allocations::iterator> AllocationLocked(uint64_t address);
+  // `allocations`, without the memory of memory objects unless `memObjects`.
+  static std::vector<Allocations::iterator> MemObjectsIf(
+      bool memObjects, std::vector<Allocations::iterator> allocations);
   std::vector<Allocations::iterator> ReachLocked(GITSKey kernel);
   std::vector<Update> Capture(const Reach& reach);
   // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `capture`, adds
@@ -354,8 +411,14 @@ private:
   // Reads the pages of `read` without the lock.
   void ReadPages(Lock& lock, PageRead& read);
   // Keeps `read`, adding an update to `updates`; returns false if another thread hashed the
-  // allocation again since the read started.
+  // allocation again since the read started, or if it is to be compared after a rehash that kept
+  // the hashes.
   bool KeepReadLocked(PageRead& read, std::vector<Update>& updates);
+  // Whether the hashes of `allocation` take its memory as its writers left it: not if a command
+  // wrote through a pointer into it since the last capture point (WrittenThroughPointer), whose
+  // pages the next capture point records then. Records the failure if such a command may still
+  // write.
+  bool RehashedLocked(Allocation& allocation);
   bool Written(
       const Reach& reach, cl_command_queue queue, GITSKey queueKey, cl_event event, bool ended);
   // The event the service holds for a command of `queue` that does not block: a reference to
@@ -387,7 +450,7 @@ private:
   // One use of `event` ended; the service releases it after the last one (m_Unreferenced).
   void DropLocked(cl_event event);
   // Records that the stream holds the event of a command of `queueKey`, `event`, or null for a
-  // marker, for `uses` pending commands; returns its key, 0 without CreateCommandKey.
+  // marker, for `uses` pending commands; returns its key, 0 without CreateCommandKeys.
   uint64_t KeepLocked(GITSKey queueKey, cl_event event, size_t uses);
   // One use of the event `kept` ended; records its release after the last one.
   void ReleaseKeptLocked(uint64_t kept);

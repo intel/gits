@@ -288,10 +288,13 @@ bool ReleaseHandle(const HandleArgument<T>& arg) {
     handleMap.RemoveKey<T>(parent);
   }
   if constexpr (std::is_same_v<T, cl_mem>) {
-    auto& hostPtrObjects = HostPtrObjectService::Get();
-    hostPtrObjects.Released(arg.Key);
-    if (parent != 0) {
-      hostPtrObjects.Released(parent);
+    for (const GITSKey released : {arg.Key, parent}) {
+      if (released == 0) {
+        continue;
+      }
+      if (const auto forgotten = HostPtrObjectService::Get().Released(released)) {
+        UsmMemoryService::Get().Freed(forgotten->Address, forgotten->Allocation);
+      }
     }
   }
   return true;

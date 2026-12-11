@@ -15,6 +15,8 @@
 #include "configurator.h"
 #include "extensionFunctions.h"
 #include "handleMapService.h"
+#include "hostPtrMemoryCapture.h"
+#include "hostPtrObjectService.h"
 #include "recorderWrappers.h"
 #include "svmService.h"
 #include "usmMemoryService.h"
@@ -69,14 +71,19 @@ bool HostWritesOnly() {
   return Configurator::Get().opencl.recorder.usmHostWritesOnly;
 }
 
-// Gives the layers a UsmMemoryUpdateCommand for each of `updates`, at the key it took, and the
+// Gives the layers a UsmMemoryUpdateCommand for each of `updates`, at the key it took, or the
+// writes of `queue` of the update of a memory object (RecordMemObjectUpdate), and the
 // UsmWriterEventCommands that came with them. A stream being recorded stops before updates
 // that may hold what a device wrote (UsmMemoryService::Failure).
-void Record(std::vector<UsmMemoryService::Update> updates) {
+void Record(std::vector<UsmMemoryService::Update> updates, cl_command_queue queue = nullptr) {
   if (const auto failure = UsmMemoryService::Get().Failure()) {
     throw std::runtime_error(*failure + " The recording stops here.");
   }
   for (auto& update : updates) {
+    if (update.MemObject != 0) {
+      RecordMemObjectUpdate(std::move(update), queue);
+      continue;
+    }
     UsmMemoryUpdateCommand command(GetCurrentThreadId());
     command.m_Key = update.Key;
     command.m_Address = update.Address;
@@ -211,6 +218,16 @@ cl_event EventOf(const CommandT& command) {
                                                                     : nullptr;
 }
 
+// The memory of the host `object` uses, if UsmMemoryService follows it; otherwise 0.
+uint64_t FollowedMemoryOf(const HandleArgument<cl_mem>& object) {
+  auto& objects = HostPtrObjectService::Get();
+  if (!objects.HasObjects()) {
+    return 0;
+  }
+  const auto memory = objects.Find(object.Key);
+  return memory && memory->Followed ? memory->Address : 0;
+}
+
 void RefuseWithoutMarker(const char* command) {
   RefuseForStream(command,
                   std::string("The OpenCL driver refused the marker the recorder enqueues after ") +
@@ -270,23 +287,26 @@ public:
     WrittenByKernel("clEnqueueTask", command);
   }
   void Post(clEnqueueReadBufferCommand& command) override {
-    WrittenAt("clEnqueueReadBuffer", command, command.m_ptr.Value, command.m_blocking_read.Value);
+    WrittenAt("clEnqueueReadBuffer", command, command.m_ptr.Value, command.m_blocking_read.Value,
+              FollowedMemoryOf(command.m_buffer));
   }
   void Post(clEnqueueReadBufferRectCommand& command) override {
     WrittenAt("clEnqueueReadBufferRect", command, command.m_ptr.Value,
-              command.m_blocking_read.Value);
+              command.m_blocking_read.Value, FollowedMemoryOf(command.m_buffer));
   }
   void Post(clEnqueueReadImageCommand& command) override {
-    WrittenAt("clEnqueueReadImage", command, command.m_ptr.Value, command.m_blocking_read.Value);
+    WrittenAt("clEnqueueReadImage", command, command.m_ptr.Value, command.m_blocking_read.Value,
+              FollowedMemoryOf(command.m_image));
   }
   void Post(clEnqueueSVMMemcpyCommand& command) override {
     ReadFrom("clEnqueueSVMMemcpy", command, command.m_src_ptr.Value, command.m_blocking_copy.Value);
-    WrittenAt("clEnqueueSVMMemcpy", command, command.m_dst_ptr.Value,
-              command.m_blocking_copy.Value);
+    WrittenAt("clEnqueueSVMMemcpy", command, command.m_dst_ptr.Value, command.m_blocking_copy.Value,
+              command.m_src_ptr.Value);
   }
   void Post(clEnqueueMemcpyINTELCommand& command) override {
     ReadFrom("clEnqueueMemcpyINTEL", command, command.m_src_ptr.Value, command.m_blocking.Value);
-    WrittenAt("clEnqueueMemcpyINTEL", command, command.m_dst_ptr.Value, command.m_blocking.Value);
+    WrittenAt("clEnqueueMemcpyINTEL", command, command.m_dst_ptr.Value, command.m_blocking.Value,
+              command.m_src_ptr.Value);
   }
   void Post(clEnqueueSVMMemFillCommand& command) override {
     WrittenAt("clEnqueueSVMMemFill", command, command.m_svm_ptr.Value, CL_FALSE);
@@ -299,6 +319,9 @@ public:
   }
 
   void Post(clEnqueueWriteBufferCommand& command) override {
+    if (RecordsMemObjectUpdate()) {
+      return;
+    }
     ReadFrom("clEnqueueWriteBuffer", command, command.m_ptr.Value, command.m_blocking_write.Value);
     WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS &&
                          command.m_blocking_write.Value != CL_FALSE);
@@ -310,6 +333,9 @@ public:
                          command.m_blocking_write.Value != CL_FALSE);
   }
   void Post(clEnqueueWriteImageCommand& command) override {
+    if (RecordsMemObjectUpdate()) {
+      return;
+    }
     ReadFrom("clEnqueueWriteImage", command, command.m_ptr.Value, command.m_blocking_write.Value);
     WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS &&
                          command.m_blocking_write.Value != CL_FALSE);
@@ -328,7 +354,9 @@ public:
     WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS);
   }
   void Post(BlockingCallReturnedCommand&) override {
-    RecordWriterEvents(true);
+    if (!RecordsMemObjectUpdate()) {
+      RecordWriterEvents(true);
+    }
   }
   void Post(clWaitForEventsCommand& command) override {
     WaitedIf(command.m_Return.Value == CL_SUCCESS);
@@ -382,10 +410,19 @@ private:
     RecordWriterEvents(true);
   }
 
+  // `command` writes through a pointer to `address` what it read from the memory at `source`, 0
+  // for none.
   template <typename CommandT>
-  void WrittenAt(const char* name, const CommandT& command, uint64_t address, cl_bool blocking) {
+  void WrittenAt(const char* name,
+                 const CommandT& command,
+                 uint64_t address,
+                 cl_bool blocking,
+                 uint64_t source = 0) {
     if (command.m_Return.Value != CL_SUCCESS || !m_Usm.HasAllocations()) {
       return;
+    }
+    if (HostPtrObjectService::Get().HasObjects()) {
+      m_Usm.WrittenThroughPointer(address, source, blocking != CL_FALSE);
     }
     if (!m_Usm.WrittenAt(address, command.m_command_queue.Value, command.m_command_queue.Key,
                          EventOf(command), blocking != CL_FALSE)) {
@@ -428,7 +465,9 @@ private:
 
 UsmDriver RealDriver() {
   UsmDriver driver;
-  driver.CreateCommandKey = [] { return CaptureManager::Get().CreateCommandKey(); };
+  driver.CreateCommandKeys = [](uint64_t count) {
+    return CaptureManager::Get().CreateCommandKeys(count);
+  };
   driver.Ended = [](cl_event event) {
     cl_int status = CL_COMPLETE;
     const cl_int result = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire)(
@@ -502,20 +541,59 @@ void WatchUsmAccesses() {
 
 } // namespace
 
-void CaptureUsmOfKernel(cl_kernel kernel) {
+bool QueueOfContext(cl_command_queue queue, cl_context context) {
+  cl_context queueContext = nullptr;
+  return queue != nullptr && context != nullptr &&
+         g_DispatchTable.clGetCommandQueueInfo.load(std::memory_order_acquire)(
+             queue, CL_QUEUE_CONTEXT, sizeof(queueContext), &queueContext, nullptr) == CL_SUCCESS &&
+         queueContext == context;
+}
+
+void CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue) {
   if (!Tracking()) {
     return;
   }
   const GITSKey key = HandleMapService::Get().TryGetKey(kernel);
-  if (key != 0) {
-    Record(UsmMemoryService::Get().CaptureKernel(key));
+  if (key == 0) {
+    return;
+  }
+  cl_context context = nullptr;
+  if (queue != nullptr && HostPtrObjectService::Get().HasObjects()) {
+    g_DispatchTable.clGetKernelInfo.load(std::memory_order_acquire)(
+        kernel, CL_KERNEL_CONTEXT, sizeof(context), &context, nullptr);
+  }
+  const bool memObjects = QueueOfContext(queue, context);
+  Record(UsmMemoryService::Get().CaptureKernel(key, memObjects), memObjects ? queue : nullptr);
+}
+
+void CaptureUsmAt(const void* address, cl_command_queue queue) {
+  if (address != nullptr && Tracking()) {
+    Record(UsmMemoryService::Get().CaptureAt(AddressOf(address), queue != nullptr), queue);
   }
 }
 
-void CaptureUsmAt(const void* address) {
-  if (address != nullptr && Tracking()) {
-    Record(UsmMemoryService::Get().CaptureAt(AddressOf(address)));
+void UsmWrittenAt(const char* command,
+                  uint64_t address,
+                  cl_command_queue queue,
+                  GITSKey queueKey,
+                  cl_event event,
+                  bool blocking) {
+  auto& usm = UsmMemoryService::Get();
+  if (!usm.WrittenAt(address, queue, queueKey, event, blocking, true)) {
+    RefuseWithoutMarker(command);
   }
+  RecordWriterEvents(!blocking);
+}
+
+void UsmReadByCommandAt(const char* command,
+                        uint64_t address,
+                        cl_command_queue queue,
+                        GITSKey queueKey,
+                        cl_event event) {
+  if (!UsmMemoryService::Get().ReadByCommandAt(address, queue, queueKey, event)) {
+    RefuseWithoutMarker(command);
+  }
+  RecordWriterEvents(true);
 }
 
 void CaptureUsmOfMemObject(const char* command, cl_mem_flags flags, const void* hostPtr) {

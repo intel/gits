@@ -448,7 +448,7 @@ void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
                           num_events_in_wait_list, event_wait_list, event, errcode_ret);
     }
     CaptureManager& manager = CaptureManager::Get();
-    CheckHostPtrOf("clEnqueueMapBuffer", buffer);
+    CaptureHostPtrOf("clEnqueueMapBuffer", command_queue, buffer);
     const uint64_t key = manager.CreateCommandKey();
     clEnqueueMapBufferCommand command(GetCurrentThreadId(), command_queue, buffer, blocking_map,
                                       map_flags, offset, size, num_events_in_wait_list,
@@ -508,7 +508,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
     }
     CaptureManager& manager = CaptureManager::Get();
     CaptureUsmAt(ptr);
-    CheckHostPtrOf("clEnqueueWriteImage", image);
+    CaptureHostPtrOf("clEnqueueWriteImage", command_queue, image);
     const uint64_t key = manager.CreateCommandKey();
     clEnqueueWriteImageCommand command(GetCurrentThreadId(), command_queue, image, blocking_write,
                                        origin, region, input_row_pitch, input_slice_pitch, ptr,
@@ -559,7 +559,7 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
                           event_wait_list, event, errcode_ret);
     }
     CaptureManager& manager = CaptureManager::Get();
-    CheckHostPtrOf("clEnqueueMapImage", image);
+    CaptureHostPtrOf("clEnqueueMapImage", command_queue, image);
     const uint64_t key = manager.CreateCommandKey();
     clEnqueueMapImageCommand command(GetCurrentThreadId(), command_queue, image, blocking_map,
                                      map_flags, origin, region, num_events_in_wait_list,
@@ -616,7 +616,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queu
                           event_wait_list, event);
     }
     CaptureManager& manager = CaptureManager::Get();
-    CheckHostPtrOf("clEnqueueUnmapMemObject", memobj);
+    CheckHostPtrOf("clEnqueueUnmapMemObject", command_queue, memobj);
     const uint64_t key = manager.CreateCommandKey();
     clEnqueueUnmapMemObjectCommand command(GetCurrentThreadId(), command_queue, memobj, mapped_ptr,
                                            num_events_in_wait_list, event_wait_list);

@@ -15,6 +15,7 @@
 #include "usmMemoryService.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -205,6 +206,76 @@ void TestHostPtrObjects() {
   ReleaseHandle(subBuffer);
   Check("the last release of the sub-buffer forgets the memory",
         !kept.Find(601) && !kept.Find(602));
+}
+
+void TestHostPtrFollowedObjects() {
+  HostPtrObjectService objects;
+  const auto handle = reinterpret_cast<cl_mem>(uintptr_t{0x9000});
+  objects.Created(20, {handle, 0x30000, 4096, 7, std::nullopt});
+  objects.Derived(21, 20, 1024);
+  const auto sub = objects.Find(21);
+  Check("a sub-buffer of a followed buffer is followed at its offset",
+        sub && sub->Followed && sub->Handle == handle && sub->Address == 0x30000 &&
+            sub->Offset == 1024 && !sub->Image);
+  Check("followed memory is not checked", !objects.TakeUnchecked(21));
+
+  HostImageLayout layout;
+  layout.Type = CL_MEM_OBJECT_IMAGE2D;
+  objects.Created(22, {handle, 0x40000, 64, 8, layout});
+  Check("a followed image keeps its layout",
+        objects.Find(22)->Image && objects.Find(22)->Image->Type == CL_MEM_OBJECT_IMAGE2D);
+  const auto ignored = objects.DeviceIgnoresHostWrites(22);
+  const auto image = objects.Find(22);
+  Check("memory whose writes the device ignores is no longer followed, nor checked",
+        ignored && ignored->Address == 0x40000 && ignored->Allocation == 8 && image &&
+            !image->Followed && !objects.TakeUnchecked(22) && !objects.DeviceIgnoresHostWrites(22));
+  const auto released = objects.Released(20);
+  Check("the release of a followed object gives its memory to forget",
+        released && released->Address == 0x30000 && released->Allocation == 7 && !objects.Find(21));
+  Check("that of an object no longer followed gives nothing", !objects.Released(22));
+}
+
+// Whether `write` writes `region` at `origin` with the pitches, from the `size` bytes at
+// `offset`.
+bool SameWrite(const std::optional<HostImageWrite>& write,
+               std::array<size_t, 3> origin,
+               std::array<size_t, 3> region,
+               size_t rowPitch,
+               size_t slicePitch,
+               uint64_t offset,
+               size_t size) {
+  return write && write->Origin == origin && write->Region == region &&
+         write->RowPitch == rowPitch && write->SlicePitch == slicePitch &&
+         write->Offset == offset && write->Size == size;
+}
+
+void TestCoveringImageWrites() {
+  HostImageLayout image1D{CL_MEM_OBJECT_IMAGE1D, 8, 0, 0, 0, 4, 32, 32};
+  Check("the pixels of a 1D image that hold the bytes are written",
+        SameWrite(CoveringImageWrite(image1D, 5, 6), {1, 0, 0}, {2, 1, 1}, 0, 0, 4, 8));
+  Check("bytes after the last pixel are in none", !CoveringImageWrite(image1D, 32, 4));
+
+  // Rows of 4 pixels of 4 bytes, each followed by 16 bytes of padding.
+  HostImageLayout image2D{CL_MEM_OBJECT_IMAGE2D, 4, 3, 0, 0, 4, 32, 96};
+  Check("the row of a 2D image that holds the bytes is written whole",
+        SameWrite(CoveringImageWrite(image2D, 40, 4), {0, 1, 0}, {4, 1, 1}, 32, 0, 32, 16));
+  Check("the rows bytes run over are written",
+        SameWrite(CoveringImageWrite(image2D, 20, 20), {0, 0, 0}, {4, 2, 1}, 32, 0, 0, 48));
+  Check("bytes in the padding of a row are in none",
+        !CoveringImageWrite(image2D, 20, 4) && !CoveringImageWrite(image2D, 90, 100));
+
+  HostImageLayout array1D{CL_MEM_OBJECT_IMAGE1D_ARRAY, 2, 0, 0, 3, 4, 8, 16};
+  Check("the image of a 1D array that holds the bytes is written",
+        SameWrite(CoveringImageWrite(array1D, 17, 1), {0, 1, 0}, {2, 1, 1}, 0, 16, 16, 8));
+
+  // Slices of 2 rows of 16 bytes, each followed by 16 bytes of padding.
+  HostImageLayout image3D{CL_MEM_OBJECT_IMAGE3D, 2, 2, 3, 0, 4, 16, 48};
+  Check("the row of one slice of a 3D image that holds the bytes is written",
+        SameWrite(CoveringImageWrite(image3D, 66, 1), {0, 1, 1}, {2, 1, 1}, 16, 0, 64, 8));
+  Check("the slices bytes run over are written whole",
+        SameWrite(CoveringImageWrite(image3D, 40, 20), {0, 0, 0}, {2, 2, 2}, 16, 48, 0, 72));
+  Check("bytes in the padding of a row of a slice are in none",
+        !CoveringImageWrite(image3D, 30, 4));
 }
 
 // Threads retain and release one object the application holds a reference to: the object
@@ -545,6 +616,8 @@ void TestProgramBinarySources() {
 // references the service holds are counted.
 struct FakeUsmDriver {
   uint64_t NextKey = 1;
+  // The number of keys of each request, in order.
+  std::vector<uint64_t> KeyRequests;
   std::map<uintptr_t, bool> Ended;
   std::map<uintptr_t, uintptr_t> Queues;
   std::map<uintptr_t, int> References;
@@ -559,7 +632,12 @@ struct FakeUsmDriver {
 
   UsmDriver Get() {
     UsmDriver driver;
-    driver.CreateCommandKey = [this] { return NextKey++; };
+    driver.CreateCommandKeys = [this](uint64_t count) {
+      KeyRequests.push_back(count);
+      const uint64_t first = NextKey;
+      NextKey += count;
+      return first;
+    };
     driver.Ended = [this](cl_event event) {
       Called();
       return Ended[Id(event)];
@@ -1228,6 +1306,196 @@ void TestUsmFreeOfAnotherAllocation() {
         !usm.Contains(address) && usm.AllocationAt(address) == 0 && !usm.HasAllocations());
 }
 
+void TestUsmMemoryOfMemObjects() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  UsmMemoryService usm;
+  std::vector<uint8_t> memory(2 * PAGE);
+  memory[5] = 1;
+  const uint64_t address = AddressOf(memory);
+  const uint64_t id = usm.AllocatedForMemObject(address, memory.size(), 40);
+  Check("the memory of a memory object is hashed when the object is created",
+        id != 0 && usm.CaptureAt(address, true).empty());
+  Check("memory another memory object uses is refused",
+        usm.AllocatedForMemObject(AddressOf(memory, PAGE), 16, 41) == 0);
+  Check("the memory of a memory object is no unified shared memory",
+        !usm.Contains(address) && usm.AllocationAt(address) == 0);
+
+  memory[PAGE + 1] = 2;
+  Check("capture points of unified shared memory leave it out", usm.CaptureAt(address).empty());
+  const auto updates = usm.CaptureAt(address, true);
+  Check("a capture point of memory objects records what the host wrote, with the object",
+        Regions(updates) == std::vector<std::pair<uint64_t, size_t>>{{PAGE, PAGE}} &&
+            updates[0].MemObject == 40 && updates[0].Address == address);
+
+  usm.SetKernelArg(5, 0, AddressOf(memory, 16));
+  memory[0] = 3;
+  Check("a kernel argument set to the memory reaches it only for memory objects",
+        usm.CaptureKernel(5).empty() && Regions(usm.CaptureKernel(5, true)) ==
+                                            std::vector<std::pair<uint64_t, size_t>>{{0, PAGE}});
+
+  usm.Freed(address, id);
+  memory[1] = 4;
+  Check("the memory of a released object is not captured",
+        usm.CaptureAt(address, true).empty() && !usm.HasAllocations());
+
+  // The last release of a sub-buffer of a followed buffer forgets the memory of both.
+  auto& kept = HostPtrObjectService::Get();
+  auto& service = UsmMemoryService::Get();
+  const auto buffer = Object<cl_mem>(0x7600, 603);
+  const auto subBuffer = Object<cl_mem>(0x7700, 604);
+  Create(buffer);
+  Create(subBuffer);
+  HoldParent(subBuffer, buffer);
+  kept.Created(603, {buffer.Value, address, memory.size(),
+                     service.AllocatedForMemObject(address, memory.size(), 603), std::nullopt});
+  kept.Derived(604, 603, PAGE);
+  ReleaseHandle(buffer);
+  ReleaseHandle(subBuffer);
+  const uint64_t again = service.AllocatedForMemObject(address, memory.size(), 605);
+  Check("the last release of a followed object forgets its memory",
+        !kept.Find(603) && !kept.Find(604) && again != 0);
+  service.Freed(address, again);
+}
+
+// With host writes only, the memory of a memory object has no copy, which the limit of 0 bytes
+// would refuse: what the host wrote after a sync point is recorded by whole pages. Memory of over
+// 1024 pages is hashed on all cores.
+void TestUsmMemoryOfMemObjectsByPages() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  constexpr size_t PAGES = 1100;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  usm.SetHostWritesOnly(true, 0);
+  std::vector<uint8_t> memory(PAGES * PAGE + 20);
+  const uint64_t address = AddressOf(memory);
+  const uint64_t id = usm.AllocatedForMemObject(address, memory.size(), 40);
+  usm.SetKernelArg(5, 0, address);
+  memory[700 * PAGE + 3] = 1;
+  memory[PAGES * PAGE + 19] = 1;
+  Check("the pages of a large memory of a memory object are hashed",
+        Regions(usm.CaptureKernel(5, true)) == Spans{{700 * PAGE, PAGE}, {PAGES * PAGE, 20}});
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  std::fill_n(&memory[100], 8, uint8_t{0xAA});
+  memory[PAGES * PAGE + 4] = 0xBB;
+  driver.Ended[1000] = true;
+  usm.Waited();
+  memory[200] = 2;
+  const auto updates = usm.CaptureKernel(5, true);
+  Check("what the host wrote to the memory of a memory object is recorded by pages, uncopied",
+        Regions(updates) == Spans{{0, PAGE}} && updates[0].Regions[0].Data[100] == 0xAA &&
+            updates[0].Regions[0].Data[200] == 2 && !usm.Failure());
+  usm.Freed(address, id);
+}
+
+// An update of the memory of a memory object takes the keys of all its commands in one request,
+// two for each region, so that no other thread takes keys between them. A command that writes
+// through a pointer into the memory, such as a read into it, writes it as the host does, so the
+// next capture point records what it wrote.
+void TestUsmMemoryOfMemObjectsKeysAndPointerWrites() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(4 * PAGE);
+  const uint64_t address = AddressOf(memory);
+  const uint64_t id = usm.AllocatedForMemObject(address, memory.size(), 40);
+  memory[1] = 1;
+  memory[2 * PAGE + 1] = 1;
+  const uint64_t first = driver.NextKey;
+  driver.KeyRequests.clear();
+  const auto updates = usm.CaptureAt(address, true);
+  Check("an update of the memory of a memory object takes the keys of all its commands at once",
+        Regions(updates) == Spans{{0, PAGE}, {2 * PAGE, PAGE}} && updates[0].Key == first &&
+            updates[0].MoreKeys ==
+                std::vector<uint64_t>{first + 1, first + 2, first + 3, first + 4} &&
+            driver.KeyRequests == std::vector<uint64_t>{5});
+
+  memory[PAGE + 7] = 2;
+  usm.WrittenAt(AddressOf(memory, PAGE), Queue(1), 11, nullptr, true);
+  usm.WrittenAt(AddressOf(memory, PAGE), Queue(1), 11, nullptr, false);
+  Check("what a command wrote through a pointer into the memory is recorded by the next capture "
+        "point",
+        Regions(usm.CaptureAt(address, true)) == Spans{{PAGE, PAGE}});
+
+  usm.WrittenAt(address, Queue(1), 11, nullptr, false, true);
+  memory[3] = 3;
+  Check("a command that writes the object holds back the capture points",
+        usm.CaptureAt(address, true).empty());
+  usm.Freed(address, id);
+}
+
+// What a command wrote through a pointer into the memory of a memory object, read from other
+// memory, would be taken for what a writer of the object wrote by the sync point of the writer,
+// with host writes only or not, so the sync point keeps the hashes and the next capture point
+// records the changed pages, or the recording stops if the command did not block; unless a
+// capture point recorded it before, or the command read the same memory, as a read of the object
+// into its own memory does.
+void TestUsmMemoryOfMemObjectsPointerWritesAfterWriters() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  std::vector<uint8_t> memory(2 * PAGE);
+  std::vector<uint8_t> other(PAGE);
+  const uint64_t address = AddressOf(memory);
+  for (const bool hostWritesOnly : {true, false}) {
+    FakeUsmDriver driver;
+    UsmMemoryService usm(driver.Get());
+    usm.SetHostWritesOnly(hostWritesOnly, 0);
+    std::fill(memory.begin(), memory.end(), uint8_t{0});
+    const uint64_t id = usm.AllocatedForMemObject(address, memory.size(), 40);
+    usm.SetKernelArg(5, 0, address);
+
+    usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+    memory[3] = 1;
+    usm.WrittenThroughPointer(AddressOf(memory, 3), address, true);
+    driver.Ended[1000] = true;
+    usm.Waited();
+    Check("a read of a memory object into its own memory after its writer records nothing",
+          usm.CaptureKernel(5, true).empty() && !usm.Failure());
+
+    memory[PAGE + 2] = 2;
+    usm.WrittenThroughPointer(AddressOf(memory, PAGE), AddressOf(other), true);
+    const auto captured = usm.CaptureKernel(5, true);
+    usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+    memory[4] = 4;
+    driver.Ended[1001] = true;
+    usm.Waited();
+    Check("a pointer write a capture point recorded before the writer is kept",
+          Regions(captured) == Spans{{PAGE, PAGE}} && usm.CaptureKernel(5, true).empty() &&
+              !usm.Failure());
+
+    usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+    memory[5] = 5;
+    memory[PAGE + 3] = 3;
+    usm.WrittenThroughPointer(AddressOf(memory, PAGE), AddressOf(other), true);
+    driver.Ended[1002] = true;
+    usm.Waited();
+    Check("after a pointer write the sync point of a writer keeps the hashes, and the next "
+          "capture point records the pages the writer and the command changed",
+          Regions(usm.CaptureKernel(5, true)) == Spans{{0, 2 * PAGE}} && !usm.Failure() &&
+              usm.CaptureKernel(5, true).empty());
+
+    usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+    memory[6] = 6;
+    memory[PAGE + 4] = 4;
+    usm.WrittenThroughPointer(AddressOf(memory, PAGE), AddressOf(other), true);
+    driver.Ended[1003] = true;
+    Check("a capture point that finds the writer ended records the pages after a pointer write",
+          Regions(usm.CaptureKernel(5, true)) == Spans{{0, 2 * PAGE}} && !usm.Failure());
+
+    usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+    memory[7] = 7;
+    memory[PAGE + 5] = 5;
+    usm.WrittenThroughPointer(AddressOf(memory, PAGE), AddressOf(other), false);
+    driver.Ended[1004] = true;
+    usm.Waited();
+    const auto failure = usm.Failure();
+    Check("a pointer write of a command that did not block, which the sync point of a writer "
+          "would take for the writer's, stops the recording",
+          failure && failure->find("does not block") != std::string::npos &&
+              failure->find("memory object O40") != std::string::npos);
+    usm.Freed(address, id);
+  }
+}
+
 // The driver may call a callback of the application, which may call OpenCL, during any call:
 // another thread takes the lock of the service in each.
 void TestUsmDriverCallsWithoutTheLock() {
@@ -1276,6 +1544,8 @@ int main() {
   TestMappingEndsWithObject();
   TestSubBufferKeepsItsBuffer();
   TestHostPtrObjects();
+  TestHostPtrFollowedObjects();
+  TestCoveringImageWrites();
   TestSharedObjectFromThreads();
   TestRetainAndReleaseOnDifferentThreads();
   TestKernelArgKinds();
@@ -1302,6 +1572,10 @@ int main() {
   TestUsmReachOfKernels();
   TestUsmEventsInTheStream();
   TestUsmFreeOfAnotherAllocation();
+  TestUsmMemoryOfMemObjects();
+  TestUsmMemoryOfMemObjectsByPages();
+  TestUsmMemoryOfMemObjectsKeysAndPointerWrites();
+  TestUsmMemoryOfMemObjectsPointerWritesAfterWriters();
   TestUsmDriverCallsWithoutTheLock();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;

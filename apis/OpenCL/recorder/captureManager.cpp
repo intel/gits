@@ -110,8 +110,12 @@ void CaptureManager::RecordUnsupportedCommand(const char* name, uint64_t key, ui
 }
 
 void CaptureManager::RecordBlockingCallReturned(const Command& call) {
+  RecordBlockingCallReturned(call, CreateCommandKey());
+}
+
+void CaptureManager::RecordBlockingCallReturned(const Command& call, uint64_t key) {
   BlockingCallReturnedCommand command(call.m_ThreadId, call.m_Key);
-  command.m_Key = CreateCommandKey();
+  command.m_Key = key;
   for (Layer* layer : m_PreLayers) {
     layer->Pre(command);
   }

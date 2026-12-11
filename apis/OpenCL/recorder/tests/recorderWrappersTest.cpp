@@ -6,22 +6,28 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "captureManager.h"
 #include "clDispatchAuto.h"
 #include "configurator.h"
 #include "externalHandleService.h"
 #include "handleArgumentUpdaters.h"
+#include "hostPtrMemoryCapture.h"
+#include "hostPtrObjectService.h"
 #include "includeDirectories.h"
 #include "log.h"
 #include "recorderWrappers.h"
+#include "usmMemoryCapture.h"
 
 #include <plog/Init.h>
 
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
+#include <utility>
 
 // Calls wrappers of the recorder with fake functions of a driver in the dispatch table and the
 // trace on, so that the wrappers capture the commands without a stream. A failure in a wrapper
@@ -160,9 +166,136 @@ cl_int CL_API_CALL FakeGetContextInfo(cl_context, cl_context_info, size_t, void*
   return CL_INVALID_CONTEXT;
 }
 
+// The queue of the application whose commands use a memory object created with
+// CL_MEM_USE_HOST_PTR, the queue the recorder creates, the object, and the copy the recorder
+// makes of an object the host may not read.
+const auto DEVICE = reinterpret_cast<cl_device_id>(uintptr_t{0x1100});
+const auto APP_QUEUE = reinterpret_cast<cl_command_queue>(uintptr_t{0x2100});
+const auto OWN_QUEUE = reinterpret_cast<cl_command_queue>(uintptr_t{0x2200});
+const auto OTHER_CONTEXT = reinterpret_cast<cl_context>(uintptr_t{0x1200});
+const auto OTHER_QUEUE = reinterpret_cast<cl_command_queue>(uintptr_t{0x2300});
+const auto OBJECT = reinterpret_cast<cl_mem>(uintptr_t{0x5000});
+const auto OBJECT_COPY = reinterpret_cast<cl_mem>(uintptr_t{0x5100});
+// An object of a context where only some devices share memory with the host, and a kernel with
+// an argument set to it, both of CONTEXT.
+const auto MIXED_OBJECT = reinterpret_cast<cl_mem>(uintptr_t{0x5200});
+const auto KERNEL = reinterpret_cast<cl_kernel>(uintptr_t{0x6000});
+cl_mem_flags g_ObjectFlags = CL_MEM_USE_HOST_PTR;
+uint8_t g_DeviceView[8192];
+uint8_t g_CopyView[8192];
+std::vector<cl_command_queue> g_ReadQueues;
+std::vector<cl_mem> g_ReadObjects;
+// The reads during which a callback of the application calling OpenCL on the thread would have
+// been taken for a command of an update.
+unsigned g_ReadsMarkedAsUpdate = 0;
+unsigned g_QueuesCreated = 0;
+unsigned g_QueuesReleased = 0;
+unsigned g_CopiesCreated = 0;
+unsigned g_CopiesReleased = 0;
+
+cl_int CL_API_CALL FakeGetCommandQueueInfo(
+    cl_command_queue queue, cl_command_queue_info name, size_t size, void* value, size_t*) {
+  if (queue == OTHER_QUEUE && name == CL_QUEUE_CONTEXT && size == sizeof(cl_context)) {
+    *static_cast<cl_context*>(value) = OTHER_CONTEXT;
+    return CL_SUCCESS;
+  }
+  if (queue != APP_QUEUE) {
+    return CL_INVALID_COMMAND_QUEUE;
+  }
+  if (name == CL_QUEUE_CONTEXT && size == sizeof(cl_context)) {
+    *static_cast<cl_context*>(value) = CONTEXT;
+  } else if (name == CL_QUEUE_DEVICE && size == sizeof(cl_device_id)) {
+    *static_cast<cl_device_id*>(value) = DEVICE;
+  } else if (name == CL_QUEUE_PROPERTIES && size == sizeof(cl_command_queue_properties)) {
+    *static_cast<cl_command_queue_properties*>(value) = 0;
+  } else {
+    return CL_INVALID_VALUE;
+  }
+  return CL_SUCCESS;
+}
+
+cl_command_queue CL_API_CALL FakeCreateCommandQueue(cl_context context,
+                                                    cl_device_id device,
+                                                    cl_command_queue_properties,
+                                                    cl_int* error) {
+  *error = context == CONTEXT && device == DEVICE ? CL_SUCCESS : CL_INVALID_VALUE;
+  g_QueuesCreated += *error == CL_SUCCESS ? 1 : 0;
+  return *error == CL_SUCCESS ? OWN_QUEUE : nullptr;
+}
+
+cl_int CL_API_CALL FakeReleaseCommandQueue(cl_command_queue queue) {
+  g_QueuesReleased += queue == OWN_QUEUE ? 1 : 0;
+  return CL_SUCCESS;
+}
+
 cl_int CL_API_CALL
-FakeGetCommandQueueInfo(cl_command_queue, cl_command_queue_info, size_t, void*, size_t*) {
-  return CL_INVALID_COMMAND_QUEUE;
+FakeGetMemObjectInfo(cl_mem object, cl_mem_info name, size_t size, void* value, size_t*) {
+  if ((object == OBJECT || object == MIXED_OBJECT) && name == CL_MEM_CONTEXT &&
+      size == sizeof(cl_context)) {
+    *static_cast<cl_context*>(value) = CONTEXT;
+    return CL_SUCCESS;
+  }
+  if (object != OBJECT || name != CL_MEM_FLAGS || size != sizeof(cl_mem_flags)) {
+    return CL_INVALID_VALUE;
+  }
+  *static_cast<cl_mem_flags*>(value) = g_ObjectFlags;
+  return CL_SUCCESS;
+}
+
+cl_int CL_API_CALL
+FakeGetKernelInfo(cl_kernel kernel, cl_kernel_info name, size_t size, void* value, size_t*) {
+  if (kernel != KERNEL || name != CL_KERNEL_CONTEXT || size != sizeof(cl_context)) {
+    return CL_INVALID_VALUE;
+  }
+  *static_cast<cl_context*>(value) = CONTEXT;
+  return CL_SUCCESS;
+}
+
+cl_mem CL_API_CALL FakeCreateBuffer(cl_context, cl_mem_flags, size_t, void*, cl_int* error) {
+  ++g_CopiesCreated;
+  *error = CL_SUCCESS;
+  return OBJECT_COPY;
+}
+
+cl_int CL_API_CALL FakeReleaseMemObject(cl_mem object) {
+  g_CopiesReleased += object == OBJECT_COPY ? 1 : 0;
+  return CL_SUCCESS;
+}
+
+cl_int CL_API_CALL FakeEnqueueCopyBuffer(cl_command_queue,
+                                         cl_mem source,
+                                         cl_mem destination,
+                                         size_t sourceOffset,
+                                         size_t destinationOffset,
+                                         size_t size,
+                                         cl_uint,
+                                         const cl_event*,
+                                         cl_event*) {
+  if (source != OBJECT || destination != OBJECT_COPY) {
+    return CL_INVALID_MEM_OBJECT;
+  }
+  std::memcpy(g_CopyView + destinationOffset, g_DeviceView + sourceOffset, size);
+  return CL_SUCCESS;
+}
+
+// The device holds g_DeviceView in OBJECT. Reading an object the host may not read fails.
+cl_int CL_API_CALL FakeEnqueueReadBuffer(cl_command_queue queue,
+                                         cl_mem object,
+                                         cl_bool,
+                                         size_t offset,
+                                         size_t size,
+                                         void* destination,
+                                         cl_uint,
+                                         const cl_event*,
+                                         cl_event*) {
+  g_ReadQueues.push_back(queue);
+  g_ReadObjects.push_back(object);
+  g_ReadsMarkedAsUpdate += RecordsMemObjectUpdate() ? 1 : 0;
+  if (object == OBJECT && (g_ObjectFlags & CL_MEM_HOST_WRITE_ONLY) != 0) {
+    return CL_INVALID_OPERATION;
+  }
+  std::memcpy(destination, (object == OBJECT ? g_DeviceView : g_CopyView) + offset, size);
+  return CL_SUCCESS;
 }
 
 // The allocations of shared virtual memory the fake driver made, each at an address of its own.
@@ -233,6 +366,136 @@ void InstallFakes() {
   g_DispatchTable.clGetContextInfo.store(&FakeGetContextInfo);
   g_DispatchTable.clGetCommandQueueInfo.store(&FakeGetCommandQueueInfo);
   g_DispatchTable.clSVMAlloc.store(&FakeSvmAlloc);
+  g_DispatchTable.clCreateCommandQueue.store(&FakeCreateCommandQueue);
+  g_DispatchTable.clReleaseCommandQueue.store(&FakeReleaseCommandQueue);
+  g_DispatchTable.clGetMemObjectInfo.store(&FakeGetMemObjectInfo);
+  g_DispatchTable.clGetKernelInfo.store(&FakeGetKernelInfo);
+  g_DispatchTable.clCreateBuffer.store(&FakeCreateBuffer);
+  g_DispatchTable.clReleaseMemObject.store(&FakeReleaseMemObject);
+  g_DispatchTable.clEnqueueCopyBuffer.store(&FakeEnqueueCopyBuffer);
+  g_DispatchTable.clEnqueueReadBuffer.store(&FakeEnqueueReadBuffer);
+}
+
+// Before the recorder records what the host wrote to the memory of a followed memory object, it
+// reads each region of the object on a queue of its own, which waits for no command of the
+// application, through a copy if the host may not read the object, and stops following the
+// object if the device holds other bytes in any region. The update writes at the keys it took
+// and takes no others; the host may not write an object with CL_MEM_HOST_READ_ONLY.
+void TestMemObjectUpdateReadsOnItsOwnQueue() {
+  static uint8_t host[8192];
+  for (size_t i = 0; i < sizeof(host); ++i) {
+    host[i] = static_cast<uint8_t>(i * 3);
+  }
+  std::memcpy(g_DeviceView, host, sizeof(host));
+  const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(host));
+  auto& objects = HostPtrObjectService::Get();
+  auto& manager = CaptureManager::Get();
+  objects.Created(701, {OBJECT, address, sizeof(host), 0, std::nullopt});
+  const auto update = [&] {
+    UsmMemoryService::Update update;
+    update.Key = manager.CreateCommandKeys(5);
+    update.MoreKeys = {update.Key + 1, update.Key + 2, update.Key + 3, update.Key + 4};
+    update.Address = address;
+    update.MemObject = 701;
+    update.Regions.push_back({0, std::vector<uint8_t>(host, host + 4096)});
+    update.Regions.push_back({4096, std::vector<uint8_t>(host + 4096, host + 8192)});
+    return update;
+  };
+
+  auto taken = update();
+  const uint64_t before = manager.CreateCommandKey();
+  RecordMemObjectUpdate(std::move(taken), APP_QUEUE);
+  Check("the update takes no keys of its own", manager.CreateCommandKey() == before + 1);
+  Check("each region is read on a queue of the recorder",
+        g_ReadQueues == std::vector<cl_command_queue>{OWN_QUEUE, OWN_QUEUE});
+  Check("which the recorder releases", g_QueuesCreated == 1 && g_QueuesReleased == 1);
+  Check("an object whose device holds what the host wrote stays followed",
+        objects.Find(701) && objects.Find(701)->Followed);
+
+  g_ObjectFlags = CL_MEM_USE_HOST_PTR | CL_MEM_HOST_READ_ONLY;
+  RecordMemObjectUpdate(update(), APP_QUEUE);
+  Check("what the host wrote to an object it may not write is refused",
+        g_Warnings.Logged("The host wrote to the memory of the memory object O701, created with "
+                          "CL_MEM_USE_HOST_PTR, without a command, and the device sees what it "
+                          "wrote. The object has CL_MEM_HOST_READ_ONLY"));
+
+  g_ReadQueues.clear();
+  g_ReadObjects.clear();
+  g_ObjectFlags = CL_MEM_USE_HOST_PTR | CL_MEM_HOST_WRITE_ONLY;
+  RecordMemObjectUpdate(update(), APP_QUEUE);
+  Check("of an object the host may not read, a copy is read",
+        g_ReadObjects == std::vector<cl_mem>{OBJECT_COPY, OBJECT_COPY} &&
+            g_ReadQueues == std::vector<cl_command_queue>{OWN_QUEUE, OWN_QUEUE});
+  Check("the copies are released", g_CopiesCreated == 2 && g_CopiesReleased == 2);
+  Check("it stays followed", objects.Find(701)->Followed);
+
+  g_ObjectFlags = CL_MEM_USE_HOST_PTR;
+  g_DeviceView[5000] ^= 1;
+  RecordMemObjectUpdate(update(), APP_QUEUE);
+  Check("an object whose device holds other bytes in a later region is no longer followed",
+        objects.Find(701) && !objects.Find(701)->Followed);
+  Check("with a warning", g_Warnings.Logged("The device does not see what the host wrote to the "
+                                            "memory of the memory object O701"));
+  Check("every queue of the recorder is released", g_QueuesCreated == 4 && g_QueuesReleased == 4);
+  Check("the reads of the recorder are no commands of an update",
+        g_ReadsMarkedAsUpdate == 0 && !RecordsMemObjectUpdate());
+  objects.Released(701);
+}
+
+// The updates of the memory of memory objects are written on a queue of the context of the
+// command only: an enqueue on a queue of another context, or on no valid queue, fails.
+void TestQueueOfContext() {
+  Check("a queue of the context", QueueOfContext(APP_QUEUE, CONTEXT));
+  Check("not a queue of another context", !QueueOfContext(OTHER_QUEUE, CONTEXT));
+  Check("not a queue the driver does not know",
+        !QueueOfContext(reinterpret_cast<cl_command_queue>(uintptr_t{0x2400}), CONTEXT));
+  Check("not without a queue or a context",
+        !QueueOfContext(nullptr, CONTEXT) && !QueueOfContext(APP_QUEUE, nullptr));
+}
+
+// The memory of an object of a context where only some devices share memory with the host is
+// checked once, by the first command that uses it. An enqueue on a queue of another context, or
+// on no valid queue, fails without using it: it checks nothing, so the driver returns its error,
+// and the next enqueue on a queue of the context checks the memory.
+void TestHostPtrChecksOnlyOnQueuesOfTheContext() {
+  static uint8_t host[64];
+  auto& objects = HostPtrObjectService::Get();
+  const auto address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(host));
+  HandleMapService::Get().SetKey(MIXED_OBJECT, 702);
+  HandleMapService::Get().SetKey(KERNEL, 703);
+  using Use = void (*)(const char*, cl_command_queue);
+  const std::pair<const char*, Use> uses[] = {
+      {"clEnqueueNDRangeKernel",
+       [](const char* command, cl_command_queue queue) {
+         CheckHostPtrOfKernel(command, queue, KERNEL);
+       }},
+      {"clEnqueueReadBuffer",
+       [](const char* command, cl_command_queue queue) {
+         CaptureHostPtrOf(command, queue, MIXED_OBJECT);
+       }},
+      {"clEnqueueUnmapMemObject", [](const char* command, cl_command_queue queue) {
+         CheckHostPtrOf(command, queue, MIXED_OBJECT);
+       }}};
+  const cl_command_queue invalid[] = {
+      OTHER_QUEUE, reinterpret_cast<cl_command_queue>(uintptr_t{0x2400}), nullptr};
+  for (const auto& [command, use] : uses) {
+    std::memset(host, 0, sizeof(host));
+    objects.Created(702, address, sizeof(host), HostPtrObjectService::Hash(host, sizeof(host)));
+    objects.SetKernelArg(703, 0, 702);
+    host[1] = 1;
+    const std::string refused = std::string(command) +
+                                " uses a memory object created with CL_MEM_USE_HOST_PTR whose "
+                                "memory the host wrote";
+    for (const cl_command_queue queue : invalid) {
+      use(command, queue);
+    }
+    Check("an enqueue on no queue of the context of the object checks nothing",
+          !g_Warnings.Logged(refused));
+    use(command, APP_QUEUE);
+    Check("the next enqueue on a queue of the context checks the memory",
+          g_Warnings.Logged(refused));
+  }
+  objects.Released(702);
 }
 
 // Memory the application does not give, with dimensions whose size does not fit into memory:
@@ -339,6 +602,9 @@ int main() {
   TestMemoryOfUncountedSizeReachesTheDriver();
   TestFineGrainedSvmAllocation();
   TestReleasedSemaphoreKeepsExportsOfOtherApis();
+  TestMemObjectUpdateReadsOnItsOwnQueue();
+  TestQueueOfContext();
+  TestHostPtrChecksOnlyOnQueuesOfTheContext();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

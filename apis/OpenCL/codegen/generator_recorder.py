@@ -145,8 +145,8 @@ PROGRAM_BINARY_QUERIES: dict[str, tuple[str, str]] = {
 # read. It runs before the key of the command is reserved, so that the memory comes before the
 # command in the stream. The wrappers of copies and of buffers, written by hand, do the same.
 USM_CAPTURE_POINTS: dict[str, str] = {
-    'clEnqueueNDRangeKernel': 'CaptureUsmOfKernel(kernel);',
-    'clEnqueueTask': 'CaptureUsmOfKernel(kernel);',
+    'clEnqueueNDRangeKernel': 'CaptureUsmOfKernel(kernel, command_queue);',
+    'clEnqueueTask': 'CaptureUsmOfKernel(kernel, command_queue);',
     'clEnqueueReadBuffer': 'CaptureUsmAt(ptr);',
     'clEnqueueReadBufferRect': 'CaptureUsmAt(ptr);',
     'clEnqueueWriteBuffer': 'CaptureUsmAt(ptr);',
@@ -169,37 +169,41 @@ USM_CAPTURE_POINTS: dict[str, str] = {
 }
 
 # Commands through which a device may use the memory of the host that a memory object created
-# with CL_MEM_USE_HOST_PTR uses, with the statement that checks, before the key of the command is
-# reserved, that the host did not write the memory without a command (see
-# hostPtrMemoryCapture.h). The wrappers of maps, unmaps and image writes, written by hand, do
+# with CL_MEM_USE_HOST_PTR uses, with the statement that records what the host wrote to the memory
+# without a command, or checks that it wrote nothing, before the key of the command is reserved
+# (see hostPtrMemoryCapture.h). The wrappers of maps, unmaps and image writes, written by hand, do
 # the same.
 HOST_PTR_CAPTURE_POINTS: dict[str, str] = {
-    'clEnqueueNDRangeKernel': 'CheckHostPtrOfKernel("clEnqueueNDRangeKernel", kernel);',
-    'clEnqueueTask': 'CheckHostPtrOfKernel("clEnqueueTask", kernel);',
-    'clEnqueueReadBuffer': 'CheckHostPtrOf("clEnqueueReadBuffer", buffer);',
-    'clEnqueueReadBufferRect': 'CheckHostPtrOf("clEnqueueReadBufferRect", buffer);',
-    'clEnqueueWriteBuffer': 'CheckHostPtrOf("clEnqueueWriteBuffer", buffer);',
-    'clEnqueueWriteBufferRect': 'CheckHostPtrOf("clEnqueueWriteBufferRect", buffer);',
-    'clEnqueueFillBuffer': 'CheckHostPtrOf("clEnqueueFillBuffer", buffer);',
+    'clEnqueueNDRangeKernel':
+        'CheckHostPtrOfKernel("clEnqueueNDRangeKernel", command_queue, kernel);',
+    'clEnqueueTask': 'CheckHostPtrOfKernel("clEnqueueTask", command_queue, kernel);',
+    'clEnqueueReadBuffer': 'CaptureHostPtrOf("clEnqueueReadBuffer", command_queue, buffer);',
+    'clEnqueueReadBufferRect':
+        'CaptureHostPtrOf("clEnqueueReadBufferRect", command_queue, buffer);',
+    'clEnqueueWriteBuffer': 'CaptureHostPtrOf("clEnqueueWriteBuffer", command_queue, buffer);',
+    'clEnqueueWriteBufferRect':
+        'CaptureHostPtrOf("clEnqueueWriteBufferRect", command_queue, buffer);',
+    'clEnqueueFillBuffer': 'CaptureHostPtrOf("clEnqueueFillBuffer", command_queue, buffer);',
     'clEnqueueCopyBuffer':
-        'CheckHostPtrOf("clEnqueueCopyBuffer", src_buffer); '
-        'CheckHostPtrOf("clEnqueueCopyBuffer", dst_buffer);',
+        'CaptureHostPtrOf("clEnqueueCopyBuffer", command_queue, src_buffer); '
+        'CaptureHostPtrOf("clEnqueueCopyBuffer", command_queue, dst_buffer);',
     'clEnqueueCopyBufferRect':
-        'CheckHostPtrOf("clEnqueueCopyBufferRect", src_buffer); '
-        'CheckHostPtrOf("clEnqueueCopyBufferRect", dst_buffer);',
-    'clEnqueueReadImage': 'CheckHostPtrOf("clEnqueueReadImage", image);',
+        'CaptureHostPtrOf("clEnqueueCopyBufferRect", command_queue, src_buffer); '
+        'CaptureHostPtrOf("clEnqueueCopyBufferRect", command_queue, dst_buffer);',
+    'clEnqueueReadImage': 'CaptureHostPtrOf("clEnqueueReadImage", command_queue, image);',
     'clEnqueueCopyImage':
-        'CheckHostPtrOf("clEnqueueCopyImage", src_image); '
-        'CheckHostPtrOf("clEnqueueCopyImage", dst_image);',
-    'clEnqueueFillImage': 'CheckHostPtrOf("clEnqueueFillImage", image);',
+        'CaptureHostPtrOf("clEnqueueCopyImage", command_queue, src_image); '
+        'CaptureHostPtrOf("clEnqueueCopyImage", command_queue, dst_image);',
+    'clEnqueueFillImage': 'CaptureHostPtrOf("clEnqueueFillImage", command_queue, image);',
     'clEnqueueCopyImageToBuffer':
-        'CheckHostPtrOf("clEnqueueCopyImageToBuffer", src_image); '
-        'CheckHostPtrOf("clEnqueueCopyImageToBuffer", dst_buffer);',
+        'CaptureHostPtrOf("clEnqueueCopyImageToBuffer", command_queue, src_image); '
+        'CaptureHostPtrOf("clEnqueueCopyImageToBuffer", command_queue, dst_buffer);',
     'clEnqueueCopyBufferToImage':
-        'CheckHostPtrOf("clEnqueueCopyBufferToImage", src_buffer); '
-        'CheckHostPtrOf("clEnqueueCopyBufferToImage", dst_image);',
+        'CaptureHostPtrOf("clEnqueueCopyBufferToImage", command_queue, src_buffer); '
+        'CaptureHostPtrOf("clEnqueueCopyBufferToImage", command_queue, dst_image);',
     'clEnqueueMigrateMemObjects':
-        'CheckHostPtrOfEach("clEnqueueMigrateMemObjects", num_mem_objects, mem_objects);',
+        'CaptureHostPtrOfEach("clEnqueueMigrateMemObjects", command_queue, num_mem_objects, '
+        'mem_objects);',
 }
 
 # Commands that give a kernel or a queue an address that a device with fine-grained system
