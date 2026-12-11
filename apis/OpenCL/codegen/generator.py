@@ -161,7 +161,7 @@ def main() -> None:
     generate_types_files(registry, output_dir)
     generate_dispatch_files(registry, selection.intercepted, routes, output_dir)
     generate_recorder_files(selection.intercepted, capture, output_dir)
-    generate_trace_files(selection.intercepted, capture, output_dir)
+    generate_trace_files(registry, selection.intercepted, capture, output_dir)
     generate_player_files(selection.intercepted, capture, output_dir)
     generate_subcapture_files(selection.intercepted, capture, output_dir)
     generate_interceptor_files(selection.intercepted, output_dir)

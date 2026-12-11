@@ -12,8 +12,10 @@
 #include "fastOStream.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -98,6 +100,57 @@ void PrintNumber(FastOStream& stream, T value) {
 template <typename T>
 void PrintNumbers(FastOStream& stream, const std::vector<T>& numbers) {
   PrintList(stream, numbers.size(), [&](size_t index) { PrintNumber(stream, numbers[index]); });
+}
+
+// A value of a type of the registry with its name (codegen/generator_trace.py).
+struct EnumName {
+  int64_t Value;
+  const char* Name;
+};
+
+// Prints `value` as its name among `names`, or as a number if it has none.
+template <typename T>
+void PrintEnum(FastOStream& stream, T value, std::span<const EnumName> names) {
+  const auto found = std::find_if(names.begin(), names.end(), [&](const EnumName& name) {
+    return name.Value == static_cast<int64_t>(value);
+  });
+  if (found != names.end()) {
+    stream << found->Name;
+  } else {
+    PrintNumber(stream, value);
+  }
+}
+
+// Prints a set of flags as its name among `names` if it has one, or as the names of its bits
+// joined with '|', followed by the bits that have no name in hexadecimal. A value without a
+// bit that has a name is printed as a number.
+template <typename T>
+void PrintFlags(FastOStream& stream, T value, std::span<const EnumName> names) {
+  const uint64_t bits = static_cast<uint64_t>(value);
+  const auto exact = std::find_if(names.begin(), names.end(), [&](const EnumName& name) {
+    return static_cast<uint64_t>(name.Value) == bits;
+  });
+  if (exact != names.end()) {
+    stream << exact->Name;
+    return;
+  }
+  uint64_t rest = bits;
+  for (const EnumName& name : names) {
+    const uint64_t flag = static_cast<uint64_t>(name.Value);
+    if (std::has_single_bit(flag) && (rest & flag) != 0) {
+      if (rest != bits) {
+        stream << '|';
+      }
+      stream << name.Name;
+      rest &= ~flag;
+    }
+  }
+  if (rest == bits) {
+    PrintNumber(stream, value);
+  } else if (rest != 0) {
+    stream << "|0x";
+    PrintHex(stream, rest);
+  }
 }
 
 inline void PrintKeys(FastOStream& stream, const std::vector<GITSKey>& keys) {

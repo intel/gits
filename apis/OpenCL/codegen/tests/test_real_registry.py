@@ -58,6 +58,8 @@ from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENAB
                                 WAITING_COMMANDS,
                                 generate_recorder_files, generated_wrapper_commands,
                                 wrapper_capture)
+from generator_layer_interface import command_members
+from generator_trace import ERROR_CODES, enum_names, member_names, print_statement
 from generator_types import type_declaration
 from info_query_metadata import INFO_QUERIES, QUERY_PARAMS, InfoValueKind
 from intermediates import Platform, TypeCategory
@@ -204,6 +206,26 @@ class RealRegistryTest(unittest.TestCase):
             generate_player_files(self.commands, self.capture, Path(directory))
             runners = (Path(directory) / 'player' / 'commandRunnersAuto.cpp').read_text()
         self.assertEqual(runners.count('if (command.m_Skip) {'), 1)
+
+    def test_the_trace_names_enumerants_flags_and_error_codes(self):
+        names = enum_names(self.registry)
+        errors = dict(names[ERROR_CODES].values)
+        self.assertEqual((errors[0], errors[-30], errors[-54]),
+                         ('CL_SUCCESS', 'CL_INVALID_VALUE', 'CL_INVALID_WORK_GROUP_SIZE'))
+        self.assertEqual(dict(names['cl_bool'].values)[0], 'CL_FALSE')
+        self.assertFalse(names['cl_device_info'].bitmask)
+        self.assertEqual(dict(names['cl_device_info'].values)[0x102B], 'CL_DEVICE_NAME')
+        self.assertTrue(names['cl_mem_flags'].bitmask)
+        self.assertEqual(dict(names['cl_mem_flags'].values)[1 << 2], 'CL_MEM_READ_ONLY')
+        self.assertEqual(dict(names['cl_device_type'].values)[0xFFFFFFFF], 'CL_DEVICE_TYPE_ALL')
+        launch = self.registry.command('clEnqueueNDRangeKernel')
+        members = command_members(launch, self.capture[launch.name])
+        self.assertEqual(print_statement(members[-1], member_names(members[-1], launch, names)),
+                         'printer.ResultEnum(command.m_Return, ERROR_CODE_NAMES);')
+        query = self.registry.command('clGetDeviceInfo')
+        members = command_members(query, self.capture[query.name])
+        self.assertEqual(print_statement(members[1], member_names(members[1], query, names)),
+                         'printer.AddEnum(command.m_param_name, CL_DEVICE_INFO_NAMES);')
 
     def test_the_pattern_of_a_fill_is_captured_and_replayed(self):
         capture = self.capture['clEnqueueFillBuffer']

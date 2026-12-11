@@ -13,6 +13,15 @@ namespace gits::opencl {
 
 namespace {
 
+// The names the registry gives the values of the arguments.
+% for table in enum_tables:
+constexpr EnumName ${table.constant}[] = {
+% for number, name in table.values:
+    {${cpp_number(number)}, "${name}"},
+% endfor
+};
+
+% endfor
 // Each printer has a name of its own: one set of overloads for all commands would make
 // every call resolve against all of them.
 % for guard, group in group_by_platform_guard(commands):

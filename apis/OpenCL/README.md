@@ -727,7 +727,8 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
 With `Common.Shared.Trace.Enabled`, the commands are written to a trace file, a line each:
 
 ```
-23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [0]) = O4
+23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [CL_SUCCESS]) = O4
+26 T4660 clCreateBuffer(O4, CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR, 1024, 0x18a8ef7e480 host data[count=1024], [CL_SUCCESS]) = O7
 24 T4660 UnsupportedCommand("clCreateImage")
 28 T4660 UsmWriterEventCommand(0, O7, O0)
 31 T4660 BlockingCallReturnedCommand(27)
@@ -744,8 +745,17 @@ events the player waits for first, and the offset and size of each region. A
 event), the queue, and the event of the application (`O0` for a marker). An object
 is printed as `O` and its key, as in the traces of Vulkan and DirectX (`O4`; `O0` for a null
 handle), an array in brackets, text in quotes, the value of a pointer in hexadecimal, and the
-contents of memory as the number of bytes only (`data[count=256]`). Numbers are printed as
-numbers: the trace does not name enumerants or error codes.
+contents of memory as the number of bytes only (`data[count=256]`). An argument of a type the
+registry names values of is printed by name: an enumerant such as the name of a property a
+query asks for (`CL_DEVICE_NAME`), `CL_TRUE` or `CL_FALSE`, and a set of flags as the names of
+its bits joined with `|`, followed by the bits without a name in hexadecimal. The value a
+command returns of type `cl_int`, and those it writes through `errcode_ret` and
+`binary_status`, are printed as the names of the error codes (`CL_SUCCESS`,
+`CL_INVALID_VALUE`). A value without a name stays a number, as do the lists of properties, the
+values queries return and the members of structures. The generator takes the names from the
+registry (`enum_names` in `codegen/generator_trace.py`): a block of enumerants named after a
+type, a `<require>` whose comment is the name of a type, and the blocks of error codes.
+`OpenCL_print_arguments_test` checks how names and flags are printed; it needs no driver.
 
 The trace is written by the layer in `layers/trace`, as in the Vulkan and OpenGL backends, and
 by the same code in the recorder and in the player: `TraceLayer` is generated
@@ -1130,7 +1140,8 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
 - CCode.
 - Subcapture of ranges that start after a semaphore exported its payload to another API; see the
   [OpenCL subcapture](../../docs/documentation/OpenCL/Subcapture.md).
-- Names in a trace: enumerants, flags and error codes are printed as numbers.
+- Names in a trace for the values of lists of properties, of what queries return and of the
+  members of structures, which are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the
   `OpenCL.dll` of the Windows system directory.
 - A page of the OpenCL options in the generated configuration reference

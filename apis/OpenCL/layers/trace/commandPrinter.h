@@ -13,6 +13,7 @@
 #include "printArguments.h"
 
 #include <mutex>
+#include <span>
 #include <string_view>
 
 namespace gits::opencl {
@@ -46,6 +47,30 @@ public:
     PrintNumber(m_Stream, value);
   }
 
+  // For a value the registry names, and for the error codes a command writes.
+  template <typename T>
+  void AddEnum(const Argument<T>& value, std::span<const EnumName> names) {
+    Separate();
+    PrintEnum(m_Stream, value.Value, names);
+  }
+
+  template <typename T>
+  void AddEnum(const ArrayArgument<T>& value, std::span<const EnumName> names) {
+    Separate();
+    if (!value.HasValue) {
+      m_Stream << "nullptr";
+      return;
+    }
+    PrintList(m_Stream, value.Data.size(),
+              [&](size_t index) { PrintEnum(m_Stream, value.Data[index], names); });
+  }
+
+  template <typename T>
+  void AddFlags(const Argument<T>& value, std::span<const EnumName> names) {
+    Separate();
+    PrintFlags(m_Stream, value.Value, names);
+  }
+
   // For an argument `print` prints to the stream it is given.
   template <typename Print>
   void AddPrinted(Print print) {
@@ -57,6 +82,13 @@ public:
   void Result(const T& value) {
     m_Stream << ") = ";
     PrintArgument(m_Stream, value);
+    m_HasResult = true;
+  }
+
+  template <typename T>
+  void ResultEnum(const Argument<T>& value, std::span<const EnumName> names) {
+    m_Stream << ") = ";
+    PrintEnum(m_Stream, value.Value, names);
     m_HasResult = true;
   }
 
