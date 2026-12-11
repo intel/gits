@@ -9,6 +9,7 @@
 #include "recordingLayerAuto.h"
 #include "commandSerializersAuto.h"
 #include "commandSerializersCustom.h"
+#include "subcaptureSession.h"
 
 namespace gits {
 namespace vulkan {
@@ -68,8 +69,9 @@ void RecordingLayer::Post(vkQueuePresentKHRCommand& command) {
   // Therefore m_Range.InRange() now reflects the NEXT frame's state, not the
   // frame that just ended.  m_WasInRange holds whether the frame that just
   // ended was inside the capture range -- that is the correct guard for
-  // recording the present itself.
-  if (m_WasInRange) {
+  // recording the present itself. In a subcapture of OpenCL launches, a present ends no frame of
+  // the range, which may have started since the last present.
+  if (stream::SubcaptureSession::IsLaunchRange() ? m_Range.InRange() : m_WasInRange) {
     m_Recorder.Record(vkQueuePresentKHRSerializer(command));
 
     if (!IsStateRestoreKey(command.m_Key)) {

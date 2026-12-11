@@ -156,8 +156,8 @@ bool AnalyzerResults::IsAnalysis() {
   // partial restore set.  The subcaptures of a stream with several APIs run
   // their analysis pass together.
   const auto& player = Configurator::Get().common.player;
-  return stream::SubcaptureSession::IsAnalysisDone(player.streamDir, player.subcapture.frames,
-                                                   player.subcapture.optimize);
+  return stream::SubcaptureSession::IsAnalysisDone(
+      player.streamDir, stream::SubcaptureSession::Frames(), player.subcapture.optimize);
 }
 
 bool AnalyzerResults::IsUsableAnalysisFile(const std::string& fileName) {
@@ -167,8 +167,8 @@ bool AnalyzerResults::IsUsableAnalysisFile(const std::string& fileName) {
 
 std::string AnalyzerResults::GetAnalysisFileName() {
   const auto& player = Configurator::Get().common.player;
-  return stream::SubcaptureSession::AnalysisFileName(player.streamDir, player.subcapture.frames,
-                                                     stream::StreamHeader::Api::API_VULKAN);
+  return stream::SubcaptureSession::AnalysisFileName(
+      player.streamDir, stream::SubcaptureSession::Frames(), stream::StreamHeader::Api::API_VULKAN);
 }
 
 } // namespace vulkan

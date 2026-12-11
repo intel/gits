@@ -26,7 +26,7 @@ SubcaptureRecorder::SubcaptureRecorder(bool enabled) {
   const auto& cfg = Configurator::Get();
 
   if (!enabled || !cfg.common.player.subcapture.enabled ||
-      cfg.common.player.subcapture.frames.empty()) {
+      stream::SubcaptureSession::Frames().empty()) {
     return;
   }
 

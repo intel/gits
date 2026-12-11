@@ -93,8 +93,8 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   // Vulkan command, which adds per-call overhead, allocates state tracking
   // tables, and (in SubcaptureRecorder's ctor) opens the output stream.
   const auto& cfg = Configurator::Get();
-  const bool subcaptureEnabled =
-      cfg.common.player.subcapture.enabled && !cfg.common.player.subcapture.frames.empty();
+  const std::string frames = stream::SubcaptureSession::Frames();
+  const bool subcaptureEnabled = cfg.common.player.subcapture.enabled && !frames.empty();
   // Subcapture reconstructs the live GPU state at the cut point, which requires
   // dispatching the recorded commands to the driver.  A null-driver run cannot
   // do that, so skip the subcapture layers and tell the user why.
@@ -120,8 +120,8 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   if (subcaptureAnalysis) {
     // Analysis pass: track state and collect in-range object usage, then dump
     // the analysis file.  No output stream is produced; the user must run again.
-    subcaptureLayer = std::make_unique<SubcaptureLayer>(
-        playerManager, cfg.common.player.subcapture.frames, /*analysisMode=*/true);
+    subcaptureLayer =
+        std::make_unique<SubcaptureLayer>(playerManager, frames, /*analysisMode=*/true);
     // AnalyzerLayer only collects data that Optimize uses.
     auto* sc = static_cast<SubcaptureLayer*>(subcaptureLayer.get());
     if (sc->GetAnalyzerRaytracingService()) {
@@ -130,8 +130,7 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
     }
     LOG_INFO << "SUBCAPTURE ANALYSIS. RUN AGAIN FOR SUBCAPTURE RECORDING.";
   } else if (subcaptureActive) {
-    subcaptureLayer =
-        std::make_unique<SubcaptureLayer>(playerManager, cfg.common.player.subcapture.frames);
+    subcaptureLayer = std::make_unique<SubcaptureLayer>(playerManager, frames);
 
     // RecordingLayer shares the recorder and range owned by SubcaptureLayer so
     // it can write every in-range command to the output stream.  It also receives
