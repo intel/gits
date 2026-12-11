@@ -188,9 +188,9 @@ private:
   static thread_local unsigned m_LocalStackDepth;
 
   std::atomic<ObjectKey> m_WrapperUniqueKey{};
-  std::atomic<CommandKey> m_CommandUniqueKey{};
+  alignas(64) std::atomic<CommandKey> m_CommandUniqueKey{};
 
-  std::unordered_map<IUnknown*, IUnknownWrapper*> m_Wrappers;
+  alignas(64) std::unordered_map<IUnknown*, IUnknownWrapper*> m_Wrappers;
   std::mutex m_WrappersMutex;
 
   std::unique_ptr<stream::OrderingRecorder> m_Recorder;
