@@ -16,8 +16,6 @@ set(PLUGINS_SRC
 source_group("plugins" FILES ${PLUGINS_SRC})
 
 set(UTILS_SRC
-  resourceDump.h
-  resourceDump.cpp
   descriptorHandleService.h
   descriptorHandleService.cpp
   shaderIdentifierService.h
@@ -48,8 +46,13 @@ PRIVATE
   ${ROOT_SRC}
 )
 
+target_include_directories(DirectX_cpu_patch PRIVATE
+  ${CMAKE_SOURCE_DIR}/third_party/DirectXTex/DirectXTex
+)
+
 target_link_libraries(DirectX_cpu_patch PRIVATE
   DirectX_plugin_utils
+  directxtex
 )
 
 set_target_properties(DirectX_cpu_patch PROPERTIES FOLDER Plugins/DirectX)

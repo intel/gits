@@ -15,12 +15,6 @@ set(PLUGINS_SRC
 )
 source_group("plugins" FILES ${PLUGINS_SRC})
 
-set(UTILS_SRC
-  resourceDump.h
-  resourceDump.cpp
-)
-source_group("utils" FILES ${UTILS_SRC})
-
 set(ROOT_SRC
   config.yml
   plugin.cpp
@@ -38,12 +32,16 @@ source_group("" FILES ${ROOT_SRC})
 target_sources(DirectX_rtas_cache
 PRIVATE
   ${PLUGINS_SRC}
-  ${UTILS_SRC}
   ${ROOT_SRC}
+)
+
+target_include_directories(DirectX_rtas_cache PRIVATE
+  ${CMAKE_SOURCE_DIR}/third_party/DirectXTex/DirectXTex
 )
 
 target_link_libraries(DirectX_rtas_cache PRIVATE
   DirectX_plugin_utils
+  directxtex
 )
 
 set_target_properties(DirectX_rtas_cache PROPERTIES FOLDER Plugins/DirectX)
