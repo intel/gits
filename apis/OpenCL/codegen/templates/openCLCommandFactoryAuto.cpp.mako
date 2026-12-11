@@ -8,9 +8,9 @@
 ${AUTO_GENERATED_HEADER}
 
 // Creates the runner of a command of a stream from the identifier of the command. The
-// class is declared by hand in player/include/openCLCommandFactory.h. The commands every
-// API has in a stream, such as the end of a frame, are not handled here: the factory of
-// the player (playerLib/streamPlayer.cpp) creates their runners.
+// class is declared by hand in player/include/openCLCommandFactory.h. The commands that the
+// streams of all APIs share, such as markers, are not handled here: the factory of the player
+// (playerLib/streamPlayer.cpp) creates their runners.
 
 #include "openCLCommandFactory.h"
 

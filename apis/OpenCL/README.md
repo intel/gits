@@ -297,7 +297,8 @@ it is by default. Otherwise it forwards the calls and records nothing.
   writer that the recorders of all APIs share (`common/stream`). The first OpenCL call of the
   application opens the stream, `stream.gits` in the directory that
   `Common.Recorder.DumpDirectoryPath` names, and the GITS recorder library closes it when the
-  process exits. The header of the stream names OpenCL as its API. The stream has no frames.
+  process exits. The header of the stream names OpenCL as its API. The stream holds only OpenCL
+  commands: the recorder writes none of the commands that the streams of all APIs share.
 - **Order.** A wrapper reserves the position of its command in the stream, the command key,
   before it calls the driver, and records the command after the driver returned. The stream
   therefore has the commands of all threads in the order in which the application called
@@ -741,7 +742,8 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   the same type there. Another object of that type which a command that is not enabled
   creates at the address is recorded with the key of the earlier one. Enabling the commands
   that create objects closes this.
-- Frames: a stream has none.
+- The commands that the streams of all APIs share, such as the start and the end of the
+  initialisation: the recorder writes none of them.
 - Sharing with other APIs: a context created with a property that shares an object of
   OpenGL, EGL, Direct3D, DXVA or VA-API with it (`INTEROP_CONTEXT_PROPERTIES` in
   `contextProperties.h`). When a stream is recorded, the recorder stops at the command that
