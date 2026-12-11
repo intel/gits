@@ -18,6 +18,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <vector>
 
 // What the runners pass to the driver for the arguments of a command, and what they take
@@ -122,6 +124,11 @@ inline const cl_context_properties* InputPointer(const ContextPropertiesArgument
 }
 
 inline const cl_mem_properties* InputPointer(const MemPropertiesArgument& arg) {
+  return arg.HasValue ? arg.Value.data() : nullptr;
+}
+
+inline const cl_device_partition_property* InputPointer(
+    const DevicePartitionPropertiesArgument& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
 }
 
@@ -493,6 +500,30 @@ void ReportProgramBinaryResult(GITSKey recorded,
                                const ProgramBinariesArgument& binaries,
                                const ArrayArgument<cl_int>& status,
                                const ArrayArgument<cl_int>& errorCode);
+
+// The commands of a stream use the sub-devices clCreateSubDevices created by their keys, in the
+// order in which the driver returned them, so the replay has to partition its device in the
+// same way. Says why it did not, given the result of the command and the number of sub-devices
+// it created or counted when it was recorded and in the replay; a count the application did not
+// ask for is not compared. Empty if it did, or if the command failed when it was recorded.
+inline std::string SubDevicesMismatch(cl_int recordedResult,
+                                      std::optional<uint64_t> recordedCount,
+                                      cl_int replayedResult,
+                                      std::optional<uint64_t> replayedCount) {
+  if (recordedResult != CL_SUCCESS) {
+    return {};
+  }
+  if (replayedResult != CL_SUCCESS) {
+    return "the device of the replay cannot be partitioned as the device of the stream: the "
+           "command returned " +
+           std::to_string(replayedResult) + " in the replay and succeeded when it was recorded.";
+  }
+  if (recordedCount && replayedCount && *recordedCount != *replayedCount) {
+    return "the device of the replay is partitioned into " + std::to_string(*replayedCount) +
+           " sub-devices, the device of the stream into " + std::to_string(*recordedCount) + ".";
+  }
+  return {};
+}
 
 // The error code a command wrote to `arg`; CL_SUCCESS where the application passed no pointer
 // for it, as the stream then holds no result of the command to compare with.

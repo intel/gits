@@ -745,6 +745,27 @@ class RealRegistryTest(unittest.TestCase):
                 self.assertEqual(properties.type, 'MemPropertiesArgument')
                 self.assertTrue(properties.pointer.handles)
 
+    def test_sub_devices_are_created_counted_and_checked_in_the_replay(self):
+        capture = self.capture['clCreateSubDevices']
+        self.assertTrue(capture.enabled, capture.unsupported)
+        arguments = {a.name: a for a in capture.arguments}
+        # A list of counts ends with a zero before the zero that ends the properties.
+        self.assertEqual(arguments['properties'].type, 'DevicePartitionPropertiesArgument')
+        devices = arguments['out_devices']
+        self.assertEqual((devices.kind, devices.role), (ArgumentKind.HANDLE_ARRAY,
+                                                         HandleRole.CREATE))
+        self.assertEqual((devices.pointer.length_param, devices.pointer.count_param),
+                         ('num_devices', 'num_devices_ret'))
+        self.assertEqual(arguments['in_device'].role, HandleRole.LOOKUP)
+        self.assertIn('clCreateSubDevices', CUSTOM_RUNNER_COMMANDS)
+        for name, role in (('clRetainDevice', HandleRole.RETAIN),
+                           ('clReleaseDevice', HandleRole.RELEASE)):
+            self.assertEqual(self.capture[name].arguments[0].role, role, name)
+        queries = self.capture['clGetDeviceInfo'].info_query
+        self.assertEqual(queries['CL_DEVICE_PARENT_DEVICE'].kind, InfoValueKind.HANDLES)
+        for name in ('CL_DEVICE_PARTITION_PROPERTIES', 'CL_DEVICE_PARTITION_TYPE'):
+            self.assertEqual(queries[name].kind, InfoValueKind.INTPTRS, name)
+
     def test_intel_memory_objects_with_properties_are_created_as_the_core_ones(self):
         for command in ('clCreateBufferWithPropertiesINTEL', 'clCreateImageWithPropertiesINTEL'):
             with self.subTest(command=command):

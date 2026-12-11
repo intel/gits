@@ -88,8 +88,8 @@ target_link_libraries(OpenCL_host_memory_service_test PRIVATE
 )
 set_target_properties(OpenCL_host_memory_service_test PROPERTIES FOLDER OpenCL)
 
-# Checks which values of kernel arguments the player translates the addresses in, without an
-# OpenCL driver.
+# Checks which values of kernel arguments the player translates the addresses in, and when it
+# stops at a partition of a device into sub-devices, without an OpenCL driver.
 add_executable(OpenCL_replay_arguments_test
   tests/replayArgumentsTest.cpp
 )

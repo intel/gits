@@ -205,6 +205,14 @@ inline void PrintArgument(FastOStream& stream, const ContextPropertiesArgument& 
   PrintContextProperties(stream, argument.Value, argument.PlatformKey);
 }
 
+inline void PrintArgument(FastOStream& stream, const DevicePartitionPropertiesArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintNumbers(stream, argument.Value);
+}
+
 inline void PrintArgument(FastOStream& stream, const MemPropertiesArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

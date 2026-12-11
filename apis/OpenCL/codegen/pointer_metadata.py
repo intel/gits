@@ -153,6 +153,12 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clGetPlatformIDs', 'num_platforms'): _out(LengthSourceKind.SINGLE_ELEMENT),
     ('clGetDeviceIDs', 'devices'): _out_array('num_entries', 'num_devices'),
     ('clGetDeviceIDs', 'num_devices'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # A partition type and its value, of which that of CL_DEVICE_PARTITION_BY_COUNTS is a list
+    # with an end of its own: the list is not one of names and values.
+    ('clCreateSubDevices', 'properties'): _in(
+        LengthSourceKind.CUSTOM, argument='DevicePartitionPropertiesArgument'),
+    ('clCreateSubDevices', 'out_devices'): _out_array('num_devices', 'num_devices_ret'),
+    ('clCreateSubDevices', 'num_devices_ret'): _out(LengthSourceKind.SINGLE_ELEMENT),
     # A list of names and values in which the value of CL_CONTEXT_PLATFORM is a platform.
     ('clCreateContext', 'properties'): _CONTEXT_PROPERTIES,
     ('clCreateContext', 'devices'): _in_array('num_devices'),

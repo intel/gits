@@ -244,6 +244,40 @@ struct ContextPropertiesArgument {
   }
 };
 
+// The properties of a partition of a device into sub-devices (clCreateSubDevices): a partition
+// type and its value, ended by zero. The value of CL_DEVICE_PARTITION_BY_COUNTS is a list of
+// counts that ends with CL_DEVICE_PARTITION_BY_COUNTS_LIST_END, which is zero too, before the
+// zero that ends the properties. That of CL_DEVICE_PARTITION_BY_NAMES_INTEL is a list of
+// sub-device names, which may be zero, ended by CL_PARTITION_BY_NAMES_LIST_END_INTEL.
+struct DevicePartitionPropertiesArgument {
+  std::vector<cl_device_partition_property> Value{};
+  bool HasValue{false};
+
+  DevicePartitionPropertiesArgument() {}
+
+  explicit DevicePartitionPropertiesArgument(const cl_device_partition_property* v) {
+    if (!v) {
+      return;
+    }
+    HasValue = true;
+    size_t i = 0;
+    while (v[i] != 0) {
+      const cl_device_partition_property type = v[i++];
+      if (type == CL_DEVICE_PARTITION_BY_COUNTS) {
+        while (v[i] != CL_DEVICE_PARTITION_BY_COUNTS_LIST_END) {
+          ++i;
+        }
+      } else if (type == CL_DEVICE_PARTITION_BY_NAMES_INTEL) {
+        while (v[i] != CL_PARTITION_BY_NAMES_LIST_END_INTEL) {
+          ++i;
+        }
+      }
+      ++i;
+    }
+    Value.assign(v, v + i + 1);
+  }
+};
+
 // The properties of a memory object: names and values, ended by the name zero. Some of the
 // values are devices (see VisitMemPropertiesDevices); the stream holds DeviceKeys in their
 // places, in the order of the list.

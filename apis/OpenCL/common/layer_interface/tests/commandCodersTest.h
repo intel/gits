@@ -87,6 +87,11 @@ inline bool Equal(const ContextPropertiesArgument& a, const ContextPropertiesArg
          WithoutPlatform(a.Value) == b.Value && b.GetPlatform() == nullptr;
 }
 
+inline bool Equal(const DevicePartitionPropertiesArgument& a,
+                  const DevicePartitionPropertiesArgument& b) {
+  return a.HasValue == b.HasValue && a.Value == b.Value;
+}
+
 inline bool Equal(const MemPropertiesArgument& a, const MemPropertiesArgument& b) {
   std::vector<cl_mem_properties> withKeys = a.Value;
   const std::vector<size_t> places = a.DevicePlaces();
@@ -326,6 +331,33 @@ public:
       arg.HasValue = true;
       arg.Value = ContextProperties(arg.PlatformKey);
     }
+  }
+
+  // A partition type with its value, or with its list of counts, and the terminating zero.
+  void Fill(DevicePartitionPropertiesArgument& arg) {
+    if (!Present()) {
+      return;
+    }
+    arg.HasValue = true;
+    switch (Next() % 3) {
+    case 0:
+      arg.Value = {CL_DEVICE_PARTITION_EQUALLY, static_cast<cl_device_partition_property>(Next())};
+      break;
+    case 1: {
+      arg.Value = {CL_DEVICE_PARTITION_BY_COUNTS};
+      const size_t counts = Next() % 4;
+      for (size_t i = 0; i < counts; ++i) {
+        arg.Value.push_back(static_cast<cl_device_partition_property>(Next() | 1));
+      }
+      arg.Value.push_back(CL_DEVICE_PARTITION_BY_COUNTS_LIST_END);
+      break;
+    }
+    default:
+      arg.Value = {CL_DEVICE_PARTITION_BY_AFFINITY_DOMAIN,
+                   static_cast<cl_device_partition_property>(Next() % 64)};
+      break;
+    }
+    arg.Value.push_back(0);
   }
 
   // Names and values with the terminating name: devices, a list of devices, or a number.

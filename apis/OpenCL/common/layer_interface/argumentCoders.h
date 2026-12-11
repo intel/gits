@@ -332,6 +332,43 @@ inline void Decode(const char* src, uint64_t& offset, ContextPropertiesArgument&
   }
 }
 
+// DevicePartitionPropertiesArgument: the count, then the elements in 64 bits each.
+
+inline uint64_t GetSize(const DevicePartitionPropertiesArgument& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint64_t) + static_cast<uint64_t>(arg.Value.size()) * sizeof(int64_t);
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const DevicePartitionPropertiesArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint64_t>(arg.Value.size()));
+  for (const cl_device_partition_property element : arg.Value) {
+    Encode(dest, offset, static_cast<int64_t>(element));
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, DevicePartitionPropertiesArgument& arg) {
+  arg.Value.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t count{};
+  Decode(src, offset, count);
+  arg.Value.resize(static_cast<size_t>(count));
+  for (cl_device_partition_property& element : arg.Value) {
+    int64_t wide{};
+    Decode(src, offset, wide);
+    element = static_cast<cl_device_partition_property>(wide);
+  }
+}
+
 // MemPropertiesArgument: the count, then the names and values in 64 bits each, with the keys
 // of DeviceKeys in the places of the devices.
 

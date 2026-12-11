@@ -30,6 +30,8 @@ from pointer_metadata import LengthSourceKind, PointerDirection, PointerMetadata
 # reason for each. The driver uses the memory they give it after they returned, which the
 # runner of the command does not outlive.
 CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
+    'clCreateSubDevices': 'A device of the replay that is not partitioned as the device of the '
+                          'stream lacks sub-devices the stream uses; the player stops then.',
     'clCreateBuffer': 'A buffer created with CL_MEM_USE_HOST_PTR uses the memory it was '
                       'created with for as long as it exists.',
     'clCreateBufferWithProperties': 'A buffer created with CL_MEM_USE_HOST_PTR uses the '

@@ -268,6 +268,40 @@ void TestMemProperties(CoderTest& test) {
              IntelMemFlags(0, intel, 6) == 0 && IntelMemFlags(0, nullptr) == 0);
 }
 
+void TestDevicePartitionProperties(CoderTest& test) {
+  const char* name = "device partition properties";
+  const cl_device_partition_property equally[] = {CL_DEVICE_PARTITION_EQUALLY, 4, 0, 99};
+  const cl_device_partition_property byCounts[] = {CL_DEVICE_PARTITION_BY_COUNTS,          3, 1,
+                                                   CL_DEVICE_PARTITION_BY_COUNTS_LIST_END, 0, 99};
+  const cl_device_partition_property noCounts[] = {CL_DEVICE_PARTITION_BY_COUNTS,
+                                                   CL_DEVICE_PARTITION_BY_COUNTS_LIST_END, 0, 99};
+  const cl_device_partition_property affinity[] = {
+      CL_DEVICE_PARTITION_BY_AFFINITY_DOMAIN, CL_DEVICE_AFFINITY_DOMAIN_NEXT_PARTITIONABLE, 0, 99};
+  test.Check(name, "a partition type with a value ends after the value",
+             DevicePartitionPropertiesArgument(equally).Value.size() == 3 &&
+                 DevicePartitionPropertiesArgument(affinity).Value.size() == 3);
+  const DevicePartitionPropertiesArgument arg(byCounts);
+  test.Check(name, "the counts end with their own end before the end of the properties",
+             arg.Value.size() == 5 &&
+                 DevicePartitionPropertiesArgument(noCounts).Value.size() == 3);
+  const cl_device_partition_property byNames[] = {CL_DEVICE_PARTITION_BY_NAMES_INTEL,   0, 2,
+                                                  CL_PARTITION_BY_NAMES_LIST_END_INTEL, 0, 99};
+  test.Check(
+      name, "the names, zero among them, end with their own end",
+      DevicePartitionPropertiesArgument(byNames).Value ==
+          std::vector<cl_device_partition_property>(std::begin(byNames), std::end(byNames) - 1));
+  test.Check(name, "the elements are 64 bits wide each",
+             EncodeArgument(arg) ==
+                 Bytes(PRESENT, uint64_t{5}, int64_t{CL_DEVICE_PARTITION_BY_COUNTS}, int64_t{3},
+                       int64_t{1}, int64_t{CL_DEVICE_PARTITION_BY_COUNTS_LIST_END}, int64_t{0}));
+  bool consumedAll = false;
+  const auto decoded =
+      DecodeArgument<DevicePartitionPropertiesArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(DevicePartitionPropertiesArgument(nullptr)) == Bytes(ABSENT));
+}
+
 void TestBufferRegion(CoderTest& test) {
   const char* name = "buffer region";
   const cl_buffer_region region = {256, 0x100000000ull};
@@ -853,6 +887,7 @@ int main(int argc, char** argv) {
   TestProgramBinaries(test);
   TestContextProperties(test);
   TestMemProperties(test);
+  TestDevicePartitionProperties(test);
   TestBufferRegion(test);
   TestNullTerminatedStrings(test);
   TestBuildOptions(test);

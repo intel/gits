@@ -402,6 +402,21 @@ it is by default. Otherwise it forwards the calls and records nothing.
   recorder and in the player, which keeps the memory of such an object created with
   `CL_MEM_USE_HOST_PTR`. The player reaches both commands through the lookup the stream holds,
   as the application did.
+- **Sub-devices.** `clCreateSubDevices` records the properties of the partition
+  (`DevicePartitionPropertiesArgument`: `CL_DEVICE_PARTITION_EQUALLY`,
+  `CL_DEVICE_PARTITION_BY_COUNTS` with its list of counts, or
+  `CL_DEVICE_PARTITION_BY_AFFINITY_DOMAIN`) and gives each sub-device a new key, in the order
+  the driver returned them. The player maps the sub-devices it creates to these keys in the
+  order its driver returns them, so contexts, queues, programs and queries such as
+  `CL_DEVICE_PARENT_DEVICE` reach the same sub-device. `clRetainDevice` and `clReleaseDevice`
+  count the references of a sub-device as of any other object; a root device, which no command
+  creates, keeps its mapping. When the device of the replay cannot be partitioned as the
+  recorded one was, because the partition fails or creates another number of sub-devices, the
+  player stops with an error that names the partition types and the maximum number of
+  sub-devices of the device: the stream's later commands need these sub-devices. The commands
+  of `cl_ext_device_fission` (`clCreateSubDevicesEXT`) are not enabled.
+  `OpenCL_command_coders_test` checks the coding of the properties and
+  `OpenCL_replay_arguments_test` when the player stops.
   The memory a command reads or writes for a region of an image takes as many bytes as the
   region does, where the size of a pixel is what the driver reports for the image
   (`common/dispatch/imageQuery.h`): the wrapper of `clEnqueueWriteImage` asks for it and copies

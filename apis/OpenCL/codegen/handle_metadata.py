@@ -48,6 +48,9 @@ class HandleMetadataError(Exception):
 HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clGetPlatformIDs', 'platforms'): HandleRole.GET,
     ('clGetDeviceIDs', 'devices'): HandleRole.GET,
+    # A sub-device is counted, retained and released as other objects; a device of a platform
+    # is not.
+    ('clCreateSubDevices', 'out_devices'): HandleRole.CREATE,
     ('clCreateContext', RETURN): HandleRole.CREATE,
     ('clCreateContextFromType', RETURN): HandleRole.CREATE,
     ('clCreateCommandQueue', RETURN): HandleRole.CREATE,

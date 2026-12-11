@@ -12,8 +12,9 @@
 #include <cstring>
 #include <iostream>
 
-// Tests which values of kernel arguments the player translates the addresses in, without an
-// OpenCL driver. The addresses are made up; nothing reads through them.
+// Tests which values of kernel arguments the player translates the addresses in, and when it
+// stops at a partition of a device into sub-devices, without an OpenCL driver. The addresses
+// are made up; nothing reads through them.
 
 namespace gits::opencl {
 
@@ -87,12 +88,31 @@ void TestKernelArgValues() {
   svm.Freed(0x10100);
 }
 
+void TestSubDevices() {
+  Check("a partition as recorded goes on",
+        SubDevicesMismatch(CL_SUCCESS, 4, CL_SUCCESS, 4).empty());
+  Check("a partition that failed when it was recorded is not checked",
+        SubDevicesMismatch(CL_DEVICE_PARTITION_FAILED, std::nullopt, CL_SUCCESS, 2).empty() &&
+            SubDevicesMismatch(CL_INVALID_VALUE, 0, CL_INVALID_VALUE, 0).empty());
+  Check("a partition that fails in the replay stops it",
+        SubDevicesMismatch(CL_SUCCESS, 4, CL_INVALID_VALUE, std::nullopt)
+                .find("returned -30 in the replay") != std::string::npos);
+  Check("another number of sub-devices stops the replay",
+        SubDevicesMismatch(CL_SUCCESS, 4, CL_SUCCESS, 2)
+                .find("into 2 sub-devices, the device "
+                      "of the stream into 4") != std::string::npos);
+  Check("a count the application did not ask for is not compared",
+        SubDevicesMismatch(CL_SUCCESS, std::nullopt, CL_SUCCESS, 2).empty() &&
+            SubDevicesMismatch(CL_SUCCESS, 4, CL_SUCCESS, std::nullopt).empty());
+}
+
 } // namespace
 } // namespace gits::opencl
 
 int main() {
   using namespace gits::opencl;
   TestKernelArgValues();
+  TestSubDevices();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

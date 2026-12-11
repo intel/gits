@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -64,6 +65,60 @@ template <typename CommandT>
 cl_mem_flags MemFlagsOf(const CommandT& command) {
   const auto& properties = command.m_properties.Value;
   return IntelMemFlags(command.m_flags.Value, properties.data(), properties.size());
+}
+
+// The number of sub-devices clCreateSubDevices created or counted, as `command` holds it: the
+// count it wrote, or else the devices it wrote, by their keys before the replay (`replayed`
+// false) and by the devices of the replay after it.
+std::optional<uint64_t> SubDeviceCount(const clCreateSubDevicesCommand& command, bool replayed) {
+  if (command.m_num_devices_ret.HasValue && !command.m_num_devices_ret.Data.empty()) {
+    return command.m_num_devices_ret.Data[0];
+  }
+  const auto& devices = command.m_out_devices;
+  if (!devices.HasValue) {
+    return std::nullopt;
+  }
+  if (replayed) {
+    return static_cast<uint64_t>(
+        std::count_if(devices.Value.begin(), devices.Value.end(),
+                      [](cl_device_id device) { return device != nullptr; }));
+  }
+  return static_cast<uint64_t>(
+      std::count_if(devices.Key.begin(), devices.Key.end(), [](GITSKey key) { return key != 0; }));
+}
+
+// The partition `properties` asked for and what the device of the replay `device` supports of
+// partitioning, for an error.
+std::string DescribePartitioning(const DevicePartitionPropertiesArgument& properties,
+                                 cl_device_id device) {
+  const auto getDeviceInfo = g_DispatchTable.clGetDeviceInfo.load(std::memory_order_acquire);
+  std::vector<cl_device_partition_property> types;
+  size_t size = 0;
+  if (getDeviceInfo(device, CL_DEVICE_PARTITION_PROPERTIES, 0, nullptr, &size) == CL_SUCCESS) {
+    types.resize(size / sizeof(cl_device_partition_property));
+    if (!types.empty() && getDeviceInfo(device, CL_DEVICE_PARTITION_PROPERTIES, size, types.data(),
+                                        nullptr) != CL_SUCCESS) {
+      types.clear();
+    }
+  }
+  cl_uint maxSubDevices = 0;
+  getDeviceInfo(device, CL_DEVICE_PARTITION_MAX_SUB_DEVICES, sizeof(maxSubDevices), &maxSubDevices,
+                nullptr);
+  std::ostringstream text;
+  text << std::hex << "The stream asks for the partition {";
+  for (size_t i = 0; i < properties.Value.size(); ++i) {
+    text << (i == 0 ? "" : ", ") << "0x" << properties.Value[i];
+  }
+  text << "}; the device of the replay supports the partition types {";
+  bool first = true;
+  for (const cl_device_partition_property type : types) {
+    if (type != 0) {
+      text << (first ? "" : ", ") << "0x" << type;
+      first = false;
+    }
+  }
+  text << std::dec << "} and at most " << maxSubDevices << " sub-devices.";
+  return text.str();
 }
 
 // The blocking argument the driver is given for a command the application called with
@@ -323,6 +378,43 @@ uint8_t* BufferStorage(cl_mem buffer) {
 }
 
 } // namespace
+
+void clCreateSubDevicesRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_in_device);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    const cl_int recordedResult = command.m_Return.Value;
+    const std::optional<uint64_t> recordedCount = SubDeviceCount(command, false);
+    command.m_Return.Value = g_DispatchTable.clCreateSubDevices.load(std::memory_order_acquire)(
+        command.m_in_device.Value, InputPointer(command.m_properties), command.m_num_devices.Value,
+        OutputHandles(command.m_out_devices, command.m_num_devices.Value),
+        OutputPointer(command.m_num_devices_ret, 1));
+    const std::string mismatch = SubDevicesMismatch(
+        recordedResult, recordedCount, command.m_Return.Value, SubDeviceCount(command, true));
+    if (!mismatch.empty()) {
+      throw std::runtime_error(
+          "clCreateSubDevices: " + mismatch + " " +
+          DescribePartitioning(command.m_properties, command.m_in_device.Value) +
+          " The commands of the stream use the sub-devices it created; replay the stream on a "
+          "device that can be partitioned in the same way.");
+    }
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clCreateSubDevices", command.m_out_devices);
+    } else {
+      DiscardOutput(command.m_out_devices);
+      DiscardOutput(command.m_num_devices_ret);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
 
 void clCreateBufferRunner::Run() {
   CheckDecoded();
