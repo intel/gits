@@ -871,8 +871,13 @@ backends. The factory creates a runner for each command of the stream from its i
   recorded.`, and when the player exits as a summary with the count of such commands per name
   and the key of the first (`LogClErrorLayer`), as the `LogVkError` and `LogDxError` layers
   of the Vulkan and DirectX players report them. A command that fails as it did when it was
-  recorded, as in a test of invalid arguments, is not reported. The exit code of the player
-  stays that of a playback that completed. Without execution nothing is reported.
+  recorded, as in a test of invalid arguments, is not reported. When such commands failed and
+  the stream was played to its end, the player logs `<count> OpenCL command(s) failed in the
+  replay; the player exits with a failure` after the summary and exits with a failure, so that
+  a script sees that the replay differs from the recording. The exception that carries it is
+  thrown from the handler of the exit of the OpenCL player, after the plugins wrote what they
+  found; the handlers that subscribed to the exit after it run when the player publishes the
+  exit for the second time. Without execution nothing is reported.
 - **Builds.** A `clBuildProgram`, `clCompileProgram` or `clLinkProgram` whose result in the
   replay differs from the recorded one is reported as an error with the build log the driver
   has for each device of the program (`BUILD_COMMANDS` in `generator_player.py`), and with the

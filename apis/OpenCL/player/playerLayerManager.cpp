@@ -95,13 +95,15 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
   }
 }
 
-void PlayerLayerManager::Shutdown() {
+uint64_t PlayerLayerManager::Shutdown() {
   if (m_SubcaptureLayer != nullptr) {
     m_SubcaptureLayer->Finish();
     m_SubcaptureLayer = nullptr;
   }
+  uint64_t failures = 0;
   if (m_LogClErrorLayer != nullptr) {
     m_LogClErrorLayer->LogSummary();
+    failures = m_LogClErrorLayer->FailureCount();
     m_LogClErrorLayer = nullptr;
   }
   // The lists point into m_LayersOwner.
@@ -109,6 +111,7 @@ void PlayerLayerManager::Shutdown() {
   m_PostLayers.clear();
   m_LayersOwner.clear();
   m_TraceLayerGroup.reset();
+  return failures;
 }
 
 } // namespace gits::opencl

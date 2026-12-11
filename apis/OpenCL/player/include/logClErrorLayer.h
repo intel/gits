@@ -36,6 +36,8 @@ public:
 
   // Logs how many commands of each name failed only in the replay, if any did.
   void LogSummary() const;
+  // The number of commands that failed only in the replay.
+  uint64_t FailureCount() const;
 
 private:
   struct Failures {

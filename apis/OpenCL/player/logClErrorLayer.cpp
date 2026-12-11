@@ -43,15 +43,21 @@ void LogClErrorLayer::LogSummary() const {
   if (m_Failures.empty()) {
     return;
   }
-  uint64_t total = 0;
   std::string perCommand;
   for (const auto& [name, failures] : m_Failures) {
-    total += failures.Count;
     perCommand += "\n  " + name + ": " + std::to_string(failures.Count) + " (first at command " +
                   std::to_string(failures.FirstKey) + ")";
   }
-  LOG_ERROR << total << " OpenCL command(s) failed in the replay with an error code other than "
-            << "the one they returned when the stream was recorded:" << perCommand;
+  LOG_ERROR << FailureCount() << " OpenCL command(s) failed in the replay with an error code "
+            << "other than the one they returned when the stream was recorded:" << perCommand;
+}
+
+uint64_t LogClErrorLayer::FailureCount() const {
+  uint64_t total = 0;
+  for (const auto& [name, failures] : m_Failures) {
+    total += failures.Count;
+  }
+  return total;
 }
 
 } // namespace gits::opencl

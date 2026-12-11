@@ -30,6 +30,8 @@ public:
 
   // Idempotent. Finishes the pending calls and ends the layers; called when the player exits,
   // after the plugins, and by the destructor. The pending calls finish before the plugins.
+  // When the stream was played to its end and commands failed only in the replay, the handler
+  // of the exit throws once after it, so that the player exits with a failure.
   void Shutdown();
 
   // Whether the runners call the driver (Common.Player.Execute).
@@ -66,6 +68,11 @@ private:
   BlockingCallService m_BlockingCallService;
   PlayerLayerManager m_LayerManager;
   bool m_Shutdown{false};
+  // Whether the stream was played to its end.
+  bool m_StreamEnded{false};
+  // The commands that failed only in the replay, once the layers ended.
+  uint64_t m_ReplayFailures{};
+  bool m_ReplayFailuresReported{false};
 
   // Unsubscribes the handlers of the manager from the message bus when destroyed.
   class Subscriptions {

@@ -82,8 +82,20 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
     }
   });
   m_LayerManager.LoadLayers(m_BlockingCallService);
-  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
-                      [this](Topic, const MessagePtr&) { Shutdown(); });
+  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_END},
+                      [this](Topic, const MessagePtr&) { m_StreamEnded = true; });
+  // The player publishes the exit after the end of the stream, where it catches what a
+  // subscriber throws, logs it and exits with a failure, and once more where it does not
+  // catch; the subscribers after this one run at the second.
+  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT}, [this](Topic, const MessagePtr&) {
+    Shutdown();
+    if (m_StreamEnded && m_ReplayFailures != 0 && !m_ReplayFailuresReported) {
+      m_ReplayFailuresReported = true;
+      throw std::runtime_error(std::to_string(m_ReplayFailures) +
+                               " OpenCL command(s) failed in the replay; the player exits "
+                               "with a failure");
+    }
+  });
 }
 
 PlayerManager::~PlayerManager() {
@@ -96,7 +108,7 @@ void PlayerManager::Shutdown() {
   }
   m_Shutdown = true;
   m_BlockingCallService.FinishAll();
-  m_LayerManager.Shutdown();
+  m_ReplayFailures = m_LayerManager.Shutdown();
 }
 
 PlayerManager::Subscriptions::~Subscriptions() {

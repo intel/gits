@@ -123,6 +123,9 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   is built before the commands after the build use it.
 - `Common.Player.Execute` set to `false` makes the player read the stream without calling a
   driver, which shows what a stream holds on a system without an OpenCL driver.
+- A command that fails in the replay with an error code other than the one it had when it was
+  recorded is logged as an error, and the player logs a summary of them when it exits. If any
+  failed and the stream was played to its end, the player exits with a failure.
 - Plugins in `Plugins/OpenCL/`, named in `Common.Player.Plugins`, measure the CPU time between
   kernel launches (`Benchmark`), change the options of program builds (`BuildOptions`),
   skip launches or change their work sizes (`LaunchOverride`), count the commands

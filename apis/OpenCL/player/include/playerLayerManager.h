@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -30,9 +31,9 @@ public:
 
   // Throws for a subcapture the OpenCL commands of the stream cannot take part in.
   void LoadLayers(BlockingCallService& blockingCallService);
-  // Ends the layers, after it logged the commands that failed only in the replay. The lists
-  // of layers are empty afterwards.
-  void Shutdown();
+  // Ends the layers, after it logged the commands that failed only in the replay, and returns
+  // their number. The lists of layers are empty afterwards.
+  uint64_t Shutdown();
 
   const std::vector<Layer*>& GetPreLayers() const {
     return m_PreLayers;
