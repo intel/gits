@@ -25,11 +25,13 @@ from generator_dispatch import generate_dispatch_files
 from generator_helpers import enabled_commands
 from generator_interceptor import generate_interceptor_files, windows_export_commands
 from generator_layer_interface import generate_handle_type_index, generate_layer_interface_files
+from generator_player import generate_player_files
 from generator_recorder import (
     CUSTOM_WRAPPER_COMMANDS,
     generate_recorder_files,
     generated_wrapper_commands,
 )
+from generator_trace import generate_trace_files
 from generator_types import generate_types_files
 from intermediates import Command, Platform, Registry
 from intermediates_creator import load_registry
@@ -158,6 +160,8 @@ def main() -> None:
     generate_types_files(registry, output_dir)
     generate_dispatch_files(registry, selection.intercepted, routes, output_dir)
     generate_recorder_files(selection.intercepted, capture, output_dir)
+    generate_trace_files(selection.intercepted, capture, output_dir)
+    generate_player_files(selection.intercepted, capture, output_dir)
     generate_interceptor_files(selection.intercepted, output_dir)
     entry_points = layer_entry_points(selection)
     generate_cl_layer_files(selection.intercepted, entry_points, output_dir)

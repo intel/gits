@@ -1,0 +1,283 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "arguments.h"
+#include "clTypes.h"
+#include "handleMapService.h"
+#include "referenceCountService.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
+// What the runners pass to the driver for the arguments of a command, and what they take
+// from what the driver wrote. An object of the stream has the handle of the object that
+// the command returned in its place when the player ran it (HandleMapService); a command
+// that takes an object no command returned throws.
+//
+// An argument that stands for a pointer the application passed null for is passed as null.
+// A pointer to no elements is passed as a pointer all the same.
+
+namespace gits::opencl {
+
+namespace detail {
+
+// The address passed for an array without elements.
+template <typename T>
+T* EmptyArray() {
+  static T element{};
+  return &element;
+}
+
+} // namespace detail
+
+// The objects the command takes.
+
+template <typename T>
+void UpdateHandle(HandleArgument<T>& arg) {
+  arg.Value = HandleMapService::Get().GetHandle<T>(arg.Key);
+}
+
+template <typename T>
+void UpdateHandle(HandleArrayArgument<T>& arg) {
+  for (size_t i = 0; i < arg.Key.size(); ++i) {
+    arg.Value[i] = HandleMapService::Get().GetHandle<T>(arg.Key[i]);
+  }
+}
+
+// The platform among the properties of a context.
+void UpdateHandle(ContextPropertiesArgument& arg);
+
+// The memory object or sampler passed as the value of a kernel argument.
+void UpdateHandle(KernelArgValueArgument& arg);
+
+// What the command reads.
+
+template <typename T>
+T* InputPointer(ArrayArgument<T>& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  return arg.Data.empty() ? detail::EmptyArray<T>() : arg.Data.data();
+}
+
+template <typename T>
+T* InputPointer(HandleArrayArgument<T>& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  return arg.Value.empty() ? detail::EmptyArray<T>() : arg.Value.data();
+}
+
+inline const cl_context_properties* InputPointer(const ContextPropertiesArgument& arg) {
+  return arg.HasValue ? arg.Value.data() : nullptr;
+}
+
+inline const void* InputPointer(KernelArgValueArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+}
+
+// The arrays of an array of arrays and their lengths. The stream holds each array without
+// a terminator, so the command gets the length of each.
+template <typename T>
+class ArrayPointers {
+public:
+  explicit ArrayPointers(ArrayOfArrays<T>& arg) : m_HasValue(arg.HasValue) {
+    for (ArrayArgument<T>& array : arg.Value) {
+      m_Pointers.push_back(InputPointer(array));
+      m_Lengths.push_back(array.Data.size());
+    }
+  }
+
+  const T** Pointers() {
+    if (!m_HasValue) {
+      return nullptr;
+    }
+    return m_Pointers.empty() ? detail::EmptyArray<const T*>() : m_Pointers.data();
+  }
+
+  const size_t* Lengths() {
+    if (!m_HasValue) {
+      return nullptr;
+    }
+    return m_Lengths.empty() ? detail::EmptyArray<size_t>() : m_Lengths.data();
+  }
+
+private:
+  std::vector<const T*> m_Pointers;
+  std::vector<size_t> m_Lengths;
+  bool m_HasValue;
+};
+
+// A callback of the application, which the player does not have. A command given one gets
+// a function that does nothing instead; one given none gets none.
+class ReplayCallback {
+public:
+  explicit ReplayCallback(const PointerArgument& arg) : m_HasValue(arg.Value != 0) {}
+
+  template <typename... Args>
+  using Function = void(CL_CALLBACK*)(Args...);
+
+  template <typename... Args>
+  operator Function<Args...>() const {
+    return m_HasValue ? &Ignore<Args...> : nullptr;
+  }
+
+private:
+  template <typename... Args>
+  static void CL_CALLBACK Ignore(Args...) {}
+
+  bool m_HasValue;
+};
+
+// What the command writes, into the argument that holds it in the stream: room for
+// `capacity` elements.
+
+template <typename T>
+T* OutputPointer(ArrayArgument<T>& arg, size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Data.assign(capacity, T{});
+  return arg.Data.empty() ? detail::EmptyArray<T>() : arg.Data.data();
+}
+
+inline void* OutputPointer(InfoQueryArgument& arg, size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Data.assign(capacity, uint8_t{0});
+  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+}
+
+// The count of the elements of an array the command writes, as OutputPointer gives it.
+// Where the application passed no pointer for the count but one for the array,
+// `arrayRequested`, the driver writes the count to `written`.
+template <typename T>
+T* OutputCount(ArrayArgument<T>& arg, T& written, bool arrayRequested) {
+  if (arg.HasValue) {
+    return OutputPointer(arg, 1);
+  }
+  return arrayRequested ? &written : nullptr;
+}
+
+// The objects the command writes: room for `capacity` handles, and at least for as many
+// as the stream has keys.
+template <typename T>
+T* OutputHandles(HandleArrayArgument<T>& arg, size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Value.assign(std::max(capacity, arg.Key.size()), nullptr);
+  return arg.Value.empty() ? detail::EmptyArray<T>() : arg.Value.data();
+}
+
+// What a command that failed wrote through a pointer it writes through only on success.
+// The stream holds whether the application passed the pointer and nothing it points to.
+template <typename T>
+void DiscardOutput(ArrayArgument<T>& arg) {
+  arg.Data.clear();
+}
+
+template <typename T>
+void DiscardOutput(HandleArrayArgument<T>& arg) {
+  arg.Value.clear();
+}
+
+inline void DiscardOutput(InfoQueryArgument& arg) {
+  arg.Data.clear();
+}
+
+// The object the command returned.
+template <typename T>
+void UpdateOutputHandle(HandleArgument<T>& arg) {
+  if (arg.Key != 0 && arg.Value != nullptr) {
+    HandleMapService::Get().SetHandle(arg.Key, arg.Value);
+  }
+}
+
+// The object the command created, to which the application holds one reference.
+template <typename T>
+void UpdateCreatedHandle(HandleArgument<T>& arg) {
+  if (arg.Key != 0 && arg.Value != nullptr) {
+    HandleMapService::Get().SetHandle(arg.Key, arg.Value);
+    ReferenceCountService::Get().Create(arg.Key);
+  }
+}
+
+// The object of a clRetain* command that succeeded.
+template <typename T>
+void RetainHandle(const HandleArgument<T>& arg) {
+  ReferenceCountService::Get().Retain(arg.Key);
+}
+
+// The application released its last reference to the object `key`.
+void ObjectReleased(GITSKey key);
+
+// The object of a clRelease* command that succeeded.
+template <typename T>
+void ReleaseHandle(const HandleArgument<T>& arg) {
+  if (ReferenceCountService::Get().Release(arg.Key)) {
+    ObjectReleased(arg.Key);
+    HandleMapService::Get().RemoveKey<T>(arg.Key);
+  }
+}
+
+// Warns that the command `command` returned no object in the place of the object `key` of
+// the stream.
+void WarnNoObjectReturned(const char* command, GITSKey key);
+
+// The objects the command wrote, after it succeeded. `command` names it.
+template <typename T>
+void UpdateOutputHandles(const char* command, HandleArrayArgument<T>& arg) {
+  for (size_t i = 0; i < arg.Key.size(); ++i) {
+    if (arg.Key[i] == 0) {
+      continue;
+    }
+    if (arg.Value[i] != nullptr) {
+      HandleMapService::Get().SetHandle(arg.Key[i], arg.Value[i]);
+    } else {
+      WarnNoObjectReturned(command, arg.Key[i]);
+    }
+  }
+}
+
+// The objects the command found, which existed before it returned them, after it succeeded.
+template <typename T>
+void UpdateFoundHandles(const char* command, HandleArrayArgument<T>& arg) {
+  UpdateOutputHandles(command, arg);
+}
+
+// The platforms or devices the command found. With OpenCL.Player.PlatformOverride or
+// OpenCL.Player.DeviceOverride enabled, each one of the stream is the platform or device the
+// option selects (see platformSelection.h).
+void UpdateFoundHandles(const char* command, HandleArrayArgument<cl_platform_id>& arg);
+void UpdateFoundHandles(const char* command, HandleArrayArgument<cl_device_id>& arg);
+
+// The objects the command created, after it succeeded.
+template <typename T>
+void UpdateCreatedHandles(const char* command, HandleArrayArgument<T>& arg) {
+  UpdateOutputHandles(command, arg);
+  for (size_t i = 0; i < arg.Key.size(); ++i) {
+    if (arg.Key[i] != 0 && arg.Value[i] != nullptr) {
+      ReferenceCountService::Get().Create(arg.Key[i]);
+    }
+  }
+}
+
+// The value of an information query, after the command succeeded: what the driver wrote of
+// the `capacity` bytes it had, as many as `written` says if it is not null. The objects
+// among the value are those the stream has keys for.
+void UpdateInfoQueryOutput(InfoQueryArgument& arg, size_t capacity, const uint64_t* written);
+
+} // namespace gits::opencl

@@ -1,8 +1,9 @@
 # OpenCL Backend
 
 This directory contains the work-in-progress OpenCL backend. So far it intercepts the OpenCL calls
-of an application, forwards them to the real OpenCL library and records them into a stream. It
-does not replay a stream yet; see [Not implemented yet](#not-implemented-yet).
+of an application, forwards them to the real OpenCL library and records them into a stream.
+`gitsPlayer` decodes such a stream, traces its commands and gives them to the OpenCL driver
+again; see [Player](#player) and [Not implemented yet](#not-implemented-yet).
 
 The backend is built by default (`WITH_OPENCL`) on Windows x64, the only platform it supports so
 far.
@@ -18,10 +19,12 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 | `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, and `contextProperties.h`, which finds the platform in a list of context properties. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
 | `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
-| `common/services/` | The mapping between the handles of the objects of an application and their keys in a stream. |
+| `common/services/` | The mapping between the handles of the objects of an application and their keys in a stream, in both directions. |
+| `layers/trace/`    | The layer that writes the commands to the trace files, for the recorder and the player. |
 | `recorder/`        | The OpenCL recorder, a static library linked into the GITS recorder library (`gitsRecorder`): the wrappers of the commands and what gives them to the stream. |
 | `interceptor/`     | The interceptor, an `OpenCL.dll` that an application loads in place of the real one. |
 | `layer/`           | The layer, a library that the real `OpenCL.dll` loads and passes the calls of the application through. |
+| `player/`          | The OpenCL player, a static library linked into the GITS player library (`gitsPlayer`): the runners of the commands of a stream. |
 
 ## How a call reaches the driver
 
@@ -175,6 +178,9 @@ Outputs:
 | `common/layer_interface/tests/commandCodersTestAuto.cpp` | The round trip of each enabled command through its coders. |
 | `recorder/recorderWrappersAuto.cpp`      | The recorder's wrappers and their lookup by name. |
 | `recorder/encoderLayerAuto.h/.cpp`       | The layer that writes each enabled command to the stream. |
+| `layers/trace/traceLayerAuto.h/.cpp`     | The layer that prints each enabled command as a line of a trace. |
+| `player/commandRunnersAuto.h/.cpp`       | The runner of each enabled command: it decodes the command, gives it to the layers of the player and calls the driver with it. |
+| `player/openCLCommandFactoryAuto.cpp`    | The creation of the runner of a command from its identifier. |
 | `interceptor/interceptorAuto.cpp/.def`   | The interceptor's trampolines and its export list. |
 | `layer/layerDispatchAuto.h`              | The search for the members of the ICD dispatch table among the intercepted commands. |
 | `layer/layerAuto.def`                    | The export list of the layer: its entry points. |
@@ -275,7 +281,7 @@ none.
   It refuses, with an exception, only what it could not hold: a content type it does not
   know, and a count whose size in bytes does not fit.
 - **Layers.** `layerAuto.h` declares `Layer`, with a `Pre` and a `Post` function for each enabled
-  command, called before and after the driver.
+  command and for `UnsupportedCommand`, called before and after the driver.
 - **Test.** `OpenCL_command_coders_test` checks the layout: the bytes of each argument class
   against bytes written out in the test, and for every enabled command that decoding what was
   encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
@@ -351,6 +357,111 @@ it is by default. Otherwise it forwards the calls and records nothing.
   recorder logs a warning once per name as well:
   `Unsupported OpenCL command, recorded by name only and not replayed: <name>`.
 
+## Trace
+
+With `Common.Shared.Trace.Enabled`, the commands are written to a trace file, a line each:
+
+```
+23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [0]) = O4
+24 T4660 UnsupportedCommand("clCreateImage")
+```
+
+A line has the key of the command, the thread that made the call, the name of the command, its
+arguments in the order of the members of the command class, and what it returned. An object
+is printed as `O` and its key, as in the traces of Vulkan and DirectX (`O4`; `O0` for a null
+handle), an array in brackets, text in quotes, the value of a pointer in hexadecimal, and the
+contents of memory as the number of bytes only (`data[count=256]`). Numbers are printed as
+numbers: the trace does not name enumerants or error codes.
+
+The trace is written by the layer in `layers/trace`, as in the Vulkan and OpenGL backends, and
+by the same code in the recorder and in the player: `TraceLayer` is generated
+(`traceLayerAuto.h/.cpp`), `printArguments.h` prints the argument classes, and
+`TraceLayerGroup` opens the files, which all backends share (`common/fastOutput`). An
+argument is printed from what the stream holds of it, so the trace of a recorded call and the
+trace of the same command played from the stream are the same line. The options under
+`Common.Shared.Trace` select the calls traced before the driver, after it or both, the way
+the files are flushed, and timestamps; `Common.Player.OutputTracePath` names the directory.
+Without it the files are written to the current directory, named after the stream by the
+player and after the application by the recorder. The recorder also flushes the files when the
+application exits.
+
+## Player
+
+`player/` is linked into the GITS player library. `playerLib/streamPlayer.cpp` registers
+`OpenCLCommandFactory` for a stream recorded with OpenCL, beside the factories of the other
+backends. The factory creates a runner for each command of the stream from its identifier
+(`openCLCommandFactoryAuto.cpp`).
+
+- **Runners.** `commandRunnersAuto.h/.cpp` has a runner for each enabled command. It decodes
+  the command with the generated coders and gives it to the layers of the player
+  (`PlayerManager`, `PlayerLayerManager`), of which there is one so far, the trace layer:
+  before the driver is called and after it returned, as the recorder does.
+- **Execution.** With `Common.Player.Execute` set to `true`, the default, a runner calls the
+  driver between the two through the dispatch table, as the Vulkan player does. The player
+  opens the OpenCL library of the system, the ICD loader, by its full path (`OpenCL.dll` in
+  the Windows system directory), as the interceptor does; it fails with an error that says
+  so if there is none. `Common.Player.LibCL` names another library; one named without a
+  directory is opened in the Windows system directory as well, so that an interceptor of
+  GITS next to the player does not record the replay. What the driver returned takes the
+  place of what the stream holds, so the trace after the driver shows the results of the
+  replay: with the same driver it is the trace of the recording. With
+  `Common.Player.Execute` set to `false` the player calls no driver and only decodes and
+  traces the stream.
+- **Arguments.** `codegen/generator_player.py` derives each runner from the same metadata as
+  the recorder's wrapper. A runner passes the numbers of the stream and copies of what the
+  command reads; for what the command writes it passes memory of its own, which holds the
+  result of the replay afterwards (`replayArguments.h`). It does so for a command that failed
+  when it was recorded as well, where the stream says the application passed a pointer, so
+  that the command fails in the same way; what the driver wrote then is discarded. The
+  strings of a program source are passed with their lengths, because the stream holds them
+  without terminators. A memory object or sampler passed as the value of a kernel argument is
+  passed as its handle in the player.
+- **Callbacks.** The player has none of the callbacks of the application: a command given one
+  gets a function that does nothing, and the pointer passed back to it is null.
+  `clBuildProgram` gets no callback (`COMMANDS_WITHOUT_CALLBACK` in `generator_player.py`), so
+  that the build completed when the command returns, as the commands after it in the stream
+  expect.
+- **Objects.** An object of the stream has the handle of the object that the command which
+  returned it returned in the player (`HandleMapService`, `SetHandle` and `GetHandle`). A
+  command maps what it created or wrote; a command that takes an object no command returned
+  throws, which ends the playback. Platforms and devices are mapped by their place in what
+  `clGetPlatformIDs` and `clGetDeviceIDs` returned, as the Vulkan player maps physical
+  devices by their place in what `vkEnumeratePhysicalDevices` returned. A place for which
+  the replay returned no object gets a warning and no handle, so the commands that use it
+  fail instead of running on another platform or device; the Vulkan player maps such a
+  device onto the first one. Another platform or device is used only where the configuration
+  selects it (`platformSelection.h`): with `OpenCL.Player.PlatformOverride`, every platform
+  of the stream is the platform at `Index` among those of `Vendor`, as
+  `DirectX.Player.AdapterOverride` selects an adapter; with `OpenCL.Player.DeviceOverride`,
+  every device `clGetDeviceIDs` returned is the device at `Index` of its platform. The
+  player stops with an error that lists what the replay has if there is no such platform
+  or device.
+- **Memory the driver uses later.** A runner and its command are destroyed once the stream
+  reader ran them, but a non-blocking read or write uses its memory until it completed, and
+  a buffer created with `CL_MEM_USE_HOST_PTR` uses its memory for as long as it exists. The
+  runners of `clEnqueueReadBuffer`, `clEnqueueWriteBuffer`, `clCreateBuffer`, `clFinish` and
+  `clWaitForEvents` are written by hand (`commandRunnersCustom.cpp`), and `HostMemoryService` keeps
+  that memory: the memory of a command queue until `clFinish` of the queue succeeded or the
+  application released its last reference to the queue, that of a buffer until the
+  application released its last reference to the buffer. The runners count the references
+  as the recorder's wrappers do (`ReferenceCountService`). A command that uses the memory may
+  not have completed at the last reference, so the memory of a released object is freed at
+  the next point at which the application waited for commands: a `clFinish`, a
+  `clWaitForEvents` or a blocking command that succeeded. The memory a read fills is the
+  player's own; the stream does not hold what the application read.
+- **Commands not replayed yet.** A command enabled for capture whose arguments the generated
+  runners cannot pass is listed in `NOT_REPLAYED_COMMANDS` in `generator_player.py`, which is
+  empty so far. With execution its runner throws an error that says so; without it the
+  command is decoded and traced like the others.
+- **Commands that are not enabled.** The runner of an `UnsupportedCommand` gives the marker to
+  the layers and logs a warning once per name, as the OpenGL player does:
+  `Replay skipped unsupported OpenCL command (degraded fidelity): <name>`.
+- **Damaged streams.** The coders refuse a content type they do not know and a count that
+  does not fit (see [Decoding](#commands-in-a-stream)); otherwise they take the stream at
+  its word. The stream reader decodes commands on threads of its own, ahead of the thread
+  that runs them, so a runner keeps the exception of a coder and throws it when the command
+  is run (`CommandRunnerBase`), which ends the playback with an error that names the command.
+
 ## Driver functions without a wrapper
 
 A driver can return a function for a name that no registry describes. The recorder has no wrapper
@@ -378,6 +489,13 @@ The [OpenCL overview](../../docs/documentation/OpenCL/Overview.md) has the detai
 two the calls arrive. Every intercepted call is logged at the `TRACE` level, which
 `Common.Shared.LogLevel` in `gits_config.yml` selects.
 
+To replay a stream and trace it, and to see what a stream holds without a driver:
+
+```
+gitsPlayer.exe --Common.Shared.Trace.Enabled <stream directory>
+gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <stream directory>
+```
+
 ## Not implemented yet
 
 - Recording the arguments of the commands that are not enabled; the summary of the generator
@@ -389,10 +507,13 @@ two the calls arrive. Every intercepted call is logged at the `TRACE` level, whi
   creates at the address is recorded with the key of the earlier one. Enabling the commands
   that create objects closes this.
 - Frames: a stream has none.
-- Replay: there is no OpenCL player, CCode or subcapture. `gitsPlayer` refuses a stream recorded
-  with OpenCL.
-- Configuration options specific to OpenCL. The path of the real OpenCL library is not
-  configurable.
+- CCode and subcapture.
+- Names in a trace: enumerants, flags and error codes are printed as numbers.
+- A configurable path of the real OpenCL library in the recorder, which always opens the
+  `OpenCL.dll` of the Windows system directory.
+- A page of the OpenCL options in the generated configuration reference
+  (`docs/configuration`): the generator writes pages for Common, DirectX, OpenGL and Vulkan
+  only. `Common.Player.LibCL` is on the page of Common.
 - Closing the stream before the process exits. The recorder stays loaded until the process
   ends.
 - Registration of the layer when GITS is installed.

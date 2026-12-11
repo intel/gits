@@ -1,0 +1,250 @@
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+
+# Generates the player: the runners of the commands enabled for capture, which decode the
+# commands of a stream, give them to the layers of the player and call the driver with
+# them, and the factory that creates the runner of a command from its identifier.
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from command_ids import command_id_name
+from command_support import ArgumentKind, CommandCapture
+from generator_helpers import enabled_commands, mako_write
+from generator_layer_interface import member_name
+from handle_metadata import RETURN, HandleRole
+from intermediates import Command
+from pointer_metadata import LengthSourceKind, PointerDirection
+
+# Commands whose runners are written by hand in player/commandRunnersCustom.cpp, with the
+# reason for each. The driver uses the memory they give it after they returned, which the
+# runner of the command does not outlive.
+CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
+    'clCreateBuffer': 'A buffer created with CL_MEM_USE_HOST_PTR uses the memory it was '
+                      'created with for as long as it exists.',
+    'clEnqueueReadBuffer': 'The stream holds the address the application read to and not '
+                           'what it read; a non-blocking read fills the memory after the '
+                           'command returned.',
+    'clEnqueueWriteBuffer': 'A non-blocking write reads the memory after the command '
+                            'returned.',
+    'clFinish': 'The commands of the queue completed, and the memory kept for them and that of '
+                'released objects is freed.',
+    'clWaitForEvents': 'The application waited for commands, and the memory of released '
+                       'objects is freed.',
+}
+
+# Commands the player cannot give to a driver yet, with the reason for each. Their runners
+# throw when the player executes commands.
+NOT_REPLAYED_COMMANDS: dict[str, str] = {}
+
+# Commands the player gives no callback, with the reason for each. Other commands get a
+# function that does nothing where the application passed a callback.
+COMMANDS_WITHOUT_CALLBACK: dict[str, str] = {
+    'clBuildProgram': 'Given a callback, the command may return before the build completed, '
+                      'and the commands after it in the stream would use a program that '
+                      'is not built yet.',
+}
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunnerReplay:
+    """What the runner of an enabled command does to call the driver with it, as C++."""
+
+    # Statements that give the objects the command takes the handles they have in the
+    # player, before the command goes through the layers.
+    handle_updates: tuple[str, ...]
+    before_call: tuple[str, ...]  # Statements that run right before the driver is called.
+    call_arguments: tuple[str, ...]  # Arguments the driver is called with.
+    # Condition under which the driver wrote what the command returns through pointers,
+    # or None if the command reports no failure.
+    succeeded: str | None
+    after_call: tuple[str, ...]  # Statements that run after the driver returned.
+    after_success: tuple[str, ...]  # Statements that run if `succeeded`.
+    # Statements that run if not `succeeded`: the stream holds nothing of what a failed
+    # command wrote through the pointers it writes through only on success.
+    after_failure: tuple[str, ...]
+
+    @property
+    def argument_lines(self) -> str:
+        """The arguments of the call, each on a line of its own."""
+        return ','.join(f'\n        {argument}' for argument in self.call_arguments)
+
+
+def _is_user_data(command: Command, name: str) -> bool:
+    """Whether the parameter `name` is the pointer a command passes back to a callback."""
+    index = [param.name for param in command.params].index(name)
+    return name == 'user_data' and index > 0 and command.params[index - 1].is_callback
+
+
+def runner_replay(command: Command, capture: CommandCapture,
+                  pass_callbacks: bool = True) -> RunnerReplay:
+    """What the runner of the enabled `command` does to call the driver with it; without
+    `pass_callbacks` it passes no callback.
+
+    Raises ValueError for an argument the generated runners cannot pass; the command then
+    needs a hand-written runner.
+    """
+    arguments = {argument.name: argument for argument in capture.arguments}
+    call_arguments: dict[str, str] = {}
+    handle_updates, before, after, after_success, after_failure = [], [], [], [], []
+
+    def refuse(name: str, what: str) -> ValueError:
+        return ValueError(f'{command.name}.{name}: the generated runner cannot pass {what}; '
+                          f'add the command to CUSTOM_RUNNER_COMMANDS or '
+                          f'NOT_REPLAYED_COMMANDS')
+
+    for param in command.params:
+        if param.name in call_arguments:
+            continue
+        argument = arguments.get(param.name)
+        if argument is None:
+            raise refuse(param.name, 'a parameter that another argument captures')
+        member = f'command.{member_name(param.name)}'
+        kind, metadata = argument.kind, argument.pointer
+        if kind == ArgumentKind.VALUE:
+            call_arguments[param.name] = f'{member}.Value'
+            continue
+        if kind == ArgumentKind.HANDLE:
+            handle_updates.append(f'UpdateHandle({member});')
+            call_arguments[param.name] = f'{member}.Value'
+            # The application holds one reference more or less once the command succeeded.
+            if argument.role == HandleRole.RETAIN:
+                after_success.append(f'RetainHandle({member});')
+            elif argument.role == HandleRole.RELEASE:
+                after_success.append(f'ReleaseHandle({member});')
+            continue
+        if kind == ArgumentKind.CUSTOM:
+            if metadata.handles:
+                handle_updates.append(f'UpdateHandle({member});')
+            if not metadata.consumes:
+                call_arguments[param.name] = f'InputPointer({member})'
+            elif metadata.argument.startswith('ArrayOfArrays<') and len(metadata.consumes) == 1:
+                # An array of arrays is captured with the lengths of its arrays.
+                arrays = f'arrays_{param.name}'
+                before.append(f'ArrayPointers {arrays}({member});')
+                call_arguments[param.name] = f'{arrays}.Pointers()'
+                call_arguments[metadata.consumes[0]] = f'{arrays}.Lengths()'
+            else:
+                raise refuse(param.name, 'an argument that captures other parameters')
+            continue
+        if kind == ArgumentKind.POINTER:
+            if metadata.kind == LengthSourceKind.CALLBACK:
+                call_arguments[param.name] = (f'ReplayCallback({member})' if pass_callbacks
+                                              else 'nullptr')
+            elif _is_user_data(command, param.name):
+                # The callbacks of the player do not read it.
+                call_arguments[param.name] = 'nullptr'
+            else:
+                raise refuse(param.name, 'memory for a pointer whose value is all the stream '
+                                         'holds')
+            continue
+        if metadata.direction == PointerDirection.IN:
+            if kind == ArgumentKind.HANDLE_ARRAY:
+                handle_updates.append(f'UpdateHandle({member});')
+            call_arguments[param.name] = f'InputPointer({member})'
+            continue
+
+        # What the command wrote is taken after the driver returned.
+        target = after if metadata.written_on_failure else after_success
+        if not metadata.written_on_failure:
+            after_failure.append(f'DiscardOutput({member});')
+        if kind == ArgumentKind.INFO_QUERY:
+            # As in the recorder, the runner needs the count the driver wrote, and passes a
+            # pointer for it where the application passed none but one for the value.
+            count_param = metadata.count_param
+            count_type = arguments[count_param].type
+            written, real = f'written_{count_param}', f'real_{count_param}'
+            capacity = f'command.{member_name(metadata.length_param)}.Value'
+            before.append(f'{count_type} {written} = 0;')
+            before.append(f'{count_type}* const {real} = OutputCount('
+                          f'command.{member_name(count_param)}, {written}, '
+                          f'{member}.HasValue);')
+            call_arguments[param.name] = f'OutputPointer({member}, {capacity})'
+            call_arguments[count_param] = real
+            if not arguments[count_param].pointer.written_on_failure:
+                after_failure.append(f'DiscardOutput(command.{member_name(count_param)});')
+            target.append(f'UpdateInfoQueryOutput({member}, {capacity}, {real});')
+        elif kind == ArgumentKind.HANDLE_ARRAY:
+            capacity = ('1' if metadata.kind == LengthSourceKind.SINGLE_ELEMENT
+                        else f'command.{member_name(metadata.length_param)}.Value')
+            call_arguments[param.name] = f'OutputHandles({member}, {capacity})'
+            update = {HandleRole.CREATE: 'UpdateCreatedHandles',
+                      HandleRole.GET: 'UpdateFoundHandles'}.get(argument.role,
+                                                                'UpdateOutputHandles')
+            target.append(f'{update}("{command.name}", {member});')
+        elif metadata.kind == LengthSourceKind.SINGLE_ELEMENT:
+            call_arguments[param.name] = f'OutputPointer({member}, 1)'
+        else:
+            raise refuse(param.name, 'an array that the command writes')
+
+    succeeded = None
+    value = capture.return_value
+    if value is not None and value.kind == ArgumentKind.HANDLE:
+        succeeded = 'command.m_Return.Value != nullptr'
+        update = 'UpdateCreatedHandle' if value.role == HandleRole.CREATE else 'UpdateOutputHandle'
+        after.append(f'{update}(command.{member_name(RETURN)});')
+    elif value is not None and value.type == 'cl_int':
+        succeeded = 'command.m_Return.Value == CL_SUCCESS'
+    elif after_success:
+        raise ValueError(f'{command.name} writes through its parameters and does not report '
+                         f'whether it succeeded')
+
+    return RunnerReplay(
+        handle_updates=tuple(handle_updates),
+        before_call=tuple(before),
+        call_arguments=tuple(call_arguments[param.name] for param in command.params),
+        succeeded=succeeded,
+        after_call=tuple(after),
+        after_success=tuple(after_success),
+        after_failure=tuple(after_failure))
+
+
+def _check_commands(names: dict[str, str], what: str, enabled: list[Command]) -> None:
+    missing = sorted(set(names) - {command.name for command in enabled})
+    if missing:
+        raise ValueError(f'Commands {what} are not enabled for capture: {", ".join(missing)}')
+
+
+def generate_player_files(commands: list[Command], capture: dict[str, CommandCapture],
+                          output_dir: Path,
+                          custom_runners: dict[str, str] = CUSTOM_RUNNER_COMMANDS,
+                          not_replayed: dict[str, str] = NOT_REPLAYED_COMMANDS,
+                          without_callback: dict[str, str] = COMMANDS_WITHOUT_CALLBACK) -> None:
+    """Generate the runners of those of the intercepted `commands` that are enabled for
+    capture and the factory that creates them; `capture` says how the commands are
+    captured (see command_support.py).
+
+    `custom_runners` are the commands whose runners are written by hand, `not_replayed`
+    those the player cannot give to a driver yet, `without_callback` those it gives no
+    callback.
+    """
+    enabled = enabled_commands(commands)
+    _check_commands(custom_runners, 'with hand-written runners', enabled)
+    _check_commands(not_replayed, 'that are not replayed', enabled)
+    _check_commands(without_callback, 'given no callback', enabled)
+    both = sorted(set(custom_runners) & set(not_replayed))
+    if both:
+        raise ValueError(f'Commands with hand-written runners are not replayed: '
+                         f'{", ".join(both)}')
+    generated = [command for command in enabled
+                 if command.name not in custom_runners and command.name not in not_replayed]
+    no_callback = sorted(set(without_callback) - {
+        command.name for command in generated
+        if any(param.is_callback for param in command.params)})
+    if no_callback:
+        raise ValueError(f'Commands given no callback have no generated runner that takes '
+                         f'one: {", ".join(no_callback)}')
+    replays = {command.name: runner_replay(command, capture[command.name],
+                                           pass_callbacks=command.name not in without_callback)
+               for command in generated}
+    player_dir = output_dir / 'player'
+    for name in ('commandRunnersAuto.h', 'commandRunnersAuto.cpp',
+                 'openCLCommandFactoryAuto.cpp'):
+        mako_write(f'{name}.mako', player_dir / name, commands=enabled,
+                   command_id_name=command_id_name, replays=replays,
+                   custom_runners=custom_runners)

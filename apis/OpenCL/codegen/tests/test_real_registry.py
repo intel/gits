@@ -12,6 +12,7 @@
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from generator_dispatch import (
 )
 from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
+from generator_player import COMMANDS_WITHOUT_CALLBACK, generate_player_files, runner_replay
 from generator_recorder import CUSTOM_WRAPPER_COMMANDS, generated_wrapper_commands
 from generator_types import type_declaration
 from intermediates import Platform, TypeCategory
@@ -123,6 +125,35 @@ class RealRegistryTest(unittest.TestCase):
             self.assertIn(name, enabled)
         for command in self.registry.commands:
             self.assertEqual(command.enabled, command.name in enabled, command.name)
+
+    def test_program_and_kernel_commands_are_replayed(self):
+        def replay(name: str, **kwargs):
+            return runner_replay(self.registry.command(name), self.capture[name], **kwargs)
+
+        source = replay('clCreateProgramWithSource')
+        self.assertEqual(source.before_call, ('ArrayPointers arrays_strings(command.m_strings);',))
+        self.assertEqual(source.call_arguments[2:4],
+                         ('arrays_strings.Pointers()', 'arrays_strings.Lengths()'))
+        kernel_arg = replay('clSetKernelArg')
+        self.assertEqual(kernel_arg.handle_updates, ('UpdateHandle(command.m_kernel);',
+                                                     'UpdateHandle(command.m_arg_value);'))
+        self.assertEqual(kernel_arg.call_arguments[3], 'InputPointer(command.m_arg_value)')
+        self.assertIn('clBuildProgram', COMMANDS_WITHOUT_CALLBACK)
+        build = replay('clBuildProgram', pass_callbacks=False)
+        self.assertEqual(build.call_arguments[-2:], ('nullptr', 'nullptr'))
+        with tempfile.TemporaryDirectory() as directory:
+            generate_player_files(self.commands, self.capture, Path(directory))
+            runners = (Path(directory) / 'player' / 'commandRunnersAuto.cpp').read_text()
+        self.assertNotIn('ThrowNotReplayed', runners)
+
+    def test_platforms_and_devices_go_through_their_selection(self):
+        def after_success(name: str):
+            return runner_replay(self.registry.command(name), self.capture[name]).after_success
+
+        self.assertIn('UpdateFoundHandles("clGetPlatformIDs", command.m_platforms);',
+                      after_success('clGetPlatformIDs'))
+        self.assertIn('UpdateFoundHandles("clGetDeviceIDs", command.m_devices);',
+                      after_success('clGetDeviceIDs'))
 
     def test_no_argument_has_a_type_whose_width_depends_on_the_process(self):
         for name, entry in self.capture.items():

@@ -1,0 +1,93 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#include "playerManager.h"
+
+#include "configurator.h"
+#include "dynamic_linker.h"
+#include "log.h"
+#include "messageBus.h"
+#include "openCLCommandFactory.h"
+#include "realFunctions.h"
+
+#include <windows.h>
+
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+
+namespace gits::opencl {
+
+namespace {
+
+// The OpenCL library of the system. It stays loaded for as long as the process runs.
+dl::SharedObject g_RealLibrary = nullptr;
+
+dl::SharedObject OpenRealLibrary() {
+  // A library named without a directory is opened by its full path in the system directory,
+  // as the interceptor opens it: the directory of the player comes first in the search for
+  // a library by name, and an interceptor of GITS there would record the replay.
+  std::filesystem::path path = Configurator::Get().common.player.libCL;
+  if (!path.has_parent_path()) {
+    char systemDirectory[MAX_PATH] = {};
+    const UINT length = GetSystemDirectoryA(systemDirectory, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+      throw std::runtime_error("Could not locate the Windows system directory");
+    }
+    path = std::filesystem::path(systemDirectory) / path;
+  }
+  const std::string name = path.string();
+  const dl::SharedObject library = dl::open_library(name.c_str());
+  if (library == nullptr) {
+    throw std::runtime_error(
+        "Could not load the OpenCL library \"" + name + "\" (Common.Player.LibCL) " +
+        "to execute the OpenCL commands of the stream: " + dl::last_error() +
+        ". Install an OpenCL driver, set Common.Player.LibCL to an OpenCL library, or set "
+        "Common.Player.Execute to false to decode the stream without one.");
+  }
+  LOG_INFO << "Executing the OpenCL commands of the stream with " << name;
+  return library;
+}
+
+} // namespace
+
+void* dispatch::GetRealFunction(const char* name) {
+  return g_RealLibrary != nullptr ? dl::load_symbol(g_RealLibrary, name) : nullptr;
+}
+
+PlayerManager& PlayerManager::Get() {
+  static PlayerManager instance;
+  return instance;
+}
+
+void OpenCLCommandFactory::CreatePlayer() {
+  PlayerManager::Get();
+}
+
+PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.player.execute) {
+  if (m_ExecuteCommands) {
+    g_RealLibrary = OpenRealLibrary();
+  }
+  m_LayerManager.LoadLayers();
+  MessageBus::get().subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
+                              [this](Topic, const MessagePtr&) { Shutdown(); });
+}
+
+PlayerManager::~PlayerManager() {
+  Shutdown();
+}
+
+void PlayerManager::Shutdown() {
+  if (m_Shutdown) {
+    return;
+  }
+  m_Shutdown = true;
+  m_LayerManager.Shutdown();
+}
+
+} // namespace gits::opencl

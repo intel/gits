@@ -22,13 +22,11 @@ add_library(OpenCL_recorder STATIC
   include/kernelArgKindService.h
   include/recorderInterface.h
   include/recorderWrappers.h
-  include/referenceCountService.h
   include/unsupportedCommand.h
   captureManager.cpp
   kernelArgKindService.cpp
   recorder.cpp
   recorderWrappersCustom.cpp
-  referenceCountService.cpp
   unsupportedCommand.cpp
 )
 
@@ -40,6 +38,7 @@ target_link_libraries(OpenCL_recorder PRIVATE
   OpenCL_dispatch
   OpenCL_layer_interface
   OpenCL_services
+  OpenCL_trace
   OpenCL_types
   configuration
   log
@@ -56,7 +55,6 @@ set_target_properties(OpenCL_recorder PROPERTIES FOLDER OpenCL)
 add_executable(OpenCL_recorder_services_test
   tests/recorderServicesTest.cpp
   kernelArgKindService.cpp
-  referenceCountService.cpp
 )
 target_include_directories(OpenCL_recorder_services_test PRIVATE include)
 target_link_libraries(OpenCL_recorder_services_test PRIVATE

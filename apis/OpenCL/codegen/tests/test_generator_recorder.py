@@ -256,8 +256,14 @@ real_param_value_size_ret));
                           f'  m_Manager.RecordCommand(command, new {name}CommandSerializer('
                           f'command));\n'
                           f'}}\n', source)
-        self.assertEqual(header.count('void Post('), len(self.enabled))
-        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled))
+        # And the marker of a command that is not enabled.
+        self.assertIn('  void Post(UnsupportedCommand& command) override;\n', header)
+        self.assertIn('void EncoderLayer::Post(UnsupportedCommand& command) {\n'
+                      '  m_Manager.RecordCommand(command, '
+                      'new UnsupportedCommandSerializer(command));\n'
+                      '}\n', source)
+        self.assertEqual(header.count('void Post('), len(self.enabled) + 1)
+        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled) + 1)
 
     def test_hand_written_wrapper_that_records_needs_its_command_enabled(self):
         with tempfile.TemporaryDirectory() as directory:

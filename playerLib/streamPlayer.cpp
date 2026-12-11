@@ -44,6 +44,9 @@
 #if defined WITH_OPENGL
 #include "openGLCommandFactory.h"
 #endif
+#if defined WITH_OPENCL
+#include "openCLCommandFactory.h"
+#endif
 #include "windowManager.h"
 
 namespace gits {
@@ -358,6 +361,12 @@ void PlayStream(const std::filesystem::path& streamPath) {
     commandFactories.push_back(&openGLCommandFactory);
   }
 #endif
+#if defined WITH_OPENCL
+  opencl::OpenCLCommandFactory openCLCommandFactory;
+  if (header.HasApi(stream::StreamHeader::Api::API_OPENCL)) {
+    commandFactories.push_back(&openCLCommandFactory);
+  }
+#endif
   if (header.HasMultipleApis() && commandFactories.size() < header.GetApis().size()) {
     throw std::runtime_error("The stream was recorded with several APIs, but the player was "
                              "built without some of them.");
@@ -456,10 +465,12 @@ bool IsSupportedStream(const std::filesystem::path& streamPath) {
     return false;
   }
 #endif
+#if !defined WITH_OPENCL
   if (stream::StreamHeader::Get().HasApi(stream::StreamHeader::Api::API_OPENCL)) {
-    LOG_ERROR << "The stream was recorded with OpenCL, which GITS can't replay yet.";
+    LOG_ERROR << "The stream was recorded with OpenCL, which isn't supported by this GITS build.";
     return false;
   }
+#endif
   return true;
 }
 

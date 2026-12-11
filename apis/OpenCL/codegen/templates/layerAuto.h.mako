@@ -8,13 +8,14 @@
 ${AUTO_GENERATED_HEADER}
 
 // A layer sees the commands of the application on their way to the driver and back. Layer
-// has a pair of hooks for every command enabled for capture. A layer overrides the hooks
-// of the commands it handles; the others arrive at the hooks of LayerBase, which take any
-// command.
+// has a pair of hooks for every command enabled for capture and for the commands written
+// by hand (commandsCustom.h). A layer overrides the hooks of the commands it handles; the
+// others arrive at the hooks of LayerBase, which take any command.
 
 #pragma once
 
 #include "commandsAuto.h"
+#include "commandsCustom.h"
 #include "layerBase.h"
 
 namespace gits::opencl {
@@ -42,6 +43,13 @@ public:
 #endif
 % endif
 % endfor
+
+  virtual void Pre(UnsupportedCommand& command) {
+    static_cast<LayerBase&>(*this).Pre(static_cast<Command&>(command));
+  }
+  virtual void Post(UnsupportedCommand& command) {
+    static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
+  }
 };
 
 } // namespace gits::opencl

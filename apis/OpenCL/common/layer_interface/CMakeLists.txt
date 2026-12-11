@@ -22,7 +22,7 @@ set(GENERATED_TEST_SRC
 set_source_files_properties(${GENERATED_SRC} ${GENERATED_TEST_SRC} PROPERTIES GENERATED TRUE)
 source_group("Generated Files" FILES ${GENERATED_SRC} ${GENERATED_TEST_SRC})
 
-# What the recorder, and later the player, share about the commands of a stream: the
+# What the recorder and the player share about the commands of a stream: the
 # command classes, their layout in a stream and the layer interface.
 add_library(OpenCL_layer_interface STATIC
   ${GENERATED_SRC}

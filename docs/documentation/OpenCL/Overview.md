@@ -7,7 +7,8 @@ title: Overview
 
 This page covers the **OpenCL backend**, which is work in progress and available on Windows x64.
 So far GITS intercepts the OpenCL calls of an application, forwards them to the real OpenCL
-library and records them into a stream. `gitsPlayer` cannot replay such a stream yet.
+library and records them into a stream. `gitsPlayer` replays such a stream and writes a trace
+of its commands. See [Replaying a stream](#replaying-a-stream).
 
 !!! note "Streams of the removed OpenCL backend"
     Streams recorded with the older OpenCL backend, which has been removed, can only be replayed
@@ -86,3 +87,55 @@ Use this method when the ICD loader does not support layers.
 
 Extension functions that GITS does not know are passed to the application unmodified; GITS
 does not see calls to them and names each one in a warning.
+
+# Replaying a stream
+
+`gitsPlayer` gives the commands of a stream to the OpenCL driver again and can write them to a
+trace file, a line for each command with its arguments and what it returned:
+
+``` bat
+gitsPlayer.exe --Common.Shared.Trace.Enabled <stream directory>
+gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <stream directory>
+```
+
+- The player uses the `OpenCL.dll` of the Windows system directory, the Khronos ICD loader,
+  and stops with an error if there is none. `Common.Player.LibCL` names another library: a
+  file name without a directory is taken from the Windows system directory, a path with a
+  directory as it is.
+- The platforms and devices of the stream are those the replay finds in the same places of
+  the lists the application got; the player warns about a platform or device the replay does
+  not find, and the commands that use it fail. To replay on another platform or device, select
+  it:
+    - `OpenCL.Player.PlatformOverride`: with `Enabled`, every platform of the stream is the
+      platform at `Index` among those whose `CL_PLATFORM_VENDOR` contains `Vendor`, in any
+      case, or among all platforms if `Vendor` is empty.
+    - `OpenCL.Player.DeviceOverride`: with `Enabled`, every device that `clGetDeviceIDs`
+      returned in the stream is the device at `Index` among all devices of the platform it
+      returned them for. The type of device the stream asked for still applies.
+
+    The player logs the platforms or devices of the replay and the one it selected, and stops
+    with an error that lists them if there is no such platform or device.
+- The player has none of the callbacks of the application. A command that was given one gets
+  a function that does nothing, except `clBuildProgram`, which gets none, so that a program
+  is built before the commands after the build use it.
+- `Common.Player.Execute` set to `false` makes the player read the stream without calling a
+  driver, which shows what a stream holds on a system without an OpenCL driver.
+- `Common.Shared.Trace.Enabled` switches the trace on. The file,
+  `<stream directory name>_tracefile.txt`, is written to the current directory or to the one
+  that `Common.Player.OutputTracePath` names. A replay traces what the driver returned, so the
+  trace of a replay with the driver the stream was recorded with is that of the recording.
+
+```
+23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [0]) = O4
+24 T4660 UnsupportedCommand("clCreateImage")
+```
+
+A line starts with the position of the command in the stream and the thread that called it.
+An object is shown by its key (`O4`), which is the same wherever the stream names that
+object; `O0` is a null handle. Enumerants and error codes are shown as numbers. A command
+that is in the stream by its name only is shown as `UnsupportedCommand`.
+
+The recorder writes the same trace of the calls of an application, in the same format, if
+`Common.Shared.Trace.Enabled` is set in the `gits_config.yml` it reads. The file is named
+after the application and written to the current directory of the application, or to the
+directory that `Common.Player.OutputTracePath` names.

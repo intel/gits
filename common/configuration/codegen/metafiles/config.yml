@@ -325,6 +325,14 @@ Configuration:
             Default: libvulkan.so.1
             DefaultsPerPlatform:
               - win32: vulkan-1.dll
+          - Name: libCL
+            Type: std::filesystem::path
+            Default: OpenCL.dll
+            OSVisibility: [WINDOWS]
+            Description:
+              OpenCL library the player executes the commands of a stream with. A file name
+              without a directory is loaded from the Windows system directory; a path with a
+              directory is loaded as given.
           - Name: streamPath
             Type: std::filesystem::path
             Default: ""
@@ -1090,6 +1098,50 @@ Configuration:
               page held before is not recorded if GPU work changed that byte. It suits
               applications that only write such maps, or only read them, when reading the driver
               mapping is slow.
+  - Name: OpenCL
+    Type: Group
+    OSVisibility: [WINDOWS]
+    Options:
+      - Name: Player
+        Type: Group
+        Options:
+          - Name: PlatformOverride
+            Type: Group
+            Description:
+              "Select the platform every platform of the stream is replayed on. Set the Vendor
+              and Index for that vendor (or global index if Vendor is empty). For example:
+              Index: 1, Vendor: 'Intel' will select the second Intel platform enumerated. The
+              player stops if there is no such platform."
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description: Whether platform override is enabled or not
+              - Name: index
+                Type: uint32_t
+                Default: 0
+                Description: Index of the platform to use
+              - Name: vendor
+                Type: std::string
+                Default: ""
+                Description:
+                  Text the CL_PLATFORM_VENDOR of the platform contains, in any case (Empty /
+                  AMD / NVIDIA / Intel).
+          - Name: DeviceOverride
+            Type: Group
+            Description:
+              "Select the device every device that clGetDeviceIDs returned in the stream is
+              replayed on: the device at Index among all devices of the platform it returned
+              them for. The player stops if there is no such device."
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description: Whether device override is enabled or not
+              - Name: index
+                Type: uint32_t
+                Default: 0
+                Description: Index of the device to use
   - Name: Vulkan
     Type: Group
     Options:
@@ -1486,16 +1538,34 @@ RemovedOptions:
     Reason: VulkanLegacy support was removed.
   - Path: Vulkan.Recorder.UsePresentSrcLayoutTransitionAsAFrameBoundary
     Reason: VulkanLegacy support was removed.
-  - Path: Common.Player.LibCL
-    Reason: OpenCL support was removed.
   - Path: Common.Recorder.LibCL
-    Reason: OpenCL support was removed.
+    Reason: The OpenCL recorder opens the OpenCL library of the Windows system directory.
   - Path: Common.Recorder.RemoveDXSharing
-    Reason: OpenCL support was removed.
+    Reason: The OpenCL backend has no such option.
   - Path: Common.Recorder.RemoveGLSharing
-    Reason: OpenCL support was removed.
-  - Path: OpenCL
-    Reason: OpenCL support was removed.
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.CaptureImages
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.RemoveSourceLengths
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.CaptureReads
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.CaptureKernels
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.OmitReadOnlyObjects
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.DumpLayoutOnly
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.InjectBufferResetAfterCreate
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.DisableNullIndirectPointersInBuffer
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.NoOpenCL
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Player.AubSignaturesCL
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder
+    Reason: The OpenCL backend has no such option.
   - Path: Common.Player.LibOcloc
     Reason: ocloc support was removed.
   - Path: Common.Recorder.LibOcloc

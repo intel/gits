@@ -1,0 +1,67 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "command.h"
+#include "fastOStream.h"
+#include "printArguments.h"
+
+#include <mutex>
+#include <string_view>
+
+namespace gits::opencl {
+
+// Prints one command as a line of a trace: its key, the thread that made the call, its
+// name, its arguments and its return value. Holds the lock of the trace files while it
+// exists.
+class CommandPrinter {
+public:
+  CommandPrinter(FastOStream& stream, std::mutex& mutex, const Command& command, const char* name);
+
+  template <typename T>
+  void Add(const T& value) {
+    Separate();
+    PrintArgument(m_Stream, value);
+  }
+
+  // For the value of a pointer, which has the type of a number.
+  void AddPointer(const PointerArgument& value) {
+    Separate();
+    PrintPointer(m_Stream, value.Value);
+  }
+
+  void AddText(std::string_view text) {
+    Separate();
+    PrintText(m_Stream, text);
+  }
+
+  template <typename T>
+  void Result(const T& value) {
+    m_Stream << ") = ";
+    PrintArgument(m_Stream, value);
+    m_HasResult = true;
+  }
+
+  void Finish(bool flush);
+
+private:
+  void Separate() {
+    if (m_HasArgument) {
+      m_Stream << ", ";
+    }
+    m_HasArgument = true;
+  }
+
+  FastOStream& m_Stream;
+  std::unique_lock<std::mutex> m_Lock;
+  bool m_HasArgument{};
+  bool m_HasResult{};
+};
+
+} // namespace gits::opencl

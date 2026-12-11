@@ -91,7 +91,7 @@ cmake --install . --config Release --prefix dist
 | `WITH_VULKAN` | `ON` | Build the Vulkan backend. |
 | `WITH_DIRECTX` | `ON` | :material-microsoft-windows: Build the DirectX backend. |
 | `WITH_OPENGL` | `ON` | Windows x64 and x86-64 Linux only. Build the new, experimental OpenGL backend. |
-| `WITH_OPENCL` | `ON` | Windows x64 only. Build the work-in-progress OpenCL backend, which so far consists of the code generator, a recorder that forwards calls to the real OpenCL library and records them into a stream, the interceptor and the OpenCL layer (`Recorder\OpenCLLayer\ClLayer_opencl_GITS_recorder.dll`), which the install step does not register with the OS. |
+| `WITH_OPENCL` | `ON` | Windows x64 only. Build the work-in-progress OpenCL backend: the code generator, recorder, interceptor, OpenCL layer (`Recorder\OpenCLLayer\ClLayer_opencl_GITS_recorder.dll`, not registered with the OS at install time), and player. The player replays supported commands through an OpenCL driver and can trace them; set `Common.Player.Execute` to `false` for driver-free, decode-only playback. |
 | `WITH_GUI` | `ON` | :material-microsoft-windows: Build with all GUI components: Launcher & Studio |
 | `SKIP_THIRDPARTY_FETCH` | `OFF` | Skip fetching third-party dependencies. |
 | `OFFLINE_MODE` | `OFF` | Offline Mode: no download of third party libraries, assuming folders are prepopulated. |

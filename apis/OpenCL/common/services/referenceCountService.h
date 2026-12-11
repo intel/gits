@@ -22,11 +22,12 @@ namespace gits::opencl {
 // application one reference, clRetain* adds one and clRelease* takes one away. An object
 // ceases to exist for the application with its last reference, and no command says of
 // itself that it releases the last one. The recorder has to know, because the driver may
-// use the handle again for another object after that (see handleMapService.h).
+// use the handle again for another object after that (see handleMapService.h); the player,
+// because it frees the memory it kept for the object then (see hostMemoryService.h).
 //
-// Only objects whose creation the recorder observed are counted, by their keys. How many
-// references the application holds to any other object is not known, so such an object is
-// never reported as gone.
+// Only objects whose creation was observed, recorded or replayed, are counted, by their
+// keys. How many references the application holds to any other object is not known, so
+// such an object is never reported as gone.
 class ReferenceCountService {
 public:
   // Constructed by the first call that asks for it and never destroyed: other threads may

@@ -6,8 +6,8 @@ the code generation and its inputs, and what is not implemented yet.
 ## Status
 
 The backend is work in progress: it intercepts and forwards OpenCL calls and records them into
-a stream. Nothing replays an OpenCL stream yet, and the layout of the commands in a stream
-may still change.
+a stream. The player decodes a stream, traces its commands and gives them to the OpenCL driver
+again. The layout of the commands in a stream may still change.
 
 ## Behavioral contracts
 
@@ -86,6 +86,38 @@ may still change.
   application.
 - A failure inside a wrapper is logged and ends the process. Wrappers do not let exceptions
   reach the application.
+- The recorder and the player trace a command with the same code, the layer in
+  `layers/trace`. Print an argument only from what a stream holds of it, never a handle or
+  anything else that differs between the process that recorded and the one that plays, so
+  that both write the same line.
+- The stream reader decodes on threads of its own, where nothing can be reported: a runner
+  keeps an exception of a decoder and throws it when it is run (`CommandRunnerBase`).
+- With `Common.Player.Execute`, a runner calls the driver with the arguments of the stream
+  between the layers before and after the driver, and what the driver returned takes the place
+  of what the stream holds. Without it, a runner calls no driver. The player opens the OpenCL
+  library `Common.Player.LibCL` names by its full path, taking a name without a directory
+  from the system directory, never a library by name, and fails if there is none.
+- An object of the stream is the object the command that returned it returned in the replay
+  (`HandleMapService`). Platforms and devices are mapped by their place in what the commands
+  returned. Do not map an object of the stream onto another object when the replay has none
+  in its place, and do not pass a null handle in place of an object that has no handle: the
+  command that takes it throws. Another platform or device is used only where
+  `OpenCL.Player.PlatformOverride` or `OpenCL.Player.DeviceOverride` selects it
+  (`platformSelection.h`); a selection the replay cannot satisfy throws.
+- A command the player cannot give to a driver throws when the player executes commands
+  (`NOT_REPLAYED_COMMANDS`). Do not skip it, and do not make a run that skipped commands look
+  like a replay.
+- A command the player gives a callback to must leave nothing to complete after it returned
+  that the commands after it in the stream use. Give a command that would no callback
+  (`COMMANDS_WITHOUT_CALLBACK`), as `clBuildProgram`, so that it completes before it returns.
+- Memory the driver uses after the command it was given to returned belongs to
+  `HostMemoryService`, not to a runner: the stream reader destroys a runner after it ran it.
+  It is freed with the last reference of the application to its object, which the runners
+  count as the recorder's wrappers do (`ReferenceCountService` in `common/services/`).
+- A runner passes memory for an output wherever the stream says the application passed a
+  pointer, also for a command that failed when it was recorded, so that the command fails in
+  the same way. It discards what the driver wrote then (`DiscardOutput`): the stream holds
+  nothing of it.
 
 ## Code generation
 
@@ -100,7 +132,11 @@ may still change.
 - Excluding a command, routing it in another way than by its first object, and writing its
   wrapper by hand are each stated in one place with the reason: `command_exclusion.py`,
   `command_routing.py` and `CUSTOM_WRAPPER_COMMANDS` in `generator_recorder.py`. The generator
-  stops for a command that no route covers; give it a rule instead of a default.
+  stops for a command that no route covers; give it a rule instead of a default. Likewise for
+  the player: a runner written by hand is listed in `CUSTOM_RUNNER_COMMANDS` and a command
+  that is not replayed in `NOT_REPLAYED_COMMANDS`, one given no callback in
+  `COMMANDS_WITHOUT_CALLBACK`, all in `generator_player.py`, and the generator stops for an
+  argument the generated runners cannot pass.
 - A wrapper written by hand records its call like a generated one: a marker while its command
   is not enabled, the command class with every member filled once it is. List a command
   whose hand-written wrapper uses its command class in `CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS`.
@@ -115,8 +151,9 @@ may still change.
   generator appends to it; do not edit, reorder or remove its entries.
 - The classes in `common/layer_interface/arguments.h` and their coders in `argumentCoders.h`
   define the bytes of a stream. Changing the members of a command or the layout of an argument
-  changes them; keep the class, its coders and `OpenCL_command_coders_test` in step. A handle
-  never goes into a stream as an address, only as the key of its object.
+  changes them; keep the class, its coders, its printer in `layers/trace/printArguments.h`
+  and `OpenCL_command_coders_test` in step. A handle never goes into a stream as an address,
+  only as the key of its object.
 - A number whose type is as wide as a pointer (`size_t`, `intptr_t`, `uintptr_t` and the types
   declared from them) takes 64 bits in a stream. `STREAM_TYPES` in
   `codegen/command_support.py` sees to it for generated members; a coder written by hand

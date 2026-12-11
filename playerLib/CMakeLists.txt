@@ -82,6 +82,10 @@ if(WITH_OPENGL)
   target_link_libraries(gits_player_lib PRIVATE OpenGL_player)
 endif()
 
+if(WITH_OPENCL)
+  target_link_libraries(gits_player_lib PRIVATE OpenCL_player)
+endif()
+
 if(MSVC)
   target_link_libraries(gits_player_lib PRIVATE stackwalker)
 endif()

@@ -7,9 +7,9 @@
 // ===================== end_copyright_notice ==============================
 ${AUTO_GENERATED_HEADER}
 
-// The layer that writes the commands enabled for capture to the stream. It is the last
-// layer a wrapper gives its command to, after the driver returned and the command holds
-// everything the stream gets of it.
+// The layer that writes the commands to the stream: those enabled for capture and the
+// markers of the others. It is the last layer a command is given to, after the driver
+// returned and the command holds everything the stream gets of it.
 
 #pragma once
 
@@ -34,6 +34,7 @@ public:
 #endif
 % endif
 % endfor
+  void Post(UnsupportedCommand& command) override;
 
 private:
   CaptureManager& m_Manager;

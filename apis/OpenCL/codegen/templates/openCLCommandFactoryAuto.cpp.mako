@@ -1,0 +1,45 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+${AUTO_GENERATED_HEADER}
+
+// Creates the runner of a command of a stream from the identifier of the command. The
+// class is declared by hand in player/include/openCLCommandFactory.h. The commands every
+// API has in a stream, such as the end of a frame, are not handled here: the factory of
+// the player (playerLib/streamPlayer.cpp) creates their runners.
+
+#include "openCLCommandFactory.h"
+
+#include "commandIdsAuto.h"
+#include "commandRunnersAuto.h"
+#include "unsupportedCommandRunner.h"
+
+namespace gits::opencl {
+
+stream::CommandRunner* OpenCLCommandFactory::CreateCommand(unsigned id) {
+  switch (static_cast<CommandId>(id)) {
+  // Written by hand, see player/include/unsupportedCommandRunner.h.
+  case CommandId::ID_META_UNSUPPORTED_COMMAND:
+    return new UnsupportedCommandRunner();
+% for guard, group in group_by_platform_guard(commands):
+% if guard:
+#if ${guard}
+% endif
+% for cmd in group:
+  case CommandId::${command_id_name(cmd)}:
+    return new ${cmd.name}Runner();
+% endfor
+% if guard:
+#endif
+% endif
+% endfor
+  default:
+    return nullptr;
+  }
+}
+
+} // namespace gits::opencl

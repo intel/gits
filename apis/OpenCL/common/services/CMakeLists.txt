@@ -6,11 +6,14 @@
 #
 # ===================== end_copyright_notice ==============================
 
-# The services the recorder, and later the player, share: the mapping between the handles
-# of the objects of the application and their keys in a stream.
+# The services the recorder and the player share: the mapping between the handles of the
+# objects of the application and their keys in a stream, and the references the application
+# holds to them.
 add_library(OpenCL_services STATIC
   handleMapService.h
   handleMapService.cpp
+  referenceCountService.h
+  referenceCountService.cpp
 )
 
 add_dependencies(OpenCL_services OpenCL_codegen)

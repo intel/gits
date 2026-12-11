@@ -11,6 +11,7 @@ ${AUTO_GENERATED_HEADER}
 
 #include "captureManager.h"
 #include "commandSerializersAuto.h"
+#include "commandsCustom.h"
 
 namespace gits::opencl {
 
@@ -29,4 +30,8 @@ void EncoderLayer::Post(${cmd.name}Command& command) {
 
 % endif
 % endfor
+void EncoderLayer::Post(UnsupportedCommand& command) {
+  m_Manager.RecordCommand(command, new UnsupportedCommandSerializer(command));
+}
+
 } // namespace gits::opencl

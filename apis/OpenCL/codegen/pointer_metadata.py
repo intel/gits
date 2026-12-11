@@ -123,7 +123,7 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     # does not say which.
     ('clSetKernelArg', 'arg_value'): _in(
         LengthSourceKind.CUSTOM, argument='KernelArgValueArgument',
-        captured_with=('arg_size',)),
+        captured_with=('arg_size',), handles=True),
     ('clEnqueueNDRangeKernel', 'global_work_offset'): _in_array('work_dim'),
     ('clEnqueueNDRangeKernel', 'global_work_size'): _in_array('work_dim'),
     ('clEnqueueNDRangeKernel', 'local_work_size'): _in_array('work_dim'),

@@ -11,11 +11,12 @@
 #include <atomic>
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
-// Tests the mapping between handles and keys without an OpenCL driver. The handles are
-// made-up addresses; the service never reads through them.
+// Tests the mapping between handles and keys, in both directions, without an OpenCL driver.
+// The handles are made-up addresses; the service never reads through them.
 
 namespace gits::opencl {
 
@@ -147,8 +148,31 @@ void TestAddressReuseFromThreads() {
   handleMap.RemoveHandle(event, ROUNDS);
 }
 
-} // namespace
+// What the player keeps: the handle each key names in its process.
+void TestHandles() {
+  auto& handleMap = HandleMapService::Get();
+  Check("the key 0 names no object", handleMap.GetHandle<cl_mem>(0) == nullptr);
+  bool refused = false;
+  try {
+    handleMap.GetHandle<cl_mem>(31);
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Check("a key no command returned an object for is refused", refused);
 
+  handleMap.SetHandle(31, Handle<cl_mem>(0x6000));
+  handleMap.SetHandle(32, Handle<cl_sampler>(0x6000));
+  Check("a key names the handle it was given",
+        handleMap.GetHandle<cl_mem>(31) == Handle<cl_mem>(0x6000) &&
+            handleMap.GetHandle<cl_sampler>(32) == Handle<cl_sampler>(0x6000));
+  handleMap.SetHandle(31, Handle<cl_mem>(0x7000));
+  Check("a key given a handle again names the later one",
+        handleMap.GetHandle<cl_mem>(31) == Handle<cl_mem>(0x7000));
+  Check("the handles of keys are apart from the keys of handles",
+        handleMap.TryGetKey(Handle<cl_mem>(0x7000)) == 0);
+}
+
+} // namespace
 } // namespace gits::opencl
 
 int main() {
@@ -157,6 +181,7 @@ int main() {
   TestTypes();
   TestFirstSightFromThreads();
   TestAddressReuseFromThreads();
+  TestHandles();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

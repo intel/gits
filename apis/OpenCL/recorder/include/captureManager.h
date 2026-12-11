@@ -21,6 +21,8 @@
 
 namespace gits::opencl {
 
+class TraceLayerGroup;
+
 // Whether the configuration asks for a stream (Common.Recorder.Enabled). Without one the
 // recorder forwards the calls of the application and records nothing.
 bool RecordingEnabled();
@@ -44,7 +46,9 @@ public:
   }
 
   // The layers a wrapper gives its command to before it calls the driver and after the
-  // driver returned. The last one after the driver writes the command to the stream.
+  // driver returned. The last one after the driver writes the command to the stream;
+  // before it comes the layer that traces the command, if the configuration asks for a
+  // trace (Common.Shared.Trace).
   const std::vector<Layer*>& GetPreLayers() const {
     return m_PreLayers;
   }
@@ -56,8 +60,8 @@ public:
   // `serializer`, which was made from `command`.
   void RecordCommand(const Command& command, stream::CommandSerializer* serializer);
 
-  // Writes the marker of a call of `name`, a command that is not enabled for capture, at
-  // the position `key`.
+  // Gives the marker of a call of `name`, a command that is not enabled for capture, to
+  // the layers, which write it to the stream at the position `key`.
   void RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId);
 
   // A new key for an object of the application, by which a stream names the object (see
@@ -69,8 +73,11 @@ public:
 
 private:
   CaptureManager();
+  ~CaptureManager();
 
   stream::OrderingRecorder& m_Recorder;
+  std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
+  std::unique_ptr<Layer> m_TraceLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;

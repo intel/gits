@@ -235,6 +235,9 @@ public:
         for command in self.enabled:
             self.assertIn(f'  virtual void Pre({command}Command& command) {{', text)
             self.assertIn(f'  virtual void Post({command}Command& command) {{', text)
+        # And for the marker of a command that is not enabled.
+        self.assertIn('  virtual void Pre(UnsupportedCommand& command) {', text)
+        self.assertIn('  virtual void Post(UnsupportedCommand& command) {', text)
 
     def test_round_trip_test_covers_every_member_of_every_command(self):
         text = self.files['commandCodersTestAuto.cpp']

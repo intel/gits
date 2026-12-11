@@ -1,0 +1,221 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "arguments.h"
+#include "fastOStream.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+// How the arguments of a command look in a trace. An argument is printed from what a
+// stream holds of it, so that the trace of a recorded call and the trace of the command
+// read back from the stream are the same: an object is printed as its key, never as its
+// handle.
+
+namespace gits::opencl {
+
+// The most elements of an array and the most bytes of a text a trace prints.
+inline constexpr size_t MAX_PRINTED_ARRAY_ELEMENTS = 64;
+inline constexpr size_t MAX_PRINTED_TEXT_BYTES = 256;
+
+inline void PrintPointer(FastOStream& stream, uintptr_t value) {
+  stream << "0x";
+  PrintHex(stream, value);
+}
+
+// An object is printed as in the traces of Vulkan and DirectX: "O" and its key. A null
+// handle has the key 0.
+inline void PrintKey(FastOStream& stream, GITSKey key) {
+  stream << "O" << key;
+}
+
+// Prints `count` elements with `printElement`, which takes an index, as a list that is cut
+// after MAX_PRINTED_ARRAY_ELEMENTS.
+template <typename PrintElement>
+void PrintList(FastOStream& stream, size_t count, PrintElement printElement) {
+  stream << '[';
+  const size_t printed = std::min(count, MAX_PRINTED_ARRAY_ELEMENTS);
+  for (size_t index = 0; index < printed; ++index) {
+    if (index) {
+      stream << ", ";
+    }
+    printElement(index);
+  }
+  if (printed < count) {
+    stream << "...(+" << count - printed << ")";
+  }
+  stream << ']';
+}
+
+// Prints `text` in quotes, cut after MAX_PRINTED_TEXT_BYTES, with the characters that are
+// not printable escaped.
+inline void PrintText(FastOStream& stream, std::string_view text) {
+  constexpr char digits[] = "0123456789ABCDEF";
+  const size_t length = std::min(text.size(), MAX_PRINTED_TEXT_BYTES);
+  stream << '"';
+  for (size_t index = 0; index < length; ++index) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
+    if (byte == '"' || byte == '\\') {
+      stream << '\\' << static_cast<char>(byte);
+    } else if (byte == '\n') {
+      stream << "\\n";
+    } else if (byte == '\r') {
+      stream << "\\r";
+    } else if (byte == '\t') {
+      stream << "\\t";
+    } else if (byte >= 32 && byte < 127) {
+      stream << static_cast<char>(byte);
+    } else {
+      stream << "\\x" << digits[byte >> 4] << digits[byte & 15];
+    }
+  }
+  stream << '"';
+  if (length < text.size()) {
+    stream << "...(+" << text.size() - length << " bytes)";
+  }
+}
+
+template <typename T>
+void PrintNumber(FastOStream& stream, T value) {
+  if constexpr (sizeof(T) == 1) {
+    stream << static_cast<int>(value);
+  } else {
+    stream << value;
+  }
+}
+
+template <typename T>
+void PrintNumbers(FastOStream& stream, const std::vector<T>& numbers) {
+  PrintList(stream, numbers.size(), [&](size_t index) { PrintNumber(stream, numbers[index]); });
+}
+
+inline void PrintKeys(FastOStream& stream, const std::vector<GITSKey>& keys) {
+  PrintList(stream, keys.size(), [&](size_t index) { PrintKey(stream, keys[index]); });
+}
+
+// Bytes are printed as their number only: they are the contents of memory, of any size.
+inline void PrintByteCount(FastOStream& stream, size_t count) {
+  stream << "data[count=" << count << "]";
+}
+
+// The names and values of the properties of a context, with `platformKey` in the place of
+// the value of CL_CONTEXT_PLATFORM.
+inline void PrintContextProperties(FastOStream& stream,
+                                   const std::vector<cl_context_properties>& properties,
+                                   GITSKey platformKey) {
+  PrintList(stream, properties.size(), [&](size_t index) {
+    if (IsContextPlatformValue(properties.data(), index)) {
+      PrintKey(stream, platformKey);
+    } else {
+      PrintPointer(stream, static_cast<uintptr_t>(properties[index]));
+    }
+  });
+}
+
+template <typename T>
+void PrintArgument(FastOStream& stream, const Argument<T>& argument) {
+  PrintNumber(stream, argument.Value);
+}
+
+template <typename T>
+void PrintArgument(FastOStream& stream, const HandleArgument<T>& argument) {
+  PrintKey(stream, argument.Key);
+}
+
+// Text is printed as text, without the null character that ends it.
+template <typename T>
+void PrintArgument(FastOStream& stream, const ArrayArgument<T>& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  if constexpr (std::is_same_v<T, uint8_t>) {
+    PrintByteCount(stream, argument.Data.size());
+  } else if constexpr (std::is_same_v<T, char>) {
+    std::string_view text(argument.Data.data(), argument.Data.size());
+    if (!text.empty() && text.back() == '\0') {
+      text.remove_suffix(1);
+    }
+    PrintText(stream, text);
+  } else {
+    PrintNumbers(stream, argument.Data);
+  }
+}
+
+template <typename T>
+void PrintArgument(FastOStream& stream, const HandleArrayArgument<T>& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintKeys(stream, argument.Key);
+}
+
+template <typename T>
+void PrintArgument(FastOStream& stream, const ArrayOfArrays<T>& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintList(stream, argument.Value.size(),
+            [&](size_t index) { PrintArgument(stream, argument.Value[index]); });
+}
+
+inline void PrintArgument(FastOStream& stream, const ContextPropertiesArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintContextProperties(stream, argument.Value, argument.PlatformKey);
+}
+
+inline void PrintArgument(FastOStream& stream, const InfoQueryArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  switch (argument.ContentType) {
+  case InfoQueryArgument::Content::Data:
+    PrintByteCount(stream, argument.Data.size());
+    break;
+  case InfoQueryArgument::Content::Handles:
+    PrintKeys(stream, argument.Keys);
+    break;
+  case InfoQueryArgument::Content::ContextProperties:
+    PrintContextProperties(stream, argument.GetElements<cl_context_properties>(),
+                           argument.Keys.empty() ? 0 : argument.Keys[0]);
+    break;
+  case InfoQueryArgument::Content::Pointers:
+    stream << "pointers[count=" << argument.Data.size() / sizeof(void*) << "]";
+    break;
+  case InfoQueryArgument::Content::Sizes:
+    PrintNumbers(stream, argument.GetElements<size_t>());
+    break;
+  case InfoQueryArgument::Content::IntPtrs:
+    PrintNumbers(stream, argument.GetElements<intptr_t>());
+    break;
+  }
+}
+
+inline void PrintArgument(FastOStream& stream, const KernelArgValueArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+  } else if (argument.ContentType == KernelArgValueArgument::Content::Data) {
+    PrintByteCount(stream, argument.Data.size());
+  } else {
+    PrintKey(stream, argument.Key);
+  }
+}
+
+} // namespace gits::opencl

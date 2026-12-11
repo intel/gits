@@ -11,6 +11,9 @@
 #include "commandsCustom.h"
 #include "configurator.h"
 #include "encoderLayerAuto.h"
+#include "messageBus.h"
+#include "traceLayerAuto.h"
+#include "traceLayerGroup.h"
 
 namespace gits::opencl {
 
@@ -26,9 +29,26 @@ CaptureManager& CaptureManager::Get() {
 
 CaptureManager::CaptureManager()
     : m_Recorder(stream::RecordingSession::Get().GetOrderingRecorder()),
+      m_TraceLayerGroup(std::make_unique<TraceLayerGroup>()),
       m_EncoderLayer(std::make_unique<EncoderLayer>(*this)) {
+  const bool tracesPreCalls = m_TraceLayerGroup->TracesPreCalls();
+  const bool tracesPostCalls = m_TraceLayerGroup->TracesPostCalls();
+  if (tracesPreCalls || tracesPostCalls) {
+    m_TraceLayer = m_TraceLayerGroup->CreateLayer();
+  }
+  if (tracesPreCalls) {
+    m_PreLayers.push_back(m_TraceLayer.get());
+  }
+  if (tracesPostCalls) {
+    m_PostLayers.push_back(m_TraceLayer.get());
+  }
   m_PostLayers.push_back(m_EncoderLayer.get());
+  // The manager is never destroyed, so the trace files are flushed when the process exits.
+  MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
+                              [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
 }
+
+CaptureManager::~CaptureManager() = default;
 
 void CaptureManager::RecordCommand(const Command& command, stream::CommandSerializer* serializer) {
   m_Recorder.Record(command.m_Key, serializer);
@@ -37,7 +57,12 @@ void CaptureManager::RecordCommand(const Command& command, stream::CommandSerial
 void CaptureManager::RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId) {
   UnsupportedCommand command(threadId, name);
   command.m_Key = key;
-  RecordCommand(command, new UnsupportedCommandSerializer(command));
+  for (Layer* layer : m_PreLayers) {
+    layer->Pre(command);
+  }
+  for (Layer* layer : m_PostLayers) {
+    layer->Post(command);
+  }
 }
 
 } // namespace gits::opencl
