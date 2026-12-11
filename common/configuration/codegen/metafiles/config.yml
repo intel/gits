@@ -178,7 +178,7 @@ Configuration:
             Description: List of plugins to enable during playback
             LongDescription: |
               GITS plugins are shared libraries that are loaded by GITS Player at runtime.
-              This option is shared by all backends (DirectX12 and Vulkan).
+              This option is shared by all backends (DirectX12, Vulkan, OpenGL and OpenCL).
             LegacyPaths: ["DirectX.Player.Plugins", "DirectX.Playback.Plugins"]
           - Name: Loop
             Type: Group
@@ -525,7 +525,7 @@ Configuration:
             Description: List of plugins to enable during recording
             LongDescription: |
               GITS plugins are shared libraries that are loaded by GITS Recorder at runtime.
-              This option is shared by all backends (DirectX12 and Vulkan).
+              This option is shared by all backends (DirectX12, Vulkan, OpenGL and OpenCL).
             LegacyPaths: ["DirectX.Recorder.Plugins", "DirectX.Capture.Plugins"]
           - Name: enabled
             Type: bool
