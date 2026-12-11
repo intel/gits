@@ -131,7 +131,7 @@ void KeepCreated(const char* command,
                  size_t rowPitch = 0,
                  size_t slicePitch = 0) {
   if (created.Value == nullptr || created.Key == 0 || (flags & CL_MEM_USE_HOST_PTR) == 0 ||
-      !hostPtr.InHostMemory || hostPtr.Data.empty()) {
+      !hostPtr.InHostMemory || hostPtr.Size() == 0) {
     return;
   }
   const Sharing sharing = SharingOf(context);
@@ -140,12 +140,12 @@ void KeepCreated(const char* command,
   }
   auto& objects = HostPtrObjectService::Get();
   if (sharing == Sharing::Some) {
-    objects.Created(created.Key, hostPtr.Value, hostPtr.Data.size(),
-                    HostPtrObjectService::Hash(hostPtr.Data.data(), hostPtr.Data.size()));
+    objects.Created(created.Key, hostPtr.Value, hostPtr.Size(),
+                    HostPtrObjectService::Hash(hostPtr.Bytes(), hostPtr.Size()));
     return;
   }
-  const uint64_t allocation = UsmMemoryService::Get().AllocatedForMemObject(
-      hostPtr.Value, hostPtr.Data.size(), created.Key);
+  const uint64_t allocation =
+      UsmMemoryService::Get().AllocatedForMemObject(hostPtr.Value, hostPtr.Size(), created.Key);
   if (allocation == 0) {
     RefuseForStream(command,
                     std::string(command) +
@@ -156,7 +156,7 @@ void KeepCreated(const char* command,
                     GIVEN_TO_LAYERS_AS_USUAL);
     return;
   }
-  objects.Created(created.Key, {created.Value, hostPtr.Value, hostPtr.Data.size(), allocation,
+  objects.Created(created.Key, {created.Value, hostPtr.Value, hostPtr.Size(), allocation,
                                 LayoutOf(created.Value, rowPitch, slicePitch)});
 }
 

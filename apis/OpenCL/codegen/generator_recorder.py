@@ -234,7 +234,7 @@ HANDLE_EXPORTS: dict[str, str] = {
 }
 
 
-# Before the recorder copies memory of the host that a command reads through an untyped
+# Before the recorder captures memory of the host that a command reads through an untyped
 # pointer (an array, or an SvmOrHostPointerArgument that reads bytes), the wrapper checks that
 # the memory is not that of a device (CheckHostMemory, which asks the driver in the context of
 # one of HOST_MEMORY_CONTEXT_TYPES), and passes the command to the driver without capturing it

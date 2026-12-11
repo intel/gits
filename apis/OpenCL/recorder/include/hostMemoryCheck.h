@@ -67,8 +67,9 @@ void CheckKernelExecInfo(cl_kernel kernel,
                          const void* value);
 
 // Gives `arg` where `address` is: in an allocation the recorder keeps (see svmService.h), which
-// the stream holds as the address, or in the memory of the host, of which the recorder copies
-// the `bytesRead` bytes the command reads.
+// the stream holds as the address, or in the memory of the host, of which `arg` refers to the
+// `bytesRead` bytes the command reads. The application may change them once the call returned,
+// so the layers read them before.
 void LocateAddress(SvmOrHostPointerArgument& arg, const void* address, size_t bytesRead);
 
 // The bytes of the memory of the host a command reads, or why they cannot be counted: they

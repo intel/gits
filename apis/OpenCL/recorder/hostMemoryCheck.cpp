@@ -397,8 +397,8 @@ void CheckKernelExecInfo(cl_kernel kernel,
 void LocateAddress(SvmOrHostPointerArgument& arg, const void* address, size_t bytesRead) {
   arg.InHostMemory = address != nullptr && SvmService::Get().Find(arg.Value) == nullptr;
   if (arg.InHostMemory && bytesRead != 0) {
-    const auto* bytes = static_cast<const uint8_t*>(address);
-    arg.Data.assign(bytes, bytes + bytesRead);
+    arg.View = static_cast<const uint8_t*>(address);
+    arg.ViewSize = bytesRead;
   }
 }
 

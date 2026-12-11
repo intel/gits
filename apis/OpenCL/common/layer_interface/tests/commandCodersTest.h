@@ -136,7 +136,8 @@ inline bool Equal(const SvmPointerArrayArgument& a, const SvmPointerArrayArgumen
 }
 
 inline bool Equal(const SvmOrHostPointerArgument& a, const SvmOrHostPointerArgument& b) {
-  return a.Value == b.Value && a.InHostMemory == b.InHostMemory && a.Data == b.Data;
+  return a.Value == b.Value && a.InHostMemory == b.InHostMemory && a.Size() == b.Size() &&
+         std::equal(a.Bytes(), a.Bytes() + a.Size(), b.Bytes());
 }
 
 inline bool Equal(const KernelExecInfoArgument& a, const KernelExecInfoArgument& b) {

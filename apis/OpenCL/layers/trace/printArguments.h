@@ -490,9 +490,9 @@ inline void PrintArgument(FastOStream& stream, const SvmOrHostPointerArgument& a
   PrintPointer(stream, argument.Value);
   if (argument.InHostMemory && argument.Value != 0) {
     stream << " host";
-    if (!argument.Data.empty()) {
+    if (argument.Size() != 0) {
       stream << " ";
-      PrintByteCount(stream, argument.Data.size());
+      PrintByteCount(stream, argument.Size());
     }
   }
 }

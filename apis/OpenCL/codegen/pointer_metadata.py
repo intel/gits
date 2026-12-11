@@ -88,9 +88,9 @@ class PointerMetadata:
     external_handles: bool = False
     # CUSTOM SvmOrHostPointerArgument: C++ expression on the parameters of the command for
     # how many bytes of the memory of the host the command reads, which a generated wrapper
-    # copies (LocateAddress); an expression is evaluated only for a pointer that is not null,
-    # and copies nothing if it throws (see located_bytes in generator_recorder.py); '0' for
-    # memory the command only writes.
+    # refers to (LocateAddress); an expression is evaluated only for a pointer that is not
+    # null, and refers to nothing if it throws (see located_bytes in generator_recorder.py);
+    # '0' for memory the command only writes.
     bytes_read: str | None = None
 
 

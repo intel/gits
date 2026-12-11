@@ -480,15 +480,27 @@ struct SvmPointerArrayArgument {
 
 // An address a command copies to or from: in an allocation the recorder keeps (see
 // svmService.h), or in the memory of the host. Of memory of the host the command reads, the
-// recorder copies the bytes it reads to Data; the player passes those as memory of its own,
-// and an address in an allocation at the same offset in the allocation of the replay. The
-// stream holds the address, whether it is in the memory of the host, and the bytes.
+// recorder refers to the bytes it reads (View), which the layers and the stream get before the
+// call returns to the application; a command the recorder makes holds them in Data, as does a
+// command the player decodes. The player passes those as memory of its own, and an address in
+// an allocation at the same offset in the allocation of the replay. The stream holds the
+// address, whether it is in the memory of the host, and the bytes.
 struct SvmOrHostPointerArgument {
   uint64_t Value{};
   bool InHostMemory{false};
   std::vector<uint8_t> Data;
+  const uint8_t* View{};
+  uint64_t ViewSize{};
   SvmOrHostPointerArgument() {}
   explicit SvmOrHostPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+
+  // The bytes: those of View if it is set, otherwise those of Data.
+  const uint8_t* Bytes() const {
+    return View != nullptr ? View : Data.data();
+  }
+  uint64_t Size() const {
+    return View != nullptr ? ViewSize : Data.size();
+  }
 };
 
 // The value clSetKernelExecInfo sets. That of CL_KERNEL_EXEC_INFO_SVM_PTRS is addresses in

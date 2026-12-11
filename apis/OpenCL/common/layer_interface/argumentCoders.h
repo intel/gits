@@ -552,17 +552,23 @@ inline void Decode(const char* src, uint64_t& offset, SvmPointerArrayArgument& a
 // count and that many bytes.
 
 inline uint64_t GetSize(const SvmOrHostPointerArgument& arg) {
-  return sizeof(uint64_t) + sizeof(uint8_t) + sizeof(uint64_t) + arg.Data.size();
+  return sizeof(uint64_t) + sizeof(uint8_t) + sizeof(uint64_t) + arg.Size();
 }
 
 inline void Encode(char* dest, uint64_t& offset, const SvmOrHostPointerArgument& arg) {
   Encode(dest, offset, arg.Value);
   EncodeHasValue(dest, offset, arg.InHostMemory);
-  EncodeCounted(dest, offset, arg.Data);
+  Encode(dest, offset, arg.Size());
+  if (arg.Size() != 0) {
+    std::memcpy(dest + offset, arg.Bytes(), static_cast<size_t>(arg.Size()));
+    offset += arg.Size();
+  }
 }
 
 inline void Decode(const char* src, uint64_t& offset, SvmOrHostPointerArgument& arg) {
   arg.Data.clear();
+  arg.View = nullptr;
+  arg.ViewSize = 0;
   Decode(src, offset, arg.Value);
   arg.InHostMemory = DecodeHasValue(src, offset);
   DecodeCounted(src, offset, arg.Data);

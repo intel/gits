@@ -734,6 +734,17 @@ void TestSvmOrHostPointer(CoderTest& test) {
   bool consumedAll = false;
   const auto decoded = DecodeArgument<SvmOrHostPointerArgument>(EncodeArgument(arg), consumedAll);
   test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  const uint8_t application[] = {5, 6};
+  SvmOrHostPointerArgument view(reinterpret_cast<const void*>(uintptr_t{0x3000}));
+  view.InHostMemory = true;
+  view.View = application;
+  view.ViewSize = sizeof(application);
+  test.Check(name, "the bytes it refers to as those it holds",
+             EncodeArgument(view) == EncodeArgument(arg));
+  const auto decodedView =
+      DecodeArgument<SvmOrHostPointerArgument>(EncodeArgument(view), consumedAll);
+  test.Check(name, "decoded into bytes it holds",
+             consumedAll && decodedView.View == nullptr && decodedView.Data == arg.Data);
 }
 
 void TestKernelExecInfo(CoderTest& test) {
