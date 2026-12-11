@@ -12,8 +12,6 @@ set(SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 target_sources(DirectX_plugin_utils
 PRIVATE
   ${PLUGINS_DIR}/common/pluginUtils.h
-  ${SRC_DIR}/gpuExecutionTracker.h
-  ${SRC_DIR}/gpuExecutionTracker.cpp
   ${SRC_DIR}/taskScheduler.h
   ${SRC_DIR}/taskScheduler.cpp
 )
