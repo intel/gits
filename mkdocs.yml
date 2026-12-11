@@ -79,6 +79,7 @@ nav:
     - 'configuration/how_to.md'
     - Common: 'configuration/CommonAuto.md'
     - DirectX: 'configuration/DirectXAuto.md'
+    - OpenCL: 'configuration/OpenCLAuto.md'
     - OpenGL: 'configuration/OpenGLAuto.md'
     - Vulkan: 'configuration/VulkanAuto.md'
     - Enums: 'configuration/EnumsAuto.md'
