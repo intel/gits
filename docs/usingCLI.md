@@ -30,7 +30,7 @@ The **Recorder** is split into multiple folders one per supported API:
 
 The **OpenGL** backend is new and experimental. Streams recorded with the removed OpenGLLegacy, VulkanLegacy, OpenCLLegacy and Level Zero backends can only be replayed with an older GITS release. OpenGL ES applications were recorded with OpenGLLegacy and can no longer be recorded.
 
-The new **OpenCL** backend is work in progress: it intercepts and logs the calls of an application but does not record a stream yet. See the [OpenCL overview](documentation/OpenCL/Overview.md).
+The new **OpenCL** backend is work in progress: it records the calls of an application into a stream, which `gitsPlayer` cannot replay yet. See the [OpenCL overview](documentation/OpenCL/Overview.md).
 
 --8<-- "recorder_steps.md"
 

@@ -24,8 +24,12 @@ from generator_cl_layer import generate_cl_layer_files, layer_entry_points
 from generator_dispatch import generate_dispatch_files
 from generator_helpers import enabled_commands
 from generator_interceptor import generate_interceptor_files, windows_export_commands
-from generator_layer_interface import generate_layer_interface_files
-from generator_recorder import generate_recorder_files, generated_wrapper_commands
+from generator_layer_interface import generate_handle_type_index, generate_layer_interface_files
+from generator_recorder import (
+    CUSTOM_WRAPPER_COMMANDS,
+    generate_recorder_files,
+    generated_wrapper_commands,
+)
 from generator_types import generate_types_files
 from intermediates import Command, Platform, Registry
 from intermediates_creator import load_registry
@@ -54,10 +58,12 @@ def _route_kind(route: DriverKey | CustomRoute | None) -> str:
 def summary_lines(registry: Registry, selection: CommandSelection,
                   routes: dict[str, DriverKey | CustomRoute | None],
                   entry_points: list[Command],
-                  capture: dict[str, CommandCapture]) -> list[str]:
+                  capture: dict[str, CommandCapture],
+                  custom_wrappers: frozenset[str] = CUSTOM_WRAPPER_COMMANDS) -> list[str]:
     """Report what the registries contain and how much of it the generated code covers.
     `entry_points` are the entry points of the layer, `capture` says how the intercepted
-    commands are captured."""
+    commands are captured, `custom_wrappers` are the commands whose wrappers are written
+    by hand."""
     khronos = [c for c in registry.commands if c.supplementary is None]
     core = [c for c in khronos if c.is_core]
     extensions = [e for e in registry.extensions if e.supplementary is None]
@@ -94,7 +100,7 @@ def summary_lines(registry: Registry, selection: CommandSelection,
                      f'({", ".join(c.name for c in commands)}). '
                      f'{selection.reasons[extension]}')
 
-    generated = generated_wrapper_commands(intercepted)
+    generated = generated_wrapper_commands(intercepted, custom_wrappers)
     lines.append(f'Recorder: {_count(len(intercepted), "command")} intercepted '
                  f'({len(generated)} generated wrappers, '
                  f'{len(intercepted) - len(generated)} hand-written).')
@@ -151,12 +157,13 @@ def main() -> None:
 
     generate_types_files(registry, output_dir)
     generate_dispatch_files(registry, selection.intercepted, routes, output_dir)
-    generate_recorder_files(selection.intercepted, output_dir)
+    generate_recorder_files(selection.intercepted, capture, output_dir)
     generate_interceptor_files(selection.intercepted, output_dir)
     entry_points = layer_entry_points(selection)
     generate_cl_layer_files(selection.intercepted, entry_points, output_dir)
     generate_layer_interface_files(selection.intercepted, capture, command_ids,
                                    supplementary_command_ids, output_dir)
+    generate_handle_type_index(registry, output_dir)
     print('\n'.join(summary_lines(registry, selection, routes, entry_points, capture)))
 
 

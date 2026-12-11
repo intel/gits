@@ -1,0 +1,32 @@
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+
+# The services the recorder, and later the player, share: the mapping between the handles
+# of the objects of the application and their keys in a stream.
+add_library(OpenCL_services STATIC
+  handleMapService.h
+  handleMapService.cpp
+)
+
+add_dependencies(OpenCL_services OpenCL_codegen)
+
+target_include_directories(OpenCL_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_link_libraries(OpenCL_services PUBLIC
+  OpenCL_layer_interface
+)
+
+set_target_properties(OpenCL_services PROPERTIES FOLDER OpenCL)
+
+# Checks the mapping between handles and keys, also from several threads. It needs no
+# OpenCL driver. Run the executable; it prints failures and exits non-zero.
+add_executable(OpenCL_handle_map_service_test
+  tests/handleMapServiceTest.cpp
+)
+target_link_libraries(OpenCL_handle_map_service_test PRIVATE OpenCL_services)
+set_target_properties(OpenCL_handle_map_service_test PROPERTIES FOLDER OpenCL)

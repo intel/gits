@@ -6,29 +6,45 @@
 //
 // ===================== end_copyright_notice ==============================
 
-// Hand-written wrappers of clGetExtensionFunctionAddress and
-// clGetExtensionFunctionAddressForPlatform. The real OpenCL library exports the core API
-// and a few Khronos extensions; applications obtain every other function through these
-// two commands. Unlike the generated wrappers, they do not return the real result
-// unchanged: every call the application then made through the returned pointer would
-// bypass the recorder. They are excluded from the generated recorderWrappersAuto.cpp -
-// see CUSTOM_WRAPPER_COMMANDS in codegen/generator_recorder.py.
+// The wrappers that are written by hand. They are excluded from the generated
+// recorderWrappersAuto.cpp - see CUSTOM_WRAPPER_COMMANDS in codegen/generator_recorder.py.
+//
+// clSetKernelArg takes the value of a kernel argument as bytes, whether it is a number, a
+// struct, or the handle of a memory object or of a sampler. A stream holds an object by
+// its key, so the wrapper has to tell an object from a value; see kernelArgKindService.h
+// and UpdateKernelArgValue.
+//
+// clGetExtensionFunctionAddress and clGetExtensionFunctionAddressForPlatform: the real
+// OpenCL library exports the core API and a few Khronos extensions; applications obtain
+// every other function through these two commands. Unlike the generated wrappers, they do
+// not return the real result unchanged: every call the application then made through the
+// returned pointer would bypass the recorder.
 //
 // For a function the real library returned, the application gets the recorder's wrapper
 // if the recorder has one. A function without a wrapper - one that no registry
 // describes, or a command the generators leave out - is given to the application as
 // the real library returned it, with a warning that GITS will not observe calls to it:
 // reporting it as unavailable would change what the application does.
+//
+// A stream holds a marker for a call of either of the two: they are not enabled for capture.
 
 #include "recorderWrappers.h"
 
+#include "captureManager.h"
 #include "clDispatchAuto.h"
 #include "clTypes.h"
+#include "commandsAuto.h"
 #include "driverRouting.h"
+#include "handleArgumentUpdaters.h"
+#include "kernelArgKindService.h"
 #include "log.h"
+#include "unsupportedCommand.h"
+
+#include <windows.h>
 
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -38,7 +54,7 @@ namespace gits::opencl {
 namespace {
 
 // Logs `message` followed by `name`, once per distinct text.
-void WarnOnce(const char* message, const char* name) {
+void WarnOnce(const char* message, const char* name = "") {
   static std::mutex warningMutex;
   static std::unordered_set<std::string> alreadyWarned;
   std::string text = std::string(message) + name;
@@ -141,12 +157,17 @@ void* LookUpExtensionFunction(const char* command,
                               cl_platform_id platform,
                               GetRealFunction getRealFunction) {
   LogCommandName(command);
+  const uint64_t key = RecordingEnabled() ? CaptureManager::Get().CreateCommandKey() : 0;
   void* realFunction = getRealFunction();
-  if (realFunction == nullptr || name == nullptr) {
-    // The real library does not have this function; report that faithfully.
-    return nullptr;
+  // If the real library does not have this function, report that faithfully.
+  void* function = nullptr;
+  if (realFunction != nullptr && name != nullptr) {
+    function = FunctionForApplication(name, realFunction, platform);
   }
-  return FunctionForApplication(name, realFunction, platform);
+  if (RecordingEnabled()) {
+    ReportUnsupportedCommand(command, key);
+  }
+  return function;
 }
 
 void* CL_API_CALL Wrapper_clGetExtensionFunctionAddress(const char* func_name) noexcept {
@@ -170,9 +191,161 @@ void* CL_API_CALL Wrapper_clGetExtensionFunctionAddressForPlatform(cl_platform_i
   });
 }
 
+// What the driver says the argument `argIndex` of `kernel` takes, or nothing if it refuses
+// the question: the kernel or the index is not valid then, and the driver refuses the
+// command for the same reason.
+std::optional<KernelArgKind> QueryKernelArgKind(cl_kernel kernel, cl_uint argIndex) {
+  const auto getKernelArgInfo = g_DispatchTable.clGetKernelArgInfo.load(std::memory_order_acquire);
+  cl_kernel_arg_address_qualifier address = 0;
+  cl_kernel_arg_access_qualifier access = 0;
+  // Room for the one name that matters, sampler_t, and for telling it from a longer one.
+  char typeName[16] = {};
+  cl_int result = getKernelArgInfo(kernel, argIndex, CL_KERNEL_ARG_ADDRESS_QUALIFIER,
+                                   sizeof(address), &address, nullptr);
+  if (result == CL_SUCCESS) {
+    result = getKernelArgInfo(kernel, argIndex, CL_KERNEL_ARG_ACCESS_QUALIFIER, sizeof(access),
+                              &access, nullptr);
+  }
+  if (result == CL_SUCCESS) {
+    result = getKernelArgInfo(kernel, argIndex, CL_KERNEL_ARG_TYPE_NAME, sizeof(typeName) - 1,
+                              typeName, nullptr);
+    if (result == CL_INVALID_VALUE) {
+      // The name does not fit, so it is not that of a sampler.
+      typeName[0] = '\0';
+      result = CL_SUCCESS;
+    }
+  }
+  if (result == CL_KERNEL_ARG_INFO_NOT_AVAILABLE) {
+    return KernelArgKind::Unknown;
+  }
+  if (result != CL_SUCCESS) {
+    return std::nullopt;
+  }
+  return GetKernelArgKind(address, access, typeName);
+}
+
+// What the argument `argIndex` of `kernel` takes whose value is `arg`. Only a value of the
+// size of a handle can be an object. The driver is asked once for each argument of a
+// kernel whose references are counted.
+KernelArgKind GetKernelArgKind(const HandleArgument<cl_kernel>& kernel,
+                               cl_uint argIndex,
+                               const KernelArgValueArgument& arg) {
+  if (!arg.HasValue || arg.Data.size() != sizeof(void*)) {
+    return KernelArgKind::Data;
+  }
+  auto& kinds = KernelArgKindService::Get();
+  if (const std::optional<KernelArgKind> known = kinds.Find(kernel.Key, argIndex)) {
+    return *known;
+  }
+  const std::optional<KernelArgKind> kind = QueryKernelArgKind(kernel.Value, argIndex);
+  if (!kind) {
+    return KernelArgKind::Data;
+  }
+  if (ReferenceCountService::Get().IsCounted(kernel.Key)) {
+    kinds.Set(kernel.Key, argIndex, *kind);
+  }
+  if (*kind == KernelArgKind::Unknown) {
+    WarnOnce("The OpenCL driver has no information about the arguments of a kernel "
+             "(CL_KERNEL_ARG_INFO_NOT_AVAILABLE). For such a kernel a memory object or a "
+             "sampler passed to clSetKernelArg is recognised by looking its handle up among "
+             "the objects the recorder knows; a value that is not found is recorded as data.");
+  }
+  return *kind;
+}
+
+// The handle that the value of a kernel argument of the size of a handle holds.
+template <typename T>
+T KernelArgHandle(const KernelArgValueArgument& arg) {
+  T handle = nullptr;
+  std::memcpy(&handle, arg.Data.data(), sizeof(handle));
+  return handle;
+}
+
+// Makes the value of a kernel argument the object with the key `key`.
+void SetKernelArgObject(KernelArgValueArgument& arg,
+                        KernelArgValueArgument::Content content,
+                        GITSKey key) {
+  arg.ContentType = content;
+  arg.Key = key;
+}
+
+// Gives the value of a kernel argument that takes a memory object or a sampler the key of the
+// object, before the driver is called. The value is taken for an object if it is the handle of
+// a memory object or sampler that has a key, whichever of the two the argument takes: the
+// driver refuses the other, and the replay passes it the object of the replay to refuse, not
+// a handle of the process that recorded the stream. An object without a key gets none here:
+// until the driver has accepted the command, the value may be anything.
+void UpdateKernelArgValue(KernelArgKind kind, KernelArgValueArgument& arg) {
+  using Content = KernelArgValueArgument::Content;
+  if (kind == KernelArgKind::Data) {
+    return;
+  }
+  auto& handleMap = HandleMapService::Get();
+  const cl_mem memObject = KernelArgHandle<cl_mem>(arg);
+  const GITSKey key = handleMap.TryGetKey(memObject);
+  if (key != 0 || (memObject == nullptr && kind == KernelArgKind::MemObject)) {
+    SetKernelArgObject(arg, Content::MemObject, key);
+  } else if (const GITSKey samplerKey = handleMap.TryGetKey(KernelArgHandle<cl_sampler>(arg));
+             samplerKey != 0) {
+    SetKernelArgObject(arg, Content::Sampler, samplerKey);
+  }
+}
+
+// Gives an object the driver accepted as the value of a kernel argument, and that had no
+// key, its key: one whose creation was not observed.
+void UpdateAcceptedKernelArgValue(CaptureManager& manager,
+                                  KernelArgKind kind,
+                                  KernelArgValueArgument& arg) {
+  using Content = KernelArgValueArgument::Content;
+  if (arg.ContentType != Content::Data) {
+    return;
+  }
+  if (kind == KernelArgKind::MemObject) {
+    SetKernelArgObject(arg, Content::MemObject,
+                       GetHandleKey(manager, KernelArgHandle<cl_mem>(arg)));
+  } else if (kind == KernelArgKind::Sampler) {
+    SetKernelArgObject(arg, Content::Sampler,
+                       GetHandleKey(manager, KernelArgHandle<cl_sampler>(arg)));
+  }
+}
+
+cl_int CL_API_CALL Wrapper_clSetKernelArg(cl_kernel kernel,
+                                          cl_uint arg_index,
+                                          size_t arg_size,
+                                          const void* arg_value) noexcept {
+  return CallOrDie("clSetKernelArg", [&] {
+    LogCommandName("clSetKernelArg");
+    const auto realFunction = g_DispatchTable.clSetKernelArg.load(std::memory_order_acquire);
+    if (!RecordingEnabled()) {
+      return realFunction(kernel, arg_index, arg_size, arg_value);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clSetKernelArgCommand command(GetCurrentThreadId(), kernel, arg_index, arg_size, arg_value);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_kernel);
+    const KernelArgKind kind = GetKernelArgKind(command.m_kernel, arg_index, command.m_arg_value);
+    UpdateKernelArgValue(kind, command.m_arg_value);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(kernel, arg_index, arg_size, arg_value);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateAcceptedKernelArgValue(manager, kind, command.m_arg_value);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
 } // namespace
 
 void* GetCustomRecorderWrapper(const char* name) {
+  if (std::strcmp(name, "clSetKernelArg") == 0) {
+    return CheckedWrapper<decltype(&::clSetKernelArg)>(&Wrapper_clSetKernelArg);
+  }
   if (std::strcmp(name, "clGetExtensionFunctionAddress") == 0) {
     return CheckedWrapper<decltype(&::clGetExtensionFunctionAddress)>(
         &Wrapper_clGetExtensionFunctionAddress);

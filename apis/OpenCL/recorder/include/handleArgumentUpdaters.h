@@ -1,0 +1,163 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "arguments.h"
+#include "captureManager.h"
+#include "handleMapService.h"
+#include "kernelArgKindService.h"
+#include "referenceCountService.h"
+
+#include <algorithm>
+#include <cstddef>
+
+// Gives the arguments of a command the keys of the objects they hold, and keeps the
+// mapping between handles and keys (HandleMapService) up to date with the objects of the
+// application. The wrappers call these: for the objects a command takes before the driver
+// is called, for those it returns after the driver returned.
+
+namespace gits::opencl {
+
+// Returns the key of an object that exists. An object without a key is one whose creation
+// was not observed: a platform or a device, which no command creates, or the object of a
+// command that is not enabled for capture. It gets a key where a stream has it first.
+template <typename T>
+GITSKey GetHandleKey(CaptureManager& manager, T handle) {
+  if (handle == nullptr) {
+    return 0;
+  }
+  auto& handleMap = HandleMapService::Get();
+  const GITSKey key = handleMap.TryGetKey(handle);
+  return key != 0 ? key : handleMap.GetOrSetKey(handle, manager.CreateHandleKey());
+}
+
+// Returns a new key for the object a command created, to which the application holds one
+// reference. Replaces the key of an earlier object at the address of `handle`.
+template <typename T>
+GITSKey RegisterCreatedHandle(CaptureManager& manager, T handle) {
+  if (handle == nullptr) {
+    return 0;
+  }
+  const GITSKey key = manager.CreateHandleKey();
+  HandleMapService::Get().SetKey(handle, key);
+  ReferenceCountService::Get().Create(key);
+  return key;
+}
+
+// An object the command takes, or returns without having created it.
+template <typename T>
+void UpdateHandle(CaptureManager& manager, HandleArgument<T>& arg) {
+  arg.Key = GetHandleKey(manager, arg.Value);
+}
+
+template <typename T>
+void UpdateHandle(CaptureManager& manager, HandleArrayArgument<T>& arg) {
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    arg.Key[i] = GetHandleKey(manager, arg.Value[i]);
+  }
+}
+
+// The platform among the properties of a context.
+inline void UpdateHandle(CaptureManager& manager, ContextPropertiesArgument& arg) {
+  arg.PlatformKey = GetHandleKey(manager, arg.GetPlatform());
+}
+
+// The object of a clRelease* command. One whose creation was not observed and that no
+// stream has yet gets a key for this command only: the recorder cannot tell when such an
+// object ceases to exist, so it does not start to map its handle where the application
+// gives it up.
+template <typename T>
+void UpdateReleasedHandle(CaptureManager& manager, HandleArgument<T>& arg) {
+  arg.Key = HandleMapService::Get().TryGetKey(arg.Value);
+  if (arg.Key == 0 && arg.Value != nullptr) {
+    arg.Key = manager.CreateHandleKey();
+  }
+}
+
+// An object the command created.
+template <typename T>
+void UpdateOutputHandle(CaptureManager& manager, HandleArgument<T>& arg) {
+  arg.Key = RegisterCreatedHandle(manager, arg.Value);
+}
+
+template <typename T>
+void UpdateOutputHandle(CaptureManager& manager, HandleArrayArgument<T>& arg) {
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    arg.Key[i] = RegisterCreatedHandle(manager, arg.Value[i]);
+  }
+}
+
+// The object of a clRetain* command that succeeded: the application holds one more
+// reference to it. `arg` has its key already.
+template <typename T>
+void RetainHandle(const HandleArgument<T>& arg) {
+  ReferenceCountService::Get().Retain(arg.Key);
+}
+
+// The object of a clRelease* command that succeeded: the application holds one reference
+// less. With its last reference the object ceases to exist for the application, and the
+// mapping of its handle is removed: the driver may use the address for a new object.
+// `arg` has its key already. Returns whether that was the last reference.
+template <typename T>
+bool ReleaseHandle(const HandleArgument<T>& arg) {
+  if (!ReferenceCountService::Get().Release(arg.Key)) {
+    return false;
+  }
+  HandleMapService::Get().RemoveHandle(arg.Value, arg.Key);
+  return true;
+}
+
+// What is known about the arguments of a kernel goes with the kernel.
+inline bool ReleaseHandle(const HandleArgument<cl_kernel>& arg) {
+  if (!ReleaseHandle<cl_kernel>(arg)) {
+    return false;
+  }
+  KernelArgKindService::Get().RemoveKernel(arg.Key);
+  return true;
+}
+
+// The value of an information query that is one handle or an array of them.
+template <typename T>
+void UpdateInfoQueryHandles(CaptureManager& manager, InfoQueryArgument& arg) {
+  if (!arg.HasValue) {
+    return;
+  }
+  arg.ContentType = InfoQueryArgument::Content::Handles;
+  arg.Keys.clear();
+  for (const T handle : arg.GetElements<T>()) {
+    arg.Keys.push_back(GetHandleKey(manager, handle));
+  }
+}
+
+// The value of an information query that is the list of properties of a context.
+inline void UpdateInfoQueryContextProperties(CaptureManager& manager, InfoQueryArgument& arg) {
+  if (!arg.HasValue) {
+    return;
+  }
+  arg.ContentType = InfoQueryArgument::Content::ContextProperties;
+  arg.Keys.assign(1, GetHandleKey(manager, arg.GetPlatform()));
+}
+
+// The value of an information query that consists of pointers into the memory of the
+// application, or of numbers of a type as wide as a pointer: `content` is Pointers, Sizes
+// or IntPtrs. What the driver wrote stays data if it is not made of whole elements.
+inline void UpdateInfoQueryElements(InfoQueryArgument& arg, InfoQueryArgument::Content content) {
+  if (arg.HasValue && arg.Data.size() % sizeof(void*) == 0) {
+    arg.ContentType = content;
+  }
+}
+
+// The number of elements a command wrote to an array that has room for `capacity`, when it
+// reports through `written` how many there are to write.
+template <typename T>
+size_t WrittenCount(size_t capacity, const T* written) {
+  return written != nullptr ? std::min(capacity, static_cast<size_t>(*written)) : capacity;
+}
+
+} // namespace gits::opencl

@@ -43,7 +43,7 @@ from generator_dispatch import (
 )
 from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
-from generator_recorder import generated_wrapper_commands
+from generator_recorder import CUSTOM_WRAPPER_COMMANDS, generated_wrapper_commands
 from generator_types import type_declaration
 from intermediates import Platform, TypeCategory
 from intermediates_creator import load_registry
@@ -97,7 +97,8 @@ class RealRegistryTest(unittest.TestCase):
 
     def test_every_other_command_is_intercepted(self):
         generated = generated_wrapper_commands(self.commands)
-        self.assertEqual(len(generated) + 2 + len(LOADER_PLUMBING_COMMANDS),
+        self.assertEqual(len(generated) + len(CUSTOM_WRAPPER_COMMANDS)
+                         + len(LOADER_PLUMBING_COMMANDS),
                          len(self.registry.commands))
 
     def test_summary_adds_up(self):

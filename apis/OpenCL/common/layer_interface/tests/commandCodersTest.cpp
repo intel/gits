@@ -8,6 +8,8 @@
 
 #include "commandCodersTest.h"
 
+#include "commandsCustom.h"
+
 #include <cstdlib>
 #include <initializer_list>
 #include <stdexcept>
@@ -318,6 +320,24 @@ void TestKernelArgValue(CoderTest& test) {
              DecodeIsRefused<KernelArgValueArgument>(Bytes(PRESENT, uint8_t{3}, GITSKey{9})));
 }
 
+void TestUnsupportedCommand(CoderTest& test) {
+  const char* name = "unsupported command";
+  UnsupportedCommand command(7, "clFinish");
+  command.m_Key = 3;
+  const UnsupportedCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread, length of the name and the name",
+             bytes == Join({Bytes(uint64_t{3}, uint32_t{7}, uint64_t{8}), Text("clFinish")}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x100001 &&
+                 command.GetId() == CommandId::ID_META_UNSUPPORTED_COMMAND);
+
+  UnsupportedCommand decoded;
+  Decode(bytes.data(), decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 3 && decoded.m_ThreadId == 7 && decoded.m_Name == "clFinish");
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -335,6 +355,7 @@ int main(int argc, char** argv) {
   TestContextProperties(test);
   TestInfoQuery(test);
   TestKernelArgValue(test);
+  TestUnsupportedCommand(test);
 
   unsigned commands = 0;
   for (unsigned pass = 0; pass < passes; ++pass) {

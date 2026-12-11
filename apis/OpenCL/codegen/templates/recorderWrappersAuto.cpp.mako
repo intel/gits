@@ -17,13 +17,30 @@ ${AUTO_GENERATED_HEADER}
 // clDispatchAuto.h), whose members are always callable: a member holds the real function,
 // a route to the function of the driver a call is for, or a thunk that resolves either.
 //
+// When a stream is recorded, a wrapper reserves the position of its call in the stream
+// before it calls the driver and records the call after the driver returned.
+//
+// The wrapper of a command that is enabled for capture (see codegen/command_support.py)
+// records the command with its arguments. It copies what the command reads into the
+// command class before the call and what the command wrote after it, gives the objects
+// among the arguments their keys (see handleArgumentUpdaters.h), and passes the command to
+// the layers of the capture manager, the last of which writes it to the stream. The
+// wrapper of any other command records a marker with the name of the command (see
+// unsupportedCommand.h).
+//
 // The table at the end checks each wrapper against the declaration of its command in the
 // Khronos headers or in clSupplementaryAuto.h, all of which clTypes.h includes.
 
 #include "recorderWrappers.h"
 
+#include "captureManager.h"
 #include "clDispatchAuto.h"
 #include "clTypes.h"
+#include "commandsAuto.h"
+#include "handleArgumentUpdaters.h"
+#include "unsupportedCommand.h"
+
+#include <windows.h>
 
 #include <iterator>
 #include <string_view>
@@ -41,7 +58,67 @@ namespace {
 ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cmd)}) noexcept {
   return CallOrDie("${cmd.name}", [&] {
     LogCommandName("${cmd.name}");
-    return g_DispatchTable.${cmd.name}.load(std::memory_order_acquire)(${param_names(cmd)});
+    const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
+    if (!RecordingEnabled()) {
+      return realFunction(${param_names(cmd)});
+    }
+% if cmd.enabled:
+<% capture = captures[cmd.name] %>\
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    ${cmd.name}Command command(${capture.constructor_arguments});
+    command.m_Key = key;
+% for line in capture.before_call:
+    ${line}
+% endfor
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+% if cmd.return_value.type == 'void':
+    realFunction(${capture.call_arguments});
+% else:
+    command.m_Return.Value = realFunction(${capture.call_arguments});
+% endif
+% for line in capture.after_call:
+    ${line}
+% endfor
+% if capture.after_success:
+    if (${capture.succeeded}) {
+% for line in capture.after_success:
+      ${line}
+% endfor
+% if capture.after_failure:
+    } else {
+% for line in capture.after_failure:
+      ${line}
+% endfor
+% endif
+    }
+% endif
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+% if capture.after_layers:
+    if (${capture.succeeded}) {
+% for line in capture.after_layers:
+      ${line}
+% endfor
+    }
+% endif
+% if cmd.return_value.type != 'void':
+    return command.m_Return.Value;
+% endif
+% else:
+    const uint64_t key = CaptureManager::Get().CreateCommandKey();
+% if cmd.return_value.type == 'void':
+    realFunction(${param_names(cmd)});
+    ReportUnsupportedCommand("${cmd.name}", key);
+% else:
+    const auto result = realFunction(${param_names(cmd)});
+    ReportUnsupportedCommand("${cmd.name}", key);
+    return result;
+% endif
+% endif
   });
 }
 

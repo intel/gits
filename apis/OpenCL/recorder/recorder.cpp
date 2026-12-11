@@ -8,6 +8,7 @@
 
 #include "recorderInterface.h"
 
+#include "captureManager.h"
 #include "log.h"
 #include "realFunctions.h"
 #include "recorderWrappers.h"
@@ -90,9 +91,11 @@ public:
       }
       m_Caller = caller;
       g_RealFunctionLookup.store(lookup, std::memory_order_release);
-      LOG_INFO << "OpenCL calls reach the GITS recorder through the " << caller
-               << ". The recorder does not record a stream yet: the calls are logged and "
-               << "forwarded to the real OpenCL functions.";
+      LOG_INFO << "OpenCL calls reach the GITS recorder through the " << caller << ".";
+      if (!RecordingEnabled()) {
+        LOG_INFO << "No stream is recorded. OpenCL calls are forwarded to the real OpenCL "
+                 << "functions.";
+      }
       return LookupResult::Accepted;
     } catch (...) {
       return LookupResult::Refused;
@@ -147,7 +150,8 @@ void* FindRecorderWrapper(const char* name) {
 }
 
 void LogCommandName(const char* name) {
-  // TODO: Remove name-only call logging when the recorder records the calls.
+  // TODO: Remove name-only call logging when the commands can be traced with their
+  // arguments.
   LOG_TRACE << name;
 }
 

@@ -64,10 +64,13 @@ set(OPENCL_GENERATED_LAYER_INTERFACE_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.cpp
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/handleTypeIndexAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/layerAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/tests/commandCodersTestAuto.cpp
 )
 set(OPENCL_GENERATED_RECORDER_FILES
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
 )
 set(OPENCL_GENERATED_INTERCEPTOR_FILES

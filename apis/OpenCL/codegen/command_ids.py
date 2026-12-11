@@ -29,6 +29,8 @@ from intermediates import Command
 
 API_ID = 16  # gits::stream::ApiId::ID_OPENCL
 ID_META_BEGIN = API_ID * 0x10000
+# The commands GITS adds to a stream, numbered by hand from ID_META_BEGIN + 1.
+ID_META_UNSUPPORTED_COMMAND = ID_META_BEGIN + 1
 ID_CL_BEGIN = ID_META_BEGIN + 0x500
 ID_CL_SUPPLEMENTARY_BEGIN = ID_CL_BEGIN + 0x4000
 ID_CL_END = (API_ID + 1) * 0x10000

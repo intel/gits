@@ -1,8 +1,8 @@
 # OpenCL Backend
 
 This directory contains the work-in-progress OpenCL backend. So far it intercepts the OpenCL calls
-of an application, logs them and forwards them to the real OpenCL library. It does not record or
-replay a stream yet; see [Not implemented yet](#not-implemented-yet).
+of an application, forwards them to the real OpenCL library and records them into a stream. It
+does not replay a stream yet; see [Not implemented yet](#not-implemented-yet).
 
 The backend is built by default (`WITH_OPENCL`) on Windows x64, the only platform it supports so
 far.
@@ -18,7 +18,8 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 | `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, and `contextProperties.h`, which finds the platform in a list of context properties. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
 | `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
-| `recorder/`        | The OpenCL recorder, a static library linked into the GITS recorder library (`gitsRecorder`). |
+| `common/services/` | The mapping between the handles of the objects of an application and their keys in a stream. |
+| `recorder/`        | The OpenCL recorder, a static library linked into the GITS recorder library (`gitsRecorder`): the wrappers of the commands and what gives them to the stream. |
 | `interceptor/`     | The interceptor, an `OpenCL.dll` that an application loads in place of the real one. |
 | `layer/`           | The layer, a library that the real `OpenCL.dll` loads and passes the calls of the application through. |
 
@@ -33,7 +34,7 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
       `clGetExtensionFunctionAddress` or `clGetExtensionFunctionAddressForPlatform`, which is
       the wrapper as well.
 2. The wrapper logs the name of the command and calls the real function through the dispatch
-   table.
+   table. When a stream is recorded, it records the call as well; see [Recording](#recording).
 3. The dispatch table holds one real function per command. The first call of a command asks for
    the real function where the calls of the process come in. The interceptor answers with the
    export of the ICD loader. The layer answers with the function the loader gave it for the
@@ -63,6 +64,7 @@ The recorder owns everything that does not depend on how the calls came in:
 - the wrappers of all intercepted commands,
 - the handling of the two extension function lookups: which pointer the application gets, and
   which driver a returned function is bound to,
+- recording: the stream and the position of each command in it,
 - logging and configuration, which the GITS recorder library sets up when it is loaded.
 
 The interceptor and the layer each receive the calls, load the recorder, and give it the source
@@ -168,9 +170,11 @@ Outputs:
 | `common/layer_interface/commandsAuto.h` | A class for each enabled command, holding its arguments. |
 | `common/layer_interface/commandCodersAuto.h/.cpp` | The layout of each enabled command in a stream. |
 | `common/layer_interface/commandSerializersAuto.h/.cpp` | The serializers that give a command to the stream writer. |
+| `common/layer_interface/handleTypeIndexAuto.h` | The handle types, numbered: the handles of each type are mapped to keys apart from the others. |
 | `common/layer_interface/layerAuto.h` | The layer interface: a function before and after each enabled command. |
 | `common/layer_interface/tests/commandCodersTestAuto.cpp` | The round trip of each enabled command through its coders. |
 | `recorder/recorderWrappersAuto.cpp`      | The recorder's wrappers and their lookup by name. |
+| `recorder/encoderLayerAuto.h/.cpp`       | The layer that writes each enabled command to the stream. |
 | `interceptor/interceptorAuto.cpp/.def`   | The interceptor's trampolines and its export list. |
 | `layer/layerDispatchAuto.h`              | The search for the members of the ICD dispatch table among the intercepted commands. |
 | `layer/layerAuto.def`                    | The export list of the layer: its entry points. |
@@ -232,13 +236,15 @@ none.
   defines; once Khronos registers an entry, remove it from the supplementary registry. Describe a
   function only from public sources of its driver, and give the source in the registry.
 - **Hand-written wrappers.** `CUSTOM_WRAPPER_COMMANDS` in `codegen/generator_recorder.py` lists the
-  commands whose wrappers are written by hand in `recorder/recorderWrappersCustom.cpp`. So far
-  these are the two extension function lookups.
+  commands whose wrappers are written by hand in `recorder/recorderWrappersCustom.cpp`: the two
+  extension function lookups and `clSetKernelArg`. A wrapper written by hand that records its
+  command with its arguments uses the generated command class, which exists only while the
+  command is enabled; `CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS` names such commands, and the
+  generator stops if one of them is not enabled.
 
 ## Commands in a stream
 
-`common/layer_interface/` holds what a stream contains of an enabled command. Nothing writes
-these commands into a stream yet.
+`common/layer_interface/` holds what a stream contains of a command.
 
 - **Command classes.** `commandsAuto.h` has one class per enabled command, derived from `Command`
   in `command.h`, which carries the key of the command and the thread that called it. A class
@@ -275,6 +281,76 @@ these commands into a stream yet.
   encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
   the target and run the executable.
 
+## Recording
+
+The recorder records a stream when `Common.Recorder.Enabled` is set in `gits_config.yml`, which
+it is by default. Otherwise it forwards the calls and records nothing.
+
+- **Stream.** `CaptureManager` (`recorder/captureManager.cpp`) gives the commands to the stream
+  writer that the recorders of all APIs share (`common/stream`). The first OpenCL call of the
+  application opens the stream, `stream.gits` in the directory that
+  `Common.Recorder.DumpDirectoryPath` names, and the GITS recorder library closes it when the
+  process exits. The header of the stream names OpenCL as its API. The stream has no frames.
+- **Order.** A wrapper reserves the position of its command in the stream, the command key,
+  before it calls the driver, and records the command after the driver returned. The stream
+  therefore has the commands of all threads in the order in which the application called
+  them, each with the thread that made the call.
+- **Commands that are enabled.** The wrapper of an enabled command records it with its
+  arguments. It constructs the command class, which copies what the command reads, calls the
+  driver, and copies what the command wrote. An error code and the object a command returns
+  are always captured; everything else a command writes is captured only if the command
+  succeeded, because it is undefined otherwise. Of a command that failed, the stream holds
+  which of those pointers the application passed, so that the command fails in the same way
+  when it is played. The wrapper then gives the command to the layers of `CaptureManager`;
+  the last one, the generated `EncoderLayer`, writes it to the stream.
+- **Objects.** Every object has a key: a new one from `CaptureManager::CreateHandleKey()` when a
+  command creates the object, and the same one whenever a later command takes or returns it.
+  `HandleMapService` (`common/services/handleMapService.h`) maps the handles to the keys, the
+  handles of each type apart from the others, and the wrappers keep it up to date through
+  `recorder/include/handleArgumentUpdaters.h`, as the Vulkan and OpenGL recorders do. An object
+  whose creation the recorder did not observe gets its key where a stream has it first: a
+  platform or a device, which no command creates, and the object of a command that is not
+  enabled. A `clRelease*` command is the exception: an object the recorder does not know gets
+  a key for that command only, and its handle is not mapped.
+- **Lifetime of objects.** A driver uses the address of an object that ceased to exist for a
+  later one, so the mapping of a handle is removed with its object. OpenCL objects are reference
+  counted, and no command says of itself that it releases the last reference. The recorder
+  therefore counts the references the application holds (`ReferenceCountService`): one from
+  the command that created the object, one more for each `clRetain*` and one less for each
+  `clRelease*` that succeeded. With the last one the mapping is removed, and a handle the
+  stream has after that is a new object with a new key. That includes an object the driver
+  keeps for its own use and returns from a query later, such as the program of a kernel. The
+  wrappers hold no lock while the driver runs, because the driver may call back into the
+  application; a mapping is removed only while it still holds the key of the object that
+  ended, so that the object another thread created at the address meanwhile keeps its own.
+- **Counts.** A command that fills an array reports the number of elements through a pointer
+  the application may leave null. The recorder needs the number to copy the array, so the
+  wrapper passes the driver a pointer of its own in that case. It does so only if the
+  application passed an array; the application never sees the difference.
+- **Kernel arguments.** `clSetKernelArg` takes a number, a struct, a memory object and a sampler
+  in the same way, as bytes. Its wrapper, written by hand, asks the driver what the argument
+  of the kernel takes (`clGetKernelArgInfo`) and records a memory object or a sampler by its
+  key. A pointer to global or constant memory takes a buffer, an argument with an access
+  qualifier is an image or a pipe, and an argument of the type `sampler_t` is a sampler
+  (`recorder/include/kernelArgKindService.h`). A sampler whose type the program declares
+  through a typedef has nothing that tells it from a number and is recorded as data. The
+  driver is asked once for each argument of a kernel the recorder saw created. An object
+  that has no key yet gets one only after the driver accepted the command.
+- **Kernels without argument information.** The OpenCL specification promises the information
+  for a program built from source with `-cl-kernel-arg-info`; a driver may have it in other
+  cases too. Where the driver reports `CL_KERNEL_ARG_INFO_NOT_AVAILABLE`, the wrapper takes a
+  value of the size of a handle for an object if it is the handle of a memory object or
+  sampler that has a key, and logs one warning that it does so. A memory object or sampler
+  without a key is then recorded as data.
+- **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
+  mapping of handles, the reference counts, also from several threads, what kernel arguments
+  take and the counts of written elements. They need no OpenCL driver. Build the targets and
+  run the executables.
+- **Commands that are not enabled.** Each call is recorded as an `UnsupportedCommand`
+  (`common/layer_interface/commandsCustom.h`), which holds the name of the command. The
+  recorder logs a warning once per name as well:
+  `Unsupported OpenCL command, recorded by name only and not replayed: <name>`.
+
 ## Driver functions without a wrapper
 
 A driver can return a function for a name that no registry describes. The recorder has no wrapper
@@ -304,12 +380,20 @@ two the calls arrive. Every intercepted call is logged at the `TRACE` level, whi
 
 ## Not implemented yet
 
-- Recording. There are no encoders, no serialization, no state tracking and no stream writing,
-  and no command is enabled for capture. The recorder logs and forwards regardless of
-  `Common.Recorder.Enabled`.
-- Replay: there is no OpenCL player, CCode or subcapture.
+- Recording the arguments of the commands that are not enabled; the summary of the generator
+  counts them. A stream holds such a command by its name only.
+- Telling when an object ceases to exist whose creation the recorder did not observe, because
+  the command that created it is not enabled. The references to such an object are not
+  counted, and its key stays with its handle until an enabled command creates an object of
+  the same type there. Another object of that type which a command that is not enabled
+  creates at the address is recorded with the key of the earlier one. Enabling the commands
+  that create objects closes this.
+- Frames: a stream has none.
+- Replay: there is no OpenCL player, CCode or subcapture. `gitsPlayer` refuses a stream recorded
+  with OpenCL.
 - Configuration options specific to OpenCL. The path of the real OpenCL library is not
   configurable.
-- Shutdown. The recorder stays loaded until the process ends and has nothing to flush or close.
+- Closing the stream before the process exits. The recorder stays loaded until the process
+  ends.
 - Registration of the layer when GITS is installed.
 - Platforms other than Windows x64.

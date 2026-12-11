@@ -362,6 +362,9 @@ INVALID_OBJECT_ERRORS = {
     'cl_context': 'CL_INVALID_CONTEXT',
 }
 NON_OPENCL_HANDLES = frozenset({'cl_token_test'})
+# Standing in for the commands generator_recorder.py lists as having hand-written wrappers.
+CUSTOM_WRAPPER_COMMANDS = frozenset({'clGetExtensionFunctionAddress',
+                                     'clGetExtensionFunctionAddressForPlatform'})
 # For a registry built with REGISTRY_WITH_LAYER_XML.
 LAYER_EXTENSION = 'cl_test_layer'
 LAYER_ENTRY_POINTS = frozenset({'clGetLayerInfoTEST', 'clInitLayerTEST'})

@@ -19,12 +19,13 @@ from command_ids import (
     ID_CL_BEGIN,
     ID_CL_SUPPLEMENTARY_BEGIN,
     ID_META_BEGIN,
+    ID_META_UNSUPPORTED_COMMAND,
     command_id_name,
 )
 from command_support import ArgumentKind, CapturedArgument, CommandCapture
 from generator_helpers import enabled_commands, mako_write
 from handle_metadata import RETURN
-from intermediates import Command, Parameter
+from intermediates import Command, Parameter, Registry, TypeCategory
 from pointer_metadata import LengthSourceKind, PointerDirection
 
 
@@ -105,6 +106,20 @@ def constructor_params(command: Command, capture: CommandCapture) -> list[Parame
     return [param for param in command.params if param.name in needed]
 
 
+def handle_types(registry: Registry) -> list[str]:
+    """Return the names of the handle types of `registry`, in its order. A type that is
+    another name of a handle type is not one of its own."""
+    return [declared.name for declared in registry.types.values()
+            if declared.category == TypeCategory.HANDLE and declared.alias_of is None]
+
+
+def generate_handle_type_index(registry: Registry, output_dir: Path) -> None:
+    """Generate the header that numbers the handle types."""
+    mako_write('handleTypeIndexAuto.h.mako',
+               output_dir / 'common' / 'layer_interface' / 'handleTypeIndexAuto.h',
+               handle_types=handle_types(registry))
+
+
 def generate_layer_interface_files(commands: list[Command], capture: dict[str, CommandCapture],
                                    command_ids: dict[str, int],
                                    supplementary_command_ids: dict[str, int],
@@ -120,6 +135,7 @@ def generate_layer_interface_files(commands: list[Command], capture: dict[str, C
                command_ids=command_ids,
                supplementary_command_ids=supplementary_command_ids,
                id_meta_begin=ID_META_BEGIN,
+               id_meta_unsupported_command=ID_META_UNSUPPORTED_COMMAND,
                id_cl_begin=ID_CL_BEGIN,
                id_cl_supplementary_begin=ID_CL_SUPPLEMENTARY_BEGIN)
     enabled = enabled_commands(commands)

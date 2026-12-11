@@ -1,0 +1,261 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#include "handleArgumentUpdaters.h"
+#include "handleMapService.h"
+#include "kernelArgKindService.h"
+#include "referenceCountService.h"
+
+#include <atomic>
+#include <cstdint>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+// Tests what the recorder keeps about the objects of an application, without an OpenCL
+// driver and without a stream: the reference counts, the removal of the mapping of a handle
+// with its object, what a kernel argument takes, and the number of elements a command
+// wrote. The handles are made-up addresses; nothing reads through them.
+
+namespace gits::opencl {
+
+namespace {
+
+unsigned g_Failures = 0;
+
+void Check(const char* what, bool passed) {
+  if (!passed) {
+    ++g_Failures;
+    std::cout << "FAILED: " << what << std::endl;
+  }
+}
+
+// An argument holding an object at `address` with the key `key`.
+template <typename T>
+HandleArgument<T> Object(uintptr_t address, GITSKey key) {
+  HandleArgument<T> arg(reinterpret_cast<T>(address));
+  arg.Key = key;
+  return arg;
+}
+
+// What the recorder notes when a command created the object of `arg`.
+template <typename T>
+void Create(const HandleArgument<T>& arg) {
+  HandleMapService::Get().SetKey(arg.Value, arg.Key);
+  ReferenceCountService::Get().Create(arg.Key);
+}
+
+void TestReferenceCounts() {
+  auto& counts = ReferenceCountService::Get();
+  Check("an object whose creation was not observed is not counted", !counts.IsCounted(100));
+  Check("releasing an object that is not counted is never its last reference",
+        !counts.Release(100));
+  counts.Retain(100);
+  Check("retaining an object that is not counted does not start a count",
+        !counts.IsCounted(100) && !counts.Release(100));
+
+  counts.Create(101);
+  Check("a created object is counted", counts.IsCounted(101));
+  counts.Retain(101);
+  Check("a release after a retain is not the last one", !counts.Release(101));
+  Check("the release of the reference from the creation is the last one", counts.Release(101));
+  Check("an object is no longer counted after its last release",
+        !counts.IsCounted(101) && !counts.Release(101));
+}
+
+void TestMappingEndsWithObject() {
+  auto& handleMap = HandleMapService::Get();
+  const auto buffer = Object<cl_mem>(0x1000, 201);
+  Create(buffer);
+  RetainHandle(buffer);
+  Check("an object with references left keeps its mapping",
+        !ReleaseHandle(buffer) && handleMap.TryGetKey(buffer.Value) == 201);
+  Check("the mapping goes with the last reference",
+        ReleaseHandle(buffer) && handleMap.TryGetKey(buffer.Value) == 0);
+
+  // The driver gave the address to a new object before the release of the earlier one
+  // was noted.
+  const auto first = Object<cl_mem>(0x2000, 202);
+  const auto second = Object<cl_mem>(0x2000, 203);
+  Create(first);
+  Create(second);
+  Check("the end of an object leaves the mapping of a later one at its address",
+        ReleaseHandle(first) && handleMap.TryGetKey(second.Value) == 203);
+  ReleaseHandle(second);
+
+  const auto unknown = Object<cl_sampler>(0x3000, 204);
+  handleMap.SetKey(unknown.Value, unknown.Key);
+  Check("an object that is not counted keeps its mapping when it is released",
+        !ReleaseHandle(unknown) && handleMap.TryGetKey(unknown.Value) == 204);
+  handleMap.RemoveHandle(unknown.Value, unknown.Key);
+}
+
+// Threads retain and release one object the application holds a reference to: the object
+// never ends, however the updates of the threads fall.
+void TestSharedObjectFromThreads() {
+  constexpr unsigned THREADS = 8;
+  constexpr unsigned ROUNDS = 50000;
+  auto& handleMap = HandleMapService::Get();
+  const auto context = Object<cl_context>(0x4000, 301);
+  Create(context);
+  std::atomic<unsigned> ended{0};
+  std::atomic<unsigned> unmapped{0};
+  std::vector<std::thread> threads;
+  for (unsigned thread = 0; thread < THREADS; ++thread) {
+    threads.emplace_back([&] {
+      for (unsigned round = 0; round < ROUNDS; ++round) {
+        RetainHandle(context);
+        if (handleMap.TryGetKey(context.Value) != context.Key) {
+          ++unmapped;
+        }
+        if (ReleaseHandle(context)) {
+          ++ended;
+        }
+      }
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  Check("an object retained and released by several threads does not end",
+        ended.load() == 0 && unmapped.load() == 0 &&
+            handleMap.TryGetKey(context.Value) == context.Key);
+  Check("its last release ends it",
+        ReleaseHandle(context) && handleMap.TryGetKey(context.Value) == 0);
+}
+
+// One thread retains an object, another releases the references the first one took, each
+// only after its retain was noted, as an application has to.
+void TestRetainAndReleaseOnDifferentThreads() {
+  constexpr unsigned ROUNDS = 200000;
+  auto& handleMap = HandleMapService::Get();
+  const auto queue = Object<cl_command_queue>(0x5000, 302);
+  Create(queue);
+  std::atomic<unsigned> retained{0};
+  std::atomic<unsigned> ended{0};
+  std::thread retainer([&] {
+    for (unsigned round = 0; round < ROUNDS; ++round) {
+      RetainHandle(queue);
+      ++retained;
+    }
+  });
+  std::thread releaser([&] {
+    for (unsigned released = 0; released < ROUNDS; ++released) {
+      while (retained.load() <= released) {
+        std::this_thread::yield();
+      }
+      if (ReleaseHandle(queue)) {
+        ++ended;
+      }
+    }
+  });
+  retainer.join();
+  releaser.join();
+  Check("releases that follow their retains on another thread do not end the object",
+        ended.load() == 0 && handleMap.TryGetKey(queue.Value) == queue.Key);
+  Check("its last release ends it", ReleaseHandle(queue) && handleMap.TryGetKey(queue.Value) == 0);
+}
+
+void TestKernelArgKinds() {
+  struct Case {
+    const char* What;
+    cl_kernel_arg_address_qualifier Address;
+    cl_kernel_arg_access_qualifier Access;
+    const char* TypeName;
+    KernelArgKind Expected;
+  };
+  constexpr cl_kernel_arg_address_qualifier GLOBAL = CL_KERNEL_ARG_ADDRESS_GLOBAL;
+  constexpr cl_kernel_arg_address_qualifier PRIVATE = CL_KERNEL_ARG_ADDRESS_PRIVATE;
+  constexpr cl_kernel_arg_access_qualifier NONE = CL_KERNEL_ARG_ACCESS_NONE;
+  constexpr cl_kernel_arg_access_qualifier READ_ONLY = CL_KERNEL_ARG_ACCESS_READ_ONLY;
+  const Case cases[] = {
+      {"a pointer to global memory is a buffer", GLOBAL, NONE, "float*", KernelArgKind::MemObject},
+      {"a pointer to constant memory is a buffer", CL_KERNEL_ARG_ADDRESS_CONSTANT, NONE, "float*",
+       KernelArgKind::MemObject},
+      {"a pointer to local memory takes no object", CL_KERNEL_ARG_ADDRESS_LOCAL, NONE, "float*",
+       KernelArgKind::Data},
+      // Drivers report the global address qualifier for an image or the private one.
+      {"an image reported as global", GLOBAL, READ_ONLY, "image2d_t", KernelArgKind::MemObject},
+      {"an image reported as private", PRIVATE, CL_KERNEL_ARG_ACCESS_WRITE_ONLY, "image3d_t",
+       KernelArgKind::MemObject},
+      {"an image whose type is declared through a typedef", PRIVATE, READ_ONLY, "tex_t",
+       KernelArgKind::MemObject},
+      {"an image that is read and written", PRIVATE, CL_KERNEL_ARG_ACCESS_READ_WRITE,
+       "image1d_buffer_t", KernelArgKind::MemObject},
+      // A pipe has the name of the type of its packets.
+      {"a pipe reported as global", GLOBAL, READ_ONLY, "int", KernelArgKind::MemObject},
+      {"a pipe reported as private", PRIVATE, CL_KERNEL_ARG_ACCESS_WRITE_ONLY, "int",
+       KernelArgKind::MemObject},
+      {"a sampler", PRIVATE, NONE, "sampler_t", KernelArgKind::Sampler},
+      {"a sampler whose type is declared through a typedef is not told from data", PRIVATE, NONE,
+       "my_sampler", KernelArgKind::Data},
+      {"a struct whose name starts like that of an image", PRIVATE, NONE, "image_params",
+       KernelArgKind::Data},
+      {"a number whose type name starts like that of an image", PRIVATE, NONE, "image_id",
+       KernelArgKind::Data},
+      {"a name that starts like that of a sampler", PRIVATE, NONE, "sampler_tx",
+       KernelArgKind::Data},
+      {"a number", PRIVATE, NONE, "ulong", KernelArgKind::Data},
+      {"a type name the driver did not give", PRIVATE, NONE, "", KernelArgKind::Data},
+  };
+  for (const Case& entry : cases) {
+    Check(entry.What,
+          GetKernelArgKind(entry.Address, entry.Access, entry.TypeName) == entry.Expected);
+  }
+}
+
+void TestKernelArgKindsOfKernels() {
+  auto& kinds = KernelArgKindService::Get();
+  const auto kernel = Object<cl_kernel>(0x6000, 401);
+  Create(kernel);
+  Check("nothing is known about an argument that was not asked about", !kinds.Find(401, 0));
+  kinds.Set(401, 0, KernelArgKind::MemObject);
+  kinds.Set(401, 3, KernelArgKind::Sampler);
+  Check("what an argument takes is kept by kernel and index",
+        kinds.Find(401, 0) == KernelArgKind::MemObject &&
+            kinds.Find(401, 3) == KernelArgKind::Sampler && !kinds.Find(401, 1) &&
+            !kinds.Find(402, 0));
+  RetainHandle(kernel);
+  ReleaseHandle(kernel);
+  Check("it is kept while the kernel has references", kinds.Find(401, 3) == KernelArgKind::Sampler);
+  ReleaseHandle(kernel);
+  Check("it goes with the last reference to the kernel",
+        !kinds.Find(401, 0) && !kinds.Find(401, 3));
+}
+
+void TestWrittenCount() {
+  const cl_uint few = 2;
+  const cl_uint many = 9;
+  const size_t bytes = 5;
+  Check("the number the command reports", WrittenCount(4, &few) == 2);
+  Check("no more than the array has room for", WrittenCount(4, &many) == 4);
+  Check("a count of another type", WrittenCount(8, &bytes) == 5);
+  Check("the room of the array if the command reports no number",
+        WrittenCount(4, static_cast<const cl_uint*>(nullptr)) == 4);
+}
+
+} // namespace
+
+} // namespace gits::opencl
+
+int main() {
+  using namespace gits::opencl;
+  TestReferenceCounts();
+  TestMappingEndsWithObject();
+  TestSharedObjectFromThreads();
+  TestRetainAndReleaseOnDifferentThreads();
+  TestKernelArgKinds();
+  TestKernelArgKindsOfKernels();
+  TestWrittenCount();
+  if (g_Failures != 0) {
+    std::cout << g_Failures << " checks failed" << std::endl;
+    return 1;
+  }
+  std::cout << "All recorder service tests passed" << std::endl;
+  return 0;
+}

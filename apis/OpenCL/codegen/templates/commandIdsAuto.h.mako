@@ -17,6 +17,8 @@ namespace gits::opencl {
 enum class CommandId {
   // gits::stream::ApiId::ID_OPENCL * 0x10000
   ID_META_BEGIN = ${f'0x{id_meta_begin:X}'},
+  // A call of a command that is not enabled for capture (see commandsCustom.h).
+  ID_META_UNSUPPORTED_COMMAND = ${f'0x{id_meta_unsupported_command:X}'},
 
   // ID_META_BEGIN + 0x500
   ID_CL_BEGIN = ${f'0x{id_cl_begin:X}'},

@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from registry_fixture import (
+    CUSTOM_WRAPPER_COMMANDS,
     LAYER_ENTRY_POINTS,
     LAYER_EXTENSION,
     REGISTRY_WITH_LAYER_XML,
@@ -43,13 +44,14 @@ from generator_helpers import (
     param_types,
 )
 from generator_interceptor import generate_interceptor_files, windows_export_commands
-from generator_recorder import (
-    CUSTOM_WRAPPER_COMMANDS,
-    generate_recorder_files,
-    generated_wrapper_commands,
-)
+from generator_recorder import generate_recorder_files, generated_wrapper_commands
 from command_exclusion import select_commands
 from intermediates import Parameter, ReturnValue
+
+
+def generated_wrappers(commands):
+    """Those of `commands` that get a generated wrapper in the test registry."""
+    return generated_wrapper_commands(commands, CUSTOM_WRAPPER_COMMANDS)
 
 
 class HelpersTest(unittest.TestCase):
@@ -153,14 +155,14 @@ class InterceptedCommandsTest(unittest.TestCase):
         cls.commands = select_test_commands(cls.registry).intercepted
 
     def test_custom_commands_get_no_generated_wrapper(self):
-        generated = {command.name for command in generated_wrapper_commands(self.commands)}
+        generated = {command.name for command in generated_wrappers(self.commands)}
         self.assertEqual(len(generated), len(self.commands) - 2)
         self.assertFalse(generated & CUSTOM_WRAPPER_COMMANDS)
 
     def test_custom_command_that_is_not_intercepted_is_rejected(self):
         commands = [c for c in self.commands if c.name != 'clGetExtensionFunctionAddress']
         with self.assertRaisesRegex(ValueError, 'clGetExtensionFunctionAddress'):
-            generated_wrapper_commands(commands)
+            generated_wrappers(commands)
 
     def test_windows_exports_cover_everything_but_other_platforms(self):
         exported = {command.name for command in windows_export_commands(self.commands)}
@@ -170,13 +172,13 @@ class InterceptedCommandsTest(unittest.TestCase):
 
     def test_excluded_commands_are_neither_generated_nor_exported(self):
         self.assertIn('clCreateFromEGLImageKHR', [c.name for c in self.registry.commands])
-        for commands in (generated_wrapper_commands(self.commands),
+        for commands in (generated_wrappers(self.commands),
                          windows_export_commands(self.commands)):
             self.assertNotIn('clCreateFromEGLImageKHR', [c.name for c in commands])
 
     def test_disabled_commands_are_still_intercepted(self):
         self.assertFalse(any(command.enabled for command in self.registry.commands))
-        self.assertEqual(len(generated_wrapper_commands(self.commands)), 11)
+        self.assertEqual(len(generated_wrappers(self.commands)), 11)
 
 
 class GeneratedFilesTest(unittest.TestCase):
@@ -189,7 +191,8 @@ class GeneratedFilesTest(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory()
         output_dir = Path(cls.directory.name)
         generate_dispatch_files(cls.registry, cls.commands, cls.routes, output_dir)
-        generate_recorder_files(cls.commands, output_dir)
+        generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
+                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset())
         generate_interceptor_files(cls.commands, output_dir)
         cls.dispatch_header = (output_dir / 'common/dispatch/clDispatchAuto.h').read_text()
         cls.dispatch_source = (output_dir / 'common/dispatch/clDispatchAuto.cpp').read_text()
@@ -358,15 +361,60 @@ class GeneratedFilesTest(unittest.TestCase):
             'noexcept {\n'
             '  return CallOrDie("clSVMFree", [&] {\n'
             '    LogCommandName("clSVMFree");\n'
-            '    return g_DispatchTable.clSVMFree.load(std::memory_order_acquire)'
-            '(context, svm_pointer);\n'
+            '    const auto realFunction = '
+            'g_DispatchTable.clSVMFree.load(std::memory_order_acquire);\n'
+            '    if (!RecordingEnabled()) {\n'
+            '      return realFunction(context, svm_pointer);\n'
+            '    }\n'
+            '    const uint64_t key = CaptureManager::Get().CreateCommandKey();\n'
+            '    realFunction(context, svm_pointer);\n'
+            '    ReportUnsupportedCommand("clSVMFree", key);\n'
+            '  });\n'
+            '}\n', self.wrappers)
+        self.assertIn(
+            '    LogCommandName("clSVMAlloc");\n'
+            '    const auto realFunction = '
+            'g_DispatchTable.clSVMAlloc.load(std::memory_order_acquire);\n'
+            '    if (!RecordingEnabled()) {\n'
+            '      return realFunction(context, size);\n'
+            '    }\n'
+            '    const uint64_t key = CaptureManager::Get().CreateCommandKey();\n'
+            '    const auto result = realFunction(context, size);\n'
+            '    ReportUnsupportedCommand("clSVMAlloc", key);\n'
+            '    return result;\n'
+            '  });\n'
+            '}\n', self.wrappers)
+        # A command that is enabled for capture is recorded with its arguments.
+        self.assertIn(
+            '    LogCommandName("clReleaseContext");\n'
+            '    const auto realFunction = '
+            'g_DispatchTable.clReleaseContext.load(std::memory_order_acquire);\n'
+            '    if (!RecordingEnabled()) {\n'
+            '      return realFunction(context);\n'
+            '    }\n'
+            '    CaptureManager& manager = CaptureManager::Get();\n'
+            '    const uint64_t key = manager.CreateCommandKey();\n'
+            '    clReleaseContextCommand command(GetCurrentThreadId(), context);\n'
+            '    command.m_Key = key;\n'
+            '    UpdateReleasedHandle(manager, command.m_context);\n'
+            '    for (Layer* layer : manager.GetPreLayers()) {\n'
+            '      layer->Pre(command);\n'
+            '    }\n'
+            '    command.m_Return.Value = realFunction(context);\n'
+            '    for (Layer* layer : manager.GetPostLayers()) {\n'
+            '      layer->Post(command);\n'
+            '    }\n'
+            '    if (command.m_Return.Value == CL_SUCCESS) {\n'
+            '      ReleaseHandle(command.m_context);\n'
+            '    }\n'
+            '    return command.m_Return.Value;\n'
             '  });\n'
             '}\n', self.wrappers)
         for name in CUSTOM_WRAPPER_COMMANDS:
             self.assertNotIn(f'Wrapper_{name}(', self.wrappers)
 
     def test_wrappers_are_found_by_name_and_checked_against_their_declarations(self):
-        generated = generated_wrapper_commands(self.commands)
+        generated = generated_wrappers(self.commands)
         for command in generated:
             self.assertIn(f'      {{"{command.name}", CheckedWrapper<decltype(&::'
                           f'{command.name})>(&Wrapper_{command.name})}},\n', self.wrappers)
@@ -383,7 +431,7 @@ class GeneratedFilesTest(unittest.TestCase):
         self.assertNotIn('g_DispatchTable', self.trampolines)
 
     def test_every_trampoline_has_a_wrapper_to_forward_to(self):
-        wrapped = ({command.name for command in generated_wrapper_commands(self.commands)}
+        wrapped = ({command.name for command in generated_wrappers(self.commands)}
                    | CUSTOM_WRAPPER_COMMANDS)
         for command in self.commands:
             self.assertIn(f'gits::opencl::GetRecorderWrapper("{command.name}")',
@@ -410,7 +458,8 @@ class CustomRouteFilesTest(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory()
         output_dir = Path(cls.directory.name)
         generate_dispatch_files(cls.registry, cls.commands, cls.routes, output_dir)
-        generate_recorder_files(cls.commands, output_dir)
+        generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
+                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset())
         generate_interceptor_files(cls.commands, output_dir)
         cls.dispatch_header = (output_dir / 'common/dispatch/clDispatchAuto.h').read_text()
         cls.dispatch_source = (output_dir / 'common/dispatch/clDispatchAuto.cpp').read_text()
@@ -468,7 +517,8 @@ class CustomRouteFilesTest(unittest.TestCase):
         self.assertIn('Routing: 14 commands routed by the driver of an object (1 through a '
                       'hand-written rule, 2 by a hand-written function), 3 of the OpenCL '
                       'library as a whole.',
-                      summary_lines(self.registry, self.selection, self.routes, [], {}))
+                      summary_lines(self.registry, self.selection, self.routes, [], {},
+                                    CUSTOM_WRAPPER_COMMANDS))
 
 
 class LayerFilesTest(unittest.TestCase):
@@ -484,7 +534,8 @@ class LayerFilesTest(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory()
         output_dir = Path(cls.directory.name)
         generate_dispatch_files(cls.registry, cls.commands, cls.routes, output_dir)
-        generate_recorder_files(cls.commands, output_dir)
+        generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
+                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset())
         generate_interceptor_files(cls.commands, output_dir)
         generate_cl_layer_files(cls.commands, cls.entry_points, output_dir)
         cls.members = (output_dir / 'layer/layerDispatchAuto.h').read_text()
@@ -572,7 +623,7 @@ class LayerFilesTest(unittest.TestCase):
 
     def test_summary_reports_the_layer(self):
         lines = summary_lines(self.registry, self.selection, self.routes, self.entry_points,
-                              {})
+                              {}, CUSTOM_WRAPPER_COMMANDS)
         self.assertIn('Excluded: 3 commands of 18.', lines)
         self.assertIn('Interceptor: 15 trampolines, 14 exported on Windows.', lines)
         self.assertIn('Layer: 2 entry points exported, written by hand; 15 commands matched '
@@ -581,7 +632,8 @@ class LayerFilesTest(unittest.TestCase):
 
     def test_summary_rejects_entry_points_that_are_not_excluded(self):
         with self.assertRaisesRegex(ValueError, 'not among the excluded commands'):
-            summary_lines(self.registry, self.selection, self.routes, self.commands[:1], {})
+            summary_lines(self.registry, self.selection, self.routes, self.commands[:1], {},
+                          CUSTOM_WRAPPER_COMMANDS)
 
 
 class SummaryTest(unittest.TestCase):
@@ -591,7 +643,8 @@ class SummaryTest(unittest.TestCase):
         cls.selection = select_test_commands(cls.registry)
         cls.routes = route_test_commands(cls.registry, cls.selection)
         cls.capture = capture_test_commands(cls.registry, cls.selection)
-        cls.lines = summary_lines(cls.registry, cls.selection, cls.routes, [], cls.capture)
+        cls.lines = summary_lines(cls.registry, cls.selection, cls.routes, [], cls.capture,
+                                  CUSTOM_WRAPPER_COMMANDS)
 
     def test_registries_are_counted_apart(self):
         self.assertEqual(self.lines[0],
@@ -629,7 +682,8 @@ class SummaryTest(unittest.TestCase):
     def test_commands_that_do_not_add_up_are_rejected(self):
         selection = replace(self.selection, intercepted=self.selection.intercepted[1:])
         with self.assertRaisesRegex(ValueError, 'do not add up'):
-            summary_lines(self.registry, selection, self.routes, [], self.capture)
+            summary_lines(self.registry, selection, self.routes, [], self.capture,
+                          CUSTOM_WRAPPER_COMMANDS)
 
 
 if __name__ == '__main__':

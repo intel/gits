@@ -182,6 +182,7 @@ class GeneratedCommandIdsTest(unittest.TestCase):
                              {'ID_CLEXTRATEST': ID_CL_SUPPLEMENTARY_BEGIN})
         self.assertIn('FILE AUTO-GENERATED', text)
         self.assertIn('  ID_META_BEGIN = 0x100000,\n', text)
+        self.assertIn('  ID_META_UNSUPPORTED_COMMAND = 0x100001,\n', text)
         self.assertIn('  ID_CL_BEGIN = 0x100500,\n  ID_CLFLUSH = 0x100500,\n'
                       '  ID_CLFINISH = 0x100501,\n', text)
         self.assertIn('  ID_CL_SUPPLEMENTARY_BEGIN = 0x104500,\n  ID_CLEXTRATEST = 0x104500,\n',

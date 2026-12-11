@@ -5,9 +5,9 @@ the code generation and its inputs, and what is not implemented yet.
 
 ## Status
 
-The backend is work in progress: it intercepts, logs and forwards OpenCL calls and records
-nothing. There is no stream format for OpenCL yet, so there is no stream compatibility to
-preserve.
+The backend is work in progress: it intercepts and forwards OpenCL calls and records them into
+a stream. Nothing replays an OpenCL stream yet, and the layout of the commands in a stream
+may still change.
 
 ## Behavioral contracts
 
@@ -46,6 +46,37 @@ preserve.
 - Every intercepted command forwards to its real function, whether or not it is enabled for
   capture. `Command.enabled`, derived in `codegen/command_support.py` from the capture metadata,
   is the only capture gate.
+- A stream has every call of the application, in the order of the calls. A wrapper reserves
+  the command key before it calls the driver and records the command after the driver
+  returned; every reserved key is recorded. A call of a command that is not enabled is
+  recorded as an `UnsupportedCommand` with a warning once per name. Do not drop such a call
+  from the stream, and do not record guessed arguments for it.
+- The wrapper of an enabled command copies what the command reads before it calls the driver
+  and what the command wrote after the driver returned. It captures the output of a failed
+  command only where the OpenCL specification defines it: the error code and the returned
+  object. Of any other output of a failed command it captures only whether the application
+  passed a pointer for it (`Capture(pointer, 0)`). It calls the driver with the arguments of
+  the application; the one exception is a null pointer for the count of an array the
+  application asked for, which the wrapper replaces with its own to learn how much the
+  driver wrote.
+- An object goes into a stream by its key only. A command that creates an object gives it a
+  new key (`UpdateOutputHandle`), every other command looks the key up (`UpdateHandle`).
+  State which of the two a command does in `codegen/handle_metadata.py`. A command that
+  releases an object does not start to map a handle the recorder does not know
+  (`UpdateReleasedHandle`).
+- Give a value that may or may not be an object, such as the value of a kernel argument, a
+  new key only after the driver accepted the command. Do not guess what such a value is from
+  the name of a type; ask the driver, and where it has no answer, say so in a warning.
+- The mapping between handles and keys is `HandleMapService` in `common/services/`, as in the
+  Vulkan backend; keys come from `CaptureManager::CreateHandleKey()`. Do not keep handles or
+  keys anywhere else.
+- The mapping of a handle is removed when the application released the last reference to its
+  object (`RetainHandle`, `ReleaseHandle`), after the command was given to the layers. Only
+  objects whose creation the recorder observed are counted. Remove a mapping only for the key
+  of the object that ended (`RemoveHandle(handle, key)`): the driver may have given the
+  address to a new object already.
+- A wrapper holds no lock while it calls the driver. A driver may call a callback of the
+  application during a command, and the callback may call OpenCL commands.
 - A call goes to the function of the driver that owns the object it is called with. Never fall
   back to the function of another driver; a call that selects no driver fails with an OpenCL
   error and a warning.
@@ -70,6 +101,9 @@ preserve.
   wrapper by hand are each stated in one place with the reason: `command_exclusion.py`,
   `command_routing.py` and `CUSTOM_WRAPPER_COMMANDS` in `generator_recorder.py`. The generator
   stops for a command that no route covers; give it a rule instead of a default.
+- A wrapper written by hand records its call like a generated one: a marker while its command
+  is not enabled, the command class with every member filled once it is. List a command
+  whose hand-written wrapper uses its command class in `CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS`.
 - The entry points of the layer are written by hand and named in `LAYER_ENTRY_POINTS` in
   `generator_cl_layer.py`. The generator stops if they are not exactly the commands of
   `cl_loader_layers`.
@@ -83,9 +117,20 @@ preserve.
   define the bytes of a stream. Changing the members of a command or the layout of an argument
   changes them; keep the class, its coders and `OpenCL_command_coders_test` in step. A handle
   never goes into a stream as an address, only as the key of its object.
+- A number whose type is as wide as a pointer (`size_t`, `intptr_t`, `uintptr_t` and the types
+  declared from them) takes 64 bits in a stream. `STREAM_TYPES` in
+  `codegen/command_support.py` sees to it for generated members; a coder written by hand
+  widens such a number itself. Never write one, or a struct that contains one, at the width
+  it has in the process. A value of an information query that the OpenCL specification types
+  that way belongs in `codegen/info_query_metadata.py`.
+- A decoder takes the stream at its word, as the decoders of Vulkan and OpenGL do. It checks
+  only what would make it write outside its own data: a content type it does not know, and a
+  count whose size in bytes does not fit.
 - Run the generator tests in `codegen/tests` after changing the generator, the templates or a
   registry, and add a test for what changed. Run `OpenCL_command_coders_test` after changing
-  an argument class, a coder or the members of a command.
+  an argument class, a coder or the members of a command, and
+  `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` after changing the
+  services or what the wrappers do with handles.
 
 
 

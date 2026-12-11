@@ -6,15 +6,14 @@ title: Overview
 # Overview
 
 This page covers the **OpenCL backend**, which is work in progress and available on Windows x64.
-So far GITS intercepts the OpenCL calls of an application, writes their names to its log and
-forwards them to the real OpenCL library. It does not record a stream yet, and `gitsPlayer`
-cannot replay OpenCL.
+So far GITS intercepts the OpenCL calls of an application, forwards them to the real OpenCL
+library and records them into a stream. `gitsPlayer` cannot replay such a stream yet.
 
 !!! note "Streams of the removed OpenCL backend"
     Streams recorded with the older OpenCL backend, which has been removed, can only be replayed
     with an older GITS release.
 
-# Intercepting an application
+# Recording an application
 
 ## Method 1: OpenCL layer
 
@@ -74,6 +73,16 @@ Use this method when the ICD loader does not support layers.
 4. Look at the log, `gits_<process id>.log`, which is written next to `gits_config.yml`. It
    says whether the calls reach GITS through the layer or through the interceptor. With
    `Common.Shared.LogLevel` set to `TRACE` it also has a line for every intercepted call.
+5. When the application has exited, the stream, `stream.gits`, is in the directory that
+   `Common.Recorder.DumpDirectoryPath` names. No stream is recorded if
+   `Common.Recorder.Enabled` is `false`.
+
+!!! note "What a stream holds"
+    A stream holds the commands the application called, in the order of the calls, with their
+    arguments and what they returned. A command that GITS cannot record with its arguments
+    yet is in the stream by its name only, and the log has the warning
+    `Unsupported OpenCL command, recorded by name only and not replayed: <name>` for it, once
+    per command.
 
 Extension functions that GITS does not know are passed to the application unmodified; GITS
 does not see calls to them and names each one in a warning.

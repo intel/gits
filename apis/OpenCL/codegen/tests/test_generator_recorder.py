@@ -1,0 +1,275 @@
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from registry_fixture import CUSTOM_WRAPPER_COMMANDS
+from test_generator_layer_interface import LayerInterfaceTestCase
+
+from generator_recorder import generate_recorder_files, wrapper_capture
+from handle_metadata import HandleRole
+from info_query_metadata import InfoValue, InfoValueKind
+
+
+class WrapperCaptureTest(LayerInterfaceTestCase):
+    def wrapper(self, name: str):
+        return wrapper_capture(self.registry.command(name), self.capture[name])
+
+    def test_constructor_gets_the_thread_and_what_the_command_reads(self):
+        self.assertEqual(self.wrapper('clUnloadCompiler').constructor_arguments,
+                         'GetCurrentThreadId()')
+        self.assertEqual(self.wrapper('clGetContextInfo').constructor_arguments,
+                         'GetCurrentThreadId(), context, param_name, param_value_size')
+
+    def test_objects_the_command_takes_get_their_keys_before_the_call(self):
+        self.assertEqual(self.wrapper('clEnqueueWriteBuffer').before_call, (
+            'UpdateHandle(manager, command.m_command_queue);',
+            'UpdateHandle(manager, command.m_buffer);',
+            'UpdateHandle(manager, command.m_event_wait_list);'))
+
+    def test_error_code_and_created_object_are_captured_whether_the_command_succeeded(self):
+        wrapper = self.wrapper('clCreateContext')
+        self.assertEqual(wrapper.after_call, (
+            'command.m_errcode_ret.Capture(errcode_ret, 1);',
+            'UpdateOutputHandle(manager, command.m_Return);'))
+        self.assertEqual(wrapper.after_success, ())
+        self.assertEqual(wrapper.after_failure, ())
+        self.assertEqual(wrapper.succeeded, 'command.m_Return.Value != nullptr')
+
+    def test_what_a_command_writes_is_captured_if_it_succeeded(self):
+        wrapper = self.wrapper('clEnqueueWriteBuffer')
+        self.assertEqual(wrapper.after_call, ())
+        self.assertEqual(wrapper.after_success, (
+            'command.m_event.Capture(event, 1);',
+            'UpdateOutputHandle(manager, command.m_event);'))
+        self.assertEqual(wrapper.succeeded, 'command.m_Return.Value == CL_SUCCESS')
+
+    def test_only_the_pointer_is_captured_if_the_command_failed(self):
+        wrapper = self.wrapper('clEnqueueWriteBuffer')
+        self.assertEqual(wrapper.after_failure, ('command.m_event.Capture(event, 0);',))
+        self.assertEqual(wrapper.call_arguments,
+                         'command_queue, buffer, size, ptr, num_events_in_wait_list, '
+                         'event_wait_list, event')
+
+    def test_driver_gets_a_count_pointer_when_the_application_gives_only_an_array(self):
+        wrapper = self.wrapper('clGetContextInfo')
+        self.assertEqual(wrapper.before_call, (
+            'UpdateHandle(manager, command.m_context);',
+            'size_t written_param_value_size_ret = 0;',
+            'size_t* const real_param_value_size_ret = '
+            '(param_value_size_ret == nullptr && param_value != nullptr) '
+            '? &written_param_value_size_ret : param_value_size_ret;'))
+        self.assertEqual(wrapper.call_arguments,
+                         'context, param_name, param_value_size, param_value, '
+                         'real_param_value_size_ret')
+        self.assertEqual(wrapper.after_success[0],
+                         'command.m_param_value.Capture(param_value, WrittenCount('
+                         'param_value_size, real_param_value_size_ret));')
+        # The application gets what it asked for: the count only through its own pointer.
+        self.assertEqual(wrapper.after_success[-1],
+                         'command.m_param_value_size_ret.Capture(param_value_size_ret, 1);')
+
+    def test_value_of_a_query_gets_its_content_by_the_name_queried(self):
+        self.assertEqual(self.wrapper('clGetContextInfo').after_success[1:-1], (
+            'switch (command.m_param_name.Value) {',
+            'case CL_NAME_SIZE:',
+            '  UpdateInfoQueryHandles<cl_command_queue>(manager, command.m_param_value);',
+            '  break;',
+            'default:',
+            '  break;',
+            '}'))
+
+    def test_value_of_a_query_as_wide_as_a_pointer_gets_its_content(self):
+        for kind, content in ((InfoValueKind.POINTERS, 'Pointers'),
+                              (InfoValueKind.SIZES, 'Sizes'),
+                              (InfoValueKind.INTPTRS, 'IntPtrs')):
+            capture = replace(self.capture['clGetContextInfo'],
+                              info_query={'CL_NAME_SIZE': InfoValue(kind=kind)})
+            wrapper = wrapper_capture(self.registry.command('clGetContextInfo'), capture)
+            self.assertEqual(wrapper.after_success[3],
+                             f'  UpdateInfoQueryElements(command.m_param_value, '
+                             f'InfoQueryArgument::Content::{content});')
+
+    def test_reference_is_counted_after_the_layers_had_the_command(self):
+        released = self.wrapper('clReleaseContext')
+        # A release does not start to map a handle the recorder does not know.
+        self.assertEqual(released.before_call,
+                         ('UpdateReleasedHandle(manager, command.m_context);',))
+        self.assertEqual(released.after_layers, ('ReleaseHandle(command.m_context);',))
+        self.assertEqual(released.succeeded, 'command.m_Return.Value == CL_SUCCESS')
+        # The fixture has no command that retains.
+        capture = self.capture['clReleaseContext']
+        retains = replace(capture, arguments=tuple(
+            replace(argument, role=HandleRole.RETAIN) for argument in capture.arguments))
+        retained = wrapper_capture(self.registry.command('clReleaseContext'), retains)
+        self.assertEqual(retained.before_call, ('UpdateHandle(manager, command.m_context);',))
+        self.assertEqual(retained.after_layers, ('RetainHandle(command.m_context);',))
+        # A command that only looks its objects up does nothing after the layers.
+        self.assertEqual(self.wrapper('clEnqueueWriteBuffer').after_layers, ())
+
+    def test_command_that_releases_and_reports_no_failure_is_rejected(self):
+        capture = replace(self.capture['clReleaseContext'], return_value=None)
+        with self.assertRaisesRegex(ValueError, 'clReleaseContext retains or releases'):
+            wrapper_capture(self.registry.command('clReleaseContext'), capture)
+
+    def test_command_that_writes_and_reports_no_failure_is_rejected(self):
+        capture = replace(self.capture['clGetContextInfo'], return_value=None)
+        with self.assertRaisesRegex(ValueError, 'clGetContextInfo'):
+            wrapper_capture(self.registry.command('clGetContextInfo'), capture)
+
+
+class GeneratedFilesTest(LayerInterfaceTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.directory.cleanup)
+        cls.commands = cls.selection.intercepted
+        cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
+        generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
+                                cls.custom_wrappers, frozenset({'clUnloadCompiler'}))
+        cls.files = {path.name: path.read_text()
+                     for path in Path(cls.directory.name).rglob('*Auto.*')}
+        cls.enabled = [c.name for c in cls.commands if c.enabled]
+
+    def test_files(self):
+        self.assertEqual(set(self.files), {'recorderWrappersAuto.cpp', 'encoderLayerAuto.h',
+                                           'encoderLayerAuto.cpp'})
+        for text in self.files.values():
+            self.assertIn('// FILE AUTO-GENERATED BY THE GITS CODE GENERATOR.', text)
+            for opening, closing in ('()', '{}', '[]'):
+                self.assertEqual(text.count(opening), text.count(closing))
+
+    def test_wrapper_of_an_enabled_command(self):
+        self.assertIn("""\
+    LogCommandName("clGetContextInfo");
+    const auto realFunction = g_DispatchTable.clGetContextInfo.load(std::memory_order_acquire);
+    if (!RecordingEnabled()) {
+      return realFunction(context, param_name, param_value_size, param_value, \
+param_value_size_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clGetContextInfoCommand command(GetCurrentThreadId(), context, param_name, param_value_size);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_context);
+    size_t written_param_value_size_ret = 0;
+    size_t* const real_param_value_size_ret = (param_value_size_ret == nullptr && \
+param_value != nullptr) ? &written_param_value_size_ret : param_value_size_ret;
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(context, param_name, param_value_size, param_value, \
+real_param_value_size_ret);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      command.m_param_value.Capture(param_value, WrittenCount(param_value_size, \
+real_param_value_size_ret));
+      switch (command.m_param_name.Value) {
+      case CL_NAME_SIZE:
+        UpdateInfoQueryHandles<cl_command_queue>(manager, command.m_param_value);
+        break;
+      default:
+        break;
+      }
+      command.m_param_value_size_ret.Capture(param_value_size_ret, 1);
+    } else {
+      command.m_param_value.Capture(param_value, 0);
+      command.m_param_value_size_ret.Capture(param_value_size_ret, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+""", self.files['recorderWrappersAuto.cpp'])
+
+    def test_wrapper_of_an_enabled_command_that_returns_nothing(self):
+        self.assertIn("""\
+    clSVMFreeCommand command(GetCurrentThreadId(), context, svm_pointer);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_context);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    realFunction(context, svm_pointer);
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+  });
+}
+""", self.files['recorderWrappersAuto.cpp'])
+
+    def test_wrapper_of_a_release_counts_the_reference_if_the_command_succeeded(self):
+        self.assertIn("""\
+    UpdateReleasedHandle(manager, command.m_context);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(context);
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    if (command.m_Return.Value == CL_SUCCESS) {
+      ReleaseHandle(command.m_context);
+    }
+    return command.m_Return.Value;
+  });
+}
+""", self.files['recorderWrappersAuto.cpp'])
+
+    def test_wrapper_of_a_created_object_captures_before_it_asks_for_success(self):
+        self.assertIn("""\
+    command.m_Return.Value = realFunction(properties, pfn_notify, user_data, errcode_ret);
+    command.m_errcode_ret.Capture(errcode_ret, 1);
+    UpdateOutputHandle(manager, command.m_Return);
+    for (Layer* layer : manager.GetPostLayers()) {
+""", self.files['recorderWrappersAuto.cpp'])
+
+    def test_commands_that_are_not_enabled_are_recorded_as_markers(self):
+        wrappers = self.files['recorderWrappersAuto.cpp']
+        for command in self.commands:
+            if command.name in self.custom_wrappers:
+                self.assertNotIn(f'Wrapper_{command.name}(', wrappers)
+            elif command.enabled:
+                self.assertIn(f'    {command.name}Command command(', wrappers)
+                self.assertNotIn(f'ReportUnsupportedCommand("{command.name}"', wrappers)
+            else:
+                self.assertNotIn(f'{command.name}Command', wrappers)
+                self.assertIn(f'    ReportUnsupportedCommand("{command.name}", key);\n', wrappers)
+
+    def test_encoder_layer_records_every_enabled_command(self):
+        header, source = self.files['encoderLayerAuto.h'], self.files['encoderLayerAuto.cpp']
+        # Also the command whose wrapper is written by hand.
+        self.assertIn('clUnloadCompiler', self.enabled)
+        for name in self.enabled:
+            self.assertIn(f'  void Post({name}Command& command) override;\n', header)
+            self.assertIn(f'void EncoderLayer::Post({name}Command& command) {{\n'
+                          f'  m_Manager.RecordCommand(command, new {name}CommandSerializer('
+                          f'command));\n'
+                          f'}}\n', source)
+        self.assertEqual(header.count('void Post('), len(self.enabled))
+        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled))
+
+    def test_hand_written_wrapper_that_records_needs_its_command_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, 'not enabled for capture: clSVMAlloc'):
+                generate_recorder_files(self.commands, self.capture, Path(directory),
+                                        CUSTOM_WRAPPER_COMMANDS | {'clSVMAlloc'},
+                                        frozenset({'clSVMAlloc'}))
+            with self.assertRaisesRegex(ValueError, 'not among the commands'):
+                generate_recorder_files(self.commands, self.capture, Path(directory),
+                                        CUSTOM_WRAPPER_COMMANDS, frozenset({'clUnloadCompiler'}))
+            self.assertEqual(list(Path(directory).rglob('*')), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

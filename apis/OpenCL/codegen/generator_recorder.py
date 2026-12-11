@@ -7,36 +7,208 @@
 # ===================== end_copyright_notice ==============================
 
 # Generates the recorder's wrappers: the functions that the interceptor forwards the calls
-# of applications to, one per intercepted command.
+# of applications to, one per intercepted command, and the layer that writes the commands
+# to the stream.
 
+from dataclasses import dataclass
 from pathlib import Path
 
-from generator_helpers import mako_write
+from command_support import ArgumentKind, CommandCapture
+from generator_helpers import enabled_commands, mako_write
+from generator_layer_interface import constructor_params, member_name
+from handle_metadata import RETURN, HandleRole
+from info_query_metadata import InfoValueKind
 from intermediates import Command
+from pointer_metadata import LengthSourceKind, PointerDirection
 
 # Commands whose wrappers are written by hand in recorder/recorderWrappersCustom.cpp.
-# These return driver function pointers to the application; forwarding the result
-# unchanged would let every call made through such a pointer bypass the recorder.
-# They return the wrapper of the function instead. Only a function without a wrapper,
-# which no generated code knows, is returned as the driver gave it.
 CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
+    # These return driver function pointers to the application; forwarding the result
+    # unchanged would let every call made through such a pointer bypass the recorder.
+    # They return the wrapper of the function instead. Only a function without a wrapper,
+    # which no generated code knows, is returned as the driver gave it.
     'clGetExtensionFunctionAddress',
     'clGetExtensionFunctionAddressForPlatform',
+    # Takes the value of an argument and a memory object or sampler passed as one in the
+    # same way. Telling them apart takes the objects the recorder knows and a query of the
+    # kernel.
+    'clSetKernelArg',
 })
 
+# Those of them whose wrappers record the command with its arguments. The command class
+# they use exists only while the command is enabled for capture.
+CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({'clSetKernelArg'})
 
-def generated_wrapper_commands(commands: list[Command]) -> list[Command]:
-    """Return those of the intercepted `commands` that get a generated wrapper."""
+
+def generated_wrapper_commands(
+        commands: list[Command],
+        custom_wrappers: frozenset[str] = CUSTOM_WRAPPER_COMMANDS) -> list[Command]:
+    """Return those of the intercepted `commands` that get a generated wrapper: all but
+    `custom_wrappers`."""
     names = {command.name for command in commands}
-    missing = sorted(CUSTOM_WRAPPER_COMMANDS - names)
+    missing = sorted(custom_wrappers - names)
     if missing:
         raise ValueError(f'Commands with hand-written wrappers are not among the '
                          f'intercepted commands: {", ".join(missing)}')
-    return [c for c in commands if c.name not in CUSTOM_WRAPPER_COMMANDS]
+    return [c for c in commands if c.name not in custom_wrappers]
 
 
-def generate_recorder_files(commands: list[Command], output_dir: Path) -> None:
-    """Generate the recorder's wrappers for `commands`."""
-    mako_write('recorderWrappersAuto.cpp.mako',
-               output_dir / 'recorder' / 'recorderWrappersAuto.cpp',
-               commands=generated_wrapper_commands(commands))
+@dataclass(frozen=True, kw_only=True)
+class WrapperCapture:
+    """What the wrapper of an enabled command does besides calling the driver, as C++."""
+
+    constructor_arguments: str  # Arguments of the constructor of the command class.
+    before_call: tuple[str, ...]  # Statements that run before the driver is called.
+    call_arguments: str  # Arguments the driver is called with.
+    # Condition under which the driver wrote what the command returns through pointers,
+    # or None if the command reports no failure.
+    succeeded: str | None
+    after_call: tuple[str, ...]  # Statements that run after the driver returned.
+    after_success: tuple[str, ...]  # Statements that run if `succeeded`.
+    # Statements that run if not `succeeded`: they capture which of the pointers the
+    # command writes through only on success the application passed, without what they
+    # point to, so that the player passes the same.
+    after_failure: tuple[str, ...]
+    # Statements that run if `succeeded`, after the command was given to the layers.
+    after_layers: tuple[str, ...]
+
+
+def _handle_update(role: HandleRole | None) -> str:
+    """Function that gives the handles a command writes their keys: a new key for an object
+    the command created, the existing key otherwise."""
+    return 'UpdateOutputHandle' if role == HandleRole.CREATE else 'UpdateHandle'
+
+
+def _info_query_update(capture: CommandCapture, member: str) -> list[str]:
+    """Statements that give the value of a query its content type and its keys."""
+    if not capture.info_query:
+        return []
+    lines = ['switch (command.m_param_name.Value) {']
+    for name, value in capture.info_query.items():
+        lines.append(f'case {name}:')
+        if value.kind == InfoValueKind.HANDLES:
+            lines.append(f'  UpdateInfoQueryHandles<{value.handle_type}>(manager, {member});')
+        elif value.kind == InfoValueKind.CONTEXT_PROPERTIES:
+            lines.append(f'  UpdateInfoQueryContextProperties(manager, {member});')
+        else:
+            content = {InfoValueKind.POINTERS: 'Pointers', InfoValueKind.SIZES: 'Sizes',
+                       InfoValueKind.INTPTRS: 'IntPtrs'}[value.kind]
+            lines.append(f'  UpdateInfoQueryElements({member}, '
+                         f'InfoQueryArgument::Content::{content});')
+        lines.append('  break;')
+    lines += ['default:', '  break;', '}']
+    return lines
+
+
+def wrapper_capture(command: Command, capture: CommandCapture) -> WrapperCapture:
+    """What the wrapper of the enabled `command` does to capture it."""
+    params = {param.name: param for param in command.params}
+    call_arguments = {param.name: param.name for param in command.params}
+    before, after, after_success, after_failure, after_layers = [], [], [], [], []
+
+    for argument in capture.arguments:
+        name, metadata = argument.name, argument.pointer
+        member = f'command.{member_name(name)}'
+        if argument.kind == ArgumentKind.HANDLE:
+            # The application holds one reference more or less once the command succeeded.
+            if argument.role == HandleRole.RELEASE:
+                before.append(f'UpdateReleasedHandle(manager, {member});')
+                after_layers.append(f'ReleaseHandle({member});')
+                continue
+            before.append(f'UpdateHandle(manager, {member});')
+            if argument.role == HandleRole.RETAIN:
+                after_layers.append(f'RetainHandle({member});')
+            continue
+        if argument.kind == ArgumentKind.CUSTOM:
+            if metadata.handles:
+                before.append(f'UpdateHandle(manager, {member});')
+            continue
+        if metadata is None or argument.kind == ArgumentKind.POINTER:
+            continue
+        if metadata.direction == PointerDirection.IN:
+            if argument.kind == ArgumentKind.HANDLE_ARRAY:
+                before.append(f'UpdateHandle(manager, {member});')
+            continue
+
+        # What the command writes is captured after the driver returned.
+        target = after if metadata.written_on_failure else after_success
+        if metadata.kind == LengthSourceKind.SINGLE_ELEMENT:
+            count = '1'
+        else:
+            # The application may pass no pointer for the count. The wrapper then gives
+            # the driver one of its own, because it needs the count to capture the array.
+            # It does so only for a call that has an array to fill: a call without either
+            # pointer stays the invalid call it is.
+            count_param = metadata.count_param
+            written = f'written_{count_param}'
+            if call_arguments[count_param] == count_param:
+                count_type = params[count_param].base_type
+                before.append(f'{count_type} {written} = 0;')
+                before.append(f'{count_type}* const real_{count_param} = '
+                              f'({count_param} == nullptr && {name} != nullptr) '
+                              f'? &{written} : {count_param};')
+                call_arguments[count_param] = f'real_{count_param}'
+            count = f'WrittenCount({metadata.length_param}, real_{count_param})'
+        target.append(f'{member}.Capture({name}, {count});')
+        if not metadata.written_on_failure:
+            after_failure.append(f'{member}.Capture({name}, 0);')
+        if argument.kind == ArgumentKind.HANDLE_ARRAY:
+            target.append(f'{_handle_update(argument.role)}(manager, {member});')
+        elif argument.kind == ArgumentKind.INFO_QUERY:
+            target.extend(_info_query_update(capture, member))
+
+    succeeded = None
+    value = capture.return_value
+    if value is not None and value.kind == ArgumentKind.HANDLE:
+        succeeded = 'command.m_Return.Value != nullptr'
+        after.append(f'{_handle_update(value.role)}(manager, command.{member_name(RETURN)});')
+    elif value is not None and value.type == 'cl_int':
+        succeeded = 'command.m_Return.Value == CL_SUCCESS'
+    elif after_success:
+        raise ValueError(f'{command.name} writes through its parameters and does not '
+                         f'report whether it succeeded')
+    if after_layers and succeeded is None:
+        raise ValueError(f'{command.name} retains or releases an object and does not '
+                         f'report whether it succeeded')
+
+    constructor = ['GetCurrentThreadId()',
+                   *(param.name for param in constructor_params(command, capture))]
+    return WrapperCapture(
+        constructor_arguments=', '.join(constructor),
+        before_call=tuple(before),
+        call_arguments=', '.join(call_arguments[param.name] for param in command.params),
+        succeeded=succeeded,
+        after_call=tuple(after),
+        after_success=tuple(after_success),
+        after_failure=tuple(after_failure),
+        after_layers=tuple(after_layers))
+
+
+def generate_recorder_files(
+        commands: list[Command], capture: dict[str, CommandCapture], output_dir: Path,
+        custom_wrappers: frozenset[str] = CUSTOM_WRAPPER_COMMANDS,
+        custom_wrappers_of_enabled: frozenset[str] = CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
+) -> None:
+    """Generate the recorder's wrappers for `commands` and the layer that encodes those of
+    them that are enabled for capture; `capture` says how (see command_support.py).
+
+    `custom_wrappers` are the commands whose wrappers are written by hand,
+    `custom_wrappers_of_enabled` those of them whose wrappers need their command enabled.
+    """
+    if not custom_wrappers_of_enabled <= custom_wrappers:
+        raise ValueError('Commands whose hand-written wrappers record them are not among '
+                         'the commands with hand-written wrappers')
+    wrappers = generated_wrapper_commands(commands, custom_wrappers)
+    not_enabled = sorted(name for name in custom_wrappers_of_enabled
+                         if not capture[name].enabled)
+    if not_enabled:
+        raise ValueError(f'Commands whose hand-written wrappers record them are not '
+                         f'enabled for capture: {", ".join(not_enabled)}')
+    recorder_dir = output_dir / 'recorder'
+    mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
+               commands=wrappers,
+               captures={command.name: wrapper_capture(command, capture[command.name])
+                         for command in wrappers if command.enabled})
+    enabled = enabled_commands(commands)
+    for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):
+        mako_write(f'{name}.mako', recorder_dir / name, commands=enabled)

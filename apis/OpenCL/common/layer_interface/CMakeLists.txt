@@ -13,6 +13,7 @@ set(GENERATED_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/commandCodersAuto.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/commandSerializersAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/commandSerializersAuto.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/handleTypeIndexAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/layerAuto.h
 )
 set(GENERATED_TEST_SRC
@@ -28,6 +29,7 @@ add_library(OpenCL_layer_interface STATIC
   argumentCoders.h
   arguments.h
   command.h
+  commandsCustom.h
   layerBase.h
 )
 
