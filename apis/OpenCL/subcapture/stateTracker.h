@@ -138,6 +138,11 @@ public:
   const Object* Find(GITSKey key) const;
   // The objects of the type `type` the application holds, in the order of their keys.
   std::vector<GITSKey> Live(size_t type) const;
+  // The memory objects the application holds whose contents the state restore restores, in
+  // the order of their keys: a sub-buffer or an image of another memory object gets them with
+  // that object, unless the application released it. The memory of a released object has no
+  // handle in the replay any more, and the range cannot use it.
+  std::vector<GITSKey> ContentsOwners() const;
   // The user events whose status was not set that an enqueued command waits for: a state
   // restore cannot finish the queues.
   std::vector<GITSKey> PendingUserEvents() const;

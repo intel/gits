@@ -728,9 +728,6 @@ void RestoreState(const StateTracker& tracker,
   }
 
   std::set<GITSKey> copied;
-  std::vector<GITSKey> objects = plan.Live;
-  objects.insert(objects.end(), plan.Released.begin(), plan.Released.end());
-  std::sort(objects.begin(), objects.end());
   auto contextQueue = [&](const StateTracker::Object& object, GITSKey key) {
     const GITSKey queue = queueOf(object.Context);
     if (queue == 0) {
@@ -742,12 +739,10 @@ void RestoreState(const StateTracker& tracker,
     }
     return queue;
   };
-  for (const GITSKey key : objects) {
+  for (const GITSKey key : tracker.ContentsOwners()) {
     const StateTracker::Object& object = *tracker.Find(key);
-    // A sub-buffer, or an image of a buffer or of another image, is restored with the object
-    // whose memory it shares. A pipe is empty when the range starts, or the range does not use
-    // it (CheckUses).
-    if (object.Type != MEM || object.Parent != 0 || object.IsShared() || !restoreContents(key)) {
+    // A pipe is empty when the range starts, or the range does not use it (CheckUses).
+    if (object.IsShared() || !restoreContents(key)) {
       continue;
     }
     cl_mem memory = handles.GetHandle<cl_mem>(key);

@@ -641,6 +641,20 @@ std::vector<GITSKey> StateTracker::Live(size_t type) const {
       m_Objects, [type](const Object& object) { return object.Type == type && object.IsLive(); });
 }
 
+std::vector<GITSKey> StateTracker::ContentsOwners() const {
+  std::vector<GITSKey> keys = Live(MEM);
+  std::erase_if(keys, [&](GITSKey key) {
+    for (const Object* owner = Find(Find(key)->Parent); owner != nullptr;
+         owner = Find(owner->Parent)) {
+      if (owner->IsLive()) {
+        return true;
+      }
+    }
+    return false;
+  });
+  return keys;
+}
+
 std::vector<GITSKey> StateTracker::Acquired() const {
   return SortedKeys(m_Objects, [](const Object& object) { return object.AcquiredOn != 0; });
 }

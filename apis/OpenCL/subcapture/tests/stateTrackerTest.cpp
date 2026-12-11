@@ -333,6 +333,41 @@ void TestImageOfBuffer() {
         stream.Tracker.Find(700)->Parent == buffer && stream.Tracker.Find(700)->IsImage());
 }
 
+void TestContentsOwners() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kernel = stream.Kernel(stream.Program());
+  const GITSKey argument = stream.Buffer();
+  stream.SetArgument(kernel, 0, argument);
+  stream.ReleaseBuffer(argument);
+  const GITSKey kept = stream.Buffer();
+  const GITSKey parent = stream.Buffer();
+  clCreateSubBufferCommand sub;
+  sub.m_buffer.Key = parent;
+  sub.m_Return.Key = 300;
+  stream.Add(sub);
+  sub.m_Return.Key = 301;
+  stream.Add(sub);
+  stream.ReleaseBuffer(parent);
+  const GITSKey imageParent = stream.Buffer();
+  clCreateImageCommand image;
+  image.m_context.Key = CONTEXT;
+  image.m_image_desc.MemObjectKey = imageParent;
+  image.m_Return.Key = 700;
+  stream.Add(image);
+  stream.ReleaseBuffer(imageParent);
+  const GITSKey liveParent = stream.Buffer();
+  sub.m_buffer.Key = liveParent;
+  sub.m_Return.Key = 302;
+  stream.Add(sub);
+  const auto plan = stream.Tracker.Plan();
+  Check("the released buffer of an argument is restored",
+        std::find(plan.Released.begin(), plan.Released.end(), argument) != plan.Released.end());
+  Check("a released buffer gets no contents, a sub-buffer or an image of a released object gets "
+        "its own, and one of a live object gets them with that object",
+        stream.Tracker.ContentsOwners() == std::vector<GITSKey>({kept, liveParent, 300, 301, 700}));
+}
+
 void TestUses() {
   Stream stream;
   stream.Start();
@@ -543,6 +578,7 @@ int main() {
   TestFailedCommands();
   TestMaps();
   TestImageOfBuffer();
+  TestContentsOwners();
   TestUses();
   TestRangeStart();
   TestAllocations();
