@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from command_support import ArgumentKind, CommandCapture, success_condition
-from generator_helpers import enabled_commands, mako_write
+from generator_helpers import BUILD_OPTION_COMMANDS, enabled_commands, mako_write
 from generator_layer_interface import constructor_params, member_name
 from handle_metadata import RETURN, HandleRole
 from info_query_metadata import InfoValueKind
@@ -146,6 +146,9 @@ def wrapper_capture(command: Command, capture: CommandCapture,
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
+    if command.name in BUILD_OPTION_COMMANDS:
+        before.append(f'HoldIncludeDirectories("{command.name}", '
+                      f'command.{member_name(BUILD_OPTION_COMMANDS[command.name])});')
 
     for argument in capture.arguments:
         name, metadata = argument.name, argument.pointer

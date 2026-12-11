@@ -154,6 +154,11 @@ inline const void* InputPointer(KernelExecInfoArgument& arg) {
   return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
 }
 
+// The options, with each directory they name with -I whose files the stream holds replaced by
+// a directory of the player to which it writes those files. The player removes its
+// directories when it exits; a build may read them until it completes.
+const char* InputPointer(BuildOptionsArgument& arg);
+
 // The arrays of an array of arrays and their lengths. The stream holds each array without
 // a terminator, so the command gets the length of each.
 template <typename T>
@@ -371,5 +376,12 @@ void UpdateCreatedHandles(const char* command, HandleArrayArgument<T>& arg) {
 // the `capacity` bytes it had, as many as `written` says if it is not null. The objects
 // among the value are those the stream has keys for.
 void UpdateInfoQueryOutput(InfoQueryArgument& arg, size_t capacity, const uint64_t* written);
+
+// Reports a build or compilation that returned `replayed` where the recording has `recorded`,
+// with the directories its options name with -I whose files the stream does not hold.
+void ReportBuildResult(const char* command,
+                       cl_int recorded,
+                       cl_int replayed,
+                       const BuildOptionsArgument& options);
 
 } // namespace gits::opencl

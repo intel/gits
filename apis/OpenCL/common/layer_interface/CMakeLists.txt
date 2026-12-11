@@ -28,6 +28,7 @@ add_library(OpenCL_layer_interface STATIC
   ${GENERATED_SRC}
   argumentCoders.h
   arguments.h
+  buildOptions.h
   command.h
   commandsCustom.h
   imageSize.h

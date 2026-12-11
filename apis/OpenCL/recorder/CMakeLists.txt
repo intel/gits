@@ -19,6 +19,7 @@ add_library(OpenCL_recorder STATIC
   ${GENERATED_SRC}
   include/captureManager.h
   include/handleArgumentUpdaters.h
+  include/includeDirectories.h
   include/kernelArgKindService.h
   include/recorderInterface.h
   include/recorderWrappers.h

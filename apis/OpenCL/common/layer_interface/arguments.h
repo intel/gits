@@ -16,6 +16,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -315,6 +317,33 @@ struct KernelExecInfoArgument {
       Data.assign(bytes, bytes + size);
     }
   }
+};
+
+// A file in a directory in which a build looks for headers: its path relative to the
+// directory, with '/' between the names in it, and its bytes.
+struct IncludeFile {
+  std::string Name{};
+  std::vector<uint8_t> Data{};
+};
+
+// The files in a directory in which a build looks for headers. A directory whose files the
+// recorder did not copy has no value; one that did not exist has a value and no files.
+struct IncludeDirectoryFiles {
+  bool HasValue{false};
+  std::vector<IncludeFile> Files{};
+};
+
+// The options of a program build or compilation, as text with its terminator, and the files in
+// the directories they name with -I (see buildOptions.h): Directories has an element for each
+// of them, in the order of the options, once the recorder looked at them. The player writes
+// the files to directories of its own and passes options that name those instead.
+struct BuildOptionsArgument : ArrayArgument<char> {
+  std::vector<IncludeDirectoryFiles> Directories{};
+  // The options the player passes, which it builds once; the stream does not hold them.
+  std::optional<std::string> Replayed{};
+
+  BuildOptionsArgument() {}
+  explicit BuildOptionsArgument(const char* v) : ArrayArgument<char>(v, NullTerminated) {}
 };
 
 // What clCreateSubBuffer creates a sub-buffer of: the region of the buffer for

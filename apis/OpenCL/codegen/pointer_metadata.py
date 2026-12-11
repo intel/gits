@@ -118,6 +118,10 @@ _SVM_POINTERS = _in(LengthSourceKind.CUSTOM, argument='SvmPointerArrayArgument',
                     captured_with=('num_svm_pointers',))
 _SVM_OR_HOST_POINTER = _in(LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument')
 
+# The options of a build or compilation, text that ends with a null character, with the files
+# in the directories they name with -I; the driver reads headers from those.
+_BUILD_OPTIONS = _in(LengthSourceKind.CUSTOM, argument='BuildOptionsArgument')
+
 _IMAGE_FORMAT = _in(LengthSourceKind.CUSTOM, argument='ImageFormatArgument')
 # An image can be made of a buffer or of another image, which the description names.
 _IMAGE_DESC = _in(LengthSourceKind.CUSTOM, argument='ImageDescArgument', handles=True)
@@ -155,7 +159,7 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateProgramWithBinary', 'binary_status'): _out(
         LengthSourceKind.SIBLING_PARAM, length_param='num_devices', written_on_failure=True),
     ('clBuildProgram', 'device_list'): _in_array('num_devices'),
-    ('clBuildProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clBuildProgram', 'options'): _BUILD_OPTIONS,
     ('clCreateKernel', 'kernel_name'): _in(LengthSourceKind.NULL_TERMINATED),
     # The function the application got, by its address in the process that recorded the
     # stream; the player looks the function up by its name again.
@@ -222,7 +226,7 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateProgramWithBuiltInKernels', 'kernel_names'): _in(LengthSourceKind.NULL_TERMINATED),
     ('clSetProgramSpecializationConstant', 'spec_value'): _in_array('spec_size'),
     ('clCompileProgram', 'device_list'): _in_array('num_devices'),
-    ('clCompileProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clCompileProgram', 'options'): _BUILD_OPTIONS,
     ('clCompileProgram', 'input_headers'): _in_array('num_input_headers'),
     # The names of the headers are strings that end with a null character.
     ('clCompileProgram', 'header_include_names'): _in(

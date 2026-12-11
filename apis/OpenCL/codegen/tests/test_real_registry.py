@@ -466,6 +466,25 @@ class RealRegistryTest(unittest.TestCase):
         self.assertEqual((names.kind, names.type), (ArgumentKind.CUSTOM, 'ArrayOfArrays<char>'))
         self.assertEqual(names.pointer.captured_with, ('num_input_headers',))
 
+    def test_the_build_options_of_programs_hold_the_files_of_their_include_directories(self):
+        for name in ('clBuildProgram', 'clCompileProgram'):
+            command, capture = self.registry.command(name), self.capture[name]
+            options = next(a for a in capture.arguments if a.name == 'options')
+            self.assertEqual((options.kind, options.type),
+                             (ArgumentKind.CUSTOM, 'BuildOptionsArgument'))
+            wrapper = wrapper_capture(command, capture)
+            self.assertIn(f'HoldIncludeDirectories("{name}", command.m_options);',
+                          wrapper.before_call)
+            replay = runner_replay(command, capture, pass_callbacks=False)
+            self.assertIn('InputPointer(command.m_options)', replay.call_arguments)
+            self.assertEqual(replay.before_call[0],
+                             'const cl_int recordedResult = command.m_Return.Value;')
+            self.assertIn(f'ReportBuildResult("{name}", recordedResult, command.m_Return.Value, '
+                          f'command.m_options);', replay.after_call)
+        link = wrapper_capture(self.registry.command('clLinkProgram'),
+                               self.capture['clLinkProgram'])
+        self.assertFalse(any('HoldIncludeDirectories' in line for line in link.before_call))
+
     def test_platforms_and_devices_go_through_their_selection(self):
         def after_success(name: str):
             return runner_replay(self.registry.command(name), self.capture[name]).after_success

@@ -39,6 +39,7 @@ ${AUTO_GENERATED_HEADER}
 #include "clTypes.h"
 #include "commandsAuto.h"
 #include "handleArgumentUpdaters.h"
+#include "includeDirectories.h"
 #include "unsupportedCommand.h"
 
 #include <windows.h>

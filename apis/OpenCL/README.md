@@ -462,6 +462,30 @@ backends. The factory creates a runner for each command of the stream from its i
   `clBuildProgram` gets no callback (`COMMANDS_WITHOUT_CALLBACK` in `generator_player.py`), so
   that the build completed when the command returns, as the commands after it in the stream
   expect.
+- **Headers.** The options of `clBuildProgram` and `clCompileProgram` may name directories
+  with `-I` from which the compiler reads headers. The recorder copies the files in each of
+  them and in the directories in it, also in those a link leads to, into the stream
+  (`recorder/include/includeDirectories.h`), up to 4096 files or 64 MiB of a directory, of at
+  most 16384 entries, directories included, that it looks through. It reads them again at
+  each build and stores a copy in each build command, so a stream of an application that
+  builds often with large include directories holds them each time. A directory that does not
+  exist is held as an empty one, so that with `-I optional -I fallback` the replay does not
+  read headers of an `optional` created since; a path to a file is kept. Only the files in
+  those directories are copied: a header that a file includes with a path that leads out of them,
+  such as `#include "../shared.h"` in a header of `-I project/include`, is not in the stream,
+  so the replay needs the original file, and its build fails where the compiler does not find
+  it from the directory the player wrote. The directories the options name keep their places
+  among each other in the copies: those whose paths begin alike, with the same root or,
+  relative ones, with as many `..`, are written to one directory, each at its
+  path from the longest beginning they share. So a header of `-I include/sub` finds
+  `../common.h` of `-I include`, and one of `-I project/a` finds `../b/bar.h` of
+  `-I project/b` (`PlaceIncludeDirectories` in `common/layer_interface/buildOptions.h`); the
+  paths are compared as the options have them, a relative one only with relative ones.
+  A directory it cannot copy, because it has more, a file cannot be read or a link leads to a
+  directory it is in, stops the recording with an error that names the directory and the
+  reason; without a stream it is named in a warning once. The player writes the files of each
+  group to a new directory under the directory for temporary files, passes options that
+  name that one instead (`BuildOptionsArgument`), and removes its directories when it exits.
 - **Objects.** An object of the stream has the handle of the object that the command which
   returned it returned in the player (`HandleMapService`, `SetHandle` and `GetHandle`). A
   command maps what it created or wrote; a command that takes an object no command returned

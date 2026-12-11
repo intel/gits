@@ -249,6 +249,24 @@ inline void PrintArgument(FastOStream& stream, const KernelExecInfoArgument& arg
   }
 }
 
+// The options are followed by the number of files of each directory they name with -I, or
+// by "-" for a directory whose files the stream does not hold.
+inline void PrintArgument(FastOStream& stream, const BuildOptionsArgument& argument) {
+  PrintArgument(stream, static_cast<const ArrayArgument<char>&>(argument));
+  if (argument.Directories.empty()) {
+    return;
+  }
+  stream << " include files";
+  PrintList(stream, argument.Directories.size(), [&](size_t index) {
+    const IncludeDirectoryFiles& directory = argument.Directories[index];
+    if (directory.HasValue) {
+      stream << directory.Files.size();
+    } else {
+      stream << "-";
+    }
+  });
+}
+
 inline void PrintArgument(FastOStream& stream, const ImageHostMemoryArgument& argument) {
   PrintArgument(stream, static_cast<const ArrayArgument<uint8_t>&>(argument));
 }

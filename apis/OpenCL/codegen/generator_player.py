@@ -15,7 +15,7 @@ from pathlib import Path
 
 from command_ids import command_id_name
 from command_support import ArgumentKind, CommandCapture, success_condition
-from generator_helpers import enabled_commands, mako_write
+from generator_helpers import BUILD_OPTION_COMMANDS, enabled_commands, mako_write
 from generator_layer_interface import member_name
 from handle_metadata import RETURN, HandleRole
 from intermediates import Command
@@ -249,6 +249,12 @@ def runner_replay(command: Command, capture: CommandCapture,
             target.append(f'TrimOutput({member}, {capacity}, {real});')
         else:
             raise refuse(param.name, 'an array that the command writes')
+
+    if command.name in BUILD_OPTION_COMMANDS:
+        options = f'command.{member_name(BUILD_OPTION_COMMANDS[command.name])}'
+        before.append(f'const cl_int recordedResult = command.{member_name(RETURN)}.Value;')
+        after.append(f'ReportBuildResult("{command.name}", recordedResult, '
+                     f'command.{member_name(RETURN)}.Value, {options});')
 
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:

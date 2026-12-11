@@ -487,6 +487,70 @@ inline void Decode(const char* src, uint64_t& offset, KernelExecInfoArgument& ar
   }
 }
 
+// BuildOptionsArgument: the options as ArrayArgument<char>, then the count of Directories and
+// for each of them whether it has a value; one that has is followed by the count of its files
+// and for each file the count and the characters of its name and the count and the bytes of
+// its content.
+
+inline uint64_t GetSize(const BuildOptionsArgument& arg) {
+  uint64_t size = GetSize(static_cast<const ArrayArgument<char>&>(arg)) + sizeof(uint64_t);
+  for (const IncludeDirectoryFiles& directory : arg.Directories) {
+    size += sizeof(uint8_t);
+    if (directory.HasValue) {
+      size += sizeof(uint64_t);
+      for (const IncludeFile& file : directory.Files) {
+        size += 2 * sizeof(uint64_t) + file.Name.size() + file.Data.size();
+      }
+    }
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const BuildOptionsArgument& arg) {
+  Encode(dest, offset, static_cast<const ArrayArgument<char>&>(arg));
+  Encode(dest, offset, static_cast<uint64_t>(arg.Directories.size()));
+  for (const IncludeDirectoryFiles& directory : arg.Directories) {
+    EncodeHasValue(dest, offset, directory.HasValue);
+    if (!directory.HasValue) {
+      continue;
+    }
+    Encode(dest, offset, static_cast<uint64_t>(directory.Files.size()));
+    for (const IncludeFile& file : directory.Files) {
+      Encode(dest, offset, static_cast<uint64_t>(file.Name.size()));
+      std::memcpy(dest + offset, file.Name.data(), file.Name.size());
+      offset += file.Name.size();
+      Encode(dest, offset, static_cast<uint64_t>(file.Data.size()));
+      EncodeElements(dest, offset, file.Data);
+    }
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, BuildOptionsArgument& arg) {
+  Decode(src, offset, static_cast<ArrayArgument<char>&>(arg));
+  arg.Replayed.reset();
+  uint64_t directories{};
+  Decode(src, offset, directories);
+  arg.Directories.assign(
+      ElementBytes(directories, sizeof(IncludeDirectoryFiles)) / sizeof(IncludeDirectoryFiles), {});
+  for (IncludeDirectoryFiles& directory : arg.Directories) {
+    directory.HasValue = DecodeHasValue(src, offset);
+    if (!directory.HasValue) {
+      continue;
+    }
+    uint64_t files{};
+    Decode(src, offset, files);
+    directory.Files.resize(ElementBytes(files, sizeof(IncludeFile)) / sizeof(IncludeFile));
+    for (IncludeFile& file : directory.Files) {
+      uint64_t count{};
+      Decode(src, offset, count);
+      file.Name.assign(src + offset, ElementBytes(count, sizeof(char)));
+      offset += count;
+      Decode(src, offset, count);
+      DecodeElements(src, offset, file.Data, count);
+    }
+  }
+}
+
 // ImageFormatArgument: the channel order, then the data type, 32 bits each.
 
 inline uint64_t GetSize(const ImageFormatArgument& arg) {

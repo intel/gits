@@ -35,6 +35,13 @@ _TEMPLATE_LOOKUP = mako.lookup.TemplateLookup(
     strict_undefined=True,
 )
 
+# Commands that build a program from options, with the parameter that holds them. The options
+# may name directories of headers: the recorder copies their files into the stream, and the
+# player reports a command the driver rejects in the replay after it accepted it in the
+# recording, with the directories whose files the stream does not hold.
+BUILD_OPTION_COMMANDS: dict[str, str] = {'clBuildProgram': 'options',
+                                         'clCompileProgram': 'options'}
+
 
 def enabled_commands(commands: list[Command]) -> list[Command]:
     """Return those of `commands` that are enabled for capture, keeping their order."""

@@ -8,12 +8,17 @@
 
 #include "commandCodersTest.h"
 
+#include "buildOptions.h"
 #include "commandsCustom.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // Tests the layout of the OpenCL commands in a stream without an OpenCL driver: how the
 // argument classes copy what the application passes, what their coders write, and that
@@ -239,6 +244,80 @@ void TestNullTerminatedStrings(CoderTest& test) {
   bool consumedAll = false;
   const auto decoded = DecodeArgument<ArrayOfArrays<char>>(EncodeArgument(arg), consumedAll);
   test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+}
+
+void TestBuildOptions(CoderTest& test) {
+  const char* name = "build options";
+  const char* options = "-cl-fast-relaxed-math -IC:/headers -I \"C:/a b\" -DX=1 -I\t/usr/include";
+  const std::vector<IncludeDirectoryOption> found = FindIncludeDirectories(options);
+  test.Check(name, "include directories are found with and without spaces and quotes",
+             found.size() == 3 && found[0].Path == "C:/headers" && found[1].Path == "C:/a b" &&
+                 found[2].Path == "/usr/include" &&
+                 std::string(options).substr(found[1].Begin, found[1].End - found[1].Begin) ==
+                     "\"C:/a b\"");
+  test.Check(name, "other options are not include directories",
+             FindIncludeDirectories(nullptr).empty() && FindIncludeDirectories("").empty() &&
+                 FindIncludeDirectories("-DNAME=-Ivalue -cl-std=CL2.0 -Werror -I").empty());
+  const std::vector<IncludeDirectoryOption> quoted =
+      FindIncludeDirectories("-DMSG=\"hello -Iheaders world\" -Ireal -DQ=\\\" -Iescaped");
+  test.Check(name, "an -I in quotes is not an include directory, one after an escaped quote is",
+             quoted.size() == 2 && quoted[0].Path == "real" && quoted[1].Path == "escaped");
+  test.Check(name, "the directories that have a path are replaced, one with a space in quotes",
+             ReplaceIncludeDirectories(options, {"D:/x y", std::nullopt, "E:/z"}) ==
+                 "-cl-fast-relaxed-math -I\"D:/x y\" -I \"C:/a b\" -DX=1 -I\tE:/z");
+  test.Check(name, "options without directories stay as they are",
+             ReplaceIncludeDirectories("-Werror", {}) == "-Werror");
+  const auto at = [](const std::optional<IncludeDirectoryPlace>& place, size_t group,
+                     const char* relative) {
+    return place && place->Group == group && place->Relative == relative;
+  };
+  const auto nested = PlaceIncludeDirectories(
+      {"include/sub", "include", "include/sub/deeper", "include/", "C:/abs", "D:/other"},
+      std::vector<bool>(6, true));
+  test.Check(name, "a directory in another is at its path from that one, the same at the same",
+             nested.size() == 6 && at(nested[0], 0, "sub") && at(nested[1], 0, ".") &&
+                 at(nested[2], 0, "sub/deeper") && at(nested[3], 0, ".") && at(nested[4], 1, ".") &&
+                 at(nested[5], 2, "."));
+  const auto siblings = PlaceIncludeDirectories(
+      {"project/a", "project/b", "C:/x/inc", "C:/y/z", "../up/c", "../up/d"},
+      std::vector<bool>(6, true));
+  test.Check(name, "siblings are at their paths from the directory they share",
+             at(siblings[0], 0, "a") && at(siblings[1], 0, "b") && at(siblings[2], 1, "x/inc") &&
+                 at(siblings[3], 1, "y/z") && at(siblings[4], 2, "c") && at(siblings[5], 2, "d"));
+  const auto spelled = PlaceIncludeDirectories(
+      {"C:/Inc", "c:\\inc\\Sub\\", "./inc/x/../y", "inc", "../shared", "../../z"},
+      std::vector<bool>(6, true));
+  test.Check(name,
+             "paths are compared lexically normal and without case; relative ones are not "
+             "grouped with absolute ones, nor with those that begin with other \"..\"",
+             at(spelled[0], 0, ".") && at(spelled[1], 0, "Sub") && at(spelled[2], 1, "y") &&
+                 at(spelled[3], 1, ".") && at(spelled[4], 2, ".") && at(spelled[5], 3, "."));
+  const auto notHeld = PlaceIncludeDirectories({"include", "include/sub"}, {false, true});
+  test.Check(name, "a directory whose files the stream does not hold has no place",
+             !notHeld[0] && at(notHeld[1], 0, "."));
+
+  BuildOptionsArgument arg(options);
+  arg.Directories.resize(2);
+  arg.Directories[0].HasValue = true;
+  arg.Directories[0].Files.push_back({"sub/a.h", {'#', '1'}});
+  const std::string text(options, std::strlen(options) + 1);
+  test.Check(name, "the options, then whether each directory has files, and their names and bytes",
+             EncodeArgument(arg) ==
+                 Join({Bytes(PRESENT, uint64_t{text.size()}), Text(text),
+                       Bytes(uint64_t{2}, PRESENT, uint64_t{1}, uint64_t{7}), Text("sub/a.h"),
+                       Bytes(uint64_t{2}), Text("#1"), Bytes(ABSENT)}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<BuildOptionsArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  const std::string plain("-Werror", sizeof("-Werror"));
+  const uint64_t tooMany = std::numeric_limits<uint64_t>::max();
+  test.Check(name, "more directories than fit into memory are refused",
+             DecodeIsRefused<BuildOptionsArgument>(
+                 Join({Bytes(PRESENT, uint64_t{plain.size()}), Text(plain), Bytes(tooMany)})));
+  test.Check(name, "more files than fit into memory are refused",
+             DecodeIsRefused<BuildOptionsArgument>(
+                 Join({Bytes(PRESENT, uint64_t{plain.size()}), Text(plain),
+                       Bytes(uint64_t{1}, PRESENT, tooMany)})));
 }
 
 void TestImageFormat(CoderTest& test) {
@@ -648,6 +727,7 @@ int main(int argc, char** argv) {
   TestMemProperties(test);
   TestBufferRegion(test);
   TestNullTerminatedStrings(test);
+  TestBuildOptions(test);
   TestImageFormat(test);
   TestImageDesc(test);
   TestImageSize(test);

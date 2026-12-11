@@ -8,15 +8,127 @@
 
 #include "replayArguments.h"
 
+#include "buildOptions.h"
 #include "log.h"
 #include "playerManager.h"
 #include "svmService.h"
 
+#include <process.h>
+
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <system_error>
 #include <unordered_set>
+#include <vector>
 
 namespace gits::opencl {
+
+namespace {
+
+// Writes the files of include directories that a stream holds, to new directories in a
+// directory of the player under that for temporary files, which it removes when it exits.
+// The directory is named after the process, which no other running player is; one that a
+// player that did not exit normally left there with that name is removed first.
+class IncludeDirectoryWriter {
+public:
+  ~IncludeDirectoryWriter() {
+    if (!m_Root.empty()) {
+      std::error_code error;
+      std::filesystem::remove_all(m_Root, error);
+    }
+  }
+
+  // A new directory, or nothing if the player cannot create it.
+  std::optional<std::filesystem::path> NewDirectory() {
+    const std::lock_guard lock(m_Mutex);
+    std::error_code error;
+    if (m_Root.empty() && !CreateRoot(error)) {
+      LOG_ERROR << "The player cannot create a directory for the include files the stream "
+                   "holds: "
+                << error.message() << ". The build reads the include directories as recorded.";
+      return std::nullopt;
+    }
+    std::filesystem::path directory = m_Root / std::to_string(m_Directories++);
+    std::filesystem::create_directories(directory, error);
+    if (error) {
+      LOG_ERROR << "The player cannot create the directory " << directory.string()
+                << " for the include files the stream holds: " << error.message()
+                << ". The build reads the include directories as recorded.";
+      return std::nullopt;
+    }
+    return directory;
+  }
+
+  // Writes `files` to `directory`, which is in one NewDirectory created; returns false if the
+  // player cannot.
+  bool Write(const std::filesystem::path& directory, const std::vector<IncludeFile>& files) {
+    const std::lock_guard lock(m_Mutex);
+    std::error_code error;
+    for (const IncludeFile& file : files) {
+      const std::filesystem::path name = std::filesystem::path(file.Name).lexically_normal();
+      if (name.empty() || name.has_root_path() || *name.begin() == "..") {
+        LOG_ERROR << "The stream holds an include file named " << file.Name
+                  << ", which is not in its directory. The build reads the include directory "
+                     "as recorded.";
+        return false;
+      }
+      const std::filesystem::path path = directory / name;
+      std::filesystem::create_directories(path.parent_path(), error);
+      std::ofstream stream(path, std::ios::binary);
+      stream.write(reinterpret_cast<const char*>(file.Data.data()),
+                   static_cast<std::streamsize>(file.Data.size()));
+      if (!stream) {
+        LOG_ERROR << "The player cannot write the include file " << path.string()
+                  << ". The build reads the include directory as recorded.";
+        return false;
+      }
+    }
+    std::filesystem::create_directories(directory, error);
+    if (error) {
+      LOG_ERROR << "The player cannot create the include directory " << directory.string() << ": "
+                << error.message() << ". The build reads it as recorded.";
+      return false;
+    }
+    return true;
+  }
+
+private:
+  bool CreateRoot(std::error_code& error) {
+    const std::filesystem::path temporary = std::filesystem::temp_directory_path(error);
+    if (error) {
+      return false;
+    }
+    const std::filesystem::path root =
+        temporary / ("gitsOpenCLIncludes" + std::to_string(_getpid()));
+    std::filesystem::remove_all(root, error);
+    if (error) {
+      return false;
+    }
+    if (!std::filesystem::create_directory(root, error)) {
+      if (!error) {
+        error = std::make_error_code(std::errc::file_exists);
+      }
+      return false;
+    }
+    m_Root = root;
+    return true;
+  }
+
+  std::mutex m_Mutex;
+  std::filesystem::path m_Root;
+  unsigned m_Directories{};
+};
+
+IncludeDirectoryWriter& IncludeDirectories() {
+  static IncludeDirectoryWriter writer;
+  return writer;
+}
+
+} // namespace
 
 void UpdateHandle(ContextPropertiesArgument& arg) {
   for (size_t i = 1; i < arg.Value.size(); i += 2) {
@@ -122,6 +234,69 @@ void UpdateInfoQueryOutput(InfoQueryArgument& arg, size_t capacity, const uint64
   }
   default:
     break;
+  }
+}
+
+const char* InputPointer(BuildOptionsArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  if (!arg.Replayed.has_value()) {
+    // The directories keep their places among each other, so that the headers in one find
+    // those of another by their relative paths (see PlaceIncludeDirectories).
+    const std::vector<IncludeDirectoryOption> named = FindIncludeDirectories(arg.Data.data());
+    std::vector<std::string> recorded;
+    std::vector<bool> held;
+    for (size_t i = 0; i < arg.Directories.size(); ++i) {
+      recorded.push_back(i < named.size() ? named[i].Path : std::string());
+      held.push_back(arg.Directories[i].HasValue);
+    }
+    const auto places = PlaceIncludeDirectories(recorded, held);
+    std::vector<std::optional<std::filesystem::path>> groups;
+    std::vector<std::optional<std::string>> paths(arg.Directories.size());
+    for (size_t i = 0; i < arg.Directories.size(); ++i) {
+      if (!places[i]) {
+        continue;
+      }
+      if (places[i]->Group == groups.size()) {
+        groups.push_back(IncludeDirectories().NewDirectory());
+      }
+      const std::optional<std::filesystem::path>& group = groups[places[i]->Group];
+      if (!group) {
+        continue;
+      }
+      const std::filesystem::path directory =
+          places[i]->Relative == "." ? *group : (*group / places[i]->Relative).lexically_normal();
+      if (IncludeDirectories().Write(directory, arg.Directories[i].Files)) {
+        paths[i] = directory.generic_string();
+      }
+    }
+    arg.Replayed = ReplaceIncludeDirectories(arg.Data.data(), paths);
+  }
+  return arg.Replayed->c_str();
+}
+
+void ReportBuildResult(const char* command,
+                       cl_int recorded,
+                       cl_int replayed,
+                       const BuildOptionsArgument& options) {
+  if (recorded == replayed) {
+    return;
+  }
+  LOG_ERROR << command << " returned " << replayed << " in the replay and " << recorded
+            << " when it was recorded; the commands that use its program will fail.";
+  std::string notHeld;
+  const std::vector<IncludeDirectoryOption> named =
+      FindIncludeDirectories(options.HasValue ? options.Data.data() : nullptr);
+  for (size_t i = 0; i < named.size(); ++i) {
+    if (i < options.Directories.size() && options.Directories[i].HasValue) {
+      continue;
+    }
+    notHeld += (notHeld.empty() ? "" : ", ") + named[i].Path;
+  }
+  if (!notHeld.empty()) {
+    LOG_ERROR << "Its options name include directories whose files the stream does not hold ("
+              << notHeld << "): they have to exist on this machine at the same paths.";
   }
 }
 

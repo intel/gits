@@ -109,6 +109,26 @@ inline bool Equal(const KernelExecInfoArgument& a, const KernelExecInfoArgument&
   return a.HasValue == b.HasValue && Equal(a.Pointers, b.Pointers) && a.Data == b.Data;
 }
 
+inline bool Equal(const BuildOptionsArgument& a, const BuildOptionsArgument& b) {
+  if (!Equal(static_cast<const ArrayArgument<char>&>(a), b) ||
+      a.Directories.size() != b.Directories.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.Directories.size(); ++i) {
+    const IncludeDirectoryFiles& x = a.Directories[i];
+    const IncludeDirectoryFiles& y = b.Directories[i];
+    if (x.HasValue != y.HasValue || x.Files.size() != y.Files.size()) {
+      return false;
+    }
+    for (size_t file = 0; file < x.Files.size(); ++file) {
+      if (x.Files[file].Name != y.Files[file].Name || x.Files[file].Data != y.Files[file].Data) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 inline bool Equal(const BufferRegionArgument& a, const BufferRegionArgument& b) {
   return a.HasValue == b.HasValue && a.Value.origin == b.Value.origin &&
          a.Value.size == b.Value.size;
@@ -368,6 +388,28 @@ public:
       if (!arg.Pointers.HasValue) {
         arg.Data.resize(Count());
         for (uint8_t& byte : arg.Data) {
+          byte = Number<uint8_t>();
+        }
+      }
+    }
+  }
+
+  void Fill(BuildOptionsArgument& arg) {
+    Fill(static_cast<ArrayArgument<char>&>(arg));
+    arg.Directories.resize(Next() % 3);
+    for (IncludeDirectoryFiles& directory : arg.Directories) {
+      if (!Present()) {
+        continue;
+      }
+      directory.HasValue = true;
+      directory.Files.resize(Next() % 3);
+      for (IncludeFile& file : directory.Files) {
+        file.Name.resize(Count());
+        for (char& character : file.Name) {
+          character = Number<char>();
+        }
+        file.Data.resize(Count());
+        for (uint8_t& byte : file.Data) {
           byte = Number<uint8_t>();
         }
       }
