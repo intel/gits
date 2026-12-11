@@ -281,39 +281,14 @@ stream recorded (`Common.Recorder.Enabled` set to `false`), it logs a warning in
 
 ## Comparing data with the Dump plugin
 
-The `Dump` plugin writes a hash of the memory kernels used, in the recording and in the replay,
-so the two can be compared. It reads a kernel argument in USM, or in fine-grained SVM, and each
-address of `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or, in fine-grained SVM, of
-`CL_KERNEL_EXEC_INFO_SVM_PTRS`, as the whole allocation that holds it. Coarse-grained SVM is not
-read, and a kernel that reaches memory only through the indirect access flags reads nothing more.
-In the replay, the plugin gives the addresses it reads back the addresses of the stream before
-it hashes them.
-
-With `Reads`, the plugin also hashes what the application read: each read of a buffer or an
-image and each map for reading of a buffer, an image or SVM. A blocking read into host memory and
-a blocking map are hashed when they return. A read that does not block, or that fills SVM or USM,
-is read again by the plugin after it, the way kernel arguments are read, and its entry is written
-once that read completed. The region of a map that does not block is hashed once the map
-completed, which the plugin checks after each command and before the unmap.
-
-With `Images`, the 2D images, the layers of 2D image arrays and the slices of 3D images that the
-plugin reads are also written to image files next to `Output`, in `ImageFormat` (`PNG` or
-`JPEG`), named as the resource dumps of Vulkan and DirectX 12 name theirs:
-`command_<key>_image_O<object>`, with `_array_<layer>` or `_slice_<slice>`, where `<key>` is that
-of the launch or of the read. As in Vulkan, the texels are written as 8-bit RGB, normalized and
-floating-point channels scaled to 0-255; formats of integers have no image file, and `RawData`
-writes their bytes.
-
-The options are in `Plugins/OpenCL/dump/config.yml`: `Output`, `Kernels` (the launches to read,
-such as `+` or `1-7,14`), `Reads`, `OmitReadOnly`, `RawData`, `Images`, `ImageFormat` and
-`MaxPendingBytes`. An entry that was not read says why in `Skipped:`: `OutOfOrderNoEvent` or
-`OutOfOrderWaitList` for a launch or a read on an out-of-order queue, `MemoryLimit` or
-`OutOfHostMemory` for an object that did not fit, `AmbiguousAddress` for memory with a word that
-may be either of two addresses of the stream, `NotCompleteAtUnmap` for a map unmapped before the
-plugin saw it complete, and `NotCompleteAtExit` for reads that did not complete within 5 seconds
-of the exit, at which the plugin logs an error. When a plugin closes the recorder before the application exits, the
-launches and reads after the close are not dumped, as they are not in the stream; the `Statistics`
-plugin likewise counts the commands up to the close.
+The `Dump` plugin writes a hash of the memory kernels used and of what the application read, in
+the recording and in the replay, so the two can be compared; see [Dump](Plugins.md#dump). It reads
+a kernel argument in USM, or in fine-grained SVM, and each address of
+`CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or, in fine-grained SVM, of `CL_KERNEL_EXEC_INFO_SVM_PTRS`,
+as the whole allocation that holds it, and reads the region of a read into SVM or USM again after
+the read. Coarse-grained SVM is not read, and a kernel that reaches memory only through the
+indirect access flags reads nothing more. In the replay, the plugin gives the addresses it reads
+back the addresses of the stream before it hashes them.
 
 ## Known limits
 
@@ -330,3 +305,20 @@ plugin likewise counts the commands up to the close.
   they did not support yet, and a stream whose layout an earlier build wrote differently stops
   the replay with `The stream is damaged or was recorded by another version of GITS`. Record the
   application again.
+
+# Troubleshooting
+
+The recorder writes its log, `gits_<process id>.log`, next to the `gits_config.yml` it reads; the
+player logs to the console. See [Plugins](Plugins.md) for the plugins named below.
+
+| Symptom | Cause |
+|---------|-------|
+| No log is written | The calls do not reach GITS. With the layer, `OPENCL_LAYERS` does not name the full path of `ClLayer_opencl_GITS_recorder.dll`, the `OpenCL.dll` of the application is not an ICD loader that supports layers, or the process runs elevated (see [Method 1](#method-1-opencl-layer)). With the interceptor, the files of `Recorder/FilesToCopyOCL` are not in the directory of the executable. |
+| A log, but no `stream.gits` | `Common.Recorder.Enabled` is `false`, or the recorder stopped with an error, which the log has; see [Where the recording stops](#where-the-recording-stops) and the sections on sharing with OpenGL and Vulkan. |
+| `Unsupported OpenCL command, recorded by name only and not replayed: <name>` | The stream holds that command by its name only, and the replay does not run it, so what follows it in the replay may differ. |
+| The player warns that it does not find a platform or a device of the stream, and commands fail | The system of the replay has other platforms or devices; select one with `OpenCL.Player.PlatformOverride` or `OpenCL.Player.DeviceOverride` (see [Replaying a stream](#replaying-a-stream)). |
+| Commands fail in the replay with other error codes than in the recording, and the player exits with a failure | The driver or the device of the replay differs. The log lists the commands; a build that fails has its build log. Try another build option with `BuildOptions`, or another source with `DumpPrograms` and `OpenCL.Player.ProgramSubstitution`. |
+| The replay computes other results | Record and replay with `Dump` (`Kernels: '+'`, `Reads: true`) and compare the files (see [Dump](Plugins.md#dump)); the first entry that differs names the launch or the read to look at. |
+| The replay hangs | Skip ranges of launches with `LaunchOverride` to find the launch that hangs. |
+| A plugin is not used | Its name in `Common.Recorder.Plugins` or `Common.Player.Plugins` is not the name of its folder under `Plugins/OpenCL/`, in any case, or the folder lacks `plugin.dll` or `config.yml`. The log has `PluginService - Loaded '<name>' plugin` for each plugin it loads. |
+| `The stream is damaged or was recorded by another version of GITS` | The stream was written by another build of this backend; record the application again. A stream of the removed OpenCL backend replays only with an older GITS release. |

@@ -87,6 +87,49 @@ BuildOptions - clCompileProgram (command 10): options "-DFACTOR=3" replaced with
 
 A build that fails in the replay, but did not in the recording, is reported with the build log, as without the plugin. The stream is not changed, and a subcapture of the replay holds the recorded options.
 
+## Dump
+
+The **Dump** plugin writes a hash of the memory the application sees, in the recorder and in the player, so that a recording and its replay can be compared, and changes no command. The entries name the commands and the objects by their keys in the stream, which are the same in the recording and in the replay.
+
+- **After kernel launches** (`Kernels`): after each selected launch that succeeded, each memory object that is an argument of the kernel, and the whole allocation of each argument or address in USM or in fine-grained SVM: the arguments of `clSetKernelArgMemPointerINTEL` and `clSetKernelArgSVMPointer`, and the addresses of `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` and `CL_KERNEL_EXEC_INFO_SVM_PTRS`. Coarse-grained SVM is not read, and a kernel that reaches memory only through the indirect access flags reads nothing more.
+- **What the application reads** (`Reads`): each read of a buffer or an image (`clEnqueueReadBuffer`, `clEnqueueReadBufferRect`, `clEnqueueReadImage`) and each map for reading (`CL_MAP_READ`) of a buffer, an image or SVM (`clEnqueueMapBuffer`, `clEnqueueMapImage`, `clEnqueueSVMMap`). A blocking read into host memory and a blocking map are hashed when they return. A read that does not block, or that fills SVM or USM, is read again by the plugin after it, the way kernel arguments are read. The region of a map that does not block is hashed once the map completed, which the plugin checks after each command and before the unmap.
+
+The plugin does not block the application or the replay: it enqueues its reads after the command and writes the entries once they completed, which it checks after each command, so a launch that waits for the application, such as for a user event, still runs. In the player, the words that are addresses of SVM or USM of the replay are given the addresses of the stream before they are hashed, unless `OpenCL.Player.TranslateStoredSvmAddresses` is off. `clEnqueueTask` is not a launch and is not read.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `Output` | `opencl_dump.yml` | File of the entries, one line of YAML each. A relative path is in `Common.Recorder.DumpDirectoryPath` in the recorder and in the working directory in the player. |
+| `Kernels` | `'-'` | Launches after which the arguments are read: `-` none, `+` all, or a range such as `1-7,14`, numbered as in [Launch numbers](#launch-numbers). |
+| `Reads` | `false` | Hash what the application reads. |
+| `OmitReadOnly` | `false` | Leave out memory objects created with `CL_MEM_READ_ONLY`. |
+| `RawData` | `false` | Also write the bytes of each entry to a file in the directory `<Output>.data`: `K<key>_A<argument>.bin` for an argument of a launch, `K<key>_E<index>.bin` or `K<key>_S<index>.bin` for an address of the USM or SVM list of `clSetKernelExecInfo`, and `R<key>.bin` for a read. |
+| `Images` | `false` | Also write the images that are read to image files in `<Output>.data`, as described below. |
+| `ImageFormat` | `'PNG'` | `PNG` or `JPEG`. |
+| `MaxPendingBytes` | `1073741824` | The most bytes the reads that did not complete yet may hold. An object that does not fit is not read while others are pending. |
+
+A line is an entry of one of two kinds, with the hash of the bytes in `Hash`, the 64-bit XXH3 hash as `0x` and 16 hexadecimal digits:
+
+```
+- {Kind: Kernel, Key: 13, Launch: 1, Kernel: "fill", Arg: 0, Object: O8, Type: Buffer, Size: 16384, Hash: 0x6e513ec46ccb5874}
+- {Kind: Read, Key: 19, Command: clEnqueueMapBuffer, Object: O8, Offset: 256, Size: 1024, Hash: 0xac9b0fcca57e8eab}
+```
+
+`Key` is the key of the launch or of the read, `Object` the key of the memory object or, for SVM and USM, the address of the allocation in the stream, with the `Offset` of the address in it. An entry that has no hash says why: `Error:` with the error code of a read that failed, or `Skipped:` with the reason it was not read:
+
+| Reason | Meaning |
+|--------|---------|
+| `OutOfOrderNoEvent`, `OutOfOrderWaitList` | A launch or a read on an out-of-order queue that has no event or waits for events, after which the plugin cannot read in order. |
+| `MemoryLimit`, `OutOfHostMemory` | The object did not fit in `MaxPendingBytes` or in the memory of the host. |
+| `AmbiguousAddress` | In the player, a word of the memory may be either of two addresses of the stream. |
+| `NotCompleteAtUnmap` | The application unmapped a map that does not block before the plugin saw it complete. |
+| `NotCompleteAtExit` | The read did not complete within 5 seconds of the exit; the plugin logs an error. |
+
+With `Images`, the 2D images, the layers of 2D image arrays and the slices of 3D images that the plugin reads, as arguments of launches or for reads, are also written to image files named as the resource dumps of Vulkan and DirectX 12 name theirs: `command_<key>_image_O<object>.png`, with `_array_<layer>` or `_slice_<slice>` before the extension. As in Vulkan, the texels are written as 8-bit RGB, normalized and floating-point channels scaled to 0-255; formats of integers have no image file, which the plugin logs once per format, and `RawData` writes their bytes.
+
+When a plugin closes the recorder before the application exits, the launches and reads after the close are not dumped, as they are not in the stream. Compare the files of the recording and the replay entry by entry; the first entry that differs names the launch or the read to look at.
+
+
+
 ## DumpPrograms
 
 The **DumpPrograms** plugin writes a file for each program the recorder or the player creates, with the data the application gave the driver, and changes no command:
@@ -149,5 +192,31 @@ LaunchOverride - launch 4 (command 28, kernel triple): global work size 256 -> 1
 ```
 
 The stream is not changed, and a subcapture of the replay holds the recorded launches. The `Dump` plugin still reads the arguments of a skipped launch where it selects it.
+
+## Statistics
+
+The **Statistics** plugin counts the OpenCL commands by name, as the `Statistics` plugins of the other APIs count theirs, and changes no command: the commands of the application in the recorder, and those of the stream in the player.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `Output` | `statistics.yml` | YAML report. A relative path is in `Common.Recorder.DumpDirectoryPath` in the recorder and in the working directory in the player. |
+
+The report has the number of calls of each command under `ApiCalls`, and a summary under `Statistics` that the plugins of all APIs share: `ApiFunctionsNum` is the number of different commands and `CallsNum` the number of calls. `FramesNum` and `AvgAppCallsNumPerFrame` describe the frames of OpenGL, Vulkan or DirectX 12: OpenCL adds no frames, so for a stream with OpenCL only `FramesNum` is 0. When OpenCL shares the process with another API whose `Statistics` plugin writes to the same file, the file has the commands of each API under `ApiCalls` and the summary of all of them.
+
+```
+Statistics:
+  ApiFunctionsNum: 3
+  FramesNum: 0
+  CallsNum: 7
+  StateInitCallsNum: 0
+  ApplicationCallsNum: 7
+  AvgAppCallsNumPerFrame: 7
+ApiCalls:
+  OpenCL:
+    - Name: clCreateBuffer
+      Num: 2
+```
+
+The player writes the report when it exits. The recorder writes it when it has saved the stream, and counts the commands up to its close when a plugin closes it before the application exits, as the commands after the close are not in the stream. With `Common.Recorder.Enabled` off, the recorder writes it when it closes or the application exits. The log names the file: `Statistics printed into <file> file.`
 
 
