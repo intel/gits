@@ -28,11 +28,10 @@ TaskScheduler::~TaskScheduler() {
 }
 
 void TaskScheduler::Schedule(Task task) {
-  Initialize();
-
   {
     std::lock_guard<std::mutex> guard(m_Mutex);
-    m_Tasks.push(task);
+    Initialize();
+    m_Tasks.push(std::move(task));
   }
   m_Cv.notify_one();
 }
@@ -49,21 +48,12 @@ void TaskScheduler::Initialize() {
 }
 
 void TaskScheduler::ThreadProc() {
-  const auto& emptyQueue = [this]() {
-    while (!m_Tasks.empty()) {
-      Task task = std::move(m_Tasks.front());
-      m_Tasks.pop();
-      task();
-    }
-  };
-
   while (true) {
     Task task;
     {
       std::unique_lock<std::mutex> lock(m_Mutex);
       m_Cv.wait(lock, [this] { return !m_Tasks.empty() || m_Done; });
-      if (m_Done) {
-        emptyQueue();
+      if (m_Tasks.empty()) {
         return;
       }
 
