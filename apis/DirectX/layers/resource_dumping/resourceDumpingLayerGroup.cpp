@@ -14,6 +14,7 @@
 #include "accelerationStructuresDumpLayer.h"
 #include "rootSignatureDumpLayer.h"
 #include "pipelineStateDumpLayer.h"
+#include "pipelineStateInstrumentationLayer.h"
 #include "log.h"
 #include "configurationLib.h"
 
@@ -45,7 +46,11 @@ void ResourceDumpingLayerGroup::LoadLayers() {
     AddLayer(std::make_unique<RootSignatureDumpLayer>());
   }
   if (Configurator::Get().directx.features.pipelineStateDump.enabled) {
-    AddLayer(std::make_unique<PipelineStateDumpLayer>());
+    auto pipelineStateDumpLayer = std::make_unique<PipelineStateDumpLayer>();
+    if (Configurator::Get().directx.features.pipelineStateDump.instrumentShaders) {
+      AddLayer(std::make_unique<PipelineStateInstrumentationLayer>(*pipelineStateDumpLayer));
+    }
+    AddLayer(std::move(pipelineStateDumpLayer));
   }
 }
 

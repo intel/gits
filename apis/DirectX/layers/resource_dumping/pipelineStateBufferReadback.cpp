@@ -101,11 +101,28 @@ std::shared_ptr<ShaderTableContent> PipelineStateBufferReadback::StageShaderTabl
   return content;
 }
 
+void PipelineStateBufferReadback::StageShaderAccesses(
+    ID3D12GraphicsCommandList* commandList,
+    ID3D12Resource* buffer,
+    BarrierState bufferState,
+    std::shared_ptr<ShaderAccesses> accesses,
+    std::vector<Microsoft::WRL::ComPtr<IUnknown>> keepAlive) {
+  ShaderAccessesDumpInfo* dumpInfo = new ShaderAccessesDumpInfo();
+  dumpInfo->Size = accesses->BufferSize;
+  dumpInfo->Buffer = buffer;
+  dumpInfo->KeepAlive = std::move(keepAlive);
+  dumpInfo->Accesses = std::move(accesses);
+
+  StageResource(commandList, buffer, bufferState, *dumpInfo);
+}
+
 void PipelineStateBufferReadback::DumpStagedResource(DumpInfo& dumpInfo) {
   if (ArgumentsDumpInfo* arguments = dynamic_cast<ArgumentsDumpInfo*>(&dumpInfo)) {
     ReadArguments(*arguments);
   } else if (ShaderTableDumpInfo* shaderTable = dynamic_cast<ShaderTableDumpInfo*>(&dumpInfo)) {
     ReadShaderTable(*shaderTable);
+  } else if (ShaderAccessesDumpInfo* accesses = dynamic_cast<ShaderAccessesDumpInfo*>(&dumpInfo)) {
+    ReadShaderAccesses(*accesses);
   }
 }
 
@@ -158,6 +175,20 @@ void PipelineStateBufferReadback::ReadShaderTable(ShaderTableDumpInfo& info) {
   info.Content->Data.assign(bytes, bytes + info.Size);
   info.StagingBuffer->Unmap(0, nullptr);
   info.Content->Ready = true;
+}
+
+void PipelineStateBufferReadback::ReadShaderAccesses(ShaderAccessesDumpInfo& info) {
+  void* data{};
+  HRESULT hr = info.StagingBuffer->Map(0, nullptr, &data);
+  if (hr != S_OK) {
+    LOG_ERROR << "PipelineStateDump - Map of the buffer of instrumented shaders failed 0x"
+              << std::hex << hr << std::dec;
+    return;
+  }
+  info.Accesses->Data.resize(info.Size / sizeof(uint32_t));
+  std::memcpy(info.Accesses->Data.data(), data, info.Accesses->Data.size() * sizeof(uint32_t));
+  info.StagingBuffer->Unmap(0, nullptr);
+  info.Accesses->Ready = true;
 }
 
 } // namespace DirectX

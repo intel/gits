@@ -59,6 +59,23 @@ public:
   void DispatchRays(const DispatchRaysState& dispatchRays) {
     m_DispatchRays = dispatchRays;
   }
+  // Descriptors accessed by the shader of the command the state is dumped for
+  void SetShaderAccesses(std::shared_ptr<ShaderAccesses> accesses) {
+    m_ShaderAccesses = std::move(accesses);
+  }
+  ObjectKey GetRootSignatureKey() const {
+    return m_RootSignatureKey;
+  }
+  const D3D12_ROOT_SIGNATURE_DESC2* GetRootSignatureDesc() const {
+    return m_RootSignatureDesc;
+  }
+  const PipelineBindingState& GetBindingState() const {
+    return m_BindingState;
+  }
+  // Empty if the state object is not tracked
+  std::shared_ptr<const StateObjectTracker::StateObject> GetStateObject() const {
+    return m_StateObject;
+  }
   void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void SetComputeRoot32BitConstant(ID3D12GraphicsCommandListSetComputeRoot32BitConstantCommand& c);
@@ -106,6 +123,7 @@ private:
   };
   std::optional<DispatchCommand> m_Dispatch;
   std::optional<ExecuteIndirectState> m_ExecuteIndirect;
+  std::shared_ptr<ShaderAccesses> m_ShaderAccesses;
 
   // Raytracing uses the compute root signature and a state object instead of a pipeline state.
   ObjectKey m_StateObjectKey{};

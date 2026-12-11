@@ -12,6 +12,7 @@
 #include "graphicsPipelineState.h"
 #include "computePipelineState.h"
 #include "pipelineStateBufferReadback.h"
+#include "pipelineStateInstrumentation.h"
 #include "stateObjectTracker.h"
 #include "keyUtils.h"
 #include "descriptorHeapTracker.h"
@@ -38,6 +39,8 @@ public:
 
   void Post(IUnknownReleaseCommand& c) override;
   void Post(IUnknownQueryInterfaceCommand& c) override;
+  void Pre(D3D12CreateDeviceCommand& c) override;
+  void Pre(ID3D12DeviceFactoryCreateDeviceCommand& c) override;
   void Post(ID3D12DeviceCreateGraphicsPipelineStateCommand& c) override;
   void Post(ID3D12DeviceCreateComputePipelineStateCommand& c) override;
   void Post(ID3D12Device2CreatePipelineStateCommand& c) override;
@@ -86,11 +89,16 @@ public:
   void Post(ID3D12GraphicsCommandListClearStateCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) override;
   void Post(ID3D12GraphicsCommandList4SetPipelineState1Command& c) override;
+  void Pre(ID3D12GraphicsCommandListDrawInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDrawInstancedCommand& c) override;
+  void Pre(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) override;
   void Post(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) override;
+  void Pre(ID3D12GraphicsCommandListDispatchCommand& c) override;
   void Post(ID3D12GraphicsCommandListDispatchCommand& c) override;
   void Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& c) override;
+  void Post(ID3D12GraphicsCommandList4DispatchRaysCommand& c) override;
   void Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) override;
+  void Post(ID3D12GraphicsCommandListExecuteIndirectCommand& c) override;
   void Post(ID3D12CommandQueueExecuteCommandListsCommand& c) override;
   void Post(ID3D12CommandQueueWaitCommand& c) override;
   void Post(ID3D12CommandQueueSignalCommand& c) override;
@@ -126,6 +134,11 @@ public:
   void Post(ID3D12GraphicsCommandListSetComputeRootShaderResourceViewCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetComputeRootDescriptorTableCommand& c) override;
 
+  // Makes a dumped DispatchRays run with instrumented shaders. Called by
+  // PipelineStateInstrumentationLayer once the shader tables of the command are replaced by the
+  // copies patched for the replay.
+  void BeginDispatchRaysInstrumentation(ID3D12GraphicsCommandList4DispatchRaysCommand& c);
+
 private:
   GraphicsPipelineState* GetGraphicsState(ObjectKey commandListKey) {
     auto& states = m_GraphicsPipelineStates[commandListKey];
@@ -149,7 +162,39 @@ private:
     std::vector<std::unique_ptr<ComputePipelineState>> ComputeStates;
   };
 
+  // Objects set on a command list, as the commands are replayed with
+  struct CommandListObjects {
+    ObjectKey PipelineStateKey{};
+    ID3D12PipelineState* PipelineState{};
+    ID3D12StateObject* StateObject{};
+    ID3D12RootSignature* GraphicsRootSignature{};
+    ID3D12RootSignature* ComputeRootSignature{};
+    ObjectKey ResourceHeapKey{};
+    ObjectKey SamplerHeapKey{};
+  };
+
+  // A dumped DispatchRays waiting for its shader tables to be patched for the replay
+  struct PendingDispatchRays {
+    CommandKey Key{};
+    // The state dumped for the command
+    ComputePipelineState* State{};
+    // The command as it is in the stream
+    D3D12_DISPATCH_RAYS_DESC StreamDesc{};
+  };
+
   void DumpReadyStates();
+  void SetInitialPipelineState(ObjectKey commandListKey,
+                               ObjectKey pipelineStateKey,
+                               ID3D12PipelineState* pipelineState);
+  // Makes the command recorded next run with instrumented shaders
+  template <typename State>
+  void BeginInstrumentation(ID3D12GraphicsCommandList* commandList,
+                            ObjectKey commandListKey,
+                            const State& state,
+                            bool compute);
+  // Returns the accesses of the command recorded with instrumented shaders, if any
+  std::shared_ptr<ShaderAccesses> EndInstrumentation(ID3D12GraphicsCommandList* commandList,
+                                                     ObjectKey commandListKey);
   template <typename Command, typename State>
   void AddBuffer(Command& c, State initialState, ObjectKey heapKey = {});
   std::shared_ptr<ExecuteIndirectArguments> StageExecuteIndirectArguments(
@@ -190,6 +235,13 @@ private:
   CapturePlayerGpuAddressService m_GpuAddressService;
   CapturePlayerDescriptorHandleService m_DescriptorHandleService;
   PipelineStateBufferReadback m_BufferReadback;
+
+  // Set if shaders of the dumped commands are instrumented
+  std::unique_ptr<PipelineStateInstrumentation> m_Instrumentation;
+  std::unordered_map<ObjectKey, CommandListObjects> m_CommandListObjects;
+  // Commands being recorded with instrumented shaders, by command list
+  std::unordered_map<ObjectKey, PipelineStateInstrumentation::Command> m_InstrumentedCommands;
+  std::unordered_map<ObjectKey, PendingDispatchRays> m_PendingDispatchRays;
 };
 
 } // namespace DirectX

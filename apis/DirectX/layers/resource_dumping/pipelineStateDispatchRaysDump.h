@@ -63,11 +63,14 @@ void DumpDispatchRays(std::ofstream& stream, const DispatchRaysState& state);
 
 // stateObject - the state object the rays are dispatched with, null if it is not known
 // usedBindings - if set only local root arguments referenced by shaders are dumped
+// accesses - descriptors accessed by the shaders, if recorded. Accesses through local root
+// arguments are recorded for all the shader records together.
 void DumpShaderTables(std::ofstream& stream,
                       const DispatchRaysState& state,
                       const StateObjectTracker::StateObject* stateObject,
                       PipelineBindingState& bindingState,
-                      const PipelineShaderBindings* usedBindings);
+                      const PipelineShaderBindings* usedBindings,
+                      const ShaderAccesses* accesses = nullptr);
 
 } // namespace DirectX
 } // namespace gits

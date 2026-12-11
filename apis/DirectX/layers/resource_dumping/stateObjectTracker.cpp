@@ -174,6 +174,16 @@ std::optional<std::wstring> StateObjectTracker::GetExportName(
   return it->second.front().Name;
 }
 
+std::vector<std::wstring> StateObjectTracker::GetExportNames() const {
+  std::unordered_set<std::wstring> names;
+  for (const auto& [identifier, exports] : m_ExportsByIdentifier) {
+    for (const ShaderExport& shaderExport : exports) {
+      names.insert(shaderExport.Name);
+    }
+  }
+  return {names.begin(), names.end()};
+}
+
 ObjectKey StateObjectTracker::ResolveStateObjectKey(ObjectKey key) const {
   auto it = m_StateObjectsByInterface.find(key);
   return it != m_StateObjectsByInterface.end() ? it->second : key;

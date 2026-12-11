@@ -156,25 +156,28 @@ void GraphicsPipelineState::SetGraphicsRoot32BitConstants(
 void GraphicsPipelineState::SetGraphicsRootConstantBufferView(
     ID3D12GraphicsCommandListSetGraphicsRootConstantBufferViewCommand& c) {
   m_BindingState.SetConstantBufferView(c.m_RootParameterIndex.Value,
-                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
+                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset,
+                                       c.m_BufferLocation.Value);
 }
 
 void GraphicsPipelineState::SetGraphicsRootUnorderedAccessView(
     ID3D12GraphicsCommandListSetGraphicsRootUnorderedAccessViewCommand& c) {
   m_BindingState.SetUnorderedAccessView(c.m_RootParameterIndex.Value,
-                                        c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
+                                        c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset,
+                                        c.m_BufferLocation.Value);
 }
 
 void GraphicsPipelineState::SetGraphicsRootShaderResourceView(
     ID3D12GraphicsCommandListSetGraphicsRootShaderResourceViewCommand& c) {
   m_BindingState.SetShaderResourceView(c.m_RootParameterIndex.Value,
-                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
+                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset,
+                                       c.m_BufferLocation.Value);
 }
 
 void GraphicsPipelineState::SetGraphicsRootDescriptorTable(
     ID3D12GraphicsCommandListSetGraphicsRootDescriptorTableCommand& c) {
   m_BindingState.SetDescriptorTable(c.m_RootParameterIndex.Value, c.m_BaseDescriptor.InterfaceKey,
-                                    c.m_BaseDescriptor.Index);
+                                    c.m_BaseDescriptor.Index, c.m_BaseDescriptor.Value);
 }
 
 void GraphicsPipelineState::DrawInstanced(ID3D12GraphicsCommandListDrawInstancedCommand& c) {
@@ -252,7 +255,7 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   }
 
   stream << "\n";
-  m_BindingState.DumpState(stream, GetShaderBindings());
+  m_BindingState.DumpState(stream, GetShaderBindings(), m_ShaderAccesses.get());
 
   stream << "\n";
   stream << "RootSignature O" << m_RootSignatureKey;

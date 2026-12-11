@@ -280,6 +280,11 @@ std::shared_ptr<const ShaderBindings> ReflectShaderBindings(const D3D12_SHADER_B
   return GetCachedBindings(bytecode, "", Reflect);
 }
 
+std::shared_ptr<const ShaderBindings> ReflectLibraryBindings(
+    const D3D12_SHADER_BYTECODE& bytecode) {
+  return GetCachedBindings(bytecode, "library_", ReflectLibrary);
+}
+
 void PipelineShaderBindings::Reset() {
   m_Stages.fill(nullptr);
   m_Compute.reset();
@@ -292,8 +297,7 @@ void PipelineShaderBindings::SetLibraries(const std::vector<D3D12_SHADER_BYTECOD
   auto merged = std::make_shared<ShaderBindings>();
   merged->Valid = true;
   for (const D3D12_SHADER_BYTECODE& bytecode : libraries) {
-    std::shared_ptr<const ShaderBindings> library =
-        GetCachedBindings(bytecode, "library_", ReflectLibrary);
+    std::shared_ptr<const ShaderBindings> library = ReflectLibraryBindings(bytecode);
     if (!library || !library->Valid) {
       merged->Valid = false;
       continue;
@@ -355,7 +359,8 @@ bool PipelineShaderBindings::IsRangeUsed(D3D12_SHADER_VISIBILITY visibility,
                                          unsigned space,
                                          unsigned baseRegister,
                                          unsigned numRegisters,
-                                         bool fromDescriptorTable) const {
+                                         bool fromDescriptorTable,
+                                         unsigned stages) const {
   if (m_Unfiltered) {
     return true;
   }
@@ -363,11 +368,13 @@ bool PipelineShaderBindings::IsRangeUsed(D3D12_SHADER_VISIBILITY visibility,
     numRegisters = 0;
   }
   if (m_Compute) {
-    return IsUsedByStage(*m_Compute, type, space, baseRegister, numRegisters);
+    return (stages & 1u) && IsUsedByStage(*m_Compute, type, space, baseRegister, numRegisters);
   }
   if (visibility == D3D12_SHADER_VISIBILITY_ALL) {
-    for (const auto& stage : m_Stages) {
-      if (stage && IsUsedByStage(*stage, type, space, baseRegister, numRegisters)) {
+    for (size_t i = 0; i < m_Stages.size(); ++i) {
+      const auto& stage = m_Stages[i];
+      if (stage && (stages & (1u << i)) &&
+          IsUsedByStage(*stage, type, space, baseRegister, numRegisters)) {
         return true;
       }
     }
@@ -377,7 +384,8 @@ bool PipelineShaderBindings::IsRangeUsed(D3D12_SHADER_VISIBILITY visibility,
     return true;
   }
   const auto& stage = m_Stages[visibility];
-  return stage && IsUsedByStage(*stage, type, space, baseRegister, numRegisters);
+  return stage && (stages & (1u << visibility)) &&
+         IsUsedByStage(*stage, type, space, baseRegister, numRegisters);
 }
 
 bool PipelineShaderBindings::IsAccelerationStructure(D3D12_SHADER_VISIBILITY visibility,

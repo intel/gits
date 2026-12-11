@@ -50,6 +50,19 @@ public:
   void ExecuteIndirect(const ExecuteIndirectState& executeIndirect) {
     m_ExecuteIndirect = executeIndirect;
   }
+  // Descriptors accessed by the shaders of the command the state is dumped for
+  void SetShaderAccesses(std::shared_ptr<ShaderAccesses> accesses) {
+    m_ShaderAccesses = std::move(accesses);
+  }
+  ObjectKey GetRootSignatureKey() const {
+    return m_RootSignatureKey;
+  }
+  const D3D12_ROOT_SIGNATURE_DESC2* GetRootSignatureDesc() const {
+    return m_RootSignatureDesc;
+  }
+  const PipelineBindingState& GetBindingState() const {
+    return m_BindingState;
+  }
   void DumpState(const std::wstring& dumpDir);
   void SetRootSignature(ObjectKey rootSignatureKey, D3D12_ROOT_SIGNATURE_DESC2* desc);
   void IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndexBufferCommand& c);
@@ -128,6 +141,7 @@ private:
   };
   std::optional<DrawIndexedInstancedCommand> m_DrawIndexedInstanced;
   std::optional<ExecuteIndirectState> m_ExecuteIndirect;
+  std::shared_ptr<ShaderAccesses> m_ShaderAccesses;
 };
 
 } // namespace DirectX

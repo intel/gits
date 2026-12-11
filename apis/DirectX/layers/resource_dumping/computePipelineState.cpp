@@ -67,25 +67,28 @@ void ComputePipelineState::SetComputeRoot32BitConstants(
 void ComputePipelineState::SetComputeRootConstantBufferView(
     ID3D12GraphicsCommandListSetComputeRootConstantBufferViewCommand& c) {
   m_BindingState.SetConstantBufferView(c.m_RootParameterIndex.Value,
-                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
+                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset,
+                                       c.m_BufferLocation.Value);
 }
 
 void ComputePipelineState::SetComputeRootUnorderedAccessView(
     ID3D12GraphicsCommandListSetComputeRootUnorderedAccessViewCommand& c) {
   m_BindingState.SetUnorderedAccessView(c.m_RootParameterIndex.Value,
-                                        c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
+                                        c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset,
+                                        c.m_BufferLocation.Value);
 }
 
 void ComputePipelineState::SetComputeRootShaderResourceView(
     ID3D12GraphicsCommandListSetComputeRootShaderResourceViewCommand& c) {
   m_BindingState.SetShaderResourceView(c.m_RootParameterIndex.Value,
-                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
+                                       c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset,
+                                       c.m_BufferLocation.Value);
 }
 
 void ComputePipelineState::SetComputeRootDescriptorTable(
     ID3D12GraphicsCommandListSetComputeRootDescriptorTableCommand& c) {
   m_BindingState.SetDescriptorTable(c.m_RootParameterIndex.Value, c.m_BaseDescriptor.InterfaceKey,
-                                    c.m_BaseDescriptor.Index);
+                                    c.m_BaseDescriptor.Index, c.m_BaseDescriptor.Value);
 }
 
 const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
@@ -156,7 +159,7 @@ std::vector<UavView> ComputePipelineState::GetUAVs() {
 
 void ComputePipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
-  m_BindingState.DumpState(stream, GetShaderBindings());
+  m_BindingState.DumpState(stream, GetShaderBindings(), m_ShaderAccesses.get());
 
   stream << "\n";
   DumpRootSignature(stream);
@@ -181,13 +184,14 @@ void ComputePipelineState::DumpDispatchRaysState(std::ofstream& stream) {
   const PipelineShaderBindings* usedBindings = GetStateObjectBindings();
 
   stream << "\n";
-  m_BindingState.DumpState(stream, usedBindings);
+  m_BindingState.DumpState(stream, usedBindings, m_ShaderAccesses.get());
 
   stream << "\n";
   DumpRootSignature(stream);
 
   stream << "\n";
-  DumpShaderTables(stream, *m_DispatchRays, m_StateObject.get(), m_BindingState, usedBindings);
+  DumpShaderTables(stream, *m_DispatchRays, m_StateObject.get(), m_BindingState, usedBindings,
+                   m_ShaderAccesses.get());
 
   stream << "\n";
   if (m_StateObject) {

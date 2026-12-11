@@ -972,15 +972,24 @@ Configuration:
               - Name: commandKeys
                 Type: std::string
                 Default: ""
-                Description: Comma separated list of command keys of draws, dispatches, DispatchRays and ExecuteIndirect calls
+                Description: Comma separated list of command keys of draws, dispatches, dispatch rays and execute indirect calls
               - Name: disassembleShaders
                 Type: bool
-                Default: false
+                Default: true
                 Description: Whether dump disassembled shaders
               - Name: dumpOnlyUsedBindings
                 Type: bool
                 Default: true
                 Description: Dump only bindings referenced by pipeline shaders (based on shader reflection)
+              - Name: instrumentShaders
+                Type: bool
+                Default: true
+                Description:
+                  Run the dumped draws, dispatches and dispatch rays with instrumented shaders to find out which
+                  descriptors of unbounded ranges, dynamically indexed arrays and directly indexed descriptor heaps
+                  they access. Needs DXIL shaders and Windows Developer Mode. A state object is created again
+                  with instrumented shaders for the dispatch rays that use it, which takes as long as its
+                  creation
           - Name: RaytracingDump
             Type: Group
             Options:

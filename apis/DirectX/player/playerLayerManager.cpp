@@ -74,6 +74,8 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   Layer* renderTargetsDumpLayer = m_ResourceDumpingLayerGroup.GetLayer("RenderTargetsDump");
   Layer* dispatchOutputsDumpLayer = m_ResourceDumpingLayerGroup.GetLayer("DispatchOutputsDump");
   Layer* pipelineStateDumpLayer = m_ResourceDumpingLayerGroup.GetLayer("PipelineStateDump");
+  Layer* pipelineStateInstrumentationLayer =
+      m_ResourceDumpingLayerGroup.GetLayer("PipelineStateInstrumentation");
   Layer* accelerationStructuresDumpLayer =
       m_ResourceDumpingLayerGroup.GetLayer("AccelerationStructuresDump");
   Layer* rootSignatureDumpLayer = m_ResourceDumpingLayerGroup.GetLayer("RootSignatureDump");
@@ -166,6 +168,9 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   enablePreLayer(gpuPatchLayer.get());
   enablePreLayer(addressPinningLayer);
   enablePreLayer(replayCustomizationLayer.get());
+  // After the layers that replace the shader tables of DispatchRays by the copies patched for
+  // the replay, as it replaces the shader identifiers in the copies.
+  enablePreLayer(pipelineStateInstrumentationLayer);
   enablePreLayer(raytracingAssertionsLayer);
   enablePreLayer(screenshotsLayer);
   enablePreLayer(debugInfoLayer.get());

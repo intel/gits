@@ -11,8 +11,11 @@
 #include "resourceDump.h"
 #include "pipelineStateExecuteIndirectDump.h"
 #include "pipelineStateDispatchRaysDump.h"
+#include "shaderAccessInstrumentation.h"
 
 #include <memory>
+#include <vector>
+#include <wrl/client.h>
 
 namespace gits {
 namespace DirectX {
@@ -37,6 +40,13 @@ public:
                                                        UINT64 offset,
                                                        UINT64 size,
                                                        BarrierState bufferState);
+  // Reads back the whole buffer instrumented shaders recorded their accesses into. The buffer
+  // and the objects the instrumented command uses are kept alive until it is read back.
+  void StageShaderAccesses(ID3D12GraphicsCommandList* commandList,
+                           ID3D12Resource* buffer,
+                           BarrierState bufferState,
+                           std::shared_ptr<ShaderAccesses> accesses,
+                           std::vector<Microsoft::WRL::ComPtr<IUnknown>> keepAlive);
 
 private:
   struct ArgumentsDumpInfo : public DumpInfo {
@@ -48,10 +58,16 @@ private:
   struct ShaderTableDumpInfo : public DumpInfo {
     std::shared_ptr<ShaderTableContent> Content;
   };
+  struct ShaderAccessesDumpInfo : public DumpInfo {
+    Microsoft::WRL::ComPtr<ID3D12Resource> Buffer;
+    std::vector<Microsoft::WRL::ComPtr<IUnknown>> KeepAlive;
+    std::shared_ptr<ShaderAccesses> Accesses;
+  };
 
   void DumpStagedResource(DumpInfo& dumpInfo) override;
   void ReadArguments(ArgumentsDumpInfo& info);
   void ReadShaderTable(ShaderTableDumpInfo& info);
+  void ReadShaderAccesses(ShaderAccessesDumpInfo& info);
 };
 
 } // namespace DirectX

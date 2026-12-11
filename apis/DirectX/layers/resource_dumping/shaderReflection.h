@@ -40,6 +40,8 @@ struct ShaderBindings {
 
 // Results are cached by bytecode hash
 std::shared_ptr<const ShaderBindings> ReflectShaderBindings(const D3D12_SHADER_BYTECODE& bytecode);
+// Bindings of all the functions of a DXIL library
+std::shared_ptr<const ShaderBindings> ReflectLibraryBindings(const D3D12_SHADER_BYTECODE& bytecode);
 
 void ReleaseShaderReflection();
 
@@ -55,12 +57,15 @@ public:
   // DXIL libraries of a raytracing state object - bindings of all their functions are used
   void SetLibraries(const std::vector<D3D12_SHADER_BYTECODE>& libraries);
 
+  // stages - bit per stage to check, indexed by D3D12_SHADER_VISIBILITY (bit 0 is the compute
+  // shader or the DXIL libraries)
   bool IsRangeUsed(D3D12_SHADER_VISIBILITY visibility,
                    D3D12_DESCRIPTOR_RANGE_TYPE type,
                    unsigned space,
                    unsigned baseRegister,
                    unsigned numRegisters,
-                   bool fromDescriptorTable) const;
+                   bool fromDescriptorTable,
+                   unsigned stages = UINT_MAX) const;
   // SM6.6 ResourceDescriptorHeap / SamplerDescriptorHeap access - used descriptors are unknown
   bool UsesDirectHeapIndexing(bool sampler) const;
   // stages with failed reflection - all bindings visible to them are treated as used
@@ -69,8 +74,9 @@ public:
               D3D12_DESCRIPTOR_RANGE_TYPE type,
               unsigned space,
               unsigned shaderRegister,
-              bool fromDescriptorTable) const {
-    return IsRangeUsed(visibility, type, space, shaderRegister, 1, fromDescriptorTable);
+              bool fromDescriptorTable,
+              unsigned stages = UINT_MAX) const {
+    return IsRangeUsed(visibility, type, space, shaderRegister, 1, fromDescriptorTable, stages);
   }
   // true if a reflected shader declares a RaytracingAccelerationStructure at the SRV register
   bool IsAccelerationStructure(D3D12_SHADER_VISIBILITY visibility,

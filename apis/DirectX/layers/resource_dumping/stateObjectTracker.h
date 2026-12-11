@@ -83,6 +83,8 @@ public:
   std::optional<std::wstring> GetExportName(
       const ShaderIdentifier& identifier,
       const std::unordered_set<ObjectKey>& preferredStateObjects) const;
+  // Names of the exports shader identifiers were retrieved for, of all the state objects
+  std::vector<std::wstring> GetExportNames() const;
 
 private:
   struct ShaderExport {

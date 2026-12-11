@@ -27,55 +27,179 @@ void PipelineBindingState::SetRootSignature(D3D12_ROOT_SIGNATURE_DESC2* desc) {
 
 void PipelineBindingState::SetDescriptorTable(unsigned parameterIndex,
                                               ObjectKey descriptorHeapKey,
-                                              unsigned descriptorHeapIndex) {
+                                              unsigned descriptorHeapIndex,
+                                              D3D12_GPU_DESCRIPTOR_HANDLE baseDescriptor) {
   Binding& binding = m_Bindings[parameterIndex];
   binding.Type = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
   binding.DescriptorTable.DescriptorHeapKey = descriptorHeapKey;
   binding.DescriptorTable.DescriptorHeapIndex = descriptorHeapIndex;
+  binding.BaseDescriptor = baseDescriptor;
+}
+
+void PipelineBindingState::SetConstantValues(Binding& binding,
+                                             const unsigned* data,
+                                             unsigned offset,
+                                             unsigned size) {
+  if (binding.Type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
+    binding.Constants.clear();
+    binding.ConstantsSet.clear();
+  }
+  binding.Type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  if (!data || !size) {
+    return;
+  }
+  const size_t end = static_cast<size_t>(offset) + size;
+  if (end > binding.Constants.size()) {
+    binding.Constants.resize(end);
+    binding.ConstantsSet.resize(end, false);
+  }
+  std::copy_n(data, size, binding.Constants.begin() + offset);
+  std::fill_n(binding.ConstantsSet.begin() + offset, size, true);
 }
 
 void PipelineBindingState::SetConstant(unsigned parameterIndex, unsigned data, unsigned offset) {
-  Binding& binding = m_Bindings[parameterIndex];
-  binding.Type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  SetConstantValues(m_Bindings[parameterIndex], &data, offset, 1);
 }
 
 void PipelineBindingState::SetConstants(unsigned parameterIndex,
                                         unsigned* data,
                                         unsigned offset,
                                         unsigned size) {
-  Binding& binding = m_Bindings[parameterIndex];
-  binding.Type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  SetConstantValues(m_Bindings[parameterIndex], data, offset, size);
 }
 
 void PipelineBindingState::SetConstantBufferView(unsigned parameterIndex,
                                                  ObjectKey resourceKey,
-                                                 unsigned resourceOffset) {
+                                                 unsigned resourceOffset,
+                                                 D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) {
   Binding& binding = m_Bindings[parameterIndex];
   binding.Type = D3D12_ROOT_PARAMETER_TYPE_CBV;
   binding.Descriptor.ResourceKey = resourceKey;
   binding.Descriptor.ResourceOffset = resourceOffset;
+  binding.BufferLocation = bufferLocation;
 }
 
 void PipelineBindingState::SetUnorderedAccessView(unsigned parameterIndex,
                                                   ObjectKey resourceKey,
-                                                  unsigned resourceOffset) {
+                                                  unsigned resourceOffset,
+                                                  D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) {
   Binding& binding = m_Bindings[parameterIndex];
   binding.Type = D3D12_ROOT_PARAMETER_TYPE_UAV;
   binding.Descriptor.ResourceKey = resourceKey;
   binding.Descriptor.ResourceOffset = resourceOffset;
+  binding.BufferLocation = bufferLocation;
 }
 
 void PipelineBindingState::SetShaderResourceView(unsigned parameterIndex,
                                                  ObjectKey resourceKey,
-                                                 unsigned resourceOffset) {
+                                                 unsigned resourceOffset,
+                                                 D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) {
   Binding& binding = m_Bindings[parameterIndex];
   binding.Type = D3D12_ROOT_PARAMETER_TYPE_SRV;
   binding.Descriptor.ResourceKey = resourceKey;
   binding.Descriptor.ResourceOffset = resourceOffset;
+  binding.BufferLocation = bufferLocation;
+}
+
+void PipelineBindingState::Apply(ID3D12GraphicsCommandList* commandList, bool compute) const {
+  if (!m_RootSignatureDesc) {
+    return;
+  }
+  for (const auto& [parameterIndex, binding] : m_Bindings) {
+    // Arguments set for a parameter of another type are invalid for the root signature
+    if (parameterIndex >= m_RootSignatureDesc->NumParameters ||
+        m_RootSignatureDesc->pParameters[parameterIndex].ParameterType != binding.Type) {
+      continue;
+    }
+    switch (binding.Type) {
+    case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE:
+      if (compute) {
+        commandList->SetComputeRootDescriptorTable(parameterIndex, binding.BaseDescriptor);
+      } else {
+        commandList->SetGraphicsRootDescriptorTable(parameterIndex, binding.BaseDescriptor);
+      }
+      break;
+    case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
+      // Contiguous ranges are set, so that constants never set stay untouched
+      unsigned offset = 0;
+      const unsigned size = static_cast<unsigned>(binding.Constants.size());
+      while (offset < size) {
+        if (!binding.ConstantsSet[offset]) {
+          ++offset;
+          continue;
+        }
+        const unsigned start = offset;
+        while (offset < size && binding.ConstantsSet[offset]) {
+          ++offset;
+        }
+        if (compute) {
+          commandList->SetComputeRoot32BitConstants(parameterIndex, offset - start,
+                                                    binding.Constants.data() + start, start);
+        } else {
+          commandList->SetGraphicsRoot32BitConstants(parameterIndex, offset - start,
+                                                     binding.Constants.data() + start, start);
+        }
+      }
+    } break;
+    case D3D12_ROOT_PARAMETER_TYPE_CBV:
+      if (compute) {
+        commandList->SetComputeRootConstantBufferView(parameterIndex, binding.BufferLocation);
+      } else {
+        commandList->SetGraphicsRootConstantBufferView(parameterIndex, binding.BufferLocation);
+      }
+      break;
+    case D3D12_ROOT_PARAMETER_TYPE_SRV:
+      if (compute) {
+        commandList->SetComputeRootShaderResourceView(parameterIndex, binding.BufferLocation);
+      } else {
+        commandList->SetGraphicsRootShaderResourceView(parameterIndex, binding.BufferLocation);
+      }
+      break;
+    case D3D12_ROOT_PARAMETER_TYPE_UAV:
+      if (compute) {
+        commandList->SetComputeRootUnorderedAccessView(parameterIndex, binding.BufferLocation);
+      } else {
+        commandList->SetGraphicsRootUnorderedAccessView(parameterIndex, binding.BufferLocation);
+      }
+      break;
+    default:
+      break;
+    }
+  }
+}
+
+bool PipelineBindingState::GetDescriptorTable(unsigned parameterIndex,
+                                              ObjectKey& descriptorHeapKey,
+                                              unsigned& descriptorHeapIndex) const {
+  auto it = m_Bindings.find(parameterIndex);
+  if (it == m_Bindings.end() || it->second.Type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
+    return false;
+  }
+  descriptorHeapKey = it->second.DescriptorTable.DescriptorHeapKey;
+  descriptorHeapIndex = it->second.DescriptorTable.DescriptorHeapIndex;
+  return true;
+}
+
+unsigned PipelineBindingState::GetRangeOffset(const D3D12_ROOT_PARAMETER1& rootParameter,
+                                              unsigned rangeIndex) {
+  unsigned offset = 0;
+  for (unsigned i = 0; i <= rangeIndex && i < rootParameter.DescriptorTable.NumDescriptorRanges;
+       ++i) {
+    const D3D12_DESCRIPTOR_RANGE1& range = rootParameter.DescriptorTable.pDescriptorRanges[i];
+    if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
+      offset = range.OffsetInDescriptorsFromTableStart;
+    }
+    if (i < rangeIndex && range.NumDescriptors != UINT_MAX) {
+      offset += range.NumDescriptors;
+    }
+  }
+  return offset;
 }
 
 void PipelineBindingState::DumpState(std::ofstream& stream,
-                                     const PipelineShaderBindings* usedBindings) {
+                                     const PipelineShaderBindings* usedBindings,
+                                     const ShaderAccesses* accesses) {
+  const bool tracked = accesses && accesses->IsAvailable();
   const std::string unreflectedStages =
       usedBindings ? usedBindings->GetUnreflectedStages() : std::string{};
   stream << "Bindings";
@@ -90,11 +214,41 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
       stream << "\tShader reflection failed for " << unreflectedStages
              << " - all bindings visible to these stages are dumped\n";
     }
-    if (usedBindings->UsesDirectHeapIndexing(false)) {
-      stream << "\tShaders access ResourceDescriptorHeap directly - used descriptors unknown\n";
+    // With the accesses recorded, directly indexed descriptor heaps are dumped below
+    if (!tracked) {
+      if (usedBindings->UsesDirectHeapIndexing(false)) {
+        stream << "\tShaders access ResourceDescriptorHeap directly - used descriptors unknown\n";
+      }
+      if (usedBindings->UsesDirectHeapIndexing(true)) {
+        stream << "\tShaders access SamplerDescriptorHeap directly - used descriptors unknown\n";
+      }
     }
-    if (usedBindings->UsesDirectHeapIndexing(true)) {
-      stream << "\tShaders access SamplerDescriptorHeap directly - used descriptors unknown\n";
+  }
+  if (accesses) {
+    if (!accesses->Error.empty()) {
+      stream << "\tShaders not instrumented - " << accesses->Error
+             << " - accessed descriptors unknown\n";
+    } else if (!tracked) {
+      stream << "\tAccesses recorded by instrumented shaders not read back - accessed descriptors "
+                "unknown\n";
+    } else {
+      stream << "\tDescriptors accessed by "
+             << accesses->GetStageNames(accesses->GetTrackedStages())
+             << " recorded by instrumented shaders"
+             << (usedBindings ? " - only accessed descriptors are dumped\n" : "\n");
+      for (unsigned stage = 0; stage < accesses->Stages.size(); ++stage) {
+        const ShaderAccesses::Stage& info = accesses->Stages[stage];
+        if (info.Present && !info.Instrumented) {
+          stream << "\tShader instrumentation failed for " << accesses->GetStageNames(1u << stage)
+                 << " - " << info.Error << " - descriptors accessed by this stage unknown\n";
+        }
+      }
+      for (const std::string& note : accesses->Notes) {
+        stream << "\t" << note << " - descriptors accessed by its shaders unknown\n";
+      }
+      if (accesses->HasOutOfRangeRegisterAccess()) {
+        stream << "\tShaders accessed descriptors out of the bound ranges\n";
+      }
     }
   }
   if (!m_RootSignatureDesc) {
@@ -110,6 +264,21 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
         continue;
       }
 
+      // Access of a root descriptor or of root constants
+      auto dumpAccess = [&](D3D12_DESCRIPTOR_RANGE_TYPE type, unsigned space,
+                            unsigned shaderRegister) {
+        if (!tracked) {
+          return;
+        }
+        const D3D12_SHADER_VISIBILITY visibility = rootParameter.ShaderVisibility;
+        ShaderAccess access = accesses->GetAccess(visibility, type, space, shaderRegister);
+        if (access) {
+          stream << " " << accesses->ToString(access);
+        } else if (!accesses->GetUntrackedStages(visibility)) {
+          stream << " not accessed";
+        }
+      };
+
       stream << "\tBinding[" << parameterIndex << "] " << toStr(rootParameter.ParameterType);
 
       Binding& binding = it->second;
@@ -118,7 +287,8 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
         stream << " descriptorHeap O" << binding.DescriptorTable.DescriptorHeapKey << " baseIndex "
                << binding.DescriptorTable.DescriptorHeapIndex << "\n";
         DumpDescriptorTable(stream, rootParameter, binding.DescriptorTable.DescriptorHeapKey,
-                            binding.DescriptorTable.DescriptorHeapIndex, usedBindings, "\t\t");
+                            binding.DescriptorTable.DescriptorHeapIndex, usedBindings, "\t\t",
+                            accesses);
       } else if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_CBV ||
                  rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_SRV ||
                  rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_UAV) {
@@ -129,14 +299,94 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
           stream << " TLAS";
         }
         stream << " resource O" << binding.Descriptor.ResourceKey << " offset "
-               << binding.Descriptor.ResourceOffset << "\n";
+               << binding.Descriptor.ResourceOffset;
+        D3D12_DESCRIPTOR_RANGE_TYPE type = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+        if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_SRV) {
+          type = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        } else if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_UAV) {
+          type = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        }
+        dumpAccess(type, rootParameter.Descriptor.RegisterSpace,
+                   rootParameter.Descriptor.ShaderRegister);
+        stream << "\n";
       } else if (D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
         GITS_ASSERT(binding.Type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS);
+        dumpAccess(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, rootParameter.Constants.RegisterSpace,
+                   rootParameter.Constants.ShaderRegister);
         stream << "\n";
       } else {
         stream << "\n";
       }
     }
+  }
+  if (tracked) {
+    DumpHeapAccesses(stream, *accesses, false);
+    DumpHeapAccesses(stream, *accesses, true);
+  }
+}
+
+void PipelineBindingState::DumpHeapAccesses(std::ofstream& stream,
+                                            const ShaderAccesses& accesses,
+                                            bool sampler) {
+  const char* name = sampler ? "SamplerDescriptorHeap" : "ResourceDescriptorHeap";
+  const unsigned stages = accesses.GetHeapIndexingStages(sampler);
+  if (!stages) {
+    if (sampler ? accesses.SamplerHeapDirectlyIndexed : accesses.ResourceHeapDirectlyIndexed) {
+      stream << "\t" << name << " not indexed directly by shaders\n";
+    }
+    return;
+  }
+  const ObjectKey heapKey = sampler ? accesses.SamplerHeapKey : accesses.ResourceHeapKey;
+  const std::string stageNames = " (" + accesses.GetStageNames(stages) + ")\n";
+  if (!heapKey) {
+    stream << "\t" << name << " indexed directly - no descriptor heap set, accessed descriptors "
+           << "unknown" << stageNames;
+    return;
+  }
+  stream << "\t" << name << " indexed directly - descriptorHeap O" << heapKey << stageNames;
+
+  const unsigned untrackedStages =
+      stages & accesses.GetUntrackedStages(D3D12_SHADER_VISIBILITY_ALL);
+  if (untrackedStages) {
+    stream << "\t\tDescriptors accessed by " << accesses.GetUntrackedNames(untrackedStages)
+           << " unknown\n";
+  }
+  const unsigned outOfHeapStages = accesses.GetOutOfHeapStages(sampler);
+  if (outOfHeapStages) {
+    stream << "\t\tDescriptors out of the descriptor heap accessed ("
+           << accesses.GetStageNames(outOfHeapStages) << ")\n";
+  }
+  for (const auto& [index, access] : accesses.GetHeapAccesses(sampler)) {
+    std::string annotation = " " + accesses.ToString(access);
+    if (!sampler) {
+      // Shaders can use a descriptor as a view of another type than it is created with
+      DescriptorHeapTracker::Descriptor* descriptor =
+          m_DescriptorService.GetDescriptor(heapKey, index);
+      const char* created{};
+      unsigned createdAs{};
+      if (descriptor) {
+        switch (descriptor->Type) {
+        case DescriptorHeapTracker::Descriptor::DescriptorType::SRV:
+          created = "SRV";
+          createdAs = 1u << D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+          break;
+        case DescriptorHeapTracker::Descriptor::DescriptorType::UAV:
+          created = "UAV";
+          createdAs = 1u << D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+          break;
+        case DescriptorHeapTracker::Descriptor::DescriptorType::CBV:
+          created = "CBV";
+          createdAs = 1u << D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+          break;
+        default:
+          break;
+        }
+      }
+      if (created && (access.UsedAs & ~createdAs)) {
+        annotation += std::string(" - created as ") + created;
+      }
+    }
+    DumpDescriptor(stream, heapKey, index, sampler, "\t\t", annotation);
   }
 }
 
@@ -187,94 +437,136 @@ void PipelineBindingState::DumpDescriptorTable(std::ofstream& stream,
                                                ObjectKey descriptorHeapKey,
                                                unsigned descriptorHeapIndex,
                                                const PipelineShaderBindings* usedBindings,
-                                               const std::string& indent) {
+                                               const std::string& indent,
+                                               const ShaderAccesses* accesses,
+                                               bool anyShaderRecord) {
   const D3D12_SHADER_VISIBILITY visibility = rootParameter.ShaderVisibility;
   const std::string descriptorIndent = indent + "\t";
-  const std::string viewIndent = descriptorIndent + "\t";
+  const bool tracked = accesses && accesses->IsAvailable();
+  // Stages which can use the descriptors without their accesses being recorded
+  const unsigned untrackedStages = tracked ? accesses->GetUntrackedStages(visibility) : 0;
 
   unsigned index = descriptorHeapIndex;
   for (unsigned rangeIndex = 0; rangeIndex < rootParameter.DescriptorTable.NumDescriptorRanges;
        ++rangeIndex) {
     const D3D12_DESCRIPTOR_RANGE1& range =
         rootParameter.DescriptorTable.pDescriptorRanges[rangeIndex];
+    const bool sampler = range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+    if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
+      index = range.OffsetInDescriptorsFromTableStart + descriptorHeapIndex;
+    }
+    const unsigned rangeStart = index;
+    if (range.NumDescriptors != UINT_MAX) {
+      index += range.NumDescriptors;
+    }
     if (usedBindings &&
         !usedBindings->IsRangeUsed(visibility, range.RangeType, range.RegisterSpace,
                                    range.BaseShaderRegister, range.NumDescriptors, true)) {
-      if (range.NumDescriptors != UINT_MAX) {
-        if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
-          index = range.OffsetInDescriptorsFromTableStart + descriptorHeapIndex;
-        }
-        index += range.NumDescriptors;
-      }
       continue;
     }
     stream << indent << "Range[" << rangeIndex << "] " << toStr(range.RangeType);
     if (range.NumDescriptors == UINT_MAX) {
       stream << " UNBOUNDED\n";
+      if (!tracked) {
+        continue;
+      }
+      if (untrackedStages) {
+        stream << descriptorIndent << "Descriptors accessed by "
+               << accesses->GetUntrackedNames(untrackedStages) << " unknown\n";
+      }
+      for (const auto& [shaderRegister, access] : accesses->GetAccesses(
+               visibility, range.RangeType, range.RegisterSpace, range.BaseShaderRegister)) {
+        DumpDescriptor(stream, descriptorHeapKey,
+                       rangeStart + (shaderRegister - range.BaseShaderRegister), sampler,
+                       descriptorIndent, " " + accesses->ToString(access, anyShaderRecord));
+      }
       continue;
     }
     stream << " num " << range.NumDescriptors << "\n";
-    if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
-      index = range.OffsetInDescriptorsFromTableStart + descriptorHeapIndex;
+    for (unsigned i = 0; i < range.NumDescriptors; ++i) {
+      const unsigned shaderRegister = range.BaseShaderRegister + i;
+      std::string annotation;
+      if (tracked) {
+        ShaderAccess access =
+            accesses->GetAccess(visibility, range.RangeType, range.RegisterSpace, shaderRegister);
+        if (access) {
+          annotation = " " + accesses->ToString(access, anyShaderRecord);
+        } else if (usedBindings &&
+                   (!untrackedStages ||
+                    !usedBindings->IsUsed(visibility, range.RangeType, range.RegisterSpace,
+                                          shaderRegister, true, untrackedStages))) {
+          // Neither accessed nor referenced by a shader whose accesses are not recorded
+          continue;
+        }
+      } else if (usedBindings && !usedBindings->IsUsed(visibility, range.RangeType,
+                                                       range.RegisterSpace, shaderRegister, true)) {
+        continue;
+      }
+      DumpDescriptor(stream, descriptorHeapKey, rangeStart + i, sampler, descriptorIndent,
+                     annotation);
     }
-    for (unsigned i = 0; i < range.NumDescriptors; ++i, ++index) {
-      if (usedBindings && !usedBindings->IsUsed(visibility, range.RangeType, range.RegisterSpace,
-                                                range.BaseShaderRegister + i, true)) {
-        continue;
-      }
-      DescriptorHeapTracker::Descriptor* descriptor =
-          m_DescriptorService.GetDescriptor(descriptorHeapKey, index);
-      if (range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) {
-        stream << descriptorIndent << "Sampler " << index << "\n";
-        if (descriptor && descriptor->IsDesc) {
-          stream << viewIndent;
-          DumpSampler(stream, descriptor->SamplerDesc);
-          stream << "\n";
-        }
-        continue;
-      }
-      if (!descriptor) {
-        continue;
-      }
-      // Acceleration structure views are created without a resource
-      const bool accelerationStructure =
-          descriptor->IsDesc &&
-          descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::SRV &&
-          descriptor->ShaderResourceViewDesc.ViewDimension ==
-              D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
-      if (accelerationStructure) {
-        if (!descriptor->RaytracingLocationKey) {
-          continue;
-        }
-        stream << descriptorIndent << "Descriptor " << index << " TLAS resource O"
-               << descriptor->RaytracingLocationKey << " offset "
-               << descriptor->RaytracingLocationOffset << "\n";
-      } else {
-        if (!descriptor->ResourceKey) {
-          continue;
-        }
-        stream << descriptorIndent << "Descriptor " << index << " resource O"
-               << descriptor->ResourceKey << "\n";
-        if (!descriptor->IsDesc) {
-          continue;
-        }
-      }
-      if (descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::SRV) {
-        stream << viewIndent;
-        DumpShaderResourceView(stream, descriptor->ShaderResourceViewDesc);
-        stream << "\n";
-      } else if (descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::UAV) {
-        if (descriptor->UavCounterResourceKey) {
-          stream << viewIndent << "UavCounter resource O" << descriptor->UavCounterResourceKey
-                 << "\n";
-        }
-        stream << viewIndent;
-        DumpUnorderedAccessView(stream, descriptor->UnorderedAccessViewDesc);
-        stream << "\n";
-      } else if (descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::CBV) {
-        stream << viewIndent << "C_B_V\n";
-      }
+  }
+}
+
+void PipelineBindingState::DumpDescriptor(std::ofstream& stream,
+                                          ObjectKey descriptorHeapKey,
+                                          unsigned descriptorHeapIndex,
+                                          bool sampler,
+                                          const std::string& indent,
+                                          const std::string& annotation) {
+  const std::string viewIndent = indent + "\t";
+  DescriptorHeapTracker::Descriptor* descriptor =
+      m_DescriptorService.GetDescriptor(descriptorHeapKey, descriptorHeapIndex);
+  if (sampler) {
+    stream << indent << "Sampler " << descriptorHeapIndex << annotation << "\n";
+    if (descriptor && descriptor->IsDesc) {
+      stream << viewIndent;
+      DumpSampler(stream, descriptor->SamplerDesc);
+      stream << "\n";
     }
+    return;
+  }
+  // Acceleration structure views are created without a resource
+  const bool accelerationStructure =
+      descriptor && descriptor->IsDesc &&
+      descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::SRV &&
+      descriptor->ShaderResourceViewDesc.ViewDimension ==
+          D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+  const ObjectKey resourceKey =
+      !descriptor
+          ? ObjectKey{}
+          : (accelerationStructure ? descriptor->RaytracingLocationKey : descriptor->ResourceKey);
+  if (!resourceKey) {
+    // Descriptors without a resource are dumped only if shaders accessed them
+    if (!annotation.empty()) {
+      stream << indent << "Descriptor " << descriptorHeapIndex << " without resource" << annotation
+             << "\n";
+    }
+    return;
+  }
+  if (accelerationStructure) {
+    stream << indent << "Descriptor " << descriptorHeapIndex << " TLAS resource O" << resourceKey
+           << " offset " << descriptor->RaytracingLocationOffset << annotation << "\n";
+  } else {
+    stream << indent << "Descriptor " << descriptorHeapIndex << " resource O" << resourceKey
+           << annotation << "\n";
+    if (!descriptor->IsDesc) {
+      return;
+    }
+  }
+  if (descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::SRV) {
+    stream << viewIndent;
+    DumpShaderResourceView(stream, descriptor->ShaderResourceViewDesc);
+    stream << "\n";
+  } else if (descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::UAV) {
+    if (descriptor->UavCounterResourceKey) {
+      stream << viewIndent << "UavCounter resource O" << descriptor->UavCounterResourceKey << "\n";
+    }
+    stream << viewIndent;
+    DumpUnorderedAccessView(stream, descriptor->UnorderedAccessViewDesc);
+    stream << "\n";
+  } else if (descriptor->Type == DescriptorHeapTracker::Descriptor::DescriptorType::CBV) {
+    stream << viewIndent << "C_B_V\n";
   }
 }
 

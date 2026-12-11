@@ -29,6 +29,8 @@ struct DumpContext {
   std::unordered_set<ObjectKey> StateObjectKeys;
   PipelineBindingState& BindingState;
   const PipelineShaderBindings* UsedBindings{};
+  // Set if the accesses of the shaders are recorded
+  const ShaderAccesses* Accesses{};
 };
 
 void DumpHex(std::ofstream& stream, UINT64 value, unsigned width) {
@@ -65,6 +67,25 @@ std::optional<DescriptorLocation> FindDescriptor(CapturePlayerDescriptorHandleSe
   };
   std::optional<DescriptorLocation> location = find(samplerHeapFirst);
   return location ? location : find(!samplerHeapFirst);
+}
+
+// Access through a local root argument that is not a descriptor table. All the shader records
+// share the register, so the access is of any of them.
+void DumpLocalRootArgumentAccess(std::ofstream& stream,
+                                 const DumpContext& context,
+                                 D3D12_DESCRIPTOR_RANGE_TYPE type,
+                                 unsigned space,
+                                 unsigned shaderRegister) {
+  if (!context.Accesses) {
+    return;
+  }
+  ShaderAccess access =
+      context.Accesses->GetAccess(D3D12_SHADER_VISIBILITY_ALL, type, space, shaderRegister);
+  if (access) {
+    stream << " " << context.Accesses->ToString(access, true);
+  } else if (!context.Accesses->GetUntrackedStages(D3D12_SHADER_VISIBILITY_ALL)) {
+    stream << " not accessed by any shader record";
+  }
 }
 
 // Local root arguments follow the shader identifier in root parameter order. Root constants take
@@ -105,6 +126,9 @@ void DumpLocalRootArguments(std::ofstream& stream,
           stream << " ";
           DumpHex(stream, value, 8);
         }
+        DumpLocalRootArgumentAccess(stream, context, D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
+                                    parameter.Constants.RegisterSpace,
+                                    parameter.Constants.ShaderRegister);
         stream << "\n";
       }
       continue;
@@ -126,6 +150,14 @@ void DumpLocalRootArguments(std::ofstream& stream,
       }
       stream << " resource ";
       DumpCaptureGpuAddress(stream, context.State.GpuAddressService, value);
+      D3D12_DESCRIPTOR_RANGE_TYPE type = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+      if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_SRV) {
+        type = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+      } else if (parameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_UAV) {
+        type = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+      }
+      DumpLocalRootArgumentAccess(stream, context, type, parameter.Descriptor.RegisterSpace,
+                                  parameter.Descriptor.ShaderRegister);
       stream << "\n";
       continue;
     }
@@ -147,7 +179,8 @@ void DumpLocalRootArguments(std::ofstream& stream,
     stream << " descriptorHeap O" << descriptor->HeapKey << " baseIndex " << descriptor->Index
            << "\n";
     context.BindingState.DumpDescriptorTable(stream, parameter, descriptor->HeapKey,
-                                             descriptor->Index, context.UsedBindings, "\t\t\t");
+                                             descriptor->Index, context.UsedBindings, "\t\t\t",
+                                             context.Accesses, true);
   }
 }
 
@@ -295,8 +328,14 @@ void DumpShaderTables(std::ofstream& stream,
                       const DispatchRaysState& state,
                       const StateObjectTracker::StateObject* stateObject,
                       PipelineBindingState& bindingState,
-                      const PipelineShaderBindings* usedBindings) {
+                      const PipelineShaderBindings* usedBindings,
+                      const ShaderAccesses* accesses) {
   DumpContext context{state, stateObject, {}, bindingState, usedBindings};
+  if (accesses && accesses->IsAvailable()) {
+    context.Accesses = accesses;
+    stream << "Accesses through local root arguments are recorded for all the shader records "
+              "together\n";
+  }
   if (stateObject) {
     stateObject->Visit([&context](const StateObjectTracker::StateObject& visited) {
       context.StateObjectKeys.insert(visited.Key);

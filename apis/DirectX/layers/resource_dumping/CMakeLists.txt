@@ -83,6 +83,12 @@ set(PIPELINE_STATE_DUMP_SRC
   ${SRC_DIR}/pipelineStateDispatchRaysDump.cpp
   ${SRC_DIR}/pipelineStateBufferReadback.h
   ${SRC_DIR}/pipelineStateBufferReadback.cpp
+  ${SRC_DIR}/pipelineStateInstrumentation.h
+  ${SRC_DIR}/pipelineStateInstrumentation.cpp
+  ${SRC_DIR}/pipelineStateInstrumentationLayer.h
+  ${SRC_DIR}/pipelineStateInstrumentationLayer.cpp
+  ${SRC_DIR}/stateObjectInstrumentation.h
+  ${SRC_DIR}/stateObjectInstrumentation.cpp
   ${SRC_DIR}/pipelineStateStreamDescDump.h
   ${SRC_DIR}/pipelineStateStreamDescDump.cpp
   ${SRC_DIR}/stateObjectTracker.h
@@ -93,6 +99,8 @@ set(PIPELINE_STATE_DUMP_SRC
   ${SRC_DIR}/shaderDisassembler.cpp
   ${SRC_DIR}/shaderReflection.h
   ${SRC_DIR}/shaderReflection.cpp
+  ${SRC_DIR}/shaderAccessInstrumentation.h
+  ${SRC_DIR}/shaderAccessInstrumentation.cpp
   ${SRC_DIR}/shaderDump.h
   ${SRC_DIR}/shaderDump.cpp
 )
