@@ -273,6 +273,40 @@ void Decode(const char* src, uint64_t& offset, ArrayOfArrays<T>& arg) {
   }
 }
 
+// ProgramBinariesArgument: the binaries as an ArrayOfArrays, then the program and the index
+// each one came from.
+
+inline uint64_t GetSize(const ProgramBinariesArgument& arg) {
+  uint64_t size = GetSize(static_cast<const ArrayOfArrays<uint8_t>&>(arg));
+  if (arg.HasValue) {
+    size += arg.Value.size() * (sizeof(GITSKey) + sizeof(uint32_t));
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ProgramBinariesArgument& arg) {
+  Encode(dest, offset, static_cast<const ArrayOfArrays<uint8_t>&>(arg));
+  if (!arg.HasValue) {
+    return;
+  }
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    const bool linked = i < arg.SourcePrograms.size() && i < arg.SourceIndices.size();
+    Encode(dest, offset, linked ? arg.SourcePrograms[i] : GITSKey{0});
+    Encode(dest, offset, linked ? arg.SourceIndices[i] : uint32_t{0});
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, ProgramBinariesArgument& arg) {
+  Decode(src, offset, static_cast<ArrayOfArrays<uint8_t>&>(arg));
+  arg.SourcePrograms.assign(arg.Value.size(), GITSKey{0});
+  arg.SourceIndices.assign(arg.Value.size(), 0);
+  arg.Replaced.assign(arg.Value.size(), false);
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    Decode(src, offset, arg.SourcePrograms[i]);
+    Decode(src, offset, arg.SourceIndices[i]);
+  }
+}
+
 // The count, then the names and values in 64 bits each, with `platformKey` in the place of
 // the platform.
 inline void EncodeContextProperties(char* dest,

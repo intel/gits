@@ -23,6 +23,7 @@ add_library(OpenCL_dispatch OBJECT
   extensionFunctions.cpp
   imageQuery.h
   makePluginDriver.h
+  programBinaryQuery.h
   realFunctions.h
 )
 add_dependencies(OpenCL_dispatch OpenCL_codegen)

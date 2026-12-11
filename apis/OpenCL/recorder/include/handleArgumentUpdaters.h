@@ -14,6 +14,7 @@
 #include "handleMapService.h"
 #include "kernelArgKindService.h"
 #include "log.h"
+#include "programBinaryService.h"
 #include "recorderWrappers.h"
 #include "referenceCountService.h"
 
@@ -101,6 +102,22 @@ inline void UpdateHandle(CaptureManager& manager, MemPropertiesArgument& arg) {
 // The buffer or image an image is made of.
 inline void UpdateHandle(CaptureManager& manager, ImageDescArgument& arg) {
   arg.MemObjectKey = GetHandleKey(manager, arg.Value.buffer);
+}
+
+// The programs the binaries came from (ProgramBinaryService), each binary for its device.
+inline void UpdateHandle(CaptureManager&, ProgramBinariesArgument& arg) {
+  arg.SourcePrograms.assign(arg.Value.size(), 0);
+  arg.SourceIndices.assign(arg.Value.size(), 0);
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    const std::vector<uint8_t>& binary = arg.Value[i].Data;
+    const GITSKey device =
+        i < arg.Devices.size() ? HandleMapService::Get().TryGetKey(arg.Devices[i]) : 0;
+    if (const auto source =
+            ProgramBinaryService::Get().Find(binary.data(), binary.size(), device)) {
+      arg.SourcePrograms[i] = source->Program;
+      arg.SourceIndices[i] = source->Index;
+    }
+  }
 }
 
 // The object of a clRelease* command. One whose creation was not observed and that no

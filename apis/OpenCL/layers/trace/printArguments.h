@@ -180,6 +180,23 @@ void PrintArgument(FastOStream& stream, const ArrayOfArrays<T>& argument) {
             [&](size_t index) { PrintArgument(stream, argument.Value[index]); });
 }
 
+// A binary that came from a program of the stream is followed by that program and the place
+// of the binary among those of its devices.
+inline void PrintArgument(FastOStream& stream, const ProgramBinariesArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintList(stream, argument.Value.size(), [&](size_t index) {
+    PrintArgument(stream, argument.Value[index]);
+    if (index < argument.SourcePrograms.size() && argument.SourcePrograms[index] != 0) {
+      stream << " from ";
+      PrintKey(stream, argument.SourcePrograms[index]);
+      stream << "[" << argument.SourceIndices[index] << "]";
+    }
+  });
+}
+
 inline void PrintArgument(FastOStream& stream, const ContextPropertiesArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

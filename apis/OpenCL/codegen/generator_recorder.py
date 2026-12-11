@@ -94,6 +94,29 @@ QUEUE_WAITS: frozenset[str] = frozenset({'clFinish'})
 # wrappers written by hand do the same, and so do those of QUEUE_WAITS.
 WAITING_COMMANDS: frozenset[str] = frozenset({'clWaitForEvents', 'clGetEventInfo'})
 
+# Commands that build a program again, which may change the binaries a query of it returns
+# (PROGRAM_BINARY_QUERIES), with the statement before the call, while which queries are not
+# kept, and the one after it, which forgets the binaries queries returned before unless the
+# driver rejected the call before it built anything.
+PROGRAM_BUILDS: dict[str, tuple[str, str]] = {
+    'clBuildProgram': ('ProgramBinariesBuilding(command.m_program);',
+                       'ProgramBinariesBuilt(command.m_program, command.m_Return.Value);'),
+    'clCompileProgram': ('ProgramBinariesBuilding(command.m_program);',
+                         'ProgramBinariesBuilt(command.m_program, command.m_Return.Value);'),
+}
+
+# Queries that give the application the binaries of a program, with the statement that keeps
+# what the recorder needs to tell them when the application creates a program from them
+# (ProgramBinariesArgument), and the statement before the call that tells whether a build changed
+# them in between. The second runs after a query that succeeded.
+PROGRAM_BINARY_QUERIES: dict[str, tuple[str, str]] = {
+    'clGetProgramInfo': (
+        'const uint64_t binariesGeneration = '
+        'ProgramBinariesGeneration(command.m_program, param_name);',
+        'ProgramBinariesQueried(command.m_program, binariesGeneration, param_name, '
+        'param_value_size, param_value);'),
+}
+
 
 def generated_wrapper_commands(
         commands: list[Command],
@@ -163,17 +186,16 @@ def _info_query_update(capture: CommandCapture, member: str) -> list[str]:
     return lines
 
 
-def wrapper_capture(command: Command, capture: CommandCapture,
-                    waits: bool = False) -> WrapperCapture:
+def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = False,
+                    binary_query: tuple[str, str] | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
-    is one of WAITING_COMMANDS."""
+    is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
     if command.name in BUILD_OPTION_COMMANDS:
         before.append(f'HoldIncludeDirectories("{command.name}", '
                       f'command.{member_name(BUILD_OPTION_COMMANDS[command.name])});')
-
     for argument in capture.arguments:
         name, metadata = argument.name, argument.pointer
         member = f'command.{member_name(name)}'
@@ -229,6 +251,13 @@ def wrapper_capture(command: Command, capture: CommandCapture,
         elif argument.kind == ArgumentKind.INFO_QUERY:
             target.extend(_info_query_update(capture, member))
 
+    # The program has its key only once the handles were looked up.
+    if command.name in PROGRAM_BUILDS:
+        before.append(PROGRAM_BUILDS[command.name][0])
+        after.append(PROGRAM_BUILDS[command.name][1])
+    if binary_query is not None:
+        before.append(binary_query[0])
+        after_success.append(binary_query[1])
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
         after.append(f'{_handle_update(value.role)}(manager, command.{member_name(RETURN)});')
@@ -261,6 +290,7 @@ def generate_recorder_files(
         custom_wrappers: frozenset[str] = CUSTOM_WRAPPER_COMMANDS,
         custom_wrappers_of_enabled: frozenset[str] = CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
         waiting_commands: frozenset[str] = WAITING_COMMANDS,
+        binary_queries: dict[str, tuple[str, str]] = PROGRAM_BINARY_QUERIES,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
@@ -268,7 +298,8 @@ def generate_recorder_files(
     `custom_wrappers` are the commands whose wrappers are written by hand,
     `custom_wrappers_of_enabled` those of them whose wrappers need their command enabled.
     `waiting_commands` are the commands that take their place in the stream when they
-    returned, which need a generated wrapper and their command enabled.
+    returned, `binary_queries` the queries of program binaries with their statements; both
+    need a generated wrapper and their command enabled.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -284,11 +315,16 @@ def generate_recorder_files(
     if not_recorded:
         raise ValueError(f'Waiting commands without a generated wrapper that records them: '
                          f'{", ".join(not_recorded)}')
+    not_recorded = sorted(set(binary_queries) - recorded)
+    if not_recorded:
+        raise ValueError(f'Queries of program binaries without a generated wrapper that records '
+                         f'them: {", ".join(not_recorded)}')
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
                commands=wrappers,
                captures={command.name: wrapper_capture(command, capture[command.name],
-                                                       command.name in waiting_commands)
+                                                       command.name in waiting_commands,
+                                                       binary_queries.get(command.name))
                          for command in wrappers if command.enabled})
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):

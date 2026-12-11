@@ -166,6 +166,31 @@ void TestArrayOfArrays(CoderTest& test) {
              EncodeArgument(ArrayOfArrays<char>(nullptr, 4, lengths)) == Bytes(ABSENT));
 }
 
+void TestProgramBinaries(CoderTest& test) {
+  const char* name = "program binaries";
+  const uint8_t binary[] = {7, 0, 9};
+  const uint8_t* binaries[] = {binary, nullptr};
+  const size_t lengths[] = {3, 0};
+  ProgramBinariesArgument arg(binaries, 2, lengths);
+  test.Check(name, "no binary came from a program before the recorder looked",
+             arg.SourcePrograms.empty());
+  test.Check(name, "a binary of no program names the program 0",
+             EncodeArgument(arg) == Bytes(PRESENT, uint64_t{2}, PRESENT, uint64_t{3}, uint8_t{7},
+                                          uint8_t{0}, uint8_t{9}, ABSENT, GITSKey{0}, uint32_t{0},
+                                          GITSKey{0}, uint32_t{0}));
+  arg.SourcePrograms = {12, 0};
+  arg.SourceIndices = {1, 0};
+  test.Check(name, "the program and the index follow the binaries",
+             EncodeArgument(arg) == Bytes(PRESENT, uint64_t{2}, PRESENT, uint64_t{3}, uint8_t{7},
+                                          uint8_t{0}, uint8_t{9}, ABSENT, GITSKey{12}, uint32_t{1},
+                                          GITSKey{0}, uint32_t{0}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<ProgramBinariesArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(ProgramBinariesArgument(nullptr, 2, lengths)) == Bytes(ABSENT));
+}
+
 void TestContextProperties(CoderTest& test) {
   const char* name = "context properties";
   const cl_platform_id platform = reinterpret_cast<cl_platform_id>(uintptr_t{0x4000});
@@ -741,6 +766,7 @@ int main(int argc, char** argv) {
   TestValuesAndHandles(test);
   TestArrays(test);
   TestArrayOfArrays(test);
+  TestProgramBinaries(test);
   TestContextProperties(test);
   TestMemProperties(test);
   TestBufferRegion(test);

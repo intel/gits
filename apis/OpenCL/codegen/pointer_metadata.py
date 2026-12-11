@@ -151,10 +151,13 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
         LengthSourceKind.CUSTOM, argument='ArrayOfArrays<char>',
         captured_with=('count', 'lengths'), consumes=('lengths',)),
     ('clCreateProgramWithBinary', 'device_list'): _in_array('num_devices'),
-    # A binary has the length the application gave, and no terminator.
+    # A binary has the length the application gave, and no terminator. One that a query of
+    # a program of the stream returned names that program and its device, the device the
+    # binary is passed for if the program has it (ProgramBinariesArgument).
     ('clCreateProgramWithBinary', 'binaries'): _in(
-        LengthSourceKind.CUSTOM, argument='ArrayOfArrays<uint8_t>',
-        captured_with=('num_devices', 'lengths'), consumes=('lengths',)),
+        LengthSourceKind.CUSTOM, argument='ProgramBinariesArgument',
+        captured_with=('num_devices', 'lengths', 'device_list'), consumes=('lengths',),
+        handles=True),
     # Whether the binary of each device loaded: the command reports it when it fails, too.
     ('clCreateProgramWithBinary', 'binary_status'): _out(
         LengthSourceKind.SIBLING_PARAM, length_param='num_devices', written_on_failure=True),

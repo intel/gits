@@ -63,6 +63,13 @@ bool Equal(const ArrayOfArrays<T>& a, const ArrayOfArrays<T>& b) {
   return true;
 }
 
+inline bool Equal(const ProgramBinariesArgument& a, const ProgramBinariesArgument& b) {
+  return Equal(static_cast<const ArrayOfArrays<uint8_t>&>(a),
+               static_cast<const ArrayOfArrays<uint8_t>&>(b)) &&
+         a.SourcePrograms == b.SourcePrograms && a.SourceIndices == b.SourceIndices &&
+         b.Replaced == std::vector<bool>(b.Value.size(), false);
+}
+
 // The list `encoded` with a zero in the place of the platform, which is how a decoded
 // list holds it.
 inline std::vector<cl_context_properties> WithoutPlatform(
@@ -282,6 +289,16 @@ public:
       for (ArrayArgument<T>& element : arg.Value) {
         Fill(element);
       }
+    }
+  }
+
+  // Binaries of which some came from a program and the others from none.
+  void Fill(ProgramBinariesArgument& arg) {
+    Fill(static_cast<ArrayOfArrays<uint8_t>&>(arg));
+    for (size_t i = 0; i < arg.Value.size(); ++i) {
+      const bool linked = Present();
+      arg.SourcePrograms.push_back(linked ? Next() | 1 : 0);
+      arg.SourceIndices.push_back(linked ? Number<uint32_t>() : 0);
     }
   }
 

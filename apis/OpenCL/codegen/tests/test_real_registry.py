@@ -51,8 +51,9 @@ from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
                               CUSTOM_RUNNER_COMMANDS, WAITING_QUERIES, generate_player_files,
                               runner_replay)
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
-                                WAITING_COMMANDS, generate_recorder_files,
-                                generated_wrapper_commands, wrapper_capture)
+                                PROGRAM_BINARY_QUERIES, WAITING_COMMANDS,
+                                generate_recorder_files, generated_wrapper_commands,
+                                wrapper_capture)
 from generator_types import type_declaration
 from info_query_metadata import INFO_QUERIES, QUERY_PARAMS, InfoValueKind
 from intermediates import Platform, TypeCategory
@@ -205,6 +206,57 @@ class RealRegistryTest(unittest.TestCase):
                          ('arrays_binaries.Lengths()', 'arrays_binaries.Pointers()',
                           'OutputPointer(command.m_binary_status, command.m_num_devices.Value)'))
         self.assertNotIn('DiscardOutput(command.m_binary_status);', replay.after_failure)
+
+    def test_a_binary_from_a_program_of_the_stream_is_replaced(self):
+        create = self.registry.command('clCreateProgramWithBinary')
+        capture = self.capture['clCreateProgramWithBinary']
+        binaries = next(a for a in capture.arguments if a.name == 'binaries')
+        self.assertEqual((binaries.kind, binaries.type),
+                         (ArgumentKind.CUSTOM, 'ProgramBinariesArgument'))
+        self.assertIn('UpdateHandle(manager, command.m_binaries);',
+                      wrapper_capture(create, capture).before_call)
+        # The recorder tells which of the devices with the same binary it came from.
+        self.assertIn('device_list', binaries.pointer.captured_with)
+        replay = runner_replay(create, capture)
+        self.assertIn('UpdateHandle(command.m_binaries);', replay.handle_updates)
+        self.assertEqual(replay.before_call, (
+            'ArrayPointers arrays_binaries(command.m_binaries);',
+            'const GITSKey recordedProgram = command.m_Return.Key;'))
+        self.assertEqual(replay.after_call[-2:], (
+            'ReportProgramBinaryResult(recordedProgram, command.m_Return.Value, '
+            'command.m_binaries, command.m_binary_status, command.m_errcode_ret);',
+            'UpdateCreatedHandle(command.m_Return);'))
+
+        query = self.registry.command('clGetProgramInfo')
+        capture = self.capture['clGetProgramInfo']
+        self.assertIn('KeepProgramBinaries(command.m_program, command.m_param_name.Value, '
+                      'command.m_param_value, command.m_Return.Value);',
+                      runner_replay(query, capture).after_call)
+        # A build marks the program by its key, which it has once looked up, and forgets its
+        # binaries after the call, by what the call returned.
+        for name in ('clBuildProgram', 'clCompileProgram'):
+            wrapper = wrapper_capture(self.registry.command(name), self.capture[name])
+            self.assertLess(wrapper.before_call.index('UpdateHandle(manager, command.m_program);'),
+                            wrapper.before_call.index('ProgramBinariesBuilding(command.m_program);'),
+                            name)
+            self.assertIn('ProgramBinariesBuilt(command.m_program, command.m_Return.Value);',
+                          wrapper.after_call, name)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+            self.assertIn(PROGRAM_BINARY_QUERIES['clGetProgramInfo'][0], wrappers)
+            self.assertIn(PROGRAM_BINARY_QUERIES['clGetProgramInfo'][1], wrappers)
+            self.assertEqual(wrappers.count('ProgramBinariesBuilding(command.m_program);'), 2)
+            self.assertEqual(wrappers.count(
+                'ProgramBinariesBuilt(command.m_program, command.m_Return.Value);'), 2)
+            with self.assertRaisesRegex(ValueError, 'take program binaries have no generated '
+                                                    'runner: clGetProgramInfo'):
+                generate_player_files(self.commands, self.capture, Path(directory),
+                                      {**CUSTOM_RUNNER_COMMANDS, 'clGetProgramInfo': 'test'})
+            with self.assertRaisesRegex(ValueError, 'Queries of program binaries without a '
+                                                    'generated wrapper'):
+                generate_recorder_files(self.commands, self.capture, Path(directory),
+                                        CUSTOM_WRAPPER_COMMANDS | {'clGetProgramInfo'})
 
     def test_a_sub_buffer_holds_a_reference_to_its_buffer(self):
         command = self.registry.command('clCreateSubBuffer')

@@ -9,6 +9,7 @@
 #include "handleArgumentUpdaters.h"
 #include "handleMapService.h"
 #include "kernelArgKindService.h"
+#include "programBinaryService.h"
 #include "referenceCountService.h"
 
 #include <atomic>
@@ -21,8 +22,9 @@
 
 // Tests what the recorder keeps about the objects of an application, without an OpenCL
 // driver and without a stream: the reference counts, the removal of the mapping of a handle
-// with its object, what a kernel argument takes, and the number of elements a command
-// wrote. The handles are made-up addresses; nothing reads through them.
+// with its object, what a kernel argument takes, the number of elements a command wrote,
+// and the program a binary came from. The handles are made-up addresses; nothing reads
+// through them.
 
 namespace gits::opencl {
 
@@ -332,6 +334,94 @@ void TestInteropContextProperties() {
   }
 }
 
+void TestProgramBinarySources() {
+  auto& binaries = ProgramBinaryService::Get();
+  const unsigned char first[] = {1, 2, 3, 4};
+  const unsigned char second[] = {5, 6, 7};
+  const unsigned char* const returned[] = {first, nullptr, second};
+  const size_t sizes[] = {sizeof(first), 9, sizeof(second)};
+  binaries.Queried(701, binaries.Generation(701), {}, returned, sizes, 3);
+  const auto found = binaries.Find(second, sizeof(second), 0);
+  Check("a binary a query returned names its program and its place",
+        found && found->Program == 701 && found->Index == 2);
+  Check("the same bytes with another size are another binary",
+        !binaries.Find(first, sizeof(first) - 1, 0));
+  const unsigned char copy[] = {1, 2, 3, 4};
+  Check("a binary is known by its bytes, not by its address",
+        binaries.Find(copy, sizeof(copy), 0).has_value());
+  const unsigned char rebuilt[] = {8, 9};
+  const unsigned char* const requeried[] = {rebuilt};
+  const size_t rebuiltSizes[] = {sizeof(rebuilt)};
+  binaries.Queried(701, binaries.Generation(701), {}, requeried, rebuiltSizes, 1);
+  Check("a later query of the program replaces the binary of each device it asks for",
+        !binaries.Find(first, sizeof(first), 0) && binaries.Find(rebuilt, sizeof(rebuilt), 0));
+  const auto kept = binaries.Find(second, sizeof(second), 0);
+  Check("a device a later query does not ask for keeps its binary",
+        kept && kept->Program == 701 && kept->Index == 2);
+  const unsigned char* const skipped[] = {nullptr, nullptr, nullptr};
+  binaries.Queried(701, binaries.Generation(701), {}, skipped, sizes, 3);
+  Check("a null pointer asks for no binary",
+        binaries.Find(second, sizeof(second), 0) && binaries.Find(rebuilt, sizeof(rebuilt), 0));
+  const size_t noBinary[] = {sizeof(rebuilt), 0, 0};
+  const unsigned char* const empty[] = {nullptr, nullptr, second};
+  binaries.Queried(701, binaries.Generation(701), {}, empty, noBinary, 3);
+  Check("a device without a binary has none from an earlier query",
+        !binaries.Find(second, sizeof(second), 0));
+  binaries.Queried(701, binaries.Generation(701), {}, returned, sizes, 3);
+  binaries.BuildStarted(701);
+  binaries.Queried(701, binaries.Generation(701), {}, requeried, rebuiltSizes, 1);
+  binaries.BuildEnded(701, false);
+  Check("a build the driver rejected keeps the binaries, and a query during it is not kept",
+        binaries.Find(first, sizeof(first), 0) && binaries.Find(second, sizeof(second), 0) &&
+            !binaries.Find(rebuilt, sizeof(rebuilt), 0));
+  binaries.BuildStarted(701);
+  binaries.BuildEnded(701, true);
+  Check("a build that changed the program forgets the binaries queries of it returned before",
+        !binaries.Find(first, sizeof(first), 0) && !binaries.Find(second, sizeof(second), 0));
+  const uint64_t beforeRebuild = binaries.Generation(701);
+  binaries.BuildStarted(701);
+  binaries.BuildEnded(701, true);
+  // The sizes of a rebuilt program may exceed the binaries, so a query from before is not read.
+  binaries.Queried(701, beforeRebuild, {}, requeried, nullptr, 1);
+  Check("a query from before a build that ended since is not kept",
+        !binaries.Find(rebuilt, sizeof(rebuilt), 0));
+  Check("rejected options or a build in progress leave the binaries as they were",
+        !BuildChangesProgram(CL_INVALID_BUILD_OPTIONS) &&
+            !BuildChangesProgram(CL_INVALID_COMPILER_OPTIONS) &&
+            !BuildChangesProgram(CL_INVALID_OPERATION));
+  Check("a build that succeeded, failed, ran out of resources or returned an unknown error "
+        "changes them",
+        BuildChangesProgram(CL_SUCCESS) && BuildChangesProgram(CL_BUILD_PROGRAM_FAILURE) &&
+            BuildChangesProgram(CL_COMPILE_PROGRAM_FAILURE) &&
+            BuildChangesProgram(CL_OUT_OF_RESOURCES) && BuildChangesProgram(-9999));
+  binaries.Queried(701, binaries.Generation(701), {}, requeried, rebuiltSizes, 1);
+  const unsigned char* const other[] = {rebuilt};
+  binaries.Queried(702, binaries.Generation(702), {}, other, rebuiltSizes, 1);
+  binaries.Queried(701, binaries.Generation(701), {}, requeried, rebuiltSizes, 0);
+  const auto shared = binaries.Find(rebuilt, sizeof(rebuilt), 0);
+  Check("bytes two programs returned name the program that returned them last",
+        shared && shared->Program == 702);
+  Check("an empty binary came from no program", !binaries.Find(rebuilt, 0, 0));
+
+  // A program of the devices A (key 31) and B (key 32) returns the same binary for both.
+  const unsigned char* const identical[] = {first, first};
+  const size_t identicalSizes[] = {sizeof(first), sizeof(first)};
+  binaries.Queried(703, binaries.Generation(703), {31, 32}, identical, identicalSizes, 2);
+  const auto forA = binaries.Find(first, sizeof(first), 31);
+  Check("the same binary of two devices is that of the device a new program passes it to",
+        forA && forA->Program == 703 && forA->Index == 0 && forA->Device == 31);
+  // A new program of B only passes the binary first, at the place of A in the program above.
+  const auto onlyB = binaries.Find(first, sizeof(first), 32);
+  Check("a new program of B only takes the binary of B, not that of the device at its place",
+        onlyB && onlyB->Program == 703 && onlyB->Index == 1 && onlyB->Device == 32);
+  binaries.Queried(704, binaries.Generation(704), {32, 31}, identical, identicalSizes, 2);
+  const auto elsewhere = binaries.Find(first, sizeof(first), 33);
+  const auto unknown = binaries.Find(first, sizeof(first), 0);
+  Check("for another device or one without a key it is the binary returned last",
+        elsewhere && elsewhere->Program == 704 && elsewhere->Index == 1 && unknown &&
+            unknown->Program == 704 && unknown->Index == 1);
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -347,6 +437,7 @@ int main() {
   TestKernelArgKindsOfKernels();
   TestWrittenCount();
   TestInteropContextProperties();
+  TestProgramBinarySources();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

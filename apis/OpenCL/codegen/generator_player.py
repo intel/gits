@@ -127,6 +127,25 @@ BUILD_COMMANDS: dict[str, tuple[str, str]] = {
     'clLinkProgram': (RETURN, 'errcode_ret'),
 }
 
+# Arguments that hold arrays which the command takes with the length of each, as
+# ArrayOfArrays does (ArrayPointers).
+ARRAYS_OF_ARRAYS: tuple[str, ...] = ('ArrayOfArrays<', 'ProgramBinariesArgument')
+
+# Statements that run before and after the call of the commands that give out and take the
+# binaries of programs, which are specific to a device and a driver. A query of the binaries
+# of a program keeps those the replay built (KeepProgramBinaries), which a binary that came
+# from that program is replaced with (ProgramBinariesArgument). A creation from binaries that
+# fails where the recording succeeded stops the replay (ReportProgramBinaryResult).
+PROGRAM_BINARY_COMMANDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    'clGetProgramInfo': ((), (
+        'KeepProgramBinaries(command.m_program, command.m_param_name.Value, '
+        'command.m_param_value, command.m_Return.Value);',)),
+    'clCreateProgramWithBinary': (
+        ('const GITSKey recordedProgram = command.m_Return.Key;',),
+        ('ReportProgramBinaryResult(recordedProgram, command.m_Return.Value, '
+         'command.m_binaries, command.m_binary_status, command.m_errcode_ret);',)),
+}
+
 
 @dataclass(frozen=True, kw_only=True)
 class RunnerReplay:
@@ -227,7 +246,7 @@ def runner_replay(command: Command, capture: CommandCapture,
                 handle_updates.append(f'UpdateHandle({member});')
             if not metadata.consumes:
                 call_arguments[param.name] = f'InputPointer({member})'
-            elif metadata.argument.startswith('ArrayOfArrays<') and len(metadata.consumes) == 1:
+            elif metadata.argument.startswith(ARRAYS_OF_ARRAYS) and len(metadata.consumes) == 1:
                 # An array of arrays is captured with the lengths of its arrays.
                 arrays = f'arrays_{param.name}'
                 before.append(f'ArrayPointers {arrays}({member});')
@@ -294,6 +313,9 @@ def runner_replay(command: Command, capture: CommandCapture,
         before.append(f'const cl_int recordedResult = {result};')
         after.append(f'ReportBuildResult("{command.name}", {program}.Value, recordedResult, '
                      f'{result}, {options});')
+    if command.name in PROGRAM_BINARY_COMMANDS:
+        before.extend(PROGRAM_BINARY_COMMANDS[command.name][0])
+        after.extend(PROGRAM_BINARY_COMMANDS[command.name][1])
 
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
@@ -348,6 +370,10 @@ def generate_player_files(commands: list[Command], capture: dict[str, CommandCap
     if builds:
         raise ValueError(f'Commands that build a program have no generated runner: '
                          f'{", ".join(builds)}')
+    binaries = sorted(set(PROGRAM_BINARY_COMMANDS) & (set(custom_runners) | set(not_replayed)))
+    if binaries:
+        raise ValueError(f'Commands that give out or take program binaries have no generated '
+                         f'runner: {", ".join(binaries)}')
     generated = [command for command in enabled
                  if command.name not in custom_runners and command.name not in not_replayed]
     # The runner of a blocking call enqueues the command without blocking and finishes it

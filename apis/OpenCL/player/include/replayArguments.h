@@ -65,6 +65,11 @@ void UpdateHandle(ImageDescArgument& arg);
 // The memory object or sampler passed as the value of a kernel argument.
 void UpdateHandle(KernelArgValueArgument& arg);
 
+// The binaries that came from a program of the stream: each is replaced with the binary the
+// replay built for that program, which a query of it kept (KeepProgramBinaries). A binary of
+// no program is passed as recorded.
+void UpdateHandle(ProgramBinariesArgument& arg);
+
 // What the command reads.
 
 template <typename T>
@@ -418,6 +423,25 @@ void ReportBuildResult(const char* command,
                        cl_int recorded,
                        cl_int replayed,
                        const BuildOptionsArgument* options);
+
+// After a query of `program` for `name` into `value` that returned `result`: keeps the binaries
+// of the program in the replay, for CL_PROGRAM_BINARIES, unless the query asked only for the
+// size of the value, as the recorder does (see ProgramBinaryService). A binary that came from
+// the program is replaced with them, also after the program was released.
+void KeepProgramBinaries(const HandleArgument<cl_program>& program,
+                         cl_program_info name,
+                         const InfoQueryArgument& value,
+                         cl_int result);
+
+// Stops the replay where a creation of a program from `binaries` returned no program
+// (`replayed`) and created the program `recorded` when the stream was recorded. A binary is
+// specific to the device and the driver that built it; `status` and `errorCode` hold what the
+// command wrote in the replay.
+void ReportProgramBinaryResult(GITSKey recorded,
+                               cl_program replayed,
+                               const ProgramBinariesArgument& binaries,
+                               const ArrayArgument<cl_int>& status,
+                               const ArrayArgument<cl_int>& errorCode);
 
 // The error code a command wrote to `arg`; CL_SUCCESS where the application passed no pointer
 // for it, as the stream then holds no result of the command to compare with.

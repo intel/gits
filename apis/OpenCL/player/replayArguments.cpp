@@ -13,6 +13,7 @@
 #include "contextProperties.h"
 #include "log.h"
 #include "playerManager.h"
+#include "programBinaryQuery.h"
 #include "queryText.h"
 #include "svmService.h"
 
@@ -29,7 +30,9 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace gits::opencl {
@@ -178,6 +181,125 @@ void UpdateHandle(KernelArgValueArgument& arg) {
   }
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&handle);
   arg.Data.assign(bytes, bytes + sizeof(handle));
+}
+
+namespace {
+
+// The binaries of programs in the replay, by the keys of the programs, which a query of each
+// kept (KeepProgramBinaries). They are kept until the player exits, also after the program was
+// released, since a later command may create a program from a binary of it.
+class ReplayedProgramBinaries {
+public:
+  static ReplayedProgramBinaries& Get() {
+    static ReplayedProgramBinaries binaries;
+    return binaries;
+  }
+
+  void Set(GITSKey program, std::vector<std::vector<uint8_t>> binaries) {
+    const std::lock_guard lock(m_Mutex);
+    m_Binaries[program] = std::move(binaries);
+  }
+
+  void Remove(GITSKey program) {
+    const std::lock_guard lock(m_Mutex);
+    m_Binaries.erase(program);
+  }
+
+  // The binary of the program `program` for its device `index`; empty if there is none.
+  std::vector<uint8_t> Find(GITSKey program, uint32_t index) {
+    const std::lock_guard lock(m_Mutex);
+    const auto it = m_Binaries.find(program);
+    if (it == m_Binaries.end() || index >= it->second.size()) {
+      return {};
+    }
+    return it->second[index];
+  }
+
+private:
+  std::mutex m_Mutex;
+  std::unordered_map<GITSKey, std::vector<std::vector<uint8_t>>> m_Binaries;
+};
+
+} // namespace
+
+void UpdateHandle(ProgramBinariesArgument& arg) {
+  arg.Replaced.assign(arg.Value.size(), false);
+  for (size_t i = 0; i < arg.Value.size() && i < arg.SourcePrograms.size(); ++i) {
+    const GITSKey program = arg.SourcePrograms[i];
+    if (program == 0) {
+      continue;
+    }
+    std::vector<uint8_t> binary =
+        ReplayedProgramBinaries::Get().Find(program, arg.SourceIndices[i]);
+    if (binary.empty()) {
+      LOG_WARNING << "clCreateProgramWithBinary: the binary " << i << " came from the program O"
+                  << program << " when the stream was recorded, but the replay has no binary of "
+                  << "that program for its device " << arg.SourceIndices[i]
+                  << ". The binary is passed as recorded; it is specific to the device and the "
+                     "driver that recorded the stream.";
+      continue;
+    }
+    arg.Value[i].Data = std::move(binary);
+    arg.Value[i].HasValue = true;
+    arg.Replaced[i] = true;
+  }
+}
+
+void KeepProgramBinaries(const HandleArgument<cl_program>& program,
+                         cl_program_info name,
+                         const InfoQueryArgument& value,
+                         cl_int result) {
+  if (name != CL_PROGRAM_BINARIES || !value.HasValue || result != CL_SUCCESS || program.Key == 0) {
+    return;
+  }
+  std::vector<std::vector<uint8_t>> binaries;
+  if (QueryProgramBinaries(program.Value, binaries)) {
+    ReplayedProgramBinaries::Get().Set(program.Key, std::move(binaries));
+  } else {
+    ReplayedProgramBinaries::Get().Remove(program.Key);
+  }
+}
+
+void ReportProgramBinaryResult(GITSKey recorded,
+                               cl_program replayed,
+                               const ProgramBinariesArgument& binaries,
+                               const ArrayArgument<cl_int>& status,
+                               const ArrayArgument<cl_int>& errorCode) {
+  if (recorded == 0 || replayed != nullptr) {
+    return;
+  }
+  const auto code = [](cl_int value) {
+    return std::to_string(value) + (value == CL_INVALID_BINARY ? " (CL_INVALID_BINARY)" : "");
+  };
+  std::string message = "clCreateProgramWithBinary returned no program in the replay";
+  if (errorCode.HasValue && !errorCode.Data.empty()) {
+    message += ", error " + code(errorCode.Data[0]);
+  }
+  message += ", where it created the program O" + std::to_string(recorded) +
+             " when the stream was recorded.";
+  size_t recordedBinaries = 0;
+  for (size_t i = 0; i < binaries.Value.size(); ++i) {
+    message += " Binary " + std::to_string(i) + ": ";
+    if (i < binaries.Replaced.size() && binaries.Replaced[i]) {
+      message +=
+          "built by the replay for the program O" + std::to_string(binaries.SourcePrograms[i]);
+    } else {
+      message += "as recorded";
+      ++recordedBinaries;
+    }
+    if (status.HasValue && i < status.Data.size() && status.Data[i] != CL_SUCCESS) {
+      message += ", status " + code(status.Data[i]);
+    }
+    message += ".";
+  }
+  if (recordedBinaries != 0) {
+    message += " The stream holds a device-specific binary from the device or the driver that "
+               "recorded it, which this device or driver rejects. Replay the stream with the "
+               "device and the driver it was recorded with, or record it on this machine.";
+  } else {
+    message += " The driver rejects the binaries it built itself in the replay.";
+  }
+  throw std::runtime_error(message);
 }
 
 void* SvmAddress(uint64_t recorded) {

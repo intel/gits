@@ -155,6 +155,14 @@ class WrapperCaptureTest(LayerInterfaceTestCase):
         self.assertFalse(wrapper_capture(replace(command, name='clFinish'), capture,
                                          True).marks_return)
 
+    def test_query_of_program_binaries_keeps_them_after_it_succeeded(self):
+        command = self.registry.command('clGetContextInfo')
+        capture = self.capture['clGetContextInfo']
+        queried = wrapper_capture(command, capture, binary_query=('Before();', 'Queried();'))
+        self.assertEqual(queried.before_call[-1], 'Before();')
+        self.assertEqual(queried.after_success[-1], 'Queried();')
+        self.assertNotIn('Queried();', wrapper_capture(command, capture).after_success)
+
     def test_command_that_writes_and_reports_no_failure_is_rejected(self):
         capture = replace(self.capture['clGetContextInfo'], return_value=None)
         with self.assertRaisesRegex(ValueError, 'clGetContextInfo'):
@@ -171,7 +179,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
         generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
                                 cls.custom_wrappers, frozenset({'clUnloadCompiler'}),
-                                frozenset({'clEnqueueWriteBuffer'}))
+                                frozenset({'clEnqueueWriteBuffer'}), {})
         cls.files = {path.name: path.read_text()
                      for path in Path(cls.directory.name).rglob('*Auto.*')}
         cls.enabled = [c.name for c in cls.commands if c.enabled]
@@ -337,6 +345,16 @@ num_events_in_wait_list, event_wait_list, event);
                     generate_recorder_files(self.commands, self.capture, Path(directory),
                                             self.custom_wrappers, frozenset(),
                                             frozenset({name}))
+            self.assertEqual(list(Path(directory).rglob('*')), [])
+
+    def test_query_of_program_binaries_needs_a_generated_wrapper_that_records_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('clSVMAlloc', 'clUnloadCompiler', 'clDoesNotExist'):
+                with self.assertRaisesRegex(ValueError, f'binaries without a generated wrapper '
+                                                        f'that records them: {name}'):
+                    generate_recorder_files(self.commands, self.capture, Path(directory),
+                                            self.custom_wrappers, frozenset(), frozenset(),
+                                            {name: 'Queried();'})
             self.assertEqual(list(Path(directory).rglob('*')), [])
 
 

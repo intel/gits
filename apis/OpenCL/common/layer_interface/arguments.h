@@ -183,6 +183,35 @@ struct ArrayOfArrays {
   }
 };
 
+// The binaries a program is created from. A binary is specific to the device and the driver
+// that built it. One that has the bytes clGetProgramInfo returned for a program of the stream
+// (CL_PROGRAM_BINARIES) names that program and the place of the binary among those of its
+// devices: the player passes the binary the replay built for that program in its place.
+struct ProgramBinariesArgument : ArrayOfArrays<uint8_t> {
+  using ArrayOfArrays<uint8_t>::ArrayOfArrays;
+
+  // For the binaries of the devices `devices`, one for each.
+  ProgramBinariesArgument(const uint8_t* const* v,
+                          size_t count,
+                          const size_t* lengths,
+                          const cl_device_id* devices)
+      : ArrayOfArrays<uint8_t>(v, count, lengths) {
+    if (devices != nullptr) {
+      Devices.assign(devices, devices + count);
+    }
+  }
+
+  // For each binary, the program it came from, or 0 for one of no program of the stream.
+  std::vector<GITSKey> SourcePrograms{};
+  std::vector<uint32_t> SourceIndices{};
+  // Whether the player passes the binary of the replay in the place of each recorded one;
+  // not part of the stream.
+  std::vector<bool> Replaced{};
+  // The device of each binary, by which the recorder tells which of the devices with the same
+  // binary it came from; not part of the stream, whose device_list holds them.
+  std::vector<cl_device_id> Devices{};
+};
+
 // The value of a pointer that is not read through when the command is called: one that the
 // application gets back in a callback, a callback itself, or memory the command fills after
 // it returned. It identifies the memory or the function in the process that recorded the

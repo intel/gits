@@ -514,6 +514,22 @@ backends. The factory creates a runner for each command of the stream from its i
   replay differs from the recorded one is reported as an error with the build log the driver
   has for each device of the program (`BUILD_COMMANDS` in `generator_player.py`), and with the
   include directories its options name whose files the stream does not hold.
+- **Binaries.** A program binary is specific to the device and the driver that built it. The
+  recorder keeps the hashes of the binaries `clGetProgramInfo` returned for
+  `CL_PROGRAM_BINARIES` (`recorder/include/programBinaryService.h`); a binary passed to
+  `clCreateProgramWithBinary` with the bytes of one of them names its program and its device
+  in the stream (`ProgramBinariesArgument`): of devices with the same bytes, the one the new
+  program passes it to, if the program has it. The player keeps the binaries the replay built
+  at that query and passes them in the place of those that came from the program, so the
+  stream replays on another device or driver (`PROGRAM_BINARY_COMMANDS` in
+  `generator_player.py`). Any other binary, such as one the application loaded from a file, is
+  passed as recorded. A query keeps the binary of each device it asked for; a build or a
+  compilation of the program forgets those of earlier queries. The recorder keeps the hashes
+  and the player the binaries until the process exits, also after the application released
+  the program, since a later command may create a program from such a binary; a hash is a few
+  bytes, a binary as large as the driver built it.
+  A creation from binaries that fails where the recording succeeded stops the playback with an
+  error that says whether the stream holds a binary of the recording's device or driver.
 - **Objects.** An object of the stream has the handle of the object that the command which
   returned it returned in the player (`HandleMapService`, `SetHandle` and `GetHandle`). A
   command maps what it created or wrote; a command that takes an object no command returned

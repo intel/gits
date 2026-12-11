@@ -21,11 +21,14 @@ add_library(OpenCL_recorder STATIC
   include/handleArgumentUpdaters.h
   include/includeDirectories.h
   include/kernelArgKindService.h
+  include/programBinaryCapture.h
+  include/programBinaryService.h
   include/recorderInterface.h
   include/recorderWrappers.h
   include/unsupportedCommand.h
   captureManager.cpp
   kernelArgKindService.cpp
+  programBinaryService.cpp
   recorder.cpp
   recorderWrappersCustom.cpp
   unsupportedCommand.cpp
@@ -44,18 +47,20 @@ target_link_libraries(OpenCL_recorder PRIVATE
   configuration
   log
   tbb
+  xxhash
 )
 
 set_target_properties(OpenCL_recorder PROPERTIES FOLDER OpenCL)
 
 # Checks what the recorder keeps about the objects of an application: reference counts,
-# also from several threads, what kernel arguments take, and the counts of written
-# elements. It needs no OpenCL driver and records no stream, so it compiles the sources it
-# tests instead of linking the recorder. Run the executable; it prints failures and exits
-# non-zero.
+# also from several threads, what kernel arguments take, the counts of written elements
+# and the programs binaries came from. It needs no OpenCL driver and records no stream, so
+# it compiles the sources it tests instead of linking the recorder. Run the executable; it
+# prints failures and exits non-zero.
 add_executable(OpenCL_recorder_services_test
   tests/recorderServicesTest.cpp
   kernelArgKindService.cpp
+  programBinaryService.cpp
 )
 target_include_directories(OpenCL_recorder_services_test PRIVATE include)
 target_link_libraries(OpenCL_recorder_services_test PRIVATE
@@ -63,5 +68,6 @@ target_link_libraries(OpenCL_recorder_services_test PRIVATE
   OpenCL_services
   configuration
   tbb
+  xxhash
 )
 set_target_properties(OpenCL_recorder_services_test PROPERTIES FOLDER OpenCL)
