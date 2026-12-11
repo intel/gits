@@ -140,14 +140,68 @@ void RefuseUnrecordedGlObject(const char* command,
   RefuseUnrecordedGlObject(command, name, GlObjectNumber(arg.Value), arg.Key, succeeded);
 }
 
-// The devices among the properties of a memory object.
-inline void UpdateHandle(CaptureManager& manager, MemPropertiesArgument& arg) {
+// The devices among the properties of a memory object or of a semaphore.
+template <typename Kind>
+void UpdateHandle(CaptureManager& manager, PropertiesArgument<Kind>& arg) {
   arg.DeviceKeys.clear();
   for (const size_t place : arg.DevicePlaces()) {
     arg.DeviceKeys.push_back(
         GetHandleKey(manager, reinterpret_cast<cl_device_id>(arg.Value[place])));
   }
 }
+
+// The key of the command that exported the Windows handle `handle`, which the command
+// `commandKey` imports, or 0 if no recorded command exported it (see externalHandleService.h).
+GITSKey RecordedExportKey(uint64_t handle, uint64_t commandKey);
+
+// The handles among the properties a command imports, each by the key of the command of another
+// API that exported it (see RefuseUnexportedHandles).
+template <typename Kind>
+void UpdateExportKeys(PropertiesArgument<Kind>& arg, uint64_t commandKey) {
+  arg.ExportKeys.clear();
+  for (const size_t place : arg.HandlePlaces()) {
+    const uint64_t handle = static_cast<uint64_t>(arg.Value[place]);
+    arg.ExportKeys.push_back(handle != 0 ? RecordedExportKey(handle, commandKey) : 0);
+  }
+}
+
+// A command that imported, among its properties `name`, a handle that no recorded command
+// exported, or one of a kind a stream cannot hold, and `succeeded`: a replay could not give the
+// driver the object, and a stream being recorded stops. A command that failed is recorded, and
+// its replay is given no handle. `property` is the name of the property of a handle of a kind
+// a stream cannot hold, 0 for a handle no recorded command exported.
+void RefuseUnexportedHandle(const char* command, const char* name, uint64_t property);
+
+template <typename Kind>
+void RefuseUnexportedHandles(const char* command,
+                             const char* name,
+                             const PropertiesArgument<Kind>& arg,
+                             bool succeeded) {
+  if (!succeeded) {
+    return;
+  }
+  const std::vector<size_t> handles = arg.HandlePlaces();
+  for (size_t i = 0; i < handles.size() && i < arg.ExportKeys.size(); ++i) {
+    if (arg.Value[handles[i]] != 0 && arg.ExportKeys[i] == 0) {
+      RefuseUnexportedHandle(command, name, 0);
+    }
+  }
+  for (const size_t place : arg.Places(PropertyValue::UnsupportedHandle)) {
+    RefuseUnexportedHandle(command, name, static_cast<uint64_t>(arg.Value[place - 1]));
+  }
+}
+
+// After a command that succeeded exported the Windows handle in `handle` of the type `type` of
+// the semaphore `semaphore`: the recorders of other APIs record its imports by the key of the
+// command, `commandKey` (see externalHandleService.h).
+void RecordExportedHandle(const HandleArgument<cl_semaphore_khr>& semaphore,
+                          cl_external_semaphore_handle_type_khr type,
+                          const ExportedHandleArgument& handle,
+                          uint64_t commandKey);
+
+// The handles a semaphore exported can no longer be imported by its key once it ceased to
+// exist for the application.
+void ExportedHandlesReleased(GITSKey semaphore);
 
 // The buffer or image an image is made of.
 inline void UpdateHandle(CaptureManager& manager, ImageDescArgument& arg) {
@@ -242,6 +296,14 @@ inline bool ReleaseHandle(const HandleArgument<cl_kernel>& arg) {
   }
   KernelArgKindService::Get().RemoveKernel(arg.Key);
   UsmMemoryService::Get().RemoveKernel(arg.Key);
+  return true;
+}
+
+inline bool ReleaseHandle(const HandleArgument<cl_semaphore_khr>& arg) {
+  if (!ReleaseHandle<cl_semaphore_khr>(arg)) {
+    return false;
+  }
+  ExportedHandlesReleased(arg.Key);
   return true;
 }
 

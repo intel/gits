@@ -227,21 +227,41 @@ inline void PrintArgument(FastOStream& stream, const DevicePartitionPropertiesAr
   PrintNumbers(stream, argument.Value);
 }
 
-inline void PrintArgument(FastOStream& stream, const MemPropertiesArgument& argument) {
+// A Windows handle another API exported is printed as the key of the command that exported it.
+inline void PrintExportKey(FastOStream& stream, GITSKey key) {
+  stream << "handle[export=" << key << "]";
+}
+
+template <typename Kind>
+void PrintArgument(FastOStream& stream, const PropertiesArgument<Kind>& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";
     return;
   }
-  const std::vector<size_t> places = argument.DevicePlaces();
+  const std::vector<size_t> devices = argument.DevicePlaces();
+  const std::vector<size_t> handles = argument.HandlePlaces();
+  const std::vector<size_t> unsupported = argument.Places(PropertyValue::UnsupportedHandle);
   size_t device = 0;
+  size_t handle = 0;
+  size_t other = 0;
   PrintList(stream, argument.Value.size(), [&](size_t index) {
-    if (device < places.size() && places[device] == index) {
+    if (device < devices.size() && devices[device] == index) {
       PrintKey(stream, device < argument.DeviceKeys.size() ? argument.DeviceKeys[device] : 0);
       ++device;
+    } else if (handle < handles.size() && handles[handle] == index) {
+      PrintExportKey(stream, handle < argument.ExportKeys.size() ? argument.ExportKeys[handle] : 0);
+      ++handle;
+    } else if (other < unsupported.size() && unsupported[other] == index) {
+      PrintNumber(stream, 0);
+      ++other;
     } else {
       PrintNumber(stream, argument.Value[index]);
     }
   });
+}
+
+inline void PrintArgument(FastOStream& stream, const ExportedHandleArgument& argument) {
+  stream << (argument.HasValue ? "handle" : "nullptr");
 }
 
 inline void PrintArgument(FastOStream& stream, const MappedPointerArgument& argument) {

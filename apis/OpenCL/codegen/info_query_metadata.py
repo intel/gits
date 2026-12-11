@@ -177,6 +177,12 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
         'CL_DEVICES_FOR_GL_CONTEXT_KHR': _handles('cl_device_id'),
     },
     'clGetGLTextureInfo': {},
+    # The query of cl_khr_semaphore. The properties a semaphore was created with are held as the
+    # bytes the driver wrote, with the devices and the handles of the process that recorded them.
+    'clGetSemaphoreInfoKHR': {
+        'CL_SEMAPHORE_CONTEXT_KHR': _handles('cl_context'),
+        'CL_SEMAPHORE_DEVICE_HANDLE_LIST_KHR': _handles('cl_device_id'),
+    },
 }
 
 # The parameters every query command has.

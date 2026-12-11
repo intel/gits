@@ -44,8 +44,11 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     'cl_intel_create_buffer_with_properties',
     'cl_intel_unified_shared_memory',
     'cl_khr_create_command_queue',
+    'cl_khr_external_memory',
+    'cl_khr_external_semaphore',
     'cl_khr_gl_event',
     'cl_khr_gl_sharing',
+    'cl_khr_semaphore',
     'cl_khr_subgroups',
     'cl_khr_suggested_local_work_size',
 })

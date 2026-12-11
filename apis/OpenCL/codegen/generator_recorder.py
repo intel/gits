@@ -187,6 +187,14 @@ SYSTEM_SVM_CHECKS: dict[str, str] = {
         'CheckSystemSvmPointer("clEnqueueMemFillINTEL", command_queue, dst_ptr);',
 }
 
+# Commands that export a Windows handle another API may import, with the statement that keeps
+# the handle with the key of the command after it succeeded (see externalHandleService.h).
+HANDLE_EXPORTS: dict[str, str] = {
+    'clGetSemaphoreHandleForTypeKHR':
+        'RecordExportedHandle(command.m_sema_object, command.m_handle_type.Value, '
+        'command.m_handle_ptr, command.m_Key);',
+}
+
 
 # Before the recorder copies memory of the host that a command reads through an untyped
 # pointer (an array, or an SvmOrHostPointerArgument that reads bytes), the wrapper checks that
@@ -326,11 +334,12 @@ def _info_query_update(capture: CommandCapture, member: str) -> list[str]:
 def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = False,
                     binary_query: tuple[str, str] | None = None,
                     system_svm_check: str | None = None,
-                    usm_capture_point: str | None = None) -> WrapperCapture:
+                    usm_capture_point: str | None = None,
+                    handle_export: str | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
     is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES,
     `system_svm_check` its statement in SYSTEM_SVM_CHECKS, `usm_capture_point` its statement
-    in USM_CAPTURE_POINTS."""
+    in USM_CAPTURE_POINTS, `handle_export` its statement in HANDLE_EXPORTS."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
@@ -371,6 +380,16 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
         if argument.kind == ArgumentKind.CUSTOM:
             if metadata.handles:
                 before.append(f'UpdateHandle(manager, {member});')
+            if metadata.external_handles:
+                # The latest export before the command is found by the key of the command.
+                succeeded = success_condition(capture.return_value)
+                if succeeded is None or waits:
+                    raise ValueError(f'{command.name} takes external handles, and does not '
+                                     f'report whether it succeeded or has no key before the '
+                                     f'call')
+                before.append(f'UpdateExportKeys({member}, command.m_Key);')
+                counted.append(f'RefuseUnexportedHandles("{command.name}", "{name}", {member}, '
+                               f'{succeeded});')
             if metadata.argument == 'SvmOrHostPointerArgument':
                 if metadata.bytes_read is None:
                     raise ValueError(f'{command.name}: a generated wrapper needs the bytes '
@@ -426,6 +445,8 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
     if binary_query is not None:
         before.append(binary_query[0])
         after_success.append(binary_query[1])
+    if handle_export is not None:
+        after_success.append(handle_export)
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
         after.append(f'{_handle_update(value.role)}(manager, command.{member_name(RETURN)});')
@@ -463,6 +484,7 @@ def generate_recorder_files(
         binary_queries: dict[str, tuple[str, str]] = PROGRAM_BINARY_QUERIES,
         system_svm_checks: dict[str, str] = SYSTEM_SVM_CHECKS,
         usm_capture_points: dict[str, str] = USM_CAPTURE_POINTS,
+        handle_exports: dict[str, str] = HANDLE_EXPORTS,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
@@ -472,8 +494,9 @@ def generate_recorder_files(
     `waiting_commands` are the commands that take their place in the stream when they
     returned, `binary_queries` the queries of program binaries with their statements,
     `system_svm_checks` the commands with their checks of system shared virtual memory,
-    `usm_capture_points` those with their capture of unified shared memory; all need a
-    generated wrapper and their command enabled.
+    `usm_capture_points` those with their capture of unified shared memory, `handle_exports`
+    those that export handles with their statements; all need a generated wrapper and their
+    command enabled.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -501,6 +524,10 @@ def generate_recorder_files(
     if not_recorded:
         raise ValueError(f'Capture points of unified shared memory without a generated wrapper '
                          f'that records the command: {", ".join(not_recorded)}')
+    not_recorded = sorted(set(handle_exports) - recorded)
+    if not_recorded:
+        raise ValueError(f'Exports of handles without a generated wrapper that records the '
+                         f'command: {", ".join(not_recorded)}')
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
                commands=wrappers,
@@ -508,7 +535,8 @@ def generate_recorder_files(
                                                        command.name in waiting_commands,
                                                        binary_queries.get(command.name),
                                                        system_svm_checks.get(command.name),
-                                                       usm_capture_points.get(command.name))
+                                                       usm_capture_points.get(command.name),
+                                                       handle_exports.get(command.name))
                          for command in wrappers if command.enabled})
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):

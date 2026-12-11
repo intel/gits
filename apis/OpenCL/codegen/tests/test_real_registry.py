@@ -51,6 +51,8 @@ from generator_interceptor import windows_export_commands
 from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
                               CUSTOM_RUNNER_COMMANDS, WAITING_QUERIES, generate_player_files,
                               runner_replay)
+from generator_player import HANDLE_EXPORTS as REPLAYED_HANDLE_EXPORTS
+from generator_recorder import HANDLE_EXPORTS as RECORDED_HANDLE_EXPORTS
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
                                 PROGRAM_BINARY_QUERIES, SYSTEM_SVM_CHECKS, USM_CAPTURE_POINTS,
                                 WAITING_COMMANDS,
@@ -730,8 +732,9 @@ class RealRegistryTest(unittest.TestCase):
                     '{ return ImageHostMemoryBytes(') for line in wrapper.before_call), command)
                 self.assertIn('LocateAddress(command.m_host_ptr, host_ptr, host_ptr_bytes.Count);',
                               wrapper.before_call)
-                self.assertEqual(wrapper.after_call[0], f'RefuseUncountedHostBytes("{command}", '
-                                 f'"host_ptr", host_ptr_bytes, command.m_Return.Value != nullptr);')
+                self.assertIn(f'RefuseUncountedHostBytes("{command}", "host_ptr", '
+                              f'host_ptr_bytes, command.m_Return.Value != nullptr);',
+                              wrapper.after_call)
         description = next(a for a in self.capture['clCreateImage'].arguments
                            if a.name == 'image_desc')
         self.assertEqual(description.type, 'ImageDescArgument')
@@ -744,6 +747,59 @@ class RealRegistryTest(unittest.TestCase):
                                   if a.name == 'properties')
                 self.assertEqual(properties.type, 'MemPropertiesArgument')
                 self.assertTrue(properties.pointer.handles)
+                self.assertTrue(properties.pointer.external_handles)
+
+    def test_handles_vulkan_exported_are_held_as_the_keys_of_their_exports(self):
+        # The properties hold the latest export before the command, found by its key, and a
+        # handle no recorded command exported stops the recording once the driver took it.
+        for command, name in (('clCreateImageWithProperties', 'properties'),
+                              ('clCreateSemaphoreWithPropertiesKHR', 'sema_props')):
+            with self.subTest(command=command):
+                capture = self.capture[command]
+                self.assertTrue(capture.enabled, capture.unsupported)
+                wrapper = wrapper_capture(self.registry.command(command), capture)
+                self.assertIn(f'UpdateExportKeys(command.m_{name}, command.m_Key);',
+                              wrapper.before_call)
+                self.assertEqual(wrapper.after_call[0], f'RefuseUnexportedHandles("{command}", '
+                                 f'"{name}", command.m_{name}, command.m_Return.Value != '
+                                 f'nullptr);')
+                replay = runner_replay(self.registry.command(command), capture)
+                self.assertIn(f'UpdateHandle(command.m_{name});', replay.handle_updates)
+
+    def test_semaphores_and_external_memory_are_captured(self):
+        for command in ('clCreateSemaphoreWithPropertiesKHR', 'clEnqueueWaitSemaphoresKHR',
+                        'clEnqueueSignalSemaphoresKHR', 'clGetSemaphoreInfoKHR',
+                        'clRetainSemaphoreKHR', 'clReleaseSemaphoreKHR',
+                        'clGetSemaphoreHandleForTypeKHR', 'clEnqueueAcquireExternalMemObjectsKHR',
+                        'clEnqueueReleaseExternalMemObjectsKHR'):
+            with self.subTest(command=command):
+                self.assertTrue(self.capture[command].enabled, self.capture[command].unsupported)
+        semaphores = next(a for a in self.capture['clEnqueueWaitSemaphoresKHR'].arguments
+                          if a.name == 'sema_objects')
+        self.assertEqual((semaphores.kind, semaphores.type),
+                         (ArgumentKind.HANDLE_ARRAY, 'cl_semaphore_khr'))
+
+    def test_a_semaphore_handle_export_is_kept_with_the_key_of_its_command(self):
+        command = 'clGetSemaphoreHandleForTypeKHR'
+        handle = next(a for a in self.capture[command].arguments if a.name == 'handle_ptr')
+        self.assertEqual(handle.type, 'ExportedHandleArgument')
+        wrapper = wrapper_capture(self.registry.command(command), self.capture[command],
+                                  handle_export=RECORDED_HANDLE_EXPORTS[command])
+        self.assertIn(RECORDED_HANDLE_EXPORTS[command], wrapper.after_success)
+        replay = runner_replay(self.registry.command(command), self.capture[command])
+        self.assertIn(REPLAYED_HANDLE_EXPORTS[command], replay.after_success)
+        self.assertIn('InputPointer(command.m_handle_ptr)', replay.call_arguments)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+            self.assertIn(RECORDED_HANDLE_EXPORTS[command], wrappers)
+            with self.assertRaisesRegex(ValueError, 'Exports of handles without a generated '
+                                                    'wrapper'):
+                generate_recorder_files(self.commands, self.capture, Path(directory),
+                                        CUSTOM_WRAPPER_COMMANDS | {command})
+            with self.assertRaisesRegex(ValueError, 'export handles have no generated runner'):
+                generate_player_files(self.commands, self.capture, Path(directory),
+                                      {**CUSTOM_RUNNER_COMMANDS, command: 'test'})
 
     def test_sub_devices_are_created_counted_and_checked_in_the_replay(self):
         capture = self.capture['clCreateSubDevices']

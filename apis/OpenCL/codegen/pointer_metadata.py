@@ -82,6 +82,10 @@ class PointerMetadata:
     consumes: tuple[str, ...] = ()
     # CUSTOM: the argument holds objects, which get their keys like any other.
     handles: bool = False
+    # CUSTOM properties: some values are Windows handles another API exported, which the stream
+    # holds as the keys of the commands that exported them (UpdateExportKeys); the recorder
+    # refuses a handle no recorded command exported (RefuseUnexportedHandles).
+    external_handles: bool = False
     # CUSTOM SvmOrHostPointerArgument: C++ expression on the parameters of the command for
     # how many bytes of the memory of the host the command reads, which a generated wrapper
     # copies (LocateAddress); an expression is evaluated only for a pointer that is not null,
@@ -123,8 +127,13 @@ def _out_array(length_param: str, count_param: str) -> PointerMetadata:
 _CONTEXT_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='ContextPropertiesArgument',
                           handles=True)
 
-# The properties of a memory object end with the name zero; some of their values are devices.
-_MEM_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='MemPropertiesArgument', handles=True)
+# The properties of a memory object or a semaphore end with the name zero; some of their values
+# are devices, some Windows handles that Vulkan exported (cl_khr_external_memory_win32,
+# cl_khr_external_semaphore_win32).
+_MEM_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='MemPropertiesArgument', handles=True,
+                      external_handles=True)
+_SEMAPHORE_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='SemaphorePropertiesArgument',
+                            handles=True, external_handles=True)
 
 # An address in an allocation the recorder keeps (see svmService.h), anywhere in it; the player
 # passes the address at the same offset in the memory of the replay.
@@ -395,6 +404,21 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clGetGLObjectInfo', 'gl_object_name'): _out(LengthSourceKind.SINGLE_ELEMENT),
     ('clEnqueueAcquireGLObjects', 'mem_objects'): _in_array('num_objects'),
     ('clEnqueueReleaseGLObjects', 'mem_objects'): _in_array('num_objects'),
+    # cl_khr_external_memory: the memory objects another API shares with OpenCL.
+    ('clEnqueueAcquireExternalMemObjectsKHR', 'mem_objects'): _in_array('num_mem_objects'),
+    ('clEnqueueReleaseExternalMemObjectsKHR', 'mem_objects'): _in_array('num_mem_objects'),
+    # cl_khr_semaphore and cl_khr_external_semaphore.
+    ('clCreateSemaphoreWithPropertiesKHR', 'sema_props'): _SEMAPHORE_PROPERTIES,
+    ('clEnqueueWaitSemaphoresKHR', 'sema_objects'): _in_array('num_sema_objects'),
+    ('clEnqueueWaitSemaphoresKHR', 'sema_payload_list'): _in_array('num_sema_objects'),
+    ('clEnqueueSignalSemaphoresKHR', 'sema_objects'): _in_array('num_sema_objects'),
+    ('clEnqueueSignalSemaphoresKHR', 'sema_payload_list'): _in_array('num_sema_objects'),
+    # The handle the command exports means nothing outside the process; another API imports it
+    # by the key of the command (see externalHandleService.h).
+    ('clGetSemaphoreHandleForTypeKHR', 'handle_ptr'): _out(
+        LengthSourceKind.CUSTOM, argument='ExportedHandleArgument',
+        captured_with=('handle_size',)),
+    ('clGetSemaphoreHandleForTypeKHR', 'handle_size_ret'): _out(LengthSourceKind.SINGLE_ELEMENT),
 }
 
 
@@ -511,8 +535,11 @@ def _check_entry(command: Command, param: Parameter, metadata: PointerMetadata) 
                                                 or metadata.captured_with):
             raise PointerMetadataError(f'{where}: only an SvmOrHostPointerArgument captured '
                                        f'with nothing else tells the bytes it reads')
+        if metadata.external_handles and metadata.direction != PointerDirection.IN:
+            raise PointerMetadataError(f'{where}: only properties the command reads hold '
+                                       f'external handles')
     elif (metadata.argument or metadata.captured_with or metadata.consumes or metadata.handles
-          or metadata.bytes_read is not None):
+          or metadata.external_handles or metadata.bytes_read is not None):
         raise PointerMetadataError(f'{where}: only a custom pointer has an argument class')
 
 

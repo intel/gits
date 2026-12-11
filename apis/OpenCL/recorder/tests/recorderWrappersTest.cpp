@@ -8,6 +8,8 @@
 
 #include "clDispatchAuto.h"
 #include "configurator.h"
+#include "externalHandleService.h"
+#include "handleArgumentUpdaters.h"
 #include "includeDirectories.h"
 #include "log.h"
 #include "recorderWrappers.h"
@@ -298,6 +300,26 @@ void TestFineGrainedSvmAllocation() {
             g_Warnings.Logged("No stream is recorded, so clSVMAlloc is given to the trace"));
 }
 
+// The objects of each API count their keys from 1, so the last release of an OpenCL semaphore
+// removes its exports and keeps those of a Vulkan semaphore of the same key.
+void TestReleasedSemaphoreKeepsExportsOfOtherApis() {
+  auto& service = stream::ExternalHandleService::Get();
+  const auto vulkanSemaphore = stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, 3);
+  const uint64_t vulkanHandle = 0x7001;
+  service.AddRecordedExport(vulkanSemaphore, 10, reinterpret_cast<void*>(vulkanHandle), false);
+  HandleArgument<cl_semaphore_khr> semaphore(reinterpret_cast<cl_semaphore_khr>(0x40));
+  semaphore.Key = 3;
+  void* openclHandle = reinterpret_cast<void*>(uintptr_t{0x7002});
+  RecordExportedHandle(semaphore, CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KMT_KHR,
+                       ExportedHandleArgument(&openclHandle, sizeof(openclHandle)), 11);
+  Check("an export of OpenCL is found by its command", RecordedExportKey(0x7002, 12) == 11);
+  ExportedHandlesReleased(3);
+  Check("the release of the semaphore removes its exports", RecordedExportKey(0x7002, 13) == 0);
+  Check("the release of the semaphore keeps the exports of Vulkan",
+        RecordedExportKey(vulkanHandle, 13) == 10);
+  service.RemoveRecordedExports(vulkanSemaphore);
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -316,6 +338,7 @@ int main() {
   TestRectangleWithoutMemoryReachesTheDriver();
   TestMemoryOfUncountedSizeReachesTheDriver();
   TestFineGrainedSvmAllocation();
+  TestReleasedSemaphoreKeepsExportsOfOtherApis();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

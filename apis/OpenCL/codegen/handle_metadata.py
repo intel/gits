@@ -86,6 +86,8 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateFromGLTexture3D', RETURN): HandleRole.CREATE,
     ('clCreateFromGLRenderbuffer', RETURN): HandleRole.CREATE,
     ('clCreateEventFromGLsyncKHR', RETURN): HandleRole.CREATE,
+    # Semaphores (cl_khr_semaphore), which Vulkan may share with OpenCL.
+    ('clCreateSemaphoreWithPropertiesKHR', RETURN): HandleRole.CREATE,
 }
 
 _REFERENCE_COUNT_COMMAND = re.compile(r'^cl(Retain|Release)[A-Z]')

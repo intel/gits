@@ -397,10 +397,12 @@ void Decode(const char* src, uint64_t& offset, GlObjectArgument<T>& arg) {
   Decode(src, offset, arg.Key);
 }
 
-// MemPropertiesArgument: the count, then the names and values in 64 bits each, with the keys
-// of DeviceKeys in the places of the devices.
+// PropertiesArgument: the count, then the names and values in 64 bits each, with the keys of
+// DeviceKeys in the places of the devices and those of ExportKeys in the places of the handles.
+// A handle without a key, and one a stream cannot hold, is held as 0.
 
-inline uint64_t GetSize(const MemPropertiesArgument& arg) {
+template <typename Kind>
+uint64_t GetSize(const PropertiesArgument<Kind>& arg) {
   uint64_t size = sizeof(uint8_t);
   if (arg.HasValue) {
     size += sizeof(uint64_t) + static_cast<uint64_t>(arg.Value.size()) * sizeof(uint64_t);
@@ -408,23 +410,33 @@ inline uint64_t GetSize(const MemPropertiesArgument& arg) {
   return size;
 }
 
-inline void Encode(char* dest, uint64_t& offset, const MemPropertiesArgument& arg) {
+template <typename Kind>
+void Encode(char* dest, uint64_t& offset, const PropertiesArgument<Kind>& arg) {
   EncodeHasValue(dest, offset, arg.HasValue);
   if (!arg.HasValue) {
     return;
   }
   std::vector<uint64_t> elements(arg.Value.begin(), arg.Value.end());
-  const std::vector<size_t> places = arg.DevicePlaces();
-  for (size_t i = 0; i < places.size() && i < arg.DeviceKeys.size(); ++i) {
-    elements[places[i]] = arg.DeviceKeys[i];
+  const std::vector<size_t> devices = arg.DevicePlaces();
+  for (size_t i = 0; i < devices.size() && i < arg.DeviceKeys.size(); ++i) {
+    elements[devices[i]] = arg.DeviceKeys[i];
+  }
+  const std::vector<size_t> handles = arg.HandlePlaces();
+  for (size_t i = 0; i < handles.size(); ++i) {
+    elements[handles[i]] = i < arg.ExportKeys.size() ? arg.ExportKeys[i] : 0;
+  }
+  for (const size_t place : arg.Places(PropertyValue::UnsupportedHandle)) {
+    elements[place] = 0;
   }
   Encode(dest, offset, static_cast<uint64_t>(elements.size()));
   EncodeElements(dest, offset, elements);
 }
 
-inline void Decode(const char* src, uint64_t& offset, MemPropertiesArgument& arg) {
+template <typename Kind>
+void Decode(const char* src, uint64_t& offset, PropertiesArgument<Kind>& arg) {
   arg.Value.clear();
   arg.DeviceKeys.clear();
+  arg.ExportKeys.clear();
   arg.HasValue = DecodeHasValue(src, offset);
   if (!arg.HasValue) {
     return;
@@ -435,6 +447,34 @@ inline void Decode(const char* src, uint64_t& offset, MemPropertiesArgument& arg
   // The keys stay in the places of the devices: a zero there would end a list of devices.
   for (const size_t place : arg.DevicePlaces()) {
     arg.DeviceKeys.push_back(static_cast<GITSKey>(arg.Value[place]));
+  }
+  for (const size_t place : arg.HandlePlaces()) {
+    arg.ExportKeys.push_back(static_cast<GITSKey>(arg.Value[place]));
+  }
+}
+
+// ExportedHandleArgument: whether there is memory for the handle, then its size.
+
+inline uint64_t GetSize(const ExportedHandleArgument& arg) {
+  return sizeof(uint8_t) + (arg.HasValue ? sizeof(uint64_t) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ExportedHandleArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (arg.HasValue) {
+    Encode(dest, offset, static_cast<uint64_t>(arg.Size));
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, ExportedHandleArgument& arg) {
+  arg.Value = nullptr;
+  arg.Size = 0;
+  arg.Replayed.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (arg.HasValue) {
+    uint64_t size{};
+    Decode(src, offset, size);
+    arg.Size = ElementBytes(size, 1);
   }
 }
 

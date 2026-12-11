@@ -12,6 +12,7 @@
 #include "clDispatchAuto.h"
 #include "configurator.h"
 #include "contextProperties.h"
+#include "externalHandleService.h"
 #include "log.h"
 #include "playerManager.h"
 #include "programBinaryQuery.h"
@@ -242,12 +243,18 @@ void UpdateHandle(ContextPropertiesArgument& arg) {
   }
 }
 
-void UpdateHandle(MemPropertiesArgument& arg) {
-  const std::vector<size_t> places = arg.DevicePlaces();
-  for (size_t i = 0; i < places.size() && i < arg.DeviceKeys.size(); ++i) {
-    arg.Value[places[i]] = reinterpret_cast<cl_mem_properties>(
-        HandleMapService::Get().GetHandle<cl_device_id>(arg.DeviceKeys[i]));
+void* ReplayedExport(GITSKey exportKey) {
+  if (exportKey == 0) {
+    return nullptr;
   }
+  void* const handle = stream::ExternalHandleService::Get().GetReplayedExport(exportKey);
+  if (handle == nullptr) {
+    throw std::runtime_error(
+        "The stream passes OpenCL a Windows handle that the command " + std::to_string(exportKey) +
+        " exported, and that command exported no handle in the replay: the stream cannot be "
+        "replayed. The commands of the API that exported it have to be replayed with it.");
+  }
+  return handle;
 }
 
 void UpdateHandle(ImageDescArgument& arg) {
@@ -453,8 +460,26 @@ void* InputPointer(AddressArgument& arg) {
   return replayed;
 }
 
+void KeepExportedHandle(const HandleArgument<cl_semaphore_khr>& semaphore,
+                        cl_external_semaphore_handle_type_khr type,
+                        const ExportedHandleArgument& handle,
+                        uint64_t commandKey) {
+  void* const exported = handle.GetHandle();
+  if (semaphore.Key == 0 || exported == nullptr ||
+      (type != CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR &&
+       type != CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KMT_KHR)) {
+    return;
+  }
+  stream::ExternalHandleService::Get().AddReplayedExport(
+      stream::MakeObjectId(stream::OpenCLObjectKind::Semaphore, semaphore.Key), commandKey,
+      exported, type == CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR);
+}
+
 void ObjectReleased(GITSKey key) {
   PlayerManager::Get().GetHostMemoryService().Released(key);
+  // The keys of all objects of OpenCL are distinct, so only a semaphore owns exports of `key`.
+  stream::ExternalHandleService::Get().RemoveReplayedExports(
+      stream::MakeObjectId(stream::OpenCLObjectKind::Semaphore, key));
 }
 
 void WarnNoObjectReturned(const char* command, GITSKey key) {

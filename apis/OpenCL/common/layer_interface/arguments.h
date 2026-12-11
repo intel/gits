@@ -12,6 +12,7 @@
 #include "contextProperties.h"
 #include "memProperties.h"
 #include "imageSize.h"
+#include "semaphoreProperties.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 // A pixel format is a pair of numbers; the stream holds an array of them as they are.
@@ -295,29 +297,94 @@ struct DevicePartitionPropertiesArgument {
   }
 };
 
-// The properties of a memory object: names and values, ended by the name zero. Some of the
-// values are devices (see VisitMemPropertiesDevices); the stream holds DeviceKeys in their
-// places, in the order of the list.
-struct MemPropertiesArgument {
-  std::vector<cl_mem_properties> Value{};
+// The kinds of property lists PropertiesArgument holds, each with the visitor of its values
+// that are not numbers.
+struct MemProperties {
+  using Type = cl_mem_properties;
+  template <typename PlaceFn>
+  static size_t Visit(const Type* properties, PlaceFn&& place, size_t count = SIZE_MAX) {
+    return VisitMemProperties(properties, std::forward<PlaceFn>(place), count);
+  }
+};
+
+struct SemaphoreProperties {
+  using Type = cl_semaphore_properties_khr;
+  template <typename PlaceFn>
+  static size_t Visit(const Type* properties, PlaceFn&& place, size_t count = SIZE_MAX) {
+    return VisitSemaphoreProperties(properties, std::forward<PlaceFn>(place), count);
+  }
+};
+
+// The properties of an object: names and values, ended by the name zero. Some of the values
+// are devices, some Windows handles another API exported (see PropertyValue). The stream holds
+// DeviceKeys in the places of the devices and ExportKeys, the keys of the commands that
+// exported the handles (see externalHandleService.h), in those of the handles, each in the
+// order of the list. A key 0 stands for a null handle, or for one no recorded command exported.
+template <typename Kind>
+struct PropertiesArgument {
+  using Type = typename Kind::Type;
+  std::vector<Type> Value{};
   std::vector<GITSKey> DeviceKeys{};
+  std::vector<GITSKey> ExportKeys{};
   bool HasValue{false};
 
-  MemPropertiesArgument() {}
+  PropertiesArgument() {}
 
-  explicit MemPropertiesArgument(const cl_mem_properties* v) {
+  explicit PropertiesArgument(const Type* v) {
     if (v) {
       HasValue = true;
-      Value.assign(v, v + VisitMemPropertiesDevices(v, [](size_t) {}));
+      Value.assign(v, v + Kind::Visit(v, [](size_t, PropertyValue) {}));
     }
   }
 
-  // The places of the devices in Value.
-  std::vector<size_t> DevicePlaces() const {
+  // The places of the values of the kind `kind` in Value.
+  std::vector<size_t> Places(PropertyValue kind) const {
     std::vector<size_t> places;
-    VisitMemPropertiesDevices(
-        Value.data(), [&](size_t index) { places.push_back(index); }, Value.size());
+    Kind::Visit(
+        Value.data(),
+        [&](size_t index, PropertyValue value) {
+          if (value == kind) {
+            places.push_back(index);
+          }
+        },
+        Value.size());
     return places;
+  }
+
+  std::vector<size_t> DevicePlaces() const {
+    return Places(PropertyValue::Device);
+  }
+
+  std::vector<size_t> HandlePlaces() const {
+    return Places(PropertyValue::ExportedHandle);
+  }
+};
+
+using MemPropertiesArgument = PropertiesArgument<MemProperties>;
+using SemaphorePropertiesArgument = PropertiesArgument<SemaphoreProperties>;
+
+// The Windows handle clGetSemaphoreHandleForTypeKHR exports, which another API imports. It means
+// nothing outside the process that exported it: the stream holds only whether the application
+// passed memory for it, and the player gets the handle of the replay in memory of its own (see
+// externalHandleService.h).
+struct ExportedHandleArgument {
+  // The memory of the application, or of the player, of `Size` bytes; not part of the stream.
+  void* Value{};
+  size_t Size{};
+  bool HasValue{false};
+  // The memory the player passes; not part of the stream.
+  std::vector<uint8_t> Replayed{};
+
+  ExportedHandleArgument() {}
+  ExportedHandleArgument(void* v, size_t size) : Value(v), Size(size), HasValue(v != nullptr) {}
+
+  // The handle the command wrote, or null if it wrote no whole handle.
+  void* GetHandle() const {
+    void* handle = nullptr;
+    if (Value != nullptr && Size >= sizeof(handle)) {
+      std::memcpy(&handle, Value, sizeof(handle));
+    }
+    return handle;
   }
 };
 

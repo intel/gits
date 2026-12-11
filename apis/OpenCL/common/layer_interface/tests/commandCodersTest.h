@@ -99,13 +99,28 @@ inline bool Equal(const DevicePartitionPropertiesArgument& a,
   return a.HasValue == b.HasValue && a.Value == b.Value;
 }
 
-inline bool Equal(const MemPropertiesArgument& a, const MemPropertiesArgument& b) {
-  std::vector<cl_mem_properties> withKeys = a.Value;
-  const std::vector<size_t> places = a.DevicePlaces();
-  for (size_t i = 0; i < places.size() && i < a.DeviceKeys.size(); ++i) {
-    withKeys[places[i]] = a.DeviceKeys[i];
+// The decoded list holds the keys in the places of the devices and of the handles, and zero in
+// those of the handles a stream cannot hold.
+template <typename Kind>
+bool Equal(const PropertiesArgument<Kind>& a, const PropertiesArgument<Kind>& b) {
+  std::vector<typename Kind::Type> withKeys = a.Value;
+  const std::vector<size_t> devices = a.DevicePlaces();
+  for (size_t i = 0; i < devices.size() && i < a.DeviceKeys.size(); ++i) {
+    withKeys[devices[i]] = a.DeviceKeys[i];
   }
-  return a.HasValue == b.HasValue && a.DeviceKeys == b.DeviceKeys && withKeys == b.Value;
+  const std::vector<size_t> handles = a.HandlePlaces();
+  for (size_t i = 0; i < handles.size() && i < a.ExportKeys.size(); ++i) {
+    withKeys[handles[i]] = a.ExportKeys[i];
+  }
+  for (const size_t place : a.Places(PropertyValue::UnsupportedHandle)) {
+    withKeys[place] = 0;
+  }
+  return a.HasValue == b.HasValue && a.DeviceKeys == b.DeviceKeys && a.ExportKeys == b.ExportKeys &&
+         withKeys == b.Value;
+}
+
+inline bool Equal(const ExportedHandleArgument& a, const ExportedHandleArgument& b) {
+  return a.HasValue == b.HasValue && a.Size == (a.HasValue ? b.Size : 0) && b.Value == nullptr;
 }
 
 inline bool Equal(const MappedPointerArgument& a, const MappedPointerArgument& b) {
@@ -401,15 +416,26 @@ public:
     arg.Value.push_back(0);
   }
 
-  // Names and values with the terminating name: devices, a list of devices, or a number.
+  // Names and values with the terminating name: devices, a list of devices, a number, a handle
+  // Vulkan exported, or a handle a stream cannot hold.
   void Fill(MemPropertiesArgument& arg) {
     if (!Present()) {
       return;
     }
     arg.HasValue = true;
-    const size_t count = Next() % 4;
+    const size_t count = Next() % 5;
     for (size_t i = 0; i < count; ++i) {
-      switch (Next() % 3) {
+      switch (Next() % 5) {
+      case 3:
+        arg.Value.push_back(Present() ? CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KHR
+                                      : CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KMT_KHR);
+        arg.Value.push_back(Next());
+        arg.ExportKeys.push_back(Next());
+        break;
+      case 4:
+        arg.Value.push_back(CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR);
+        arg.Value.push_back(Next());
+        break;
       case 0:
         arg.Value.push_back(CL_MEM_DEVICE_ID_INTEL);
         arg.Value.push_back(Next() | 1);
@@ -433,6 +459,57 @@ public:
       }
     }
     arg.Value.push_back(0);
+  }
+
+  // Names and values with the terminating name: a list of devices, a list of handle types, a
+  // number, a handle Vulkan exported, or a handle a stream cannot hold.
+  void Fill(SemaphorePropertiesArgument& arg) {
+    if (!Present()) {
+      return;
+    }
+    arg.HasValue = true;
+    const size_t count = Next() % 5;
+    for (size_t i = 0; i < count; ++i) {
+      switch (Next() % 5) {
+      case 0: {
+        arg.Value.push_back(CL_SEMAPHORE_DEVICE_HANDLE_LIST_KHR);
+        const size_t devices = Next() % 3;
+        for (size_t device = 0; device < devices; ++device) {
+          arg.Value.push_back(Next() | 1);
+          arg.DeviceKeys.push_back(Next() | 1);
+        }
+        arg.Value.push_back(CL_SEMAPHORE_DEVICE_HANDLE_LIST_END_KHR);
+        break;
+      }
+      case 1:
+        arg.Value.push_back(CL_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR);
+        arg.Value.push_back(CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR);
+        arg.Value.push_back(CL_SEMAPHORE_EXPORT_HANDLE_TYPES_LIST_END_KHR);
+        break;
+      case 2:
+        arg.Value.push_back(Present() ? CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR
+                                      : CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KMT_KHR);
+        arg.Value.push_back(Next());
+        arg.ExportKeys.push_back(Next());
+        break;
+      case 3:
+        arg.Value.push_back(CL_SEMAPHORE_HANDLE_SYNC_FD_KHR);
+        arg.Value.push_back(Next());
+        break;
+      default:
+        arg.Value.push_back(CL_SEMAPHORE_TYPE_KHR);
+        arg.Value.push_back(CL_SEMAPHORE_TYPE_BINARY_KHR);
+        break;
+      }
+    }
+    arg.Value.push_back(0);
+  }
+
+  void Fill(ExportedHandleArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Size = static_cast<size_t>(Next() % 16);
+    }
   }
 
   void Fill(MappedPointerArgument& arg) {

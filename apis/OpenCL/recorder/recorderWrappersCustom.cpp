@@ -901,10 +901,13 @@ cl_mem RecordBufferWithProperties(const char* name,
   LocateAddress(command.m_host_ptr, host_ptr, bytesRead);
   UpdateHandle(manager, command.m_context);
   UpdateHandle(manager, command.m_properties);
+  UpdateExportKeys(command.m_properties, key);
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
   command.m_Return.Value = realFunction(context, properties, flags, size, host_ptr, errcode_ret);
+  RefuseUnexportedHandles(name, "properties", command.m_properties,
+                          command.m_Return.Value != nullptr);
   command.m_errcode_ret.Capture(errcode_ret, 1);
   UpdateOutputHandle(manager, command.m_Return);
   for (Layer* layer : manager.GetPostLayers()) {
@@ -1025,12 +1028,13 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMUnmap(cl_command_queue command_queue,
 }
 
 // clDeviceMemAllocINTEL, clHostMemAllocINTEL and clSharedMemAllocINTEL, whose command `command`
-// of `context` and `device` (null for host memory) allocates `size` bytes of memory of the type
-// `type`; `allocate` calls the driver. The handles of the command have their keys.
+// named `name` of `context` and `device` (null for host memory) allocates `size` bytes of memory
+// of the type `type`; `allocate` calls the driver. The handles of the command have their keys.
 // The command takes its place in the stream where it returned, after the free of memory at the
 // same address that another thread made meanwhile; the layers before the call see no key.
 template <typename CommandT, typename Allocate>
 void* RecordUsmAlloc(CaptureManager& manager,
+                     const char* name,
                      CommandT& command,
                      cl_context context,
                      cl_device_id device,
@@ -1043,6 +1047,8 @@ void* RecordUsmAlloc(CaptureManager& manager,
   }
   void* allocated = allocate();
   command.m_Key = manager.CreateCommandKey();
+  UpdateExportKeys(command.m_properties, command.m_Key);
+  RefuseUnexportedHandles(name, "properties", command.m_properties, allocated != nullptr);
   command.m_Return.Value = reinterpret_cast<uintptr_t>(allocated);
   command.m_errcode_ret.Capture(errcode_ret, 1);
   if (allocated != nullptr) {
@@ -1073,7 +1079,8 @@ void* CL_API_CALL Wrapper_clDeviceMemAllocINTEL(cl_context context,
     UpdateHandle(manager, command.m_device);
     UpdateHandle(manager, command.m_properties);
     return RecordUsmAlloc(
-        manager, command, context, device, size, errcode_ret, CL_MEM_TYPE_DEVICE_INTEL,
+        manager, "clDeviceMemAllocINTEL", command, context, device, size, errcode_ret,
+        CL_MEM_TYPE_DEVICE_INTEL,
         [&] { return realFunction(context, device, properties, size, alignment, errcode_ret); });
   });
 }
@@ -1093,9 +1100,10 @@ void* CL_API_CALL Wrapper_clHostMemAllocINTEL(cl_context context,
     clHostMemAllocINTELCommand command(GetCurrentThreadId(), context, properties, size, alignment);
     UpdateHandle(manager, command.m_context);
     UpdateHandle(manager, command.m_properties);
-    return RecordUsmAlloc(
-        manager, command, context, nullptr, size, errcode_ret, CL_MEM_TYPE_HOST_INTEL,
-        [&] { return realFunction(context, properties, size, alignment, errcode_ret); });
+    return RecordUsmAlloc(manager, "clHostMemAllocINTEL", command, context, nullptr, size,
+                          errcode_ret, CL_MEM_TYPE_HOST_INTEL, [&] {
+                            return realFunction(context, properties, size, alignment, errcode_ret);
+                          });
   });
 }
 
@@ -1118,7 +1126,8 @@ void* CL_API_CALL Wrapper_clSharedMemAllocINTEL(cl_context context,
     UpdateHandle(manager, command.m_device);
     UpdateHandle(manager, command.m_properties);
     return RecordUsmAlloc(
-        manager, command, context, device, size, errcode_ret, CL_MEM_TYPE_SHARED_INTEL,
+        manager, "clSharedMemAllocINTEL", command, context, device, size, errcode_ret,
+        CL_MEM_TYPE_SHARED_INTEL,
         [&] { return realFunction(context, device, properties, size, alignment, errcode_ret); });
   });
 }

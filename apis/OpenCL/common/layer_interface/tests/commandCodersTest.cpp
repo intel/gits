@@ -344,6 +344,81 @@ void TestDevicePartitionProperties(CoderTest& test) {
              EncodeArgument(DevicePartitionPropertiesArgument(nullptr)) == Bytes(ABSENT));
 }
 
+void TestExternalMemoryProperties(CoderTest& test) {
+  const char* name = "external memory properties";
+  const cl_mem_properties properties[] = {CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KHR,
+                                          0x1234,
+                                          CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KMT_KHR,
+                                          0,
+                                          CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR,
+                                          7,
+                                          0};
+  MemPropertiesArgument arg(properties);
+  test.Check(name, "the handles are found in their places",
+             arg.HandlePlaces() == std::vector<size_t>{1, 3} && arg.DevicePlaces().empty());
+  arg.ExportKeys = {51, 0};
+  test.Check(name, "the export keys stand for the handles, and a descriptor is not held",
+             EncodeArgument(arg) ==
+                 Bytes(PRESENT, uint64_t{7}, uint64_t{CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KHR},
+                       uint64_t{51}, uint64_t{CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_WIN32_KMT_KHR},
+                       uint64_t{0}, uint64_t{CL_EXTERNAL_MEMORY_HANDLE_OPAQUE_FD_KHR}, uint64_t{0},
+                       uint64_t{0}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<MemPropertiesArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded",
+             consumedAll && Equal(arg, decoded) &&
+                 decoded.ExportKeys == std::vector<GITSKey>{51, 0});
+}
+
+void TestSemaphoreProperties(CoderTest& test) {
+  const char* name = "semaphore properties";
+  const cl_semaphore_properties_khr device = 0x4000;
+  const cl_semaphore_properties_khr properties[] = {CL_SEMAPHORE_TYPE_KHR,
+                                                    CL_SEMAPHORE_TYPE_BINARY_KHR,
+                                                    CL_SEMAPHORE_DEVICE_HANDLE_LIST_KHR,
+                                                    device,
+                                                    CL_SEMAPHORE_DEVICE_HANDLE_LIST_END_KHR,
+                                                    CL_SEMAPHORE_EXPORT_HANDLE_TYPES_KHR,
+                                                    CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR,
+                                                    CL_SEMAPHORE_EXPORT_HANDLE_TYPES_LIST_END_KHR,
+                                                    CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR,
+                                                    0x5678,
+                                                    CL_SEMAPHORE_HANDLE_D3D12_FENCE_KHR,
+                                                    0x9abc,
+                                                    0};
+  SemaphorePropertiesArgument arg(properties);
+  test.Check(name, "the list ends with the name zero after the lists",
+             arg.Value.size() == std::size(properties));
+  test.Check(name, "the devices are found in their places, the handle types are numbers",
+             arg.DevicePlaces() == std::vector<size_t>{3} &&
+                 arg.HandlePlaces() == std::vector<size_t>{9});
+  arg.DeviceKeys = {61};
+  arg.ExportKeys = {62};
+  bool consumedAll = false;
+  const auto decoded =
+      DecodeArgument<SemaphorePropertiesArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded, without the fence",
+             consumedAll && Equal(arg, decoded) && decoded.Value[11] == 0 &&
+                 decoded.Value[6] == CL_SEMAPHORE_HANDLE_OPAQUE_WIN32_KHR);
+}
+
+void TestExportedHandle(CoderTest& test) {
+  const char* name = "exported handle";
+  void* handle = nullptr;
+  const ExportedHandleArgument arg(&handle, sizeof(handle));
+  test.Check(name, "the stream holds the size and not the handle",
+             EncodeArgument(arg) == Bytes(PRESENT, uint64_t{sizeof(handle)}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<ExportedHandleArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  handle = reinterpret_cast<void*>(uintptr_t{0x88});
+  test.Check(name, "the handle written is read from the memory", arg.GetHandle() == handle);
+  test.Check(name, "memory too small holds no handle",
+             ExportedHandleArgument(&handle, 4).GetHandle() == nullptr);
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(ExportedHandleArgument(nullptr, 8)) == Bytes(ABSENT));
+}
+
 void TestBufferRegion(CoderTest& test) {
   const char* name = "buffer region";
   const cl_buffer_region region = {256, 0x100000000ull};
@@ -943,6 +1018,9 @@ int main(int argc, char** argv) {
   TestGlObject(test);
   TestMemProperties(test);
   TestDevicePartitionProperties(test);
+  TestExternalMemoryProperties(test);
+  TestSemaphoreProperties(test);
+  TestExportedHandle(test);
   TestBufferRegion(test);
   TestNullTerminatedStrings(test);
   TestBuildOptions(test);

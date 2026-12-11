@@ -300,9 +300,10 @@ it is by default. Otherwise it forwards the calls and records nothing.
   writer that the recorders of all APIs share (`common/stream`). The first OpenCL call of the
   application opens the stream, `stream.gits` in the directory that
   `Common.Recorder.DumpDirectoryPath` names, and the GITS recorder library closes it when the
-  process exits. The header of the stream names OpenCL as its API, and OpenGL as well when the
-  OpenGL interceptor records into it (see [Sharing with OpenGL](#sharing-with-opengl)). The
-  OpenCL recorder writes none of the commands that the streams of all APIs share.
+  process exits. The header of the stream names OpenCL as its API, and OpenGL or Vulkan as well
+  when their interceptor records into it (see [Sharing with OpenGL](#sharing-with-opengl) and
+  [Sharing with Vulkan](#sharing-with-vulkan)). The OpenCL recorder writes none of the commands
+  that the streams of all APIs share.
 - **Order.** A wrapper reserves the position of its command in the stream, the command key,
   before it calls the driver, and records the command after the driver returned. The stream
   therefore has the commands of all threads in the order in which the application called
@@ -480,6 +481,49 @@ application called them.
 - **Known limits.** `clGetGLObjectInfo` reports the name of the OpenGL replay, which may differ
   from the recorded one. EGL, GLX and CGL are not recorded. The depth and multisample images
   of `cl_khr_gl_depth_images` and `cl_khr_gl_msaa_sharing` need nothing of their own.
+
+## Sharing with Vulkan
+
+An application imports Vulkan memory into OpenCL buffers and images (`cl_khr_external_memory`,
+`cl_khr_external_memory_win32`) and shares semaphores in both directions (`cl_khr_semaphore`,
+`cl_khr_external_semaphore`, `cl_khr_external_semaphore_win32`), by opaque NT or KMT Windows
+handles. GITS records it with the Vulkan and the OpenCL interceptors (`vulkan-1.dll` and
+`OpenCL.dll` next to the application, one `gits_config.yml`), from the start of the application,
+into one stream.
+
+- **Handles.** A handle means nothing outside the process that exported it. The recorders of
+  all APIs keep the handles their commands exported in `stream::ExternalHandleService`
+  (`common/stream`), and a stream holds the key of the command that exported a handle in place of
+  the handle: the properties of a memory object or a semaphore (`PropertiesArgument::ExportKeys`)
+  hold the latest export before the command, found by its key (`UpdateExportKeys`). The trace
+  prints such a key as `handle[export=<key>]`. The player gives the command the handle the replay
+  of that command exported, and stops if it exported none.
+- **Exports of OpenCL.** `clGetSemaphoreHandleForTypeKHR` keeps the handle it exported with its
+  key (`RecordExportedHandle`; `HANDLE_EXPORTS` in `codegen/generator_recorder.py` and
+  `generator_player.py`), which `vkImportSemaphoreWin32HandleKHR` of the Vulkan backend records
+  and replays. The service holds the semaphore as the owner of the export, qualified by its API
+  (`stream::OpenCLObjectKind::Semaphore` in `crossApiObjects.h`), as the keys of the objects of
+  each API count from 1, and removes the export at the last release of the semaphore. The
+  stream holds whether the application passed memory for the handle and its size, not the
+  handle (`ExportedHandleArgument`).
+- **Contents.** The contents of shared memory are what the Vulkan commands of the stream make
+  them; the OpenCL backend records none of them. A semaphore and a memory object made of Vulkan
+  memory are OpenCL objects as any other, which `clEnqueueWaitSemaphoresKHR`,
+  `clEnqueueSignalSemaphoresKHR`, `clEnqueueAcquireExternalMemObjectsKHR` and
+  `clEnqueueReleaseExternalMemObjectsKHR` take.
+- **Devices.** `CL_DEVICE_UUID_KHR`, `CL_DRIVER_UUID_KHR` and `CL_DEVICE_LUID_KHR` are held as
+  data, so the trace shows those of the recording. An application chooses its Vulkan device by
+  them, which the Vulkan replay chooses again by its own means: the stream replays on the GPU it
+  was recorded on, with Vulkan and OpenCL on the same device.
+- **Refused.** The recorder stops with an error at a command that succeeded with an opaque handle
+  no recorded command exported, such as a handle Direct3D 12 shared or one exported before the
+  recording started, and at one that succeeded with a handle of another kind (a name, a file
+  descriptor, a Direct3D 12 fence; `PropertyValue::UnsupportedHandle` in `memProperties.h` and
+  `semaphoreProperties.h`), which the property names. A null handle, and any handle of a command
+  that failed, is recorded as 0.
+- **Known limits.** The properties a query of `CL_SEMAPHORE_PROPERTIES_KHR` or
+  `CL_MEM_PROPERTIES` returns are held as data, with the devices and the handles of the
+  recording.
 
 ## Shared virtual memory and unified shared memory
 

@@ -173,6 +173,15 @@ PROGRAM_BINARY_COMMANDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
          'command.m_binaries, command.m_binary_status, command.m_errcode_ret);',)),
 }
 
+# Commands that export a Windows handle another API may import, with the statement that keeps
+# the handle of the replay with the key of the command after it succeeded, which the import of
+# the other API is given (see externalHandleService.h).
+HANDLE_EXPORTS: dict[str, str] = {
+    'clGetSemaphoreHandleForTypeKHR':
+        'KeepExportedHandle(command.m_sema_object, command.m_handle_type.Value, '
+        'command.m_handle_ptr, command.m_Key);',
+}
+
 
 @dataclass(frozen=True, kw_only=True)
 class RunnerReplay:
@@ -348,6 +357,8 @@ def runner_replay(command: Command, capture: CommandCapture,
     if command.name in PROGRAM_BINARY_COMMANDS:
         before.extend(PROGRAM_BINARY_COMMANDS[command.name][0])
         after.extend(PROGRAM_BINARY_COMMANDS[command.name][1])
+    if command.name in HANDLE_EXPORTS:
+        after_success.append(HANDLE_EXPORTS[command.name])
 
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
@@ -406,6 +417,10 @@ def generate_player_files(commands: list[Command], capture: dict[str, CommandCap
     if binaries:
         raise ValueError(f'Commands that give out or take program binaries have no generated '
                          f'runner: {", ".join(binaries)}')
+    exports = sorted(set(HANDLE_EXPORTS) & (set(custom_runners) | set(not_replayed)))
+    if exports:
+        raise ValueError(f'Commands that export handles have no generated runner: '
+                         f'{", ".join(exports)}')
     generated = [command for command in enabled
                  if command.name not in custom_runners and command.name not in not_replayed]
     # The runner of a blocking call enqueues the command without blocking and finishes it

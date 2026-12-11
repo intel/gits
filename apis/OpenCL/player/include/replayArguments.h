@@ -78,8 +78,25 @@ void UpdateGlObject(GlObjectArgument<T>& arg, GlObject kind) {
   }
 }
 
-// The devices among the properties of a memory object.
-void UpdateHandle(MemPropertiesArgument& arg);
+// The Windows handle that the command `exportKey` of another API exported in the replay, for a
+// handle among properties; null for the key 0, which stands for a null handle. Throws if that
+// command exported no handle.
+void* ReplayedExport(GITSKey exportKey);
+
+// The devices and the Windows handles among the properties of an object.
+template <typename Kind>
+void UpdateHandle(PropertiesArgument<Kind>& arg) {
+  using Type = typename Kind::Type;
+  const std::vector<size_t> devices = arg.DevicePlaces();
+  for (size_t i = 0; i < devices.size() && i < arg.DeviceKeys.size(); ++i) {
+    arg.Value[devices[i]] =
+        reinterpret_cast<Type>(HandleMapService::Get().GetHandle<cl_device_id>(arg.DeviceKeys[i]));
+  }
+  const std::vector<size_t> handles = arg.HandlePlaces();
+  for (size_t i = 0; i < handles.size() && i < arg.ExportKeys.size(); ++i) {
+    arg.Value[handles[i]] = reinterpret_cast<Type>(ReplayedExport(arg.ExportKeys[i]));
+  }
+}
 
 // The buffer or image an image is made of.
 void UpdateHandle(ImageDescArgument& arg);
@@ -145,13 +162,25 @@ inline const cl_context_properties* InputPointer(const ContextPropertiesArgument
   return arg.Replayed.empty() ? arg.Value.data() : arg.Replayed.data();
 }
 
-inline const cl_mem_properties* InputPointer(const MemPropertiesArgument& arg) {
+template <typename Kind>
+const typename Kind::Type* InputPointer(const PropertiesArgument<Kind>& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
 }
 
 inline const cl_device_partition_property* InputPointer(
     const DevicePartitionPropertiesArgument& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
+}
+
+// Memory of the player of the size the application passed, to which the command writes the
+// handle it exports.
+inline void* InputPointer(ExportedHandleArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Replayed.assign(arg.Size, uint8_t{0});
+  arg.Value = arg.Replayed.empty() ? detail::EmptyArray<uint8_t>() : arg.Replayed.data();
+  return arg.Value;
 }
 
 inline const cl_image_format* InputPointer(const ImageFormatArgument& arg) {
@@ -401,6 +430,14 @@ void RetainHandle(const HandleArgument<T>& arg) {
 
 // The application released its last reference to the object `key`.
 void ObjectReleased(GITSKey key);
+
+// After clGetSemaphoreHandleForTypeKHR, the command `commandKey`, exported a handle of the type
+// `type` of `semaphore` into `handle`: another API imports it by the key of the command. The
+// handle can be imported until the application released the semaphore.
+void KeepExportedHandle(const HandleArgument<cl_semaphore_khr>& semaphore,
+                        cl_external_semaphore_handle_type_khr type,
+                        const ExportedHandleArgument& handle,
+                        uint64_t commandKey);
 
 // The object `arg` the command created holds a reference to the object `parent` (see
 // referenceCountService.h).

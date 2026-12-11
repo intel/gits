@@ -172,6 +172,26 @@ the application was not recorded with the OpenGL interceptor from its start. Sha
 EGL, GLX or CGL, and with Direct3D, DXVA or VA-API, is not recorded: the recorder stops at the
 context.
 
+# Sharing with Vulkan
+
+GITS records an application that imports Vulkan memory into OpenCL buffers and images and shares
+semaphores between Vulkan and OpenCL by opaque NT or KMT Windows handles
+(`cl_khr_external_memory_win32`, `cl_khr_external_semaphore_win32`), into one stream with the
+commands of both APIs.
+
+- Copy the interceptors of both APIs next to the application executable: `vulkan-1.dll` from
+  `Recorder/FilesToCopyVulkan` and `OpenCL.dll` from `Recorder/FilesToCopyOCL`, together with one
+  `gits_config.yml`. Vulkan has to be recorded from the start of the application.
+- The stream holds each handle as the key of the command that exported it; the trace shows it as
+  `handle[export=<key>]`. The contents of shared memory come from the Vulkan commands of the
+  stream.
+- Replay the stream with `gitsPlayer` as usual, on the GPU it was recorded on: the application
+  chose its Vulkan device by the UUID of its OpenCL device, which the stream holds as recorded.
+
+The recorder stops with an error at an OpenCL command that succeeded with a handle no recorded
+command exported, such as one Direct3D 12 shared, and at one that succeeded with a named handle,
+a file descriptor or a Direct3D 12 fence.
+
 # Shared virtual memory and unified shared memory
 
 Kernels may use memory by its address: shared virtual memory (SVM) that `clSVMAlloc` allocates,

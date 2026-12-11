@@ -30,6 +30,7 @@ add_library(OpenCL_recorder STATIC
   include/usmMemoryCapture.h
   include/usmMemoryService.h
   captureManager.cpp
+  externalHandleCapture.cpp
   glObjectCapture.cpp
   hostMemoryCheck.cpp
   kernelArgKindService.cpp
@@ -82,8 +83,9 @@ target_link_libraries(OpenCL_recorder_services_test PRIVATE
 set_target_properties(OpenCL_recorder_services_test PROPERTIES FOLDER OpenCL)
 
 # Calls the recorder's wrappers with fake functions of a driver and the trace on, without a
-# stream, and checks that arguments the driver refuses reach it. Run the executable; it prints
-# failures and exits non-zero, or ends as a failing application does.
+# stream, and checks that arguments the driver refuses reach it and that exported handles keep
+# their owners apart from those of other APIs. Run the executable; it prints failures and exits
+# non-zero, or ends as a failing application does.
 add_executable(OpenCL_recorder_wrappers_test
   tests/recorderWrappersTest.cpp
 )
@@ -91,9 +93,11 @@ target_link_libraries(OpenCL_recorder_wrappers_test PRIVATE
   OpenCL_recorder
   OpenCL_layer_interface
   OpenCL_dispatch
+  OpenCL_services
   OpenCL_types
   common
   configuration
+  tbb
 )
 add_custom_command(TARGET OpenCL_recorder_wrappers_test POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
