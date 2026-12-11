@@ -407,10 +407,10 @@ bool DumpLayer::Reserve(uint64_t bytes, ObjectContents& contents) {
       contents.Skipped = SKIPPED_MEMORY_LIMIT;
       ++m_SkippedObjects;
       if (!m_WarnedMemory.exchange(true)) {
-        LOG_ERROR << "Dump - the reads that did not complete hold " << pending
-                  << " bytes, so objects that do not fit in " << m_Config.MaxPendingBytes
-                  << " bytes are not dumped until they complete; their entries say Skipped: "
-                  << SKIPPED_MEMORY_LIMIT;
+        LOG_WARNING << "Dump - the reads that did not complete hold " << pending
+                    << " bytes, so objects that do not fit in " << m_Config.MaxPendingBytes
+                    << " bytes are not dumped until they complete; their entries say Skipped: "
+                    << SKIPPED_MEMORY_LIMIT;
       }
       return false;
     }
@@ -422,9 +422,9 @@ bool DumpLayer::Reserve(uint64_t bytes, ObjectContents& contents) {
     m_PendingBytes.fetch_sub(bytes);
     contents.Skipped = SKIPPED_OUT_OF_HOST_MEMORY;
     ++m_SkippedObjects;
-    LOG_ERROR << "Dump - cannot allocate " << bytes
-              << " bytes to read an object, so it is not dumped; its entry says Skipped: "
-              << SKIPPED_OUT_OF_HOST_MEMORY;
+    LOG_WARNING << "Dump - cannot allocate " << bytes
+                << " bytes to read an object, so it is not dumped; its entry says Skipped: "
+                << SKIPPED_OUT_OF_HOST_MEMORY;
     return false;
   }
   return true;
@@ -1255,7 +1255,7 @@ size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
   }
   const size_t maps = PollMaps(SKIPPED_NOT_COMPLETE_AT_EXIT);
   if (m_SkippedLaunches != 0 || m_SkippedObjects != 0) {
-    LOG_ERROR
+    LOG_WARNING
         << "Dump - not dumped: the objects of " << m_SkippedLaunches.load()
         << " kernel launches and reads on out-of-order queues and " << m_SkippedObjects.load()
         << " objects that did not fit in the memory for pending reads or in the memory of the "
