@@ -1,0 +1,537 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+-->
+<registry>
+    <comment>
+Supplement to the Khronos OpenCL XML registry (cl.xml), written in the same schema.
+
+OpenCL drivers return entry points by name that Khronos has not registered and that
+therefore appear neither in cl.xml nor in the Khronos headers. This file describes those
+the generator covers. It is merged with cl.xml on every run of the generator, which then
+treats its content like the rest of the registry and generates the C declarations the
+Khronos headers lack.
+
+Only what cl.xml lacks may be here. A type, constant, command or extension that cl.xml
+also defines stops the generator: once Khronos registers an entry, remove it from this
+file. Each command must be required by an extension of this file. A file like this can
+declare typedefs and structs, constants and commands; types must be declared before the
+declarations that use them.
+
+An extension element that only groups entry points, and is no extension a driver reports,
+has a name with a dot in it, the way cl.xml names the blocks of constants that belong to
+no type (Constants.uuid, ErrorCodes.1000). Such a name is neither an extension string nor
+a C identifier, so nothing can take the group for an extension.
+
+Parameter names follow the sources of the driver, with one exception: the parameter
+through which a command returning an object reports its error code is named errcode_ret,
+as in cl.xml, because the generator recognises it by that name.
+
+An enumeration of the driver is declared the way cl.xml declares every enumerated type of
+OpenCL: as a 32-bit integer typedef with a block of constants named after it.
+    </comment>
+
+    <types>
+        <type category="define" comment="Tracing session of clCreateTracingHandleINTEL. Unlike the objects of OpenCL, it does not start with an ICD dispatch pointer.">typedef struct _cl_tracing_handle* <name>cl_tracing_handle</name>;</type>
+        <type category="define" comment="Where in a traced function a tracing callback is called. An enumeration in the driver.">typedef <type>cl_uint</type> <name>ClCallbackSite</name>;</type>
+        <type category="define" comment="Function a tracing callback is called for. An enumeration in the driver.">typedef <type>cl_uint</type> <name>ClFunctionId</name>;</type>
+        <type category="struct" name="cl_callback_data" comment="What a tracing callback is told about the traced call. functionParams points to a structure of pointers to the arguments of the traced function, which this file does not describe.">
+            <member><type>ClCallbackSite</type> <name>site</name></member>
+            <member><type>cl_uint</type> <name>correlationId</name></member>
+            <member><type>cl_ulong</type>* <name>correlationData</name></member>
+            <member>const <type>char</type>* <name>functionName</name></member>
+            <member>const <type>void</type>* <name>functionParams</name></member>
+            <member><type>void</type>* <name>functionReturnValue</name></member>
+        </type>
+    </types>
+
+    <enums name="clEnqueueVerifyMemoryINTEL.comparisonMode" vendor="Intel" comment="Values of the comparisonMode parameter of clEnqueueVerifyMemoryINTEL">
+        <enum value="0u" name="CL_MEM_COMPARE_EQUAL"/>
+        <enum value="1u" name="CL_MEM_COMPARE_NOT_EQUAL"/>
+    </enums>
+    <enums name="ClCallbackSite" vendor="Intel" comment="Call sites of a tracing callback">
+        <enum value="0" name="CL_CALLBACK_SITE_ENTER" comment="Before the function"/>
+        <enum value="1" name="CL_CALLBACK_SITE_EXIT" comment="After the function"/>
+    </enums>
+    <enums name="ClFunctionId" vendor="Intel" comment="Functions that can be traced. The driver ends its enumeration with CL_FUNCTION_COUNT, the number of functions that one build of it can trace; that is not a constant of the interface and is left out.">
+        <enum value="0" name="CL_FUNCTION_clBuildProgram"/>
+        <enum value="1" name="CL_FUNCTION_clCloneKernel"/>
+        <enum value="2" name="CL_FUNCTION_clCompileProgram"/>
+        <enum value="3" name="CL_FUNCTION_clCreateBuffer"/>
+        <enum value="4" name="CL_FUNCTION_clCreateCommandQueue"/>
+        <enum value="5" name="CL_FUNCTION_clCreateCommandQueueWithProperties"/>
+        <enum value="6" name="CL_FUNCTION_clCreateContext"/>
+        <enum value="7" name="CL_FUNCTION_clCreateContextFromType"/>
+        <enum value="8" name="CL_FUNCTION_clCreateFromGLBuffer"/>
+        <enum value="9" name="CL_FUNCTION_clCreateFromGLRenderbuffer"/>
+        <enum value="10" name="CL_FUNCTION_clCreateFromGLTexture"/>
+        <enum value="11" name="CL_FUNCTION_clCreateFromGLTexture2D"/>
+        <enum value="12" name="CL_FUNCTION_clCreateFromGLTexture3D"/>
+        <enum value="13" name="CL_FUNCTION_clCreateImage"/>
+        <enum value="14" name="CL_FUNCTION_clCreateImage2D"/>
+        <enum value="15" name="CL_FUNCTION_clCreateImage3D"/>
+        <enum value="16" name="CL_FUNCTION_clCreateKernel"/>
+        <enum value="17" name="CL_FUNCTION_clCreateKernelsInProgram"/>
+        <enum value="18" name="CL_FUNCTION_clCreatePipe"/>
+        <enum value="19" name="CL_FUNCTION_clCreateProgramWithBinary"/>
+        <enum value="20" name="CL_FUNCTION_clCreateProgramWithBuiltInKernels"/>
+        <enum value="21" name="CL_FUNCTION_clCreateProgramWithIL"/>
+        <enum value="22" name="CL_FUNCTION_clCreateProgramWithSource"/>
+        <enum value="23" name="CL_FUNCTION_clCreateSampler"/>
+        <enum value="24" name="CL_FUNCTION_clCreateSamplerWithProperties"/>
+        <enum value="25" name="CL_FUNCTION_clCreateSubBuffer"/>
+        <enum value="26" name="CL_FUNCTION_clCreateSubDevices"/>
+        <enum value="27" name="CL_FUNCTION_clCreateUserEvent"/>
+        <enum value="28" name="CL_FUNCTION_clEnqueueAcquireGLObjects"/>
+        <enum value="29" name="CL_FUNCTION_clEnqueueBarrier"/>
+        <enum value="30" name="CL_FUNCTION_clEnqueueBarrierWithWaitList"/>
+        <enum value="31" name="CL_FUNCTION_clEnqueueCopyBuffer"/>
+        <enum value="32" name="CL_FUNCTION_clEnqueueCopyBufferRect"/>
+        <enum value="33" name="CL_FUNCTION_clEnqueueCopyBufferToImage"/>
+        <enum value="34" name="CL_FUNCTION_clEnqueueCopyImage"/>
+        <enum value="35" name="CL_FUNCTION_clEnqueueCopyImageToBuffer"/>
+        <enum value="36" name="CL_FUNCTION_clEnqueueFillBuffer"/>
+        <enum value="37" name="CL_FUNCTION_clEnqueueFillImage"/>
+        <enum value="38" name="CL_FUNCTION_clEnqueueMapBuffer"/>
+        <enum value="39" name="CL_FUNCTION_clEnqueueMapImage"/>
+        <enum value="40" name="CL_FUNCTION_clEnqueueMarker"/>
+        <enum value="41" name="CL_FUNCTION_clEnqueueMarkerWithWaitList"/>
+        <enum value="42" name="CL_FUNCTION_clEnqueueMigrateMemObjects"/>
+        <enum value="43" name="CL_FUNCTION_clEnqueueNDRangeKernel"/>
+        <enum value="44" name="CL_FUNCTION_clEnqueueNativeKernel"/>
+        <enum value="45" name="CL_FUNCTION_clEnqueueReadBuffer"/>
+        <enum value="46" name="CL_FUNCTION_clEnqueueReadBufferRect"/>
+        <enum value="47" name="CL_FUNCTION_clEnqueueReadImage"/>
+        <enum value="48" name="CL_FUNCTION_clEnqueueReleaseGLObjects"/>
+        <enum value="49" name="CL_FUNCTION_clEnqueueSVMFree"/>
+        <enum value="50" name="CL_FUNCTION_clEnqueueSVMMap"/>
+        <enum value="51" name="CL_FUNCTION_clEnqueueSVMMemFill"/>
+        <enum value="52" name="CL_FUNCTION_clEnqueueSVMMemcpy"/>
+        <enum value="53" name="CL_FUNCTION_clEnqueueSVMMigrateMem"/>
+        <enum value="54" name="CL_FUNCTION_clEnqueueSVMUnmap"/>
+        <enum value="55" name="CL_FUNCTION_clEnqueueTask"/>
+        <enum value="56" name="CL_FUNCTION_clEnqueueUnmapMemObject"/>
+        <enum value="57" name="CL_FUNCTION_clEnqueueWaitForEvents"/>
+        <enum value="58" name="CL_FUNCTION_clEnqueueWriteBuffer"/>
+        <enum value="59" name="CL_FUNCTION_clEnqueueWriteBufferRect"/>
+        <enum value="60" name="CL_FUNCTION_clEnqueueWriteImage"/>
+        <enum value="61" name="CL_FUNCTION_clFinish"/>
+        <enum value="62" name="CL_FUNCTION_clFlush"/>
+        <enum value="63" name="CL_FUNCTION_clGetCommandQueueInfo"/>
+        <enum value="64" name="CL_FUNCTION_clGetContextInfo"/>
+        <enum value="65" name="CL_FUNCTION_clGetDeviceAndHostTimer"/>
+        <enum value="66" name="CL_FUNCTION_clGetDeviceIDs"/>
+        <enum value="67" name="CL_FUNCTION_clGetDeviceInfo"/>
+        <enum value="68" name="CL_FUNCTION_clGetEventInfo"/>
+        <enum value="69" name="CL_FUNCTION_clGetEventProfilingInfo"/>
+        <enum value="70" name="CL_FUNCTION_clGetExtensionFunctionAddress"/>
+        <enum value="71" name="CL_FUNCTION_clGetExtensionFunctionAddressForPlatform"/>
+        <enum value="72" name="CL_FUNCTION_clGetGLObjectInfo"/>
+        <enum value="73" name="CL_FUNCTION_clGetGLTextureInfo"/>
+        <enum value="74" name="CL_FUNCTION_clGetHostTimer"/>
+        <enum value="75" name="CL_FUNCTION_clGetImageInfo"/>
+        <enum value="76" name="CL_FUNCTION_clGetKernelArgInfo"/>
+        <enum value="77" name="CL_FUNCTION_clGetKernelInfo"/>
+        <enum value="78" name="CL_FUNCTION_clGetKernelSubGroupInfo"/>
+        <enum value="79" name="CL_FUNCTION_clGetKernelWorkGroupInfo"/>
+        <enum value="80" name="CL_FUNCTION_clGetMemObjectInfo"/>
+        <enum value="81" name="CL_FUNCTION_clGetPipeInfo"/>
+        <enum value="82" name="CL_FUNCTION_clGetPlatformIDs"/>
+        <enum value="83" name="CL_FUNCTION_clGetPlatformInfo"/>
+        <enum value="84" name="CL_FUNCTION_clGetProgramBuildInfo"/>
+        <enum value="85" name="CL_FUNCTION_clGetProgramInfo"/>
+        <enum value="86" name="CL_FUNCTION_clGetSamplerInfo"/>
+        <enum value="87" name="CL_FUNCTION_clGetSupportedImageFormats"/>
+        <enum value="88" name="CL_FUNCTION_clLinkProgram"/>
+        <enum value="89" name="CL_FUNCTION_clReleaseCommandQueue"/>
+        <enum value="90" name="CL_FUNCTION_clReleaseContext"/>
+        <enum value="91" name="CL_FUNCTION_clReleaseDevice"/>
+        <enum value="92" name="CL_FUNCTION_clReleaseEvent"/>
+        <enum value="93" name="CL_FUNCTION_clReleaseKernel"/>
+        <enum value="94" name="CL_FUNCTION_clReleaseMemObject"/>
+        <enum value="95" name="CL_FUNCTION_clReleaseProgram"/>
+        <enum value="96" name="CL_FUNCTION_clReleaseSampler"/>
+        <enum value="97" name="CL_FUNCTION_clRetainCommandQueue"/>
+        <enum value="98" name="CL_FUNCTION_clRetainContext"/>
+        <enum value="99" name="CL_FUNCTION_clRetainDevice"/>
+        <enum value="100" name="CL_FUNCTION_clRetainEvent"/>
+        <enum value="101" name="CL_FUNCTION_clRetainKernel"/>
+        <enum value="102" name="CL_FUNCTION_clRetainMemObject"/>
+        <enum value="103" name="CL_FUNCTION_clRetainProgram"/>
+        <enum value="104" name="CL_FUNCTION_clRetainSampler"/>
+        <enum value="105" name="CL_FUNCTION_clSVMAlloc"/>
+        <enum value="106" name="CL_FUNCTION_clSVMFree"/>
+        <enum value="107" name="CL_FUNCTION_clSetCommandQueueProperty"/>
+        <enum value="108" name="CL_FUNCTION_clSetDefaultDeviceCommandQueue"/>
+        <enum value="109" name="CL_FUNCTION_clSetEventCallback"/>
+        <enum value="110" name="CL_FUNCTION_clSetKernelArg"/>
+        <enum value="111" name="CL_FUNCTION_clSetKernelArgSVMPointer"/>
+        <enum value="112" name="CL_FUNCTION_clSetKernelExecInfo"/>
+        <enum value="113" name="CL_FUNCTION_clSetMemObjectDestructorCallback"/>
+        <enum value="114" name="CL_FUNCTION_clSetUserEventStatus"/>
+        <enum value="115" name="CL_FUNCTION_clUnloadCompiler"/>
+        <enum value="116" name="CL_FUNCTION_clUnloadPlatformCompiler"/>
+        <enum value="117" name="CL_FUNCTION_clWaitForEvents"/>
+        <enum value="118" name="CL_FUNCTION_clMemFreeINTEL"/>
+        <enum value="119" name="CL_FUNCTION_clIcdGetPlatformIDsKHR"/>
+        <enum value="120" name="CL_FUNCTION_clCreateBufferWithProperties"/>
+        <enum value="121" name="CL_FUNCTION_clCreateBufferWithPropertiesINTEL"/>
+        <enum value="122" name="CL_FUNCTION_clCreateImageWithProperties"/>
+        <enum value="123" name="CL_FUNCTION_clCreateImageWithPropertiesINTEL"/>
+        <enum value="124" name="CL_FUNCTION_clGetImageParamsINTEL"/>
+        <enum value="125" name="CL_FUNCTION_clCreatePerfCountersCommandQueueINTEL"/>
+        <enum value="126" name="CL_FUNCTION_clHostMemAllocINTEL"/>
+        <enum value="127" name="CL_FUNCTION_clDeviceMemAllocINTEL"/>
+        <enum value="128" name="CL_FUNCTION_clSharedMemAllocINTEL"/>
+        <enum value="129" name="CL_FUNCTION_clMemBlockingFreeINTEL"/>
+        <enum value="130" name="CL_FUNCTION_clGetMemAllocInfoINTEL"/>
+        <enum value="131" name="CL_FUNCTION_clSetKernelArgMemPointerINTEL"/>
+        <enum value="132" name="CL_FUNCTION_clEnqueueMemsetINTEL"/>
+        <enum value="133" name="CL_FUNCTION_clEnqueueMemFillINTEL"/>
+        <enum value="134" name="CL_FUNCTION_clEnqueueMemcpyINTEL"/>
+        <enum value="135" name="CL_FUNCTION_clEnqueueMigrateMemINTEL"/>
+        <enum value="136" name="CL_FUNCTION_clEnqueueMemAdviseINTEL"/>
+        <enum value="137" name="CL_FUNCTION_clCreateCommandQueueWithPropertiesKHR"/>
+        <enum value="138" name="CL_FUNCTION_clCreateAcceleratorINTEL"/>
+        <enum value="139" name="CL_FUNCTION_clRetainAcceleratorINTEL"/>
+        <enum value="140" name="CL_FUNCTION_clGetAcceleratorInfoINTEL"/>
+        <enum value="141" name="CL_FUNCTION_clReleaseAcceleratorINTEL"/>
+        <enum value="142" name="CL_FUNCTION_clCreateProgramWithILKHR"/>
+        <enum value="143" name="CL_FUNCTION_clGetKernelSuggestedLocalWorkSizeKHR"/>
+        <enum value="144" name="CL_FUNCTION_clGetKernelSubGroupInfoKHR"/>
+        <enum value="145" name="CL_FUNCTION_clEnqueueVerifyMemoryINTEL"/>
+        <enum value="146" name="CL_FUNCTION_clAddCommentINTEL"/>
+        <enum value="147" name="CL_FUNCTION_clGetDeviceGlobalVariablePointerINTEL"/>
+        <enum value="148" name="CL_FUNCTION_clGetDeviceFunctionPointerINTEL"/>
+        <enum value="149" name="CL_FUNCTION_clSetProgramReleaseCallback"/>
+        <enum value="150" name="CL_FUNCTION_clSetProgramSpecializationConstant"/>
+        <enum value="151" name="CL_FUNCTION_clGetKernelSuggestedLocalWorkSizeINTEL"/>
+        <enum value="152" name="CL_FUNCTION_clGetKernelMaxConcurrentWorkGroupCountINTEL"/>
+        <enum value="153" name="CL_FUNCTION_clEnqueueNDCountKernelINTEL"/>
+        <enum value="154" name="CL_FUNCTION_clSetContextDestructorCallback"/>
+        <enum value="155" name="CL_FUNCTION_clEnqueueExternalMemObjectsKHR"/>
+        <enum value="156" name="CL_FUNCTION_clEnqueueAcquireExternalMemObjectsKHR"/>
+        <enum value="157" name="CL_FUNCTION_clEnqueueReleaseExternalMemObjectsKHR"/>
+        <enum value="158" name="CL_FUNCTION_clGetKernelSuggestedLocalWorkSize"/>
+    </enums>
+
+    <commands>
+        <command>
+            <proto><type>cl_int</type> <name>clAddCommentINTEL</name></proto>
+            <param><type>cl_device_id</type> <name>device</name></param>
+            <param>const <type>char</type>* <name>comment</name></param>
+        </command>
+        <command>
+            <proto><type>cl_command_queue</type> <name>clCreatePerfCountersCommandQueueINTEL</name></proto>
+            <param><type>cl_context</type> <name>context</name></param>
+            <param><type>cl_device_id</type> <name>device</name></param>
+            <param><type>cl_command_queue_properties</type> <name>properties</name></param>
+            <param><type>cl_uint</type> <name>configuration</name></param>
+            <param><type>cl_int</type>* <name>errcode_ret</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clSetPerformanceConfigurationINTEL</name></proto>
+            <param><type>cl_device_id</type> <name>device</name></param>
+            <param><type>cl_uint</type> <name>count</name></param>
+            <param><type>cl_uint</type>* <name>offsets</name></param>
+            <param><type>cl_uint</type>* <name>values</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clCreateTracingHandleINTEL</name></proto>
+            <param><type>cl_device_id</type> <name>device</name></param>
+            <param>void (*<name>callback</name>)(ClFunctionId fid, cl_callback_data* callbackData, void* userData)</param>
+            <param><type>void</type>* <name>userData</name></param>
+            <param><type>cl_tracing_handle</type>* <name>handle</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clSetTracingPointINTEL</name></proto>
+            <param><type>cl_tracing_handle</type> <name>handle</name></param>
+            <param><type>ClFunctionId</type> <name>fid</name></param>
+            <param><type>cl_bool</type> <name>enable</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clDestroyTracingHandleINTEL</name></proto>
+            <param><type>cl_tracing_handle</type> <name>handle</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clEnableTracingINTEL</name></proto>
+            <param><type>cl_tracing_handle</type> <name>handle</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clDisableTracingINTEL</name></proto>
+            <param><type>cl_tracing_handle</type> <name>handle</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clGetTracingStateINTEL</name></proto>
+            <param><type>cl_tracing_handle</type> <name>handle</name></param>
+            <param><type>cl_bool</type>* <name>enable</name></param>
+        </command>
+        <command>
+            <proto><type>cl_mem</type> <name>clCreateImageWithPropertiesINTEL</name></proto>
+            <param><type>cl_context</type> <name>context</name></param>
+            <param>const <type>cl_mem_properties_intel</type>* <name>properties</name></param>
+            <param><type>cl_mem_flags</type> <name>flags</name></param>
+            <param>const <type>cl_image_format</type>* <name>imageFormat</name></param>
+            <param>const <type>cl_image_desc</type>* <name>imageDesc</name></param>
+            <param><type>void</type>* <name>hostPtr</name></param>
+            <param><type>cl_int</type>* <name>errcode_ret</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clEnqueueNDCountKernelINTEL</name></proto>
+            <param><type>cl_command_queue</type> <name>commandQueue</name></param>
+            <param><type>cl_kernel</type> <name>kernel</name></param>
+            <param><type>cl_uint</type> <name>workDim</name></param>
+            <param>const <type>size_t</type>* <name>globalWorkOffset</name></param>
+            <param>const <type>size_t</type>* <name>workgroupCount</name></param>
+            <param>const <type>size_t</type>* <name>localWorkSize</name></param>
+            <param><type>cl_uint</type> <name>numEventsInWaitList</name></param>
+            <param>const <type>cl_event</type>* <name>eventWaitList</name></param>
+            <param><type>cl_event</type>* <name>event</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clEnqueueVerifyMemoryINTEL</name></proto>
+            <param><type>cl_command_queue</type> <name>commandQueue</name></param>
+            <param>const <type>void</type>* <name>allocationPtr</name></param>
+            <param>const <type>void</type>* <name>expectedData</name></param>
+            <param><type>size_t</type> <name>sizeOfComparison</name></param>
+            <param><type>cl_uint</type> <name>comparisonMode</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clGetDeviceFunctionPointerINTEL</name></proto>
+            <param><type>cl_device_id</type> <name>device</name></param>
+            <param><type>cl_program</type> <name>program</name></param>
+            <param>const <type>char</type>* <name>functionName</name></param>
+            <param><type>cl_ulong</type>* <name>functionPointerRet</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clGetDeviceGlobalVariablePointerINTEL</name></proto>
+            <param><type>cl_device_id</type> <name>device</name></param>
+            <param><type>cl_program</type> <name>program</name></param>
+            <param>const <type>char</type>* <name>globalVariableName</name></param>
+            <param><type>size_t</type>* <name>globalVariableSizeRet</name></param>
+            <param><type>void</type>** <name>globalVariablePointerRet</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clGetKernelMaxConcurrentWorkGroupCountINTEL</name></proto>
+            <param><type>cl_command_queue</type> <name>commandQueue</name></param>
+            <param><type>cl_kernel</type> <name>kernel</name></param>
+            <param><type>cl_uint</type> <name>workDim</name></param>
+            <param>const <type>size_t</type>* <name>globalWorkOffset</name></param>
+            <param>const <type>size_t</type>* <name>localWorkSize</name></param>
+            <param><type>size_t</type>* <name>suggestedWorkGroupCount</name></param>
+        </command>
+        <command>
+            <proto><type>cl_int</type> <name>clGetKernelSuggestedLocalWorkSizeINTEL</name></proto>
+            <param><type>cl_command_queue</type> <name>commandQueue</name></param>
+            <param><type>cl_kernel</type> <name>kernel</name></param>
+            <param><type>cl_uint</type> <name>workDim</name></param>
+            <param>const <type>size_t</type>* <name>globalWorkOffset</name></param>
+            <param>const <type>size_t</type>* <name>globalWorkSize</name></param>
+            <param><type>size_t</type>* <name>suggestedLocalWorkSize</name></param>
+        </command>
+    </commands>
+
+    <extensions>
+        <extension name="Commands.intel_unregistered" supported="opencl" comment="Not an extension a driver reports. Groups the entry points that Intel's OpenCL driver returns by name without a registered extension; they are declared in opencl/source/api/api.h and opencl/source/tracing/tracing_api.h of https://github.com/intel/compute-runtime.">
+            <require comment="clEnqueueVerifyMemoryINTEL comparisonMode">
+                <enum name="CL_MEM_COMPARE_EQUAL"/>
+                <enum name="CL_MEM_COMPARE_NOT_EQUAL"/>
+            </require>
+            <require comment="Tracing of the calls an application makes">
+                <type name="cl_tracing_handle"/>
+                <type name="ClCallbackSite"/>
+                <type name="ClFunctionId"/>
+                <type name="cl_callback_data"/>
+            </require>
+            <require comment="ClCallbackSite">
+                <enum name="CL_CALLBACK_SITE_ENTER"/>
+                <enum name="CL_CALLBACK_SITE_EXIT"/>
+            </require>
+            <require comment="ClFunctionId">
+                <enum name="CL_FUNCTION_clBuildProgram"/>
+                <enum name="CL_FUNCTION_clCloneKernel"/>
+                <enum name="CL_FUNCTION_clCompileProgram"/>
+                <enum name="CL_FUNCTION_clCreateBuffer"/>
+                <enum name="CL_FUNCTION_clCreateCommandQueue"/>
+                <enum name="CL_FUNCTION_clCreateCommandQueueWithProperties"/>
+                <enum name="CL_FUNCTION_clCreateContext"/>
+                <enum name="CL_FUNCTION_clCreateContextFromType"/>
+                <enum name="CL_FUNCTION_clCreateFromGLBuffer"/>
+                <enum name="CL_FUNCTION_clCreateFromGLRenderbuffer"/>
+                <enum name="CL_FUNCTION_clCreateFromGLTexture"/>
+                <enum name="CL_FUNCTION_clCreateFromGLTexture2D"/>
+                <enum name="CL_FUNCTION_clCreateFromGLTexture3D"/>
+                <enum name="CL_FUNCTION_clCreateImage"/>
+                <enum name="CL_FUNCTION_clCreateImage2D"/>
+                <enum name="CL_FUNCTION_clCreateImage3D"/>
+                <enum name="CL_FUNCTION_clCreateKernel"/>
+                <enum name="CL_FUNCTION_clCreateKernelsInProgram"/>
+                <enum name="CL_FUNCTION_clCreatePipe"/>
+                <enum name="CL_FUNCTION_clCreateProgramWithBinary"/>
+                <enum name="CL_FUNCTION_clCreateProgramWithBuiltInKernels"/>
+                <enum name="CL_FUNCTION_clCreateProgramWithIL"/>
+                <enum name="CL_FUNCTION_clCreateProgramWithSource"/>
+                <enum name="CL_FUNCTION_clCreateSampler"/>
+                <enum name="CL_FUNCTION_clCreateSamplerWithProperties"/>
+                <enum name="CL_FUNCTION_clCreateSubBuffer"/>
+                <enum name="CL_FUNCTION_clCreateSubDevices"/>
+                <enum name="CL_FUNCTION_clCreateUserEvent"/>
+                <enum name="CL_FUNCTION_clEnqueueAcquireGLObjects"/>
+                <enum name="CL_FUNCTION_clEnqueueBarrier"/>
+                <enum name="CL_FUNCTION_clEnqueueBarrierWithWaitList"/>
+                <enum name="CL_FUNCTION_clEnqueueCopyBuffer"/>
+                <enum name="CL_FUNCTION_clEnqueueCopyBufferRect"/>
+                <enum name="CL_FUNCTION_clEnqueueCopyBufferToImage"/>
+                <enum name="CL_FUNCTION_clEnqueueCopyImage"/>
+                <enum name="CL_FUNCTION_clEnqueueCopyImageToBuffer"/>
+                <enum name="CL_FUNCTION_clEnqueueFillBuffer"/>
+                <enum name="CL_FUNCTION_clEnqueueFillImage"/>
+                <enum name="CL_FUNCTION_clEnqueueMapBuffer"/>
+                <enum name="CL_FUNCTION_clEnqueueMapImage"/>
+                <enum name="CL_FUNCTION_clEnqueueMarker"/>
+                <enum name="CL_FUNCTION_clEnqueueMarkerWithWaitList"/>
+                <enum name="CL_FUNCTION_clEnqueueMigrateMemObjects"/>
+                <enum name="CL_FUNCTION_clEnqueueNDRangeKernel"/>
+                <enum name="CL_FUNCTION_clEnqueueNativeKernel"/>
+                <enum name="CL_FUNCTION_clEnqueueReadBuffer"/>
+                <enum name="CL_FUNCTION_clEnqueueReadBufferRect"/>
+                <enum name="CL_FUNCTION_clEnqueueReadImage"/>
+                <enum name="CL_FUNCTION_clEnqueueReleaseGLObjects"/>
+                <enum name="CL_FUNCTION_clEnqueueSVMFree"/>
+                <enum name="CL_FUNCTION_clEnqueueSVMMap"/>
+                <enum name="CL_FUNCTION_clEnqueueSVMMemFill"/>
+                <enum name="CL_FUNCTION_clEnqueueSVMMemcpy"/>
+                <enum name="CL_FUNCTION_clEnqueueSVMMigrateMem"/>
+                <enum name="CL_FUNCTION_clEnqueueSVMUnmap"/>
+                <enum name="CL_FUNCTION_clEnqueueTask"/>
+                <enum name="CL_FUNCTION_clEnqueueUnmapMemObject"/>
+                <enum name="CL_FUNCTION_clEnqueueWaitForEvents"/>
+                <enum name="CL_FUNCTION_clEnqueueWriteBuffer"/>
+                <enum name="CL_FUNCTION_clEnqueueWriteBufferRect"/>
+                <enum name="CL_FUNCTION_clEnqueueWriteImage"/>
+                <enum name="CL_FUNCTION_clFinish"/>
+                <enum name="CL_FUNCTION_clFlush"/>
+                <enum name="CL_FUNCTION_clGetCommandQueueInfo"/>
+                <enum name="CL_FUNCTION_clGetContextInfo"/>
+                <enum name="CL_FUNCTION_clGetDeviceAndHostTimer"/>
+                <enum name="CL_FUNCTION_clGetDeviceIDs"/>
+                <enum name="CL_FUNCTION_clGetDeviceInfo"/>
+                <enum name="CL_FUNCTION_clGetEventInfo"/>
+                <enum name="CL_FUNCTION_clGetEventProfilingInfo"/>
+                <enum name="CL_FUNCTION_clGetExtensionFunctionAddress"/>
+                <enum name="CL_FUNCTION_clGetExtensionFunctionAddressForPlatform"/>
+                <enum name="CL_FUNCTION_clGetGLObjectInfo"/>
+                <enum name="CL_FUNCTION_clGetGLTextureInfo"/>
+                <enum name="CL_FUNCTION_clGetHostTimer"/>
+                <enum name="CL_FUNCTION_clGetImageInfo"/>
+                <enum name="CL_FUNCTION_clGetKernelArgInfo"/>
+                <enum name="CL_FUNCTION_clGetKernelInfo"/>
+                <enum name="CL_FUNCTION_clGetKernelSubGroupInfo"/>
+                <enum name="CL_FUNCTION_clGetKernelWorkGroupInfo"/>
+                <enum name="CL_FUNCTION_clGetMemObjectInfo"/>
+                <enum name="CL_FUNCTION_clGetPipeInfo"/>
+                <enum name="CL_FUNCTION_clGetPlatformIDs"/>
+                <enum name="CL_FUNCTION_clGetPlatformInfo"/>
+                <enum name="CL_FUNCTION_clGetProgramBuildInfo"/>
+                <enum name="CL_FUNCTION_clGetProgramInfo"/>
+                <enum name="CL_FUNCTION_clGetSamplerInfo"/>
+                <enum name="CL_FUNCTION_clGetSupportedImageFormats"/>
+                <enum name="CL_FUNCTION_clLinkProgram"/>
+                <enum name="CL_FUNCTION_clReleaseCommandQueue"/>
+                <enum name="CL_FUNCTION_clReleaseContext"/>
+                <enum name="CL_FUNCTION_clReleaseDevice"/>
+                <enum name="CL_FUNCTION_clReleaseEvent"/>
+                <enum name="CL_FUNCTION_clReleaseKernel"/>
+                <enum name="CL_FUNCTION_clReleaseMemObject"/>
+                <enum name="CL_FUNCTION_clReleaseProgram"/>
+                <enum name="CL_FUNCTION_clReleaseSampler"/>
+                <enum name="CL_FUNCTION_clRetainCommandQueue"/>
+                <enum name="CL_FUNCTION_clRetainContext"/>
+                <enum name="CL_FUNCTION_clRetainDevice"/>
+                <enum name="CL_FUNCTION_clRetainEvent"/>
+                <enum name="CL_FUNCTION_clRetainKernel"/>
+                <enum name="CL_FUNCTION_clRetainMemObject"/>
+                <enum name="CL_FUNCTION_clRetainProgram"/>
+                <enum name="CL_FUNCTION_clRetainSampler"/>
+                <enum name="CL_FUNCTION_clSVMAlloc"/>
+                <enum name="CL_FUNCTION_clSVMFree"/>
+                <enum name="CL_FUNCTION_clSetCommandQueueProperty"/>
+                <enum name="CL_FUNCTION_clSetDefaultDeviceCommandQueue"/>
+                <enum name="CL_FUNCTION_clSetEventCallback"/>
+                <enum name="CL_FUNCTION_clSetKernelArg"/>
+                <enum name="CL_FUNCTION_clSetKernelArgSVMPointer"/>
+                <enum name="CL_FUNCTION_clSetKernelExecInfo"/>
+                <enum name="CL_FUNCTION_clSetMemObjectDestructorCallback"/>
+                <enum name="CL_FUNCTION_clSetUserEventStatus"/>
+                <enum name="CL_FUNCTION_clUnloadCompiler"/>
+                <enum name="CL_FUNCTION_clUnloadPlatformCompiler"/>
+                <enum name="CL_FUNCTION_clWaitForEvents"/>
+                <enum name="CL_FUNCTION_clMemFreeINTEL"/>
+                <enum name="CL_FUNCTION_clIcdGetPlatformIDsKHR"/>
+                <enum name="CL_FUNCTION_clCreateBufferWithProperties"/>
+                <enum name="CL_FUNCTION_clCreateBufferWithPropertiesINTEL"/>
+                <enum name="CL_FUNCTION_clCreateImageWithProperties"/>
+                <enum name="CL_FUNCTION_clCreateImageWithPropertiesINTEL"/>
+                <enum name="CL_FUNCTION_clGetImageParamsINTEL"/>
+                <enum name="CL_FUNCTION_clCreatePerfCountersCommandQueueINTEL"/>
+                <enum name="CL_FUNCTION_clHostMemAllocINTEL"/>
+                <enum name="CL_FUNCTION_clDeviceMemAllocINTEL"/>
+                <enum name="CL_FUNCTION_clSharedMemAllocINTEL"/>
+                <enum name="CL_FUNCTION_clMemBlockingFreeINTEL"/>
+                <enum name="CL_FUNCTION_clGetMemAllocInfoINTEL"/>
+                <enum name="CL_FUNCTION_clSetKernelArgMemPointerINTEL"/>
+                <enum name="CL_FUNCTION_clEnqueueMemsetINTEL"/>
+                <enum name="CL_FUNCTION_clEnqueueMemFillINTEL"/>
+                <enum name="CL_FUNCTION_clEnqueueMemcpyINTEL"/>
+                <enum name="CL_FUNCTION_clEnqueueMigrateMemINTEL"/>
+                <enum name="CL_FUNCTION_clEnqueueMemAdviseINTEL"/>
+                <enum name="CL_FUNCTION_clCreateCommandQueueWithPropertiesKHR"/>
+                <enum name="CL_FUNCTION_clCreateAcceleratorINTEL"/>
+                <enum name="CL_FUNCTION_clRetainAcceleratorINTEL"/>
+                <enum name="CL_FUNCTION_clGetAcceleratorInfoINTEL"/>
+                <enum name="CL_FUNCTION_clReleaseAcceleratorINTEL"/>
+                <enum name="CL_FUNCTION_clCreateProgramWithILKHR"/>
+                <enum name="CL_FUNCTION_clGetKernelSuggestedLocalWorkSizeKHR"/>
+                <enum name="CL_FUNCTION_clGetKernelSubGroupInfoKHR"/>
+                <enum name="CL_FUNCTION_clEnqueueVerifyMemoryINTEL"/>
+                <enum name="CL_FUNCTION_clAddCommentINTEL"/>
+                <enum name="CL_FUNCTION_clGetDeviceGlobalVariablePointerINTEL"/>
+                <enum name="CL_FUNCTION_clGetDeviceFunctionPointerINTEL"/>
+                <enum name="CL_FUNCTION_clSetProgramReleaseCallback"/>
+                <enum name="CL_FUNCTION_clSetProgramSpecializationConstant"/>
+                <enum name="CL_FUNCTION_clGetKernelSuggestedLocalWorkSizeINTEL"/>
+                <enum name="CL_FUNCTION_clGetKernelMaxConcurrentWorkGroupCountINTEL"/>
+                <enum name="CL_FUNCTION_clEnqueueNDCountKernelINTEL"/>
+                <enum name="CL_FUNCTION_clSetContextDestructorCallback"/>
+                <enum name="CL_FUNCTION_clEnqueueExternalMemObjectsKHR"/>
+                <enum name="CL_FUNCTION_clEnqueueAcquireExternalMemObjectsKHR"/>
+                <enum name="CL_FUNCTION_clEnqueueReleaseExternalMemObjectsKHR"/>
+                <enum name="CL_FUNCTION_clGetKernelSuggestedLocalWorkSize"/>
+            </require>
+            <require>
+                <command name="clAddCommentINTEL"/>
+                <command name="clCreatePerfCountersCommandQueueINTEL"/>
+                <command name="clSetPerformanceConfigurationINTEL"/>
+                <command name="clCreateTracingHandleINTEL"/>
+                <command name="clSetTracingPointINTEL"/>
+                <command name="clDestroyTracingHandleINTEL"/>
+                <command name="clEnableTracingINTEL"/>
+                <command name="clDisableTracingINTEL"/>
+                <command name="clGetTracingStateINTEL"/>
+                <command name="clCreateImageWithPropertiesINTEL"/>
+                <command name="clEnqueueNDCountKernelINTEL"/>
+                <command name="clEnqueueVerifyMemoryINTEL"/>
+                <command name="clGetDeviceFunctionPointerINTEL"/>
+                <command name="clGetDeviceGlobalVariablePointerINTEL"/>
+                <command name="clGetKernelMaxConcurrentWorkGroupCountINTEL"/>
+                <command name="clGetKernelSuggestedLocalWorkSizeINTEL"/>
+            </require>
+        </extension>
+    </extensions>
+</registry>

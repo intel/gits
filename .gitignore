@@ -82,6 +82,11 @@ apis/OpenGL/**/*Auto.def
 plugins/OpenGL/**/*Auto.cpp
 plugins/OpenGL/**/*Auto.h
 
+# OpenCL
+apis/OpenCL/**/*Auto.cpp
+apis/OpenCL/**/*Auto.h
+apis/OpenCL/**/*Auto.def
+
 #DirectX
 apis/DirectX/**/*Auto.cpp
 apis/DirectX/**/*Auto.h
