@@ -148,6 +148,10 @@ differently:
   queue the application released, or for an image with mip levels;
 - at a command of a later range that uses a pipe created before the range, whose contents the
   host cannot read back;
+- at an enqueue of a kernel in a later range whose program has variables in the global address
+  space (OpenCL C 2.0 program-scope variables) when a kernel of that program ran before the
+  range: the state restore builds the program again, and the variables would start from their
+  initial values;
 - at the exit, for a range past the last launch of the stream; the log names the number of
   launches.
 

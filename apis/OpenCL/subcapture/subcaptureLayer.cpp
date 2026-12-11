@@ -8,8 +8,10 @@
 
 #include "subcaptureLayer.h"
 
+#include "clDispatchAuto.h"
 #include "commandsAuto.h"
 #include "configurator.h"
+#include "handleMapService.h"
 #include "log.h"
 #include "stateRestorer.h"
 #include "streamFile.h"
@@ -19,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace gits::opencl {
 
@@ -57,6 +60,38 @@ uint32_t ThreadOf(const char* data, uint64_t size) {
     std::memcpy(&threadId, data + sizeof(GITSKey), sizeof(threadId));
   }
   return threadId;
+}
+
+// Whether the program of the kernel `kernel` has variables in the global address space for a
+// device, as the driver of the replay built it.
+bool HasGlobalVariables(GITSKey kernel) {
+  const auto& dispatch = g_DispatchTable;
+  const cl_kernel handle = HandleMapService::Get().GetHandle<cl_kernel>(kernel);
+  cl_program program = nullptr;
+  if (dispatch.clGetKernelInfo.load(std::memory_order_acquire)(
+          handle, CL_KERNEL_PROGRAM, sizeof(program), &program, nullptr) != CL_SUCCESS) {
+    return false;
+  }
+  const auto programInfo = dispatch.clGetProgramInfo.load(std::memory_order_acquire);
+  size_t size = 0;
+  if (programInfo(program, CL_PROGRAM_DEVICES, 0, nullptr, &size) != CL_SUCCESS) {
+    return false;
+  }
+  std::vector<cl_device_id> devices(size / sizeof(cl_device_id));
+  if (programInfo(program, CL_PROGRAM_DEVICES, size, devices.data(), nullptr) != CL_SUCCESS) {
+    return false;
+  }
+  const auto buildInfo = dispatch.clGetProgramBuildInfo.load(std::memory_order_acquire);
+  for (const cl_device_id device : devices) {
+    size_t variables = 0;
+    // A device before OpenCL 2.0 has no such variables and refuses the query.
+    if (buildInfo(program, device, CL_PROGRAM_BUILD_GLOBAL_VARIABLE_TOTAL_SIZE, sizeof(variables),
+                  &variables, nullptr) == CL_SUCCESS &&
+        variables != 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace
@@ -261,6 +296,25 @@ void SubcaptureLayer::EndFrame() {
 }
 
 void SubcaptureLayer::CheckUses(const Command& command) {
+  if (const GITSKey kernel = StateTracker::EnqueuedKernel(command); kernel != 0) {
+    const GITSKey programKey = m_Tracker.ProgramOf(kernel);
+    const StateTracker::Object* program = m_Tracker.Find(programKey);
+    if (program != nullptr && program->LaunchedBeforeRange &&
+        !m_ProgramsWithoutVariables.contains(programKey)) {
+      if (HasGlobalVariables(kernel)) {
+        Discard();
+        throw std::runtime_error(
+            std::string("Subcapture: ") + command.GetName() + " in the range enqueues the kernel " +
+            std::to_string(kernel) + " of the program " + std::to_string(programKey) +
+            ", which has variables in the global address space, and a kernel of that program "
+            "ran before the range. The state restore builds the program again, so the "
+            "variables start from their initial values and the subcapture could replay "
+            "differently. Subcapture a range that starts before the first kernel of the "
+            "program runs.");
+      }
+      m_ProgramsWithoutVariables.insert(programKey);
+    }
+  }
   for (const GITSKey key : m_Tracker.Uses(command)) {
     const StateTracker::Object* object = m_Tracker.Find(key);
     if (object == nullptr || !object->BeforeRange) {

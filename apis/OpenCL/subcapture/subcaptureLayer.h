@@ -20,6 +20,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -120,8 +121,9 @@ private:
     }
   }
   // Throws, after Discard, if `command` of the range uses an object created before it whose
-  // contents the state restore did not restore; in the analysis pass adds the objects created
-  // before the range it uses to m_Analysis.
+  // contents the state restore did not restore, or enqueues a kernel of a program with
+  // variables in the global address space that a kernel ran of before the range; in the
+  // analysis pass adds the objects created before the range it uses to m_Analysis.
   void CheckUses(const Command& command);
   // In a stream shared with another API: requires the objects of OpenGL that `command` makes
   // memory objects of, and tells the session of the payloads of semaphores that OpenCL imported
@@ -163,6 +165,8 @@ private:
   GITSKey m_DataKey{};
   // The key of the last launch of the range, once the stream reached it.
   GITSKey m_LastLaunchKey{};
+  // The programs CheckUses found without variables in the global address space.
+  std::unordered_set<GITSKey> m_ProgramsWithoutVariables;
 };
 
 } // namespace gits::opencl

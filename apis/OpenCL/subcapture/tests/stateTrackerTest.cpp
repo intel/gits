@@ -246,6 +246,43 @@ void TestClone() {
         stream.Written() == std::vector<GITSKey>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}));
 }
 
+void TestLaunchedPrograms() {
+  Stream stream;
+  stream.Start();
+  const GITSKey launched = stream.Program();
+  const GITSKey kernel = stream.Kernel(launched);
+  const GITSKey later = stream.Program();
+  const GITSKey laterKernel = stream.Kernel(later);
+  clCloneKernelCommand clone;
+  clone.m_source_kernel.Key = kernel;
+  clone.m_Return.Key = 200;
+  stream.Add(clone);
+  clCloneKernelCommand cloneOfClone;
+  cloneOfClone.m_source_kernel.Key = clone.m_Return.Key;
+  cloneOfClone.m_Return.Key = 201;
+  stream.Add(cloneOfClone);
+  Check("a kernel and its clones know their program",
+        stream.Tracker.ProgramOf(kernel) == launched &&
+            stream.Tracker.ProgramOf(cloneOfClone.m_Return.Key) == launched &&
+            stream.Tracker.ProgramOf(laterKernel) == later);
+  Check("a key of no kernel has no program", stream.Tracker.ProgramOf(QUEUE) == 0);
+
+  stream.Launch(cloneOfClone.m_Return.Key);
+  clReleaseProgramCommand release;
+  release.m_program.Key = launched;
+  stream.Add(release);
+  stream.Tracker.MarkRangeStart();
+  stream.Launch(laterKernel);
+  clEnqueueTaskCommand task;
+  task.m_command_queue.Key = QUEUE;
+  task.m_kernel.Key = kernel;
+  Check("a task enqueues its kernel", StateTracker::EnqueuedKernel(task) == kernel);
+  Check("a released program, a clone of whose kernel ran before the range, ran before it",
+        stream.Tracker.Find(launched)->LaunchedBeforeRange);
+  Check("a program whose kernel runs only in the range did not launch before it",
+        !stream.Tracker.Find(later)->LaunchedBeforeRange);
+}
+
 void TestSubBuffer() {
   Stream stream;
   stream.Start();
@@ -573,6 +610,7 @@ int main() {
   TestReleasedObjects();
   TestKernelArguments();
   TestClone();
+  TestLaunchedPrograms();
   TestSubBuffer();
   TestUserEvents();
   TestFailedCommands();

@@ -105,6 +105,8 @@ public:
     GITSKey AcquiredOn{};
     // Whether the object existed where the range starts (MarkRangeStart).
     bool BeforeRange{};
+    // Whether a kernel of a program was enqueued before the range starts.
+    bool LaunchedBeforeRange{};
 
     bool IsLive() const {
       return References != 0;
@@ -150,8 +152,16 @@ public:
   // The objects `command` uses: those it takes, the buffers of the sub-buffers among them, and
   // for an enqueue of a kernel the objects the arguments of the kernel take.
   std::vector<GITSKey> Uses(const Command& command) const;
-  // Marks the objects that exist as BeforeRange.
+  // Marks the objects that exist as BeforeRange; the enqueues of kernels that follow set no
+  // LaunchedBeforeRange.
   void MarkRangeStart();
+
+  // The kernel that `command` enqueues (clEnqueueNDRangeKernel, clEnqueueTask); 0 for a command
+  // that enqueues none.
+  static GITSKey EnqueuedKernel(const Command& command);
+  // The program the kernel `kernel` was created from, also through the kernels it was cloned
+  // from; 0 for none the stream holds.
+  GITSKey ProgramOf(GITSKey kernel) const;
 
   // The memory objects of which regions are mapped.
   std::vector<GITSKey> Mapped() const;
@@ -210,6 +220,7 @@ private:
   std::map<uint64_t, Allocation> m_Allocations;
   // The semaphore whose payload each export of a semaphore exported, by the key of the export.
   std::unordered_map<GITSKey, GITSKey> m_SemaphoreExports;
+  bool m_RangeStarted{};
 };
 
 } // namespace gits::opencl

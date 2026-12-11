@@ -75,6 +75,7 @@ constexpr size_t QUEUE = HandleTypeIndex<cl_command_queue>();
 constexpr size_t CONTEXT = HandleTypeIndex<cl_context>();
 constexpr size_t MEM = HandleTypeIndex<cl_mem>();
 constexpr size_t KERNEL = HandleTypeIndex<cl_kernel>();
+constexpr size_t PROGRAM = HandleTypeIndex<cl_program>();
 constexpr size_t EVENT = HandleTypeIndex<cl_event>();
 
 // A query whose value a later command depends on: one that returned objects the stream may not
@@ -334,6 +335,12 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     default:
       break;
     }
+    if (!m_RangeStarted) {
+      if (const auto program = m_Objects.find(ProgramOf(EnqueuedKernel(command)));
+          program != m_Objects.end()) {
+        program->second.LaunchedBeforeRange = true;
+      }
+    }
     Compact();
     return;
   }
@@ -538,6 +545,42 @@ void StateTracker::MarkRangeStart() {
   for (auto& [key, object] : m_Objects) {
     object.BeforeRange = true;
   }
+  m_RangeStarted = true;
+}
+
+GITSKey StateTracker::EnqueuedKernel(const Command& command) {
+  switch (command.GetId()) {
+  case CommandId::ID_CLENQUEUENDRANGEKERNEL:
+    return static_cast<const clEnqueueNDRangeKernelCommand&>(command).m_kernel.Key;
+  case CommandId::ID_CLENQUEUETASK:
+    return static_cast<const clEnqueueTaskCommand&>(command).m_kernel.Key;
+  default:
+    return 0;
+  }
+}
+
+GITSKey StateTracker::ProgramOf(GITSKey kernel) const {
+  std::unordered_set<GITSKey> seen;
+  for (GITSKey key = kernel; key != 0 && seen.insert(key).second;) {
+    const auto object = m_Objects.find(key);
+    if (object == m_Objects.end() || object->second.Commands.empty()) {
+      return 0;
+    }
+    key = 0;
+    for (const GITSKey taken : object->second.Commands.front()->Objects) {
+      const auto found = m_Objects.find(taken);
+      if (found == m_Objects.end()) {
+        continue;
+      }
+      if (found->second.Type == PROGRAM) {
+        return taken;
+      }
+      if (found->second.Type == KERNEL) {
+        key = taken;
+      }
+    }
+  }
+  return 0;
 }
 
 std::vector<GITSKey> StateTracker::Mapped() const {
