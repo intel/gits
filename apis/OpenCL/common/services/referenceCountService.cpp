@@ -43,4 +43,30 @@ bool ReferenceCountService::IsCounted(GITSKey key) {
   return m_Counts.contains(key);
 }
 
+void ReferenceCountService::HoldParent(GITSKey key, GITSKey parent) {
+  const std::lock_guard lock(m_Mutex);
+  const auto it = m_Counts.find(parent);
+  if (it == m_Counts.end() || !m_Counts.contains(key)) {
+    return;
+  }
+  ++it->second;
+  m_Parents[key] = parent;
+}
+
+GITSKey ReferenceCountService::ReleaseParent(GITSKey key) {
+  const std::lock_guard lock(m_Mutex);
+  const auto link = m_Parents.find(key);
+  if (link == m_Parents.end()) {
+    return 0;
+  }
+  const GITSKey parent = link->second;
+  m_Parents.erase(link);
+  const auto it = m_Counts.find(parent);
+  if (it == m_Counts.end() || --it->second != 0) {
+    return 0;
+  }
+  m_Counts.erase(it);
+  return parent;
+}
+
 } // namespace gits::opencl

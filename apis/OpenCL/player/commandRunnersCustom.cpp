@@ -14,6 +14,7 @@
 
 #include "clDispatchAuto.h"
 #include "layerAuto.h"
+#include "log.h"
 #include "playerManager.h"
 #include "replayArguments.h"
 
@@ -143,6 +144,87 @@ void clEnqueueWriteBufferRunner::Run() {
   }
   KeepUntilFinished(manager, command, command.m_blocking_write.Value, command.m_ptr.Data);
   WaitedIfBlocking(manager, command, command.m_blocking_write.Value);
+}
+
+// The command keeps the address the map of the stream returned, which the unmap of the
+// stream names; the driver's address is kept by HostMemoryService.
+void clEnqueueMapBufferRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_buffer);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    void* mapped = g_DispatchTable.clEnqueueMapBuffer.load(std::memory_order_acquire)(
+        command.m_command_queue.Value, command.m_buffer.Value, command.m_blocking_map.Value,
+        command.m_map_flags.Value, command.m_offset.Value, command.m_size.Value,
+        command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
+        OutputHandles(command.m_event, 1), OutputPointer(command.m_errcode_ret, 1));
+    if (mapped != nullptr) {
+      UpdateCreatedHandles("clEnqueueMapBuffer", command.m_event);
+      manager.GetHostMemoryService().Mapped(command.m_buffer.Key, command.m_Return.Value, mapped);
+      if (command.m_blocking_map.Value == CL_TRUE) {
+        manager.GetHostMemoryService().Waited();
+      }
+    } else {
+      if (command.m_Return.Value != 0) {
+        LOG_WARNING << "clEnqueueMapBuffer: the map of the object O" << command.m_buffer.Key
+                    << " returned no address in the replay, but succeeded in the stream. The "
+                       "commands that unmap the region lose the data written to it.";
+      }
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+void clEnqueueUnmapMemObjectRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_memobj);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    auto& hostMemory = manager.GetHostMemoryService();
+    void* mapped = hostMemory.FindMapped(command.m_memobj.Key, command.m_mapped_ptr.Value);
+    if (mapped == nullptr) {
+      LOG_WARNING << "clEnqueueUnmapMemObject: the region of the object O" << command.m_memobj.Key
+                  << " that the map of the stream returned " << command.m_mapped_ptr.Value
+                  << " for is not mapped in the replay; the driver is given no address"
+                  << (command.m_mapped_ptr.HasData ? " and the data written to the region is lost"
+                                                   : "")
+                  << ".";
+    } else if (command.m_mapped_ptr.HasData) {
+      std::copy(command.m_mapped_ptr.Data.begin(), command.m_mapped_ptr.Data.end(),
+                static_cast<uint8_t*>(mapped));
+    }
+    command.m_Return.Value =
+        g_DispatchTable.clEnqueueUnmapMemObject.load(std::memory_order_acquire)(
+            command.m_command_queue.Value, command.m_memobj.Value, mapped,
+            command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
+            OutputHandles(command.m_event, 1));
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueUnmapMemObject", command.m_event);
+      hostMemory.Unmapped(command.m_memobj.Key, command.m_mapped_ptr.Value);
+    } else {
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
 }
 
 void clFinishRunner::Run() {

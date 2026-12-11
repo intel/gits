@@ -11,7 +11,9 @@
 #include "arguments.h"
 
 #include <cstdint>
+#include <map>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace gits::opencl {
@@ -48,12 +50,26 @@ public:
   void KeepForBuffer(GITSKey buffer, std::vector<uint8_t> memory);
 
   // The application released its last reference to the object `key`; keeps the memory kept
-  // for it until the next point at which the application waited.
+  // for it until the next point at which the application waited, and forgets where it was
+  // mapped.
   void Released(GITSKey key);
+
+  // The driver mapped a region of the buffer `buffer` at `address`, where the map of the
+  // stream returned `recorded`. A driver may map several regions of a buffer at one
+  // address; the unmap of that address unmaps the most recent of them.
+  void Mapped(GITSKey buffer, uint64_t recorded, void* address);
+
+  // Where the region of `buffer` the map of the stream returned `recorded` for is mapped, or
+  // null if it is not.
+  void* FindMapped(GITSKey buffer, uint64_t recorded) const;
+
+  // The region of `buffer` at `recorded` was unmapped.
+  void Unmapped(GITSKey buffer, uint64_t recorded);
 
 private:
   std::unordered_map<GITSKey, std::vector<std::vector<uint8_t>>> m_ByQueue;
   std::unordered_map<GITSKey, std::vector<uint8_t>> m_ByBuffer;
+  std::map<std::pair<GITSKey, uint64_t>, std::vector<void*>> m_Mapped;
   std::vector<std::vector<uint8_t>> m_Released;
 };
 

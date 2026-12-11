@@ -35,6 +35,9 @@ class HandleRole(StrEnum):
     # Takes an existing object and decrements its reference count. The object ceases to
     # exist for the application with its last reference.
     RELEASE = 'release'
+    # Takes an existing object, to which the object the command creates holds a reference
+    # until its own last reference is released.
+    PARENT = 'parent'
 
 
 class HandleMetadataError(Exception):
@@ -50,8 +53,12 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateCommandQueue', RETURN): HandleRole.CREATE,
     ('clCreateCommandQueueWithProperties', RETURN): HandleRole.CREATE,
     ('clCreateBuffer', RETURN): HandleRole.CREATE,
+    ('clCreateSubBuffer', RETURN): HandleRole.CREATE,
+    # The driver keeps the buffer as long as one of its sub-buffers exists.
+    ('clCreateSubBuffer', 'buffer'): HandleRole.PARENT,
     ('clCreateSampler', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithSource', RETURN): HandleRole.CREATE,
+    ('clCreateProgramWithBinary', RETURN): HandleRole.CREATE,
     ('clCreateKernel', RETURN): HandleRole.CREATE,
     ('clCreateUserEvent', RETURN): HandleRole.CREATE,
 }
@@ -130,3 +137,7 @@ def check_handle_metadata(registry: Registry,
         if role in (HandleRole.RETAIN, HandleRole.RELEASE) and param.pointer_depth:
             raise HandleMetadataError(f'{where}: only a handle passed by value is retained or '
                                       f'released')
+        if role == HandleRole.PARENT and (
+                param.pointer_depth or roles.get((command_name, RETURN)) != HandleRole.CREATE):
+            raise HandleMetadataError(f'{where}: a parent is a handle passed by value to a '
+                                      f'command that returns the object it creates')

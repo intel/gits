@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from command_ids import command_id_name
-from command_support import ArgumentKind, CommandCapture
+from command_support import ArgumentKind, CommandCapture, success_condition
 from generator_helpers import enabled_commands, mako_write
 from generator_layer_interface import member_name
 from handle_metadata import RETURN, HandleRole
@@ -36,6 +36,10 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
                 'released objects is freed.',
     'clWaitForEvents': 'The application waited for commands, and the memory of released '
                        'objects is freed.',
+    'clEnqueueMapBuffer': 'The driver maps the region at an address of its own, which the '
+                          'unmap of the region is given in place of the recorded one.',
+    'clEnqueueUnmapMemObject': 'What the application wrote to the region is copied to it '
+                               'before the driver takes it back.',
 }
 
 # Commands the player cannot give to a driver yet, with the reason for each. Their runners
@@ -98,12 +102,16 @@ def runner_replay(command: Command, capture: CommandCapture,
                           f'add the command to CUSTOM_RUNNER_COMMANDS or '
                           f'NOT_REPLAYED_COMMANDS')
 
+    consumed = {name for argument in capture.arguments if argument.pointer is not None
+                for name in argument.pointer.consumes}
     for param in command.params:
         if param.name in call_arguments:
             continue
         argument = arguments.get(param.name)
         if argument is None:
-            raise refuse(param.name, 'a parameter that another argument captures')
+            if param.name in consumed:
+                continue
+            raise refuse(param.name, 'a parameter that no argument captures')
         member = f'command.{member_name(param.name)}'
         kind, metadata = argument.kind, argument.pointer
         if kind == ArgumentKind.VALUE:
@@ -117,6 +125,8 @@ def runner_replay(command: Command, capture: CommandCapture,
                 after_success.append(f'RetainHandle({member});')
             elif argument.role == HandleRole.RELEASE:
                 after_success.append(f'ReleaseHandle({member});')
+            elif argument.role == HandleRole.PARENT:
+                after_success.append(f'HoldParent(command.{member_name(RETURN)}, {member});')
             continue
         if kind == ArgumentKind.CUSTOM:
             if metadata.handles:
@@ -179,18 +189,18 @@ def runner_replay(command: Command, capture: CommandCapture,
             target.append(f'{update}("{command.name}", {member});')
         elif metadata.kind == LengthSourceKind.SINGLE_ELEMENT:
             call_arguments[param.name] = f'OutputPointer({member}, 1)'
+        elif metadata.kind == LengthSourceKind.SIBLING_PARAM and metadata.count_param is None:
+            call_arguments[param.name] = (f'OutputPointer({member}, '
+                                          f'command.{member_name(metadata.length_param)}.Value)')
         else:
             raise refuse(param.name, 'an array that the command writes')
 
-    succeeded = None
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
-        succeeded = 'command.m_Return.Value != nullptr'
         update = 'UpdateCreatedHandle' if value.role == HandleRole.CREATE else 'UpdateOutputHandle'
         after.append(f'{update}(command.{member_name(RETURN)});')
-    elif value is not None and value.type == 'cl_int':
-        succeeded = 'command.m_Return.Value == CL_SUCCESS'
-    elif after_success:
+    succeeded = success_condition(value)
+    if after_success and succeeded is None:
         raise ValueError(f'{command.name} writes through its parameters and does not report '
                          f'whether it succeeded')
 

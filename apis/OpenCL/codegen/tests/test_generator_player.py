@@ -83,8 +83,8 @@ class RunnerReplayTest(LayerInterfaceTestCase):
         with self.assertRaisesRegex(ValueError, r'clSVMFree\.svm_pointer: .*pointer whose '
                                                 r'value is all the stream holds'):
             self.replay('clSVMFree')
-        with self.assertRaisesRegex(ValueError, r'clEnqueueSVMFree\.num_svm_pointers: .*a '
-                                                r'parameter that another argument captures'):
+        with self.assertRaisesRegex(ValueError, r'clEnqueueSVMFree\.svm_pointers: .*an '
+                                                r'argument that captures other parameters'):
             self.replay('clEnqueueSVMFree')
 
 

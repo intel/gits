@@ -48,6 +48,12 @@ public:
     m_HasResult = true;
   }
 
+  void ResultPointer(const PointerArgument& value) {
+    m_Stream << ") = ";
+    PrintPointer(m_Stream, value.Value);
+    m_HasResult = true;
+  }
+
   void Finish(bool flush);
 
 private:

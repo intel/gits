@@ -80,6 +80,10 @@ inline const cl_context_properties* InputPointer(const ContextPropertiesArgument
   return arg.HasValue ? arg.Value.data() : nullptr;
 }
 
+inline const cl_buffer_region* InputPointer(const BufferRegionArgument& arg) {
+  return arg.HasValue ? &arg.Value : nullptr;
+}
+
 inline const void* InputPointer(KernelArgValueArgument& arg) {
   if (!arg.HasValue) {
     return nullptr;
@@ -224,12 +228,27 @@ void RetainHandle(const HandleArgument<T>& arg) {
 // The application released its last reference to the object `key`.
 void ObjectReleased(GITSKey key);
 
-// The object of a clRelease* command that succeeded.
+// The object `arg` the command created holds a reference to the object `parent` (see
+// referenceCountService.h).
+template <typename T, typename ParentT>
+void HoldParent(const HandleArgument<T>& arg, const HandleArgument<ParentT>& parent) {
+  if (arg.Key != 0 && arg.Value != nullptr) {
+    ReferenceCountService::Get().HoldParent(arg.Key, parent.Key);
+  }
+}
+
+// The object of a clRelease* command that succeeded, and the parent it may have held the
+// last reference to.
 template <typename T>
 void ReleaseHandle(const HandleArgument<T>& arg) {
-  if (ReferenceCountService::Get().Release(arg.Key)) {
-    ObjectReleased(arg.Key);
-    HandleMapService::Get().RemoveKey<T>(arg.Key);
+  auto& counts = ReferenceCountService::Get();
+  if (!counts.Release(arg.Key)) {
+    return;
+  }
+  ObjectReleased(arg.Key);
+  HandleMapService::Get().RemoveKey<T>(arg.Key);
+  if (const GITSKey parent = counts.ReleaseParent(arg.Key); parent != 0) {
+    ObjectReleased(parent);
   }
 }
 

@@ -45,7 +45,8 @@ from generator_dispatch import (
 from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
 from generator_player import COMMANDS_WITHOUT_CALLBACK, generate_player_files, runner_replay
-from generator_recorder import CUSTOM_WRAPPER_COMMANDS, generated_wrapper_commands
+from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, generated_wrapper_commands,
+                                wrapper_capture)
 from generator_types import type_declaration
 from intermediates import Platform, TypeCategory
 from intermediates_creator import load_registry
@@ -146,6 +147,53 @@ class RealRegistryTest(unittest.TestCase):
             runners = (Path(directory) / 'player' / 'commandRunnersAuto.cpp').read_text()
         self.assertNotIn('ThrowNotReplayed', runners)
 
+    def test_the_pattern_of_a_fill_is_captured_and_replayed(self):
+        capture = self.capture['clEnqueueFillBuffer']
+        self.assertTrue(capture.enabled)
+        pattern = next(a for a in capture.arguments if a.name == 'pattern')
+        self.assertEqual((pattern.kind, pattern.type), (ArgumentKind.ARRAY, 'uint8_t'))
+        self.assertEqual(pattern.pointer.length_param, 'pattern_size')
+        fill = runner_replay(self.registry.command('clEnqueueFillBuffer'), capture)
+        self.assertEqual(fill.call_arguments[2], 'InputPointer(command.m_pattern)')
+
+    def test_a_program_is_created_from_binaries(self):
+        capture = self.capture['clCreateProgramWithBinary']
+        self.assertTrue(capture.enabled)
+        self.assertNotIn('lengths', [argument.name for argument in capture.arguments])
+        wrapper = wrapper_capture(self.registry.command('clCreateProgramWithBinary'), capture)
+        self.assertIn('command.m_binary_status.Capture(binary_status, num_devices);',
+                      wrapper.after_call)
+        replay = runner_replay(self.registry.command('clCreateProgramWithBinary'), capture)
+        self.assertEqual(replay.call_arguments[3:6],
+                         ('arrays_binaries.Lengths()', 'arrays_binaries.Pointers()',
+                          'OutputPointer(command.m_binary_status, command.m_num_devices.Value)'))
+        self.assertNotIn('DiscardOutput(command.m_binary_status);', replay.after_failure)
+
+    def test_a_sub_buffer_holds_a_reference_to_its_buffer(self):
+        command = self.registry.command('clCreateSubBuffer')
+        capture = self.capture['clCreateSubBuffer']
+        self.assertTrue(capture.enabled)
+        region = next(argument for argument in capture.arguments
+                      if argument.name == 'buffer_create_info')
+        self.assertEqual((region.kind, region.type), (ArgumentKind.CUSTOM, 'BufferRegionArgument'))
+        wrapper = wrapper_capture(command, capture)
+        self.assertIn('HoldParent(command.m_Return, command.m_buffer);', wrapper.after_success)
+        replay = runner_replay(command, capture)
+        self.assertEqual(replay.call_arguments[3], 'InputPointer(command.m_buffer_create_info)')
+        self.assertIn('HoldParent(command.m_Return, command.m_buffer);', replay.after_success)
+
+    def test_a_map_returns_the_address_its_unmap_names(self):
+        capture = self.capture['clEnqueueMapBuffer']
+        self.assertTrue(capture.enabled)
+        self.assertEqual(capture.return_value.kind, ArgumentKind.POINTER)
+        wrapper = wrapper_capture(self.registry.command('clEnqueueMapBuffer'), capture)
+        self.assertEqual(wrapper.succeeded, 'command.m_Return.Value != 0')
+        self.assertIn('command.m_errcode_ret.Capture(errcode_ret, 1);', wrapper.after_call)
+        unmap = self.capture['clEnqueueUnmapMemObject']
+        self.assertTrue(unmap.enabled)
+        mapped = next(argument for argument in unmap.arguments if argument.name == 'mapped_ptr')
+        self.assertEqual((mapped.kind, mapped.type), (ArgumentKind.CUSTOM, 'MappedPointerArgument'))
+
     def test_platforms_and_devices_go_through_their_selection(self):
         def after_success(name: str):
             return runner_replay(self.registry.command(name), self.capture[name]).after_success
@@ -184,7 +232,7 @@ class RealRegistryTest(unittest.TestCase):
         def lacks(name):
             return [reason for reason, _ in self.capture[name].unsupported]
 
-        self.assertEqual(lacks('clEnqueueMapBuffer'), [Unsupported.RETURN])
+        self.assertEqual(lacks('clSVMAlloc'), [Unsupported.RETURN])
         self.assertEqual(lacks('clCloneKernel'), [Unsupported.HANDLE])
         self.assertIn(Unsupported.POINTER, lacks('clCreateImage'))
         # The value of a query whose handle and pointer values are not described.

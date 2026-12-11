@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 namespace gits::opencl {
@@ -119,8 +120,9 @@ struct HandleArrayArgument {
   }
 };
 
-// An array of pointers to arrays, such as the strings of a program source. Each array is
-// held without its terminator, whether the application gave its length or terminated it.
+// An array of pointers to arrays, such as the strings of a program source or its binaries.
+// A string is held without its terminator, whether the application gave its length or
+// terminated it.
 template <typename T>
 struct ArrayOfArrays {
   std::vector<ArrayArgument<T>> Value{};
@@ -128,7 +130,8 @@ struct ArrayOfArrays {
 
   ArrayOfArrays() {}
 
-  // `lengths` may be null, and a length may be zero: the array is null-terminated then.
+  // `lengths` may be null, and a length may be zero: a string ends at its terminator then,
+  // and any other array is empty.
   ArrayOfArrays(const T* const* v, size_t count, const size_t* lengths) {
     if (!v) {
       return;
@@ -140,9 +143,11 @@ struct ArrayOfArrays {
         continue;
       }
       size_t length = lengths ? lengths[i] : 0;
-      if (length == 0) {
-        while (!(v[i][length] == T{})) {
-          ++length;
+      if constexpr (std::is_same_v<T, char>) {
+        if (length == 0) {
+          while (v[i][length] != '\0') {
+            ++length;
+          }
         }
       }
       Value[i].Capture(v[i], length);
@@ -179,6 +184,35 @@ struct ContextPropertiesArgument {
   // The platform of the list, or null if it names none.
   cl_platform_id GetPlatform() const {
     return PlatformOfContextProperties(Value.data(), Value.size());
+  }
+};
+
+// The address of a region a map returned, and what the application wrote to the region
+// before it unmapped it: the region as it was then if it was mapped for writing, nothing if
+// it was mapped for reading only or the address is not that of a mapped region. The
+// recorder fills Data; the stream holds the address, whether there is data, and the data.
+struct MappedPointerArgument {
+  uint64_t Value{};
+  std::vector<uint8_t> Data;
+  bool HasData{false};
+  MappedPointerArgument() {}
+  explicit MappedPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+};
+
+// What clCreateSubBuffer creates a sub-buffer of: the region of the buffer for
+// CL_BUFFER_CREATE_TYPE_REGION. The command fails for any other type, without reading
+// through the pointer, so the stream holds a null pointer then.
+struct BufferRegionArgument {
+  cl_buffer_region Value{};
+  bool HasValue{false};
+
+  BufferRegionArgument() {}
+
+  BufferRegionArgument(const void* v, cl_buffer_create_type type) {
+    if (v && type == CL_BUFFER_CREATE_TYPE_REGION) {
+      HasValue = true;
+      Value = *static_cast<const cl_buffer_region*>(v);
+    }
   }
 };
 

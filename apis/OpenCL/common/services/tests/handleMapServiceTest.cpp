@@ -172,6 +172,31 @@ void TestHandles() {
         handleMap.TryGetKey(Handle<cl_mem>(0x7000)) == 0);
 }
 
+// An object known both ways, as the buffer of a sub-buffer is in the recorder.
+void TestRemoveKey() {
+  auto& handleMap = HandleMapService::Get();
+  const cl_mem buffer = Handle<cl_mem>(0x8000);
+  handleMap.SetKey(buffer, 41);
+  handleMap.SetHandle(41, buffer);
+  handleMap.RemoveKey<cl_mem>(41);
+  bool refused = false;
+  try {
+    handleMap.GetHandle<cl_mem>(41);
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Check("removing a key removes its mapping both ways",
+        handleMap.TryGetKey(buffer) == 0 && refused);
+
+  handleMap.SetKey(buffer, 43);
+  handleMap.SetHandle(42, buffer);
+  handleMap.RemoveKey<cl_mem>(42);
+  Check("removing a key leaves the mapping of a later object at the address",
+        handleMap.TryGetKey(buffer) == 43);
+  handleMap.RemoveHandle(buffer, 43);
+  handleMap.RemoveKey<cl_mem>(44);
+}
+
 } // namespace
 } // namespace gits::opencl
 
@@ -182,6 +207,7 @@ int main() {
   TestFirstSightFromThreads();
   TestAddressReuseFromThreads();
   TestHandles();
+  TestRemoveKey();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

@@ -95,6 +95,41 @@ void TestMappingEndsWithObject() {
   handleMap.RemoveHandle(unknown.Value, unknown.Key);
 }
 
+// A sub-buffer holds a reference to its buffer, whichever of the two the application
+// releases first.
+void TestSubBufferKeepsItsBuffer() {
+  auto& handleMap = HandleMapService::Get();
+  const auto buffer = Object<cl_mem>(0x7000, 501);
+  const auto sub = Object<cl_mem>(0x7100, 502);
+  Create(buffer);
+  Create(sub);
+  HoldParent(sub, buffer);
+  Check("a buffer released before its sub-buffer keeps its mapping",
+        !ReleaseHandle(buffer) && handleMap.TryGetKey(buffer.Value) == 501);
+  Check("the last release of the sub-buffer ends both",
+        ReleaseHandle(sub) && handleMap.TryGetKey(sub.Value) == 0 &&
+            handleMap.TryGetKey(buffer.Value) == 0 && !ReferenceCountService::Get().IsCounted(501));
+
+  const auto other = Object<cl_mem>(0x7000, 503);
+  const auto otherSub = Object<cl_mem>(0x7100, 504);
+  Create(other);
+  Create(otherSub);
+  HoldParent(otherSub, other);
+  Check("a sub-buffer released first leaves its buffer",
+        ReleaseHandle(otherSub) && handleMap.TryGetKey(other.Value) == 503);
+  Check("which ends with its own last reference",
+        ReleaseHandle(other) && handleMap.TryGetKey(other.Value) == 0);
+
+  const auto unknown = Object<cl_mem>(0x7200, 505);
+  const auto unknownSub = Object<cl_mem>(0x7300, 506);
+  handleMap.SetKey(unknown.Value, unknown.Key);
+  Create(unknownSub);
+  HoldParent(unknownSub, unknown);
+  Check("a buffer that is not counted keeps its mapping when its sub-buffer ends",
+        ReleaseHandle(unknownSub) && handleMap.TryGetKey(unknown.Value) == 505);
+  handleMap.RemoveHandle(unknown.Value, unknown.Key);
+}
+
 // Threads retain and release one object the application holds a reference to: the object
 // never ends, however the updates of the threads fall.
 void TestSharedObjectFromThreads() {
@@ -247,6 +282,7 @@ int main() {
   using namespace gits::opencl;
   TestReferenceCounts();
   TestMappingEndsWithObject();
+  TestSubBufferKeepsItsBuffer();
   TestSharedObjectFromThreads();
   TestRetainAndReleaseOnDifferentThreads();
   TestKernelArgKinds();

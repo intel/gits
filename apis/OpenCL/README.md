@@ -325,7 +325,9 @@ it is by default. Otherwise it forwards the calls and records nothing.
   the command that created the object, one more for each `clRetain*` and one less for each
   `clRelease*` that succeeded. With the last one the mapping is removed, and a handle the
   stream has after that is a new object with a new key. That includes an object the driver
-  keeps for its own use and returns from a query later, such as the program of a kernel. The
+  keeps for its own use and returns from a query later, such as the program of a kernel. A
+  sub-buffer keeps its buffer, so it counts as one more reference to the buffer until its own
+  last reference is released. The
   wrappers hold no lock while the driver runs, because the driver may call back into the
   application; a mapping is removed only while it still holds the key of the object that
   ended, so that the object another thread created at the address meanwhile keeps its own.
@@ -348,6 +350,15 @@ it is by default. Otherwise it forwards the calls and records nothing.
   value of the size of a handle for an object if it is the handle of a memory object or
   sampler that has a key, and logs one warning that it does so. A memory object or sampler
   without a key is then recorded as data.
+- **Mapped buffers.** `clEnqueueMapBuffer` returns the address at which the application
+  reads and writes a region of a buffer, until `clEnqueueUnmapMemObject` gives the region
+  back to the driver. The stream holds the address the map returned. The wrappers of both
+  commands are written by hand (`recorderWrappersCustom.cpp`): a map that succeeded
+  remembers the size of its region and whether it was mapped for writing (`CL_MAP_WRITE`
+  or `CL_MAP_WRITE_INVALIDATE_REGION`). The unmap of a region mapped for writing records
+  the whole region before it calls the driver, so the stream has what the application wrote
+  (`MappedPointerArgument`); the unmap of a region mapped for reading only records the
+  address only. Images are not mapped this way yet: `clEnqueueMapImage` is not enabled.
 - **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
   take and the counts of written elements. They need no OpenCL driver. Build the targets and
@@ -443,12 +454,20 @@ backends. The factory creates a runner for each command of the stream from its i
   `clWaitForEvents` are written by hand (`commandRunnersCustom.cpp`), and `HostMemoryService` keeps
   that memory: the memory of a command queue until `clFinish` of the queue succeeded or the
   application released its last reference to the queue, that of a buffer until the
-  application released its last reference to the buffer. The runners count the references
-  as the recorder's wrappers do (`ReferenceCountService`). A command that uses the memory may
-  not have completed at the last reference, so the memory of a released object is freed at
-  the next point at which the application waited for commands: a `clFinish`, a
-  `clWaitForEvents` or a blocking command that succeeded. The memory a read fills is the
-  player's own; the stream does not hold what the application read.
+  application released its last reference to the buffer and its sub-buffers are gone. The
+  runners count the references as the recorder's wrappers do (`ReferenceCountService`). A
+  command that uses the memory may not have completed at the last reference, so the memory
+  of a released object is freed at the next point at which the application waited for
+  commands: a `clFinish`, a `clWaitForEvents` or a blocking command that succeeded.
+  The memory a read fills is the player's own; the stream does not hold what the
+  application read.
+- **Mapped buffers.** The driver of the replay maps a region at an address of its own. The
+  runner of `clEnqueueMapBuffer` therefore keeps that address for the buffer and the
+  recorded address (`HostMemoryService`), and the runner of `clEnqueueUnmapMemObject`
+  passes it in place of the recorded one, after it copied what the stream holds of the
+  region to it. A map is as blocking as it was recorded; the application waited for a
+  non-blocking map before it wrote to the region, and so does the replay. An unmap of an
+  address the replay did not map passes a null pointer, so that it fails as it did.
 - **Commands not replayed yet.** A command enabled for capture whose arguments the generated
   runners cannot pass is listed in `NOT_REPLAYED_COMMANDS` in `generator_player.py`, which is
   empty so far. With execution its runner throws an error that says so; without it the

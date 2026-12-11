@@ -28,6 +28,10 @@ namespace gits::opencl {
 // Only objects whose creation was observed, recorded or replayed, are counted, by their
 // keys. How many references the application holds to any other object is not known, so
 // such an object is never reported as gone.
+//
+// A sub-buffer keeps the buffer it was created from: the driver releases the buffer only
+// after its sub-buffers. Each sub-buffer is counted as one reference to its buffer, from
+// its creation until its own last reference is released.
 class ReferenceCountService {
 public:
   // Constructed by the first call that asks for it and never destroyed: other threads may
@@ -47,12 +51,21 @@ public:
   // the application still holds a reference to it.
   bool IsCounted(GITSKey key);
 
+  // The object `key`, just created, holds a reference to the object `parent` until the
+  // last reference to `key` is released (see ReleaseParent).
+  void HoldParent(GITSKey key, GITSKey parent);
+  // The last reference to the object `key` was released: releases the reference it held
+  // to its parent. Returns the key of the parent if that was the parent's last reference,
+  // 0 otherwise.
+  GITSKey ReleaseParent(GITSKey key);
+
 private:
   ReferenceCountService() = default;
   ~ReferenceCountService() = default;
 
   std::mutex m_Mutex;
   std::unordered_map<GITSKey, uint32_t> m_Counts;
+  std::unordered_map<GITSKey, GITSKey> m_Parents;
 };
 
 } // namespace gits::opencl

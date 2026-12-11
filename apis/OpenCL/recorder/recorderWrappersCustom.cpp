@@ -27,6 +27,11 @@
 // reporting it as unavailable would change what the application does.
 //
 // A stream holds a marker for a call of either of the two: they are not enabled for capture.
+//
+// clEnqueueMapBuffer and clEnqueueUnmapMemObject: what the application writes to a mapped
+// region reaches the driver through no command. The unmap of a region mapped for writing
+// holds the region as the application left it, which the player copies to the region it
+// mapped before it unmaps it; a region mapped for reading only is not written back.
 
 #include "recorderWrappers.h"
 
@@ -43,10 +48,12 @@
 #include <windows.h>
 
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace gits::opencl {
@@ -340,11 +347,161 @@ cl_int CL_API_CALL Wrapper_clSetKernelArg(cl_kernel kernel,
   });
 }
 
+// The regions the application mapped and has not unmapped, by memory object and the address
+// the map returned. A driver may map several regions of an object at one address; the unmap
+// of that address unmaps the most recent of them.
+class MappedRegions {
+public:
+  struct Region {
+    size_t Size{};
+    bool Written{};
+  };
+
+  void Mapped(cl_mem memObject, const void* address, size_t size, cl_map_flags flags) {
+    const std::lock_guard lock(m_Mutex);
+    m_Regions[{memObject, address}].push_back(
+        {size, (flags & (CL_MAP_WRITE | CL_MAP_WRITE_INVALIDATE_REGION)) != 0});
+  }
+
+  std::optional<Region> Find(cl_mem memObject, const void* address) {
+    const std::lock_guard lock(m_Mutex);
+    const auto found = m_Regions.find({memObject, address});
+    if (found == m_Regions.end()) {
+      return std::nullopt;
+    }
+    return found->second.back();
+  }
+
+  void Unmapped(cl_mem memObject, const void* address) {
+    const std::lock_guard lock(m_Mutex);
+    const auto found = m_Regions.find({memObject, address});
+    if (found == m_Regions.end()) {
+      return;
+    }
+    found->second.pop_back();
+    if (found->second.empty()) {
+      m_Regions.erase(found);
+    }
+  }
+
+private:
+  std::mutex m_Mutex;
+  std::map<std::pair<cl_mem, const void*>, std::vector<Region>> m_Regions;
+};
+
+MappedRegions& GetMappedRegions() {
+  static MappedRegions regions;
+  return regions;
+}
+
+void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
+                                             cl_mem buffer,
+                                             cl_bool blocking_map,
+                                             cl_map_flags map_flags,
+                                             size_t offset,
+                                             size_t size,
+                                             cl_uint num_events_in_wait_list,
+                                             const cl_event* event_wait_list,
+                                             cl_event* event,
+                                             cl_int* errcode_ret) noexcept {
+  return CallOrDie("clEnqueueMapBuffer", [&] {
+    LogCommandName("clEnqueueMapBuffer");
+    const auto realFunction = g_DispatchTable.clEnqueueMapBuffer.load(std::memory_order_acquire);
+    if (!RecordingEnabled()) {
+      return realFunction(command_queue, buffer, blocking_map, map_flags, offset, size,
+                          num_events_in_wait_list, event_wait_list, event, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueMapBufferCommand command(GetCurrentThreadId(), command_queue, buffer, blocking_map,
+                                      map_flags, offset, size, num_events_in_wait_list,
+                                      event_wait_list);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_buffer);
+    UpdateHandle(manager, command.m_event_wait_list);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    void* mapped = realFunction(command_queue, buffer, blocking_map, map_flags, offset, size,
+                                num_events_in_wait_list, event_wait_list, event, errcode_ret);
+    command.m_Return.Value = reinterpret_cast<uintptr_t>(mapped);
+    command.m_errcode_ret.Capture(errcode_ret, 1);
+    if (mapped != nullptr) {
+      command.m_event.Capture(event, 1);
+      UpdateOutputHandle(manager, command.m_event);
+      GetMappedRegions().Mapped(buffer, mapped, size, map_flags);
+    } else {
+      command.m_event.Capture(event, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return mapped;
+  });
+}
+
+// The region is read before the driver is called: once the unmap is enqueued, the driver may
+// take the region back at any time.
+cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queue,
+                                                   cl_mem memobj,
+                                                   void* mapped_ptr,
+                                                   cl_uint num_events_in_wait_list,
+                                                   const cl_event* event_wait_list,
+                                                   cl_event* event) noexcept {
+  return CallOrDie("clEnqueueUnmapMemObject", [&] {
+    LogCommandName("clEnqueueUnmapMemObject");
+    const auto realFunction =
+        g_DispatchTable.clEnqueueUnmapMemObject.load(std::memory_order_acquire);
+    if (!RecordingEnabled()) {
+      return realFunction(command_queue, memobj, mapped_ptr, num_events_in_wait_list,
+                          event_wait_list, event);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueUnmapMemObjectCommand command(GetCurrentThreadId(), command_queue, memobj, mapped_ptr,
+                                           num_events_in_wait_list, event_wait_list);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_memobj);
+    UpdateHandle(manager, command.m_event_wait_list);
+    auto& regions = GetMappedRegions();
+    const std::optional<MappedRegions::Region> region = regions.Find(memobj, mapped_ptr);
+    if (region && region->Written) {
+      const auto* bytes = static_cast<const uint8_t*>(mapped_ptr);
+      command.m_mapped_ptr.HasData = true;
+      command.m_mapped_ptr.Data.assign(bytes, bytes + region->Size);
+    }
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(command_queue, memobj, mapped_ptr,
+                                          num_events_in_wait_list, event_wait_list, event);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      command.m_event.Capture(event, 1);
+      UpdateOutputHandle(manager, command.m_event);
+      regions.Unmapped(memobj, mapped_ptr);
+    } else {
+      command.m_event.Capture(event, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
 } // namespace
 
 void* GetCustomRecorderWrapper(const char* name) {
   if (std::strcmp(name, "clSetKernelArg") == 0) {
     return CheckedWrapper<decltype(&::clSetKernelArg)>(&Wrapper_clSetKernelArg);
+  }
+  if (std::strcmp(name, "clEnqueueMapBuffer") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueMapBuffer)>(&Wrapper_clEnqueueMapBuffer);
+  }
+  if (std::strcmp(name, "clEnqueueUnmapMemObject") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueUnmapMemObject)>(&Wrapper_clEnqueueUnmapMemObject);
   }
   if (std::strcmp(name, "clGetExtensionFunctionAddress") == 0) {
     return CheckedWrapper<decltype(&::clGetExtensionFunctionAddress)>(

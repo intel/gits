@@ -13,7 +13,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from command_support import ArgumentKind, CommandCapture
+from command_support import ArgumentKind, CommandCapture, success_condition
 from generator_helpers import enabled_commands, mako_write
 from generator_layer_interface import constructor_params, member_name
 from handle_metadata import RETURN, HandleRole
@@ -33,11 +33,16 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     # same way. Telling them apart takes the objects the recorder knows and a query of the
     # kernel.
     'clSetKernelArg',
+    # A map remembers the region it mapped, and the unmap of the region records what the
+    # application wrote there before the driver takes the region back.
+    'clEnqueueMapBuffer',
+    'clEnqueueUnmapMemObject',
 })
 
 # Those of them whose wrappers record the command with its arguments. The command class
 # they use exists only while the command is enabled for capture.
-CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({'clSetKernelArg'})
+CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
+    'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject'})
 
 
 def generated_wrapper_commands(
@@ -118,6 +123,8 @@ def wrapper_capture(command: Command, capture: CommandCapture) -> WrapperCapture
             before.append(f'UpdateHandle(manager, {member});')
             if argument.role == HandleRole.RETAIN:
                 after_layers.append(f'RetainHandle({member});')
+            elif argument.role == HandleRole.PARENT:
+                after_success.append(f'HoldParent(command.{member_name(RETURN)}, {member});')
             continue
         if argument.kind == ArgumentKind.CUSTOM:
             if metadata.handles:
@@ -134,6 +141,8 @@ def wrapper_capture(command: Command, capture: CommandCapture) -> WrapperCapture
         target = after if metadata.written_on_failure else after_success
         if metadata.kind == LengthSourceKind.SINGLE_ELEMENT:
             count = '1'
+        elif metadata.count_param is None:
+            count = metadata.length_param
         else:
             # The application may pass no pointer for the count. The wrapper then gives
             # the driver one of its own, because it needs the count to capture the array.
@@ -157,14 +166,11 @@ def wrapper_capture(command: Command, capture: CommandCapture) -> WrapperCapture
         elif argument.kind == ArgumentKind.INFO_QUERY:
             target.extend(_info_query_update(capture, member))
 
-    succeeded = None
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
-        succeeded = 'command.m_Return.Value != nullptr'
         after.append(f'{_handle_update(value.role)}(manager, command.{member_name(RETURN)});')
-    elif value is not None and value.type == 'cl_int':
-        succeeded = 'command.m_Return.Value == CL_SUCCESS'
-    elif after_success:
+    succeeded = success_condition(value)
+    if after_success and succeeded is None:
         raise ValueError(f'{command.name} writes through its parameters and does not '
                          f'report whether it succeeded')
     if after_layers and succeeded is None:

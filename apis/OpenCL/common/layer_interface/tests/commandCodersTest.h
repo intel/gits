@@ -80,6 +80,15 @@ inline bool Equal(const ContextPropertiesArgument& a, const ContextPropertiesArg
          WithoutPlatform(a.Value) == b.Value && b.GetPlatform() == nullptr;
 }
 
+inline bool Equal(const MappedPointerArgument& a, const MappedPointerArgument& b) {
+  return a.Value == b.Value && a.HasData == b.HasData && a.Data == b.Data;
+}
+
+inline bool Equal(const BufferRegionArgument& a, const BufferRegionArgument& b) {
+  return a.HasValue == b.HasValue && a.Value.origin == b.Value.origin &&
+         a.Value.size == b.Value.size;
+}
+
 inline bool Equal(const InfoQueryArgument& a, const InfoQueryArgument& b) {
   if (a.HasValue != b.HasValue || a.ContentType != b.ContentType) {
     return false;
@@ -238,6 +247,25 @@ public:
     if (Present()) {
       arg.HasValue = true;
       arg.Value = ContextProperties(arg.PlatformKey);
+    }
+  }
+
+  void Fill(MappedPointerArgument& arg) {
+    arg.Value = Next();
+    if (Present()) {
+      arg.HasData = true;
+      arg.Data.resize(Count());
+      for (uint8_t& byte : arg.Data) {
+        byte = Number<uint8_t>();
+      }
+    }
+  }
+
+  void Fill(BufferRegionArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Value.origin = Number<size_t>();
+      arg.Value.size = Number<size_t>();
     }
   }
 

@@ -150,6 +150,13 @@ void TestArrayOfArrays(CoderTest& test) {
   const ArrayOfArrays<char> terminated(strings, 2, nullptr);
   test.Check(name, "strings without lengths end at their terminators",
              terminated.Value[0].Data.size() == 3 && terminated.Value[1].Data.size() == 5);
+  const uint8_t binary[] = {7, 0, 9};
+  const uint8_t* binaries[] = {binary, binary};
+  const size_t binaryLengths[] = {3, 0};
+  const ArrayOfArrays<uint8_t> loaded(binaries, 2, binaryLengths);
+  test.Check(name, "a binary has the length given, zero bytes among it and no terminator",
+             loaded.Value[0].Data.size() == 3 && loaded.Value[1].HasValue &&
+                 loaded.Value[1].Data.empty());
   test.Check(name, "a null pointer is one byte",
              EncodeArgument(ArrayOfArrays<char>(nullptr, 4, lengths)) == Bytes(ABSENT));
 }
@@ -179,6 +186,37 @@ void TestContextProperties(CoderTest& test) {
              EncodeArgument(ContextPropertiesArgument(nullptr)) == Bytes(ABSENT));
   test.Check(name, "a list without a platform has none",
              ContextPropertiesArgument(properties + 4).GetPlatform() == nullptr);
+}
+
+void TestBufferRegion(CoderTest& test) {
+  const char* name = "buffer region";
+  const cl_buffer_region region = {256, 0x100000000ull};
+  const BufferRegionArgument arg(&region, CL_BUFFER_CREATE_TYPE_REGION);
+  test.Check(name, "origin and size are 64 bits wide each",
+             EncodeArgument(arg) == Bytes(PRESENT, uint64_t{256}, uint64_t{0x100000000ull}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<BufferRegionArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+  test.Check(name, "a null pointer is one byte",
+             EncodeArgument(BufferRegionArgument(nullptr, CL_BUFFER_CREATE_TYPE_REGION)) ==
+                 Bytes(ABSENT));
+  test.Check(name, "a type that is not a region is not read through",
+             EncodeArgument(BufferRegionArgument(&region, 0)) == Bytes(ABSENT));
+}
+
+void TestMappedPointer(CoderTest& test) {
+  const char* name = "mapped pointer";
+  MappedPointerArgument arg(reinterpret_cast<const void*>(uintptr_t{0x1000}));
+  test.Check(name, "without data: the address and one byte",
+             EncodeArgument(arg) == Bytes(uint64_t{0x1000}, ABSENT));
+  arg.HasData = true;
+  arg.Data = {7, 8};
+  test.Check(name, "with data: the address, the count and the bytes",
+             EncodeArgument(arg) ==
+                 Bytes(uint64_t{0x1000}, PRESENT, uint64_t{2}, uint8_t{7}, uint8_t{8}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<MappedPointerArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
 }
 
 void TestInfoQuery(CoderTest& test) {
@@ -353,6 +391,8 @@ int main(int argc, char** argv) {
   TestArrays(test);
   TestArrayOfArrays(test);
   TestContextProperties(test);
+  TestBufferRegion(test);
+  TestMappedPointer(test);
   TestInfoQuery(test);
   TestKernelArgValue(test);
   TestUnsupportedCommand(test);

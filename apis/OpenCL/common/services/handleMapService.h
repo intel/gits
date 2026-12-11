@@ -79,6 +79,19 @@ public:
     m_KeyToHandle[key] = reinterpret_cast<uint64_t>(handle);
   }
 
+  // Removes the mapping of the object `key` names, both ways, for an object that SetHandle
+  // gave a handle. No-op for a key without a handle.
+  template <typename T>
+  void RemoveKey(GITSKey key) {
+    const std::lock_guard lock(m_Mutex);
+    const auto it = m_KeyToHandle.find(key);
+    if (it == m_KeyToHandle.end()) {
+      return;
+    }
+    RemoveHandleLocked(HandleTypeIndex<T>(), it->second, key);
+    m_KeyToHandle.erase(it);
+  }
+
   // Returns the handle of the object `key` names, null for the key 0. Throws for a key
   // that has no handle: no command the player ran returned its object.
   template <typename T>

@@ -17,6 +17,7 @@
 
 from dataclasses import dataclass
 
+from handle_metadata import RETURN
 from intermediates import Command, Parameter, Registry, StrEnum
 
 
@@ -31,7 +32,8 @@ class LengthSourceKind(StrEnum):
     """How the number of elements behind a pointer is known."""
 
     # Another parameter holds the count. For an OUT pointer that is the capacity the
-    # application offers; the count the command wrote comes through `count_param`.
+    # application offers; the count the command wrote comes through `count_param`, and
+    # without one the command writes every element.
     SIBLING_PARAM = 'sibling_param'
     SINGLE_ELEMENT = 'single_element'  # Exactly one element.
     NULL_TERMINATED = 'null_terminated'  # A string, up to and including its terminator.
@@ -55,8 +57,8 @@ class PointerMetadata:
     kind: LengthSourceKind
     # SIBLING_PARAM, INFO_QUERY: the parameter holding the count or the capacity.
     length_param: str | None = None
-    # OUT SIBLING_PARAM, INFO_QUERY: the pointer parameter through which the command reports
-    # the count it wrote.
+    # INFO_QUERY, and OUT SIBLING_PARAM unless the command writes every element: the pointer
+    # parameter through which the command reports the count it wrote.
     count_param: str | None = None
     # IN SIBLING_PARAM: C++ condition on the parameters of the command under which it reads
     # through the pointer at all.
@@ -112,10 +114,22 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     # Without one of these flags the command does not read the memory.
     ('clCreateBuffer', 'host_ptr'): _in_array(
         'size', condition='(flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0'),
+    # A cl_buffer_region, the only kind of description of a sub-buffer there is.
+    ('clCreateSubBuffer', 'buffer_create_info'): _in(
+        LengthSourceKind.CUSTOM, argument='BufferRegionArgument',
+        captured_with=('buffer_create_type',)),
     # A string without a length, or with the length zero, ends at its terminator.
     ('clCreateProgramWithSource', 'strings'): _in(
         LengthSourceKind.CUSTOM, argument='ArrayOfArrays<char>',
         captured_with=('count', 'lengths'), consumes=('lengths',)),
+    ('clCreateProgramWithBinary', 'device_list'): _in_array('num_devices'),
+    # A binary has the length the application gave, and no terminator.
+    ('clCreateProgramWithBinary', 'binaries'): _in(
+        LengthSourceKind.CUSTOM, argument='ArrayOfArrays<uint8_t>',
+        captured_with=('num_devices', 'lengths'), consumes=('lengths',)),
+    # Whether the binary of each device loaded: the command reports it when it fails, too.
+    ('clCreateProgramWithBinary', 'binary_status'): _out(
+        LengthSourceKind.SIBLING_PARAM, length_param='num_devices', written_on_failure=True),
     ('clBuildProgram', 'device_list'): _in_array('num_devices'),
     ('clBuildProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
     ('clCreateKernel', 'kernel_name'): _in(LengthSourceKind.NULL_TERMINATED),
@@ -128,8 +142,15 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clEnqueueNDRangeKernel', 'global_work_size'): _in_array('work_dim'),
     ('clEnqueueNDRangeKernel', 'local_work_size'): _in_array('work_dim'),
     ('clEnqueueWriteBuffer', 'ptr'): _in_array('size'),
+    # The command copies the pattern before it returns.
+    ('clEnqueueFillBuffer', 'pattern'): _in_array('pattern_size'),
     # The command may fill the memory after it returned, so its content is not captured.
     ('clEnqueueReadBuffer', 'ptr'): _out(LengthSourceKind.OPAQUE),
+    # The address of the mapped region; the unmap that names it holds what the application
+    # wrote there.
+    ('clEnqueueMapBuffer', RETURN): _out(LengthSourceKind.OPAQUE),
+    ('clEnqueueUnmapMemObject', 'mapped_ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='MappedPointerArgument'),
     ('clWaitForEvents', 'event_list'): _in_array('num_events'),
 }
 
@@ -204,7 +225,8 @@ def _check_entry(command: Command, param: Parameter, metadata: PointerMetadata) 
                 f'{where}: {what} {name!r} must {"" if pointer else "not "}be a pointer')
 
     counted = metadata.kind in (LengthSourceKind.SIBLING_PARAM, LengthSourceKind.INFO_QUERY)
-    reported = counted and (metadata.direction == PointerDirection.OUT)
+    reported = counted and metadata.direction == PointerDirection.OUT and (
+        metadata.kind == LengthSourceKind.INFO_QUERY or metadata.count_param is not None)
     if counted:
         sibling(metadata.length_param, 'length parameter', pointer=False)
     elif metadata.length_param is not None:
@@ -244,6 +266,14 @@ def check_pointer_metadata(
         command = commands.get(command_name)
         if command is None:
             raise PointerMetadataError(f'{command_name} is not a command of the registry')
+        if param_name == RETURN:
+            if not command.return_value.pointer_depth:
+                raise PointerMetadataError(f'{command_name} does not return a pointer')
+            if (metadata.direction, metadata.kind) != (PointerDirection.OUT,
+                                                       LengthSourceKind.OPAQUE):
+                raise PointerMetadataError(f'{command_name}: a returned pointer is captured '
+                                           f'as its value only')
+            continue
         param = command.param(param_name)
         if param is None:
             raise PointerMetadataError(f'{command_name} has no parameter {param_name!r}')

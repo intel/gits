@@ -20,9 +20,11 @@ from intermediates import Command
 
 def print_statement(member: Member) -> str:
     """The C++ statement that prints `member` of a command with a CommandPrinter."""
+    # The value of a pointer has the type of a number and is told from one here.
+    if member.argument.name == RETURN and member.argument.kind == ArgumentKind.POINTER:
+        return f'printer.ResultPointer(command.{member.name});'
     if member.argument.name == RETURN:
         return f'printer.Result(command.{member.name});'
-    # The value of a pointer has the type of a number and is told from one here.
     if member.argument.kind == ArgumentKind.POINTER:
         return f'printer.AddPointer(command.{member.name});'
     return f'printer.Add(command.{member.name});'

@@ -298,6 +298,63 @@ inline void Decode(const char* src, uint64_t& offset, ContextPropertiesArgument&
   }
 }
 
+// MappedPointerArgument: the address, whether there is data, then the count and that many
+// bytes.
+
+inline uint64_t GetSize(const MappedPointerArgument& arg) {
+  return sizeof(uint64_t) + sizeof(uint8_t) +
+         (arg.HasData ? sizeof(uint64_t) + arg.Data.size() : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const MappedPointerArgument& arg) {
+  Encode(dest, offset, arg.Value);
+  EncodeHasValue(dest, offset, arg.HasData);
+  if (arg.HasData) {
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
+    EncodeElements(dest, offset, arg.Data);
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, MappedPointerArgument& arg) {
+  arg.Data.clear();
+  Decode(src, offset, arg.Value);
+  arg.HasData = DecodeHasValue(src, offset);
+  if (arg.HasData) {
+    uint64_t count{};
+    Decode(src, offset, count);
+    DecodeElements(src, offset, arg.Data, count);
+  }
+}
+
+// BufferRegionArgument: the origin, then the size.
+
+inline uint64_t GetSize(const BufferRegionArgument& arg) {
+  return sizeof(uint8_t) + (arg.HasValue ? 2 * sizeof(uint64_t) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const BufferRegionArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint64_t>(arg.Value.origin));
+  Encode(dest, offset, static_cast<uint64_t>(arg.Value.size));
+}
+
+inline void Decode(const char* src, uint64_t& offset, BufferRegionArgument& arg) {
+  arg.Value = {};
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t origin{};
+  uint64_t size{};
+  Decode(src, offset, origin);
+  Decode(src, offset, size);
+  arg.Value.origin = static_cast<size_t>(origin);
+  arg.Value.size = static_cast<size_t>(size);
+}
+
 // InfoQueryArgument: the content type and a count, then
 //   Data: that many bytes,
 //   Handles: that many keys,

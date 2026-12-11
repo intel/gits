@@ -115,6 +115,13 @@ class PointerEntriesTest(MetadataTestCase):
         with self.assertRaisesRegex(PointerMetadataError, "no parameter 'pointer'"):
             self.check('clSVMFree', 'pointer', pointer(IN, LengthSourceKind.OPAQUE))
 
+    def test_a_returned_pointer_is_captured_as_its_value(self):
+        self.check('clSVMAlloc', RETURN, pointer(OUT, LengthSourceKind.OPAQUE))
+        with self.assertRaisesRegex(PointerMetadataError, 'does not return a pointer'):
+            self.check('clEnqueueWriteBuffer', RETURN, pointer(OUT, LengthSourceKind.OPAQUE))
+        with self.assertRaisesRegex(PointerMetadataError, 'as its value only'):
+            self.check('clSVMAlloc', RETURN, pointer(OUT, LengthSourceKind.SINGLE_ELEMENT))
+
     def test_parameter_that_is_not_a_pointer_is_rejected(self):
         with self.assertRaisesRegex(PointerMetadataError, 'clSVMAlloc.size is not a pointer'):
             self.check('clSVMAlloc', 'size', pointer(IN, LengthSourceKind.OPAQUE))
@@ -130,12 +137,20 @@ class PointerEntriesTest(MetadataTestCase):
                            pointer(IN, LengthSourceKind.SIBLING_PARAM,
                                    length_param=length_param))
 
-    def test_written_array_needs_the_pointer_its_count_is_reported_through(self):
+    def test_count_of_a_written_array_is_reported_through_a_pointer(self):
+        with self.assertRaises(PointerMetadataError):
+            self.check('clGetContextInfo', 'param_value',
+                       pointer(OUT, LengthSourceKind.SIBLING_PARAM,
+                               length_param='param_value_size', count_param='param_value_size'))
         for count_param in (None, 'param_value_size'):
             with self.assertRaises(PointerMetadataError, msg=count_param):
                 self.check('clGetContextInfo', 'param_value',
-                           pointer(OUT, LengthSourceKind.SIBLING_PARAM,
+                           pointer(OUT, LengthSourceKind.INFO_QUERY,
                                    length_param='param_value_size', count_param=count_param))
+
+    def test_array_written_whole_has_no_count(self):
+        self.check('clGetContextInfo', 'param_value',
+                   pointer(OUT, LengthSourceKind.SIBLING_PARAM, length_param='param_value_size'))
 
     def test_fields_of_another_kind_are_rejected(self):
         for metadata in (
@@ -184,10 +199,16 @@ class HandleRolesTest(MetadataTestCase):
                 (('clCreateImage', 'context'), HandleRole.CREATE, 'handles it writes'),
                 (('clEnqueueWriteBuffer', 'event'), HandleRole.LOOKUP, 'handles it writes'),
                 (('clEnqueueWriteBuffer', 'event_wait_list'), HandleRole.RELEASE,
-                 'passed by value')):
+                 'passed by value'),
+                (('clEnqueueWriteBuffer', 'event_wait_list'), HandleRole.PARENT, 'a parent'),
+                (('clCreateImage', 'context'), HandleRole.PARENT, 'a parent')):
             with self.assertRaisesRegex(HandleMetadataError, message, msg=key):
                 check_handle_metadata(self.registry, {key: role})
         check_handle_metadata(self.registry, {('clEnqueueWriteBuffer', 'event'): HandleRole.GET})
+
+    def test_a_parent_is_taken_by_a_command_that_creates_an_object(self):
+        check_handle_metadata(self.registry, {('clCreateImage', RETURN): HandleRole.CREATE,
+                                              ('clCreateImage', 'context'): HandleRole.PARENT})
 
 
 class InfoQueriesTest(MetadataTestCase):

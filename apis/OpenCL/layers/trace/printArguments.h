@@ -180,6 +180,22 @@ inline void PrintArgument(FastOStream& stream, const ContextPropertiesArgument& 
   PrintContextProperties(stream, argument.Value, argument.PlatformKey);
 }
 
+inline void PrintArgument(FastOStream& stream, const MappedPointerArgument& argument) {
+  PrintPointer(stream, argument.Value);
+  if (argument.HasData) {
+    stream << " ";
+    PrintByteCount(stream, argument.Data.size());
+  }
+}
+
+inline void PrintArgument(FastOStream& stream, const BufferRegionArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  stream << "{origin=" << argument.Value.origin << ", size=" << argument.Value.size << "}";
+}
+
 inline void PrintArgument(FastOStream& stream, const InfoQueryArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

@@ -100,16 +100,36 @@ void RetainHandle(const HandleArgument<T>& arg) {
   ReferenceCountService::Get().Retain(arg.Key);
 }
 
+// The object `arg` the command created holds a reference to the object `parent` (see
+// referenceCountService.h). The handle of the parent is kept by its key until the parent
+// ceases to exist: that may happen with the last reference to `arg`, which does not name
+// the parent.
+template <typename T, typename ParentT>
+void HoldParent(const HandleArgument<T>& arg, const HandleArgument<ParentT>& parent) {
+  if (arg.Key == 0 || parent.Key == 0) {
+    return;
+  }
+  ReferenceCountService::Get().HoldParent(arg.Key, parent.Key);
+  HandleMapService::Get().SetHandle(parent.Key, parent.Value);
+}
+
 // The object of a clRelease* command that succeeded: the application holds one reference
 // less. With its last reference the object ceases to exist for the application, and the
-// mapping of its handle is removed: the driver may use the address for a new object.
-// `arg` has its key already. Returns whether that was the last reference.
+// mapping of its handle is removed: the driver may use the address for a new object. So
+// is the mapping of a parent the object held the last reference to. `arg` has its key
+// already. Returns whether that was the last reference.
 template <typename T>
 bool ReleaseHandle(const HandleArgument<T>& arg) {
-  if (!ReferenceCountService::Get().Release(arg.Key)) {
+  auto& counts = ReferenceCountService::Get();
+  if (!counts.Release(arg.Key)) {
     return false;
   }
-  HandleMapService::Get().RemoveHandle(arg.Value, arg.Key);
+  auto& handleMap = HandleMapService::Get();
+  handleMap.RemoveHandle(arg.Value, arg.Key);
+  handleMap.RemoveKey<T>(arg.Key);
+  if (const GITSKey parent = counts.ReleaseParent(arg.Key); parent != 0) {
+    handleMap.RemoveKey<T>(parent);
+  }
   return true;
 }
 

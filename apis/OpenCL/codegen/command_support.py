@@ -27,6 +27,7 @@ from handle_metadata import RETURN, HandleRole, check_handle_metadata, handle_ro
 from info_query_metadata import INFO_QUERIES, InfoValue, check_info_query_metadata
 from intermediates import Command, Registry, StrEnum, TypeCategory
 from pointer_metadata import (
+    POINTER_PARAMS,
     LengthSourceKind,
     PointerMetadata,
     check_pointer_metadata,
@@ -97,6 +98,20 @@ class CommandCapture:
     @property
     def enabled(self) -> bool:
         return not self.unsupported
+
+
+def success_condition(return_value: CapturedArgument | None) -> str | None:
+    """The C++ condition under which a command whose return value is captured as
+    `return_value` succeeded, or None if its return value does not report failure."""
+    if return_value is None:
+        return None
+    if return_value.kind == ArgumentKind.HANDLE:
+        return 'command.m_Return.Value != nullptr'
+    if return_value.kind == ArgumentKind.POINTER:
+        return 'command.m_Return.Value != 0'
+    if return_value.type == 'cl_int':
+        return 'command.m_Return.Value == CL_SUCCESS'
+    return None
 
 
 def _is_number(type_name: str, registry: Registry) -> bool:
@@ -171,8 +186,13 @@ def _capture(command: Command, registry: Registry, supported_extensions: frozens
 
     value = command.return_value
     return_value = None
+    returned_pointer = (POINTER_PARAMS if pointer_params is None
+                        else pointer_params).get((command.name, RETURN))
     if value.is_void:
         pass
+    elif value.pointer_depth and returned_pointer is not None:
+        return_value = CapturedArgument(name=RETURN, kind=ArgumentKind.POINTER,
+                                        pointer=returned_pointer)
     elif value.pointer_depth:
         unsupported.append((Unsupported.RETURN, value.type))
     elif registry.is_handle(value.base_type):
