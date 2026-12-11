@@ -73,7 +73,8 @@ void ProgramSubstitutionLayer::Post(clCreateProgramWithSourceCommand& command) {
   Check(command, command.m_Return.Key);
 }
 
-void ProgramSubstitutionLayer::Pre(clCreateProgramWithILCommand& command) {
+template <typename CommandT>
+void ProgramSubstitutionLayer::SubstituteIl(CommandT& command) {
   const std::vector<ProgramFile> files = ProgramFiles(command);
   if (files.empty() || command.m_Return.Key == 0) {
     return;
@@ -83,7 +84,19 @@ void ProgramSubstitutionLayer::Pre(clCreateProgramWithILCommand& command) {
   Remember(command, command.m_Return.Key);
 }
 
+void ProgramSubstitutionLayer::Pre(clCreateProgramWithILCommand& command) {
+  SubstituteIl(command);
+}
+
 void ProgramSubstitutionLayer::Post(clCreateProgramWithILCommand& command) {
+  Check(command, command.m_Return.Key);
+}
+
+void ProgramSubstitutionLayer::Pre(clCreateProgramWithILKHRCommand& command) {
+  SubstituteIl(command);
+}
+
+void ProgramSubstitutionLayer::Post(clCreateProgramWithILKHRCommand& command) {
   Check(command, command.m_Return.Key);
 }
 

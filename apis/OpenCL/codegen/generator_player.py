@@ -32,6 +32,7 @@ from pointer_metadata import LengthSourceKind, PointerDirection, PointerMetadata
 CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
     'clCreateSubDevices': 'A device of the replay that is not partitioned as the device of the '
                           'stream lacks sub-devices the stream uses; the player stops then.',
+    'clCreateSubDevicesEXT': 'As clCreateSubDevices.',
     'clCreateBuffer': 'A buffer created with CL_MEM_USE_HOST_PTR uses the memory it was '
                       'created with for as long as it exists.',
     'clCreateBufferWithProperties': 'A buffer created with CL_MEM_USE_HOST_PTR uses the '

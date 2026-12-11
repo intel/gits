@@ -38,11 +38,23 @@ std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithSourceCommand& co
   return {std::move(file)};
 }
 
-std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithILCommand& command) {
-  if (!command.m_il.HasValue) {
+namespace {
+
+std::vector<ProgramFile> IlFiles(const ArrayArgument<uint8_t>& il) {
+  if (!il.HasValue) {
     return {};
   }
-  return {{command.m_il.Data, ".spv"}};
+  return {{il.Data, ".spv"}};
+}
+
+} // namespace
+
+std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithILCommand& command) {
+  return IlFiles(command.m_il);
+}
+
+std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithILKHRCommand& command) {
+  return IlFiles(command.m_il);
 }
 
 std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithBinaryCommand& command) {

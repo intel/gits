@@ -24,7 +24,8 @@ namespace gits::opencl {
 // named after the program and a hash of what the stream holds, so that the name stays the same
 // in a recording, its replays and its dumps:
 // - O<program>_<hash>.cl, the source of clCreateProgramWithSource, its strings joined;
-// - O<program>_<hash>.spv, the intermediate language of clCreateProgramWithIL;
+// - O<program>_<hash>.spv, the intermediate language of clCreateProgramWithIL or
+//   clCreateProgramWithILKHR;
 // - O<program>_<index>_<hash>.bin, the binary of clCreateProgramWithBinary for the device at
 //   <index> of its device list.
 // <program> is the key of the program in the stream, and <hash> the XXH3 64-bit hash of the
@@ -44,6 +45,7 @@ struct ProgramFile {
 // (ProgramBinariesArgument::Replaced), has none.
 std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithSourceCommand& command);
 std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithILCommand& command);
+std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithILKHRCommand& command);
 std::vector<ProgramFile> ProgramFiles(const clCreateProgramWithBinaryCommand& command);
 
 // The bytes of the file `path`, or nothing if it cannot be read.

@@ -37,6 +37,8 @@ public:
   void Post(clCreateProgramWithSourceCommand& command) override;
   void Pre(clCreateProgramWithILCommand& command) override;
   void Post(clCreateProgramWithILCommand& command) override;
+  void Pre(clCreateProgramWithILKHRCommand& command) override;
+  void Post(clCreateProgramWithILKHRCommand& command) override;
   void Pre(clCreateProgramWithBinaryCommand& command) override;
   void Post(clCreateProgramWithBinaryCommand& command) override;
   void Post(clBuildProgramCommand& command) override;

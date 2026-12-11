@@ -342,6 +342,25 @@ void TestDevicePartitionProperties(CoderTest& test) {
   test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
   test.Check(name, "a null pointer is one byte",
              EncodeArgument(DevicePartitionPropertiesArgument(nullptr)) == Bytes(ABSENT));
+
+  const cl_device_partition_property_ext extNames[] = {CL_DEVICE_PARTITION_BY_NAMES_EXT,   0, 2,
+                                                       CL_PARTITION_BY_NAMES_LIST_END_EXT, 0, 99};
+  const DevicePartitionPropertiesExtArgument ext(extNames);
+  test.Check(name, "the names of cl_ext_device_fission, zero among them, end with their own end",
+             ext.Value == std::vector<cl_device_partition_property_ext>(std::begin(extNames),
+                                                                        std::end(extNames) - 1));
+  const cl_device_partition_property_ext extCounts[] = {CL_DEVICE_PARTITION_BY_COUNTS_EXT,   3, 1,
+                                                        CL_PARTITION_BY_COUNTS_LIST_END_EXT, 0, 99};
+  test.Check(name, "the counts of cl_ext_device_fission end with their own end",
+             DevicePartitionPropertiesExtArgument(extCounts).Value.size() == 5);
+  test.Check(name, "the elements of cl_ext_device_fission are 64 bits wide each",
+             EncodeArgument(ext) == Bytes(PRESENT, uint64_t{5},
+                                          int64_t{CL_DEVICE_PARTITION_BY_NAMES_EXT}, int64_t{0},
+                                          int64_t{2}, int64_t{-1}, int64_t{0}));
+  const auto decodedExt =
+      DecodeArgument<DevicePartitionPropertiesExtArgument>(EncodeArgument(ext), consumedAll);
+  test.Check(name, "cl_ext_device_fission: decoded as encoded",
+             consumedAll && Equal(ext, decodedExt));
 }
 
 void TestExternalMemoryProperties(CoderTest& test) {

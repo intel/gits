@@ -75,6 +75,14 @@ void DumpProgramsLayer::Post(clCreateProgramWithILCommand& command) {
   Write(command, command.m_Return.Key, "Il");
 }
 
+void DumpProgramsLayer::Pre(clCreateProgramWithILKHRCommand& command) {
+  Remember(command, ProgramFiles(command));
+}
+
+void DumpProgramsLayer::Post(clCreateProgramWithILKHRCommand& command) {
+  Write(command, command.m_Return.Key, "Il");
+}
+
 void DumpProgramsLayer::Pre(clCreateProgramWithBinaryCommand& command) {
   Remember(command, ProgramFiles(command));
 }

@@ -51,6 +51,7 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     # A sub-device is counted, retained and released as other objects; a device of a platform
     # is not.
     ('clCreateSubDevices', 'out_devices'): HandleRole.CREATE,
+    ('clCreateSubDevicesEXT', 'out_devices'): HandleRole.CREATE,
     ('clCreateContext', RETURN): HandleRole.CREATE,
     ('clCreateContextFromType', RETURN): HandleRole.CREATE,
     ('clCreateCommandQueue', RETURN): HandleRole.CREATE,
@@ -76,6 +77,7 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateImageWithPropertiesINTEL', RETURN): HandleRole.CREATE,
     ('clCreatePipe', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithIL', RETURN): HandleRole.CREATE,
+    ('clCreateProgramWithILKHR', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithBuiltInKernels', RETURN): HandleRole.CREATE,
     ('clLinkProgram', RETURN): HandleRole.CREATE,
     ('clCreateUserEvent', RETURN): HandleRole.CREATE,

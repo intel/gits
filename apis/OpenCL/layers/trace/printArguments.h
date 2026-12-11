@@ -272,7 +272,8 @@ void PrintArgument(FastOStream& stream, const GlObjectArgument<T>& argument) {
   PrintGlKey(stream, argument.Key);
 }
 
-inline void PrintArgument(FastOStream& stream, const DevicePartitionPropertiesArgument& argument) {
+template <typename Kind>
+void PrintArgument(FastOStream& stream, const PartitionPropertiesArgument<Kind>& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";
     return;

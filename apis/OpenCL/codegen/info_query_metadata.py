@@ -66,6 +66,7 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
     'clGetDeviceInfo': {
         'CL_DEVICE_PLATFORM': _handles('cl_platform_id'),
         'CL_DEVICE_PARENT_DEVICE': _handles('cl_device_id'),
+        'CL_DEVICE_PARENT_DEVICE_EXT': _handles('cl_device_id'),
         'CL_DEVICE_COMMAND_BUFFER_SYNC_DEVICES_KHR': _handles('cl_device_id'),
         # Arrays of pointers to strings the driver owns.
         'CL_DEVICE_SPIRV_EXTENDED_INSTRUCTION_SETS': _POINTERS,

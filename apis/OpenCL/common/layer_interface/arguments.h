@@ -263,31 +263,66 @@ struct ContextPropertiesArgument {
   }
 };
 
-// The properties of a partition of a device into sub-devices (clCreateSubDevices): a partition
-// type and its value, ended by zero. The value of CL_DEVICE_PARTITION_BY_COUNTS is a list of
-// counts that ends with CL_DEVICE_PARTITION_BY_COUNTS_LIST_END, which is zero too, before the
-// zero that ends the properties. That of CL_DEVICE_PARTITION_BY_NAMES_INTEL is a list of
-// sub-device names, which may be zero, ended by CL_PARTITION_BY_NAMES_LIST_END_INTEL.
-struct DevicePartitionPropertiesArgument {
-  std::vector<cl_device_partition_property> Value{};
+// The kinds of partition properties PartitionPropertiesArgument holds: those of
+// clCreateSubDevices and those of clCreateSubDevicesEXT (cl_ext_device_fission), which have
+// other types, values and list ends.
+struct DevicePartition {
+  using Type = cl_device_partition_property;
+  static constexpr Type Equally = CL_DEVICE_PARTITION_EQUALLY;
+  static constexpr Type ByCounts = CL_DEVICE_PARTITION_BY_COUNTS;
+  static constexpr Type CountsEnd = CL_DEVICE_PARTITION_BY_COUNTS_LIST_END;
+  static constexpr Type ByAffinityDomain = CL_DEVICE_PARTITION_BY_AFFINITY_DOMAIN;
+
+  // The end of the list that is the value of the partition type `type`, if it is a list.
+  static std::optional<Type> ListEnd(Type type) {
+    if (type == CL_DEVICE_PARTITION_BY_COUNTS) {
+      return CL_DEVICE_PARTITION_BY_COUNTS_LIST_END;
+    }
+    if (type == CL_DEVICE_PARTITION_BY_NAMES_INTEL) {
+      return CL_PARTITION_BY_NAMES_LIST_END_INTEL;
+    }
+    return std::nullopt;
+  }
+};
+
+struct DevicePartitionExt {
+  using Type = cl_device_partition_property_ext;
+  static constexpr Type Equally = CL_DEVICE_PARTITION_EQUALLY_EXT;
+  static constexpr Type ByCounts = CL_DEVICE_PARTITION_BY_COUNTS_EXT;
+  static constexpr Type CountsEnd = CL_PARTITION_BY_COUNTS_LIST_END_EXT;
+  static constexpr Type ByAffinityDomain = CL_DEVICE_PARTITION_BY_AFFINITY_DOMAIN_EXT;
+
+  static std::optional<Type> ListEnd(Type type) {
+    if (type == CL_DEVICE_PARTITION_BY_COUNTS_EXT) {
+      return CL_PARTITION_BY_COUNTS_LIST_END_EXT;
+    }
+    if (type == CL_DEVICE_PARTITION_BY_NAMES_EXT) {
+      return CL_PARTITION_BY_NAMES_LIST_END_EXT;
+    }
+    return std::nullopt;
+  }
+};
+
+// The properties of a partition of a device into sub-devices: a partition type and its value,
+// ended by zero. The value of a partition type by counts is a list of counts that ends with its
+// own end, which is zero too, before the zero that ends the properties. That of a partition type
+// by names is a list of sub-device names, which may be zero, ended by its own end.
+template <typename Kind>
+struct PartitionPropertiesArgument {
+  std::vector<typename Kind::Type> Value{};
   bool HasValue{false};
 
-  DevicePartitionPropertiesArgument() {}
+  PartitionPropertiesArgument() {}
 
-  explicit DevicePartitionPropertiesArgument(const cl_device_partition_property* v) {
+  explicit PartitionPropertiesArgument(const typename Kind::Type* v) {
     if (!v) {
       return;
     }
     HasValue = true;
     size_t i = 0;
     while (v[i] != 0) {
-      const cl_device_partition_property type = v[i++];
-      if (type == CL_DEVICE_PARTITION_BY_COUNTS) {
-        while (v[i] != CL_DEVICE_PARTITION_BY_COUNTS_LIST_END) {
-          ++i;
-        }
-      } else if (type == CL_DEVICE_PARTITION_BY_NAMES_INTEL) {
-        while (v[i] != CL_PARTITION_BY_NAMES_LIST_END_INTEL) {
+      if (const auto end = Kind::ListEnd(v[i++])) {
+        while (v[i] != *end) {
           ++i;
         }
       }
@@ -296,6 +331,9 @@ struct DevicePartitionPropertiesArgument {
     Value.assign(v, v + i + 1);
   }
 };
+
+using DevicePartitionPropertiesArgument = PartitionPropertiesArgument<DevicePartition>;
+using DevicePartitionPropertiesExtArgument = PartitionPropertiesArgument<DevicePartitionExt>;
 
 // The kinds of property lists PropertiesArgument holds, each with the visitor of its values
 // that are not numbers.

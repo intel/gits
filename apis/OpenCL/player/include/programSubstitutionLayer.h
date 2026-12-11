@@ -36,6 +36,8 @@ public:
   void Post(clCreateProgramWithSourceCommand& command) override;
   void Pre(clCreateProgramWithILCommand& command) override;
   void Post(clCreateProgramWithILCommand& command) override;
+  void Pre(clCreateProgramWithILKHRCommand& command) override;
+  void Post(clCreateProgramWithILKHRCommand& command) override;
   void Pre(clCreateProgramWithBinaryCommand& command) override;
   void Post(clCreateProgramWithBinaryCommand& command) override;
   void Pre(clBuildProgramCommand& command) override;
@@ -44,6 +46,9 @@ public:
   void Post(clCompileProgramCommand& command) override;
 
 private:
+  // Gives clCreateProgramWithIL or clCreateProgramWithILKHR the file of its program.
+  template <typename CommandT>
+  void SubstituteIl(CommandT& command);
   // The bytes of the file of `file` for the program `program` of `command`.
   std::vector<uint8_t> Read(const Command& command, GITSKey program, const ProgramFile& file);
   // Remembers the error code of the recording of `command`, which uses the program `program`,

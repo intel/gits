@@ -94,7 +94,7 @@ The **DumpPrograms** plugin writes a file for each program the recorder or the p
 | Command | File |
 |---------|------|
 | `clCreateProgramWithSource` | `O<program>_<hash>.cl`, the strings joined |
-| `clCreateProgramWithIL` | `O<program>_<hash>.spv` |
+| `clCreateProgramWithIL`, `clCreateProgramWithILKHR` | `O<program>_<hash>.spv` |
 | `clCreateProgramWithBinary` | `O<program>_<index>_<hash>.bin`, a file for each device, `<index>` its place in the device list |
 
 `<program>` is the key of the program in the stream and `<hash>` the 64-bit XXH3 hash of the file, as 16 hexadecimal digits, so that a recording and its replay name the files alike. Programs whose creation failed have no file. A binary that the application got with `clGetProgramInfo` from another program of the stream has a file in the recorder only: the player passes the binary that the replay built for that program, so it writes no file for it and substitutes none, and an edited file of that program also changes the binary.
@@ -120,7 +120,7 @@ The headers of the directories of `-I` options are not written: the stream holds
 gitsPlayer.exe --OpenCL.Player.ProgramSubstitution.Enabled --OpenCL.Player.ProgramSubstitution.Directory=<directory of the files> <stream directory>
 ```
 
-The player looks for the file of each `clCreateProgramWithSource`, `clCreateProgramWithIL` and `clCreateProgramWithBinary`, except for the binaries described in [DumpPrograms](#dumpprograms), in the directory under the name of the recording, and logs each file it uses and whether it was edited:
+The player looks for the file of each `clCreateProgramWithSource`, `clCreateProgramWithIL`, `clCreateProgramWithILKHR` and `clCreateProgramWithBinary`, except for the binaries described in [DumpPrograms](#dumpprograms), in the directory under the name of the recording, and logs each file it uses and whether it was edited:
 
 ```
 OpenCL.Player.ProgramSubstitution: clCreateProgramWithSource (command 6) creates O6 from <directory>\O6_efb647eca24c5098.cl, which was edited

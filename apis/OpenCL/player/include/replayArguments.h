@@ -173,8 +173,8 @@ const typename Kind::Type* InputPointer(const PropertiesArgument<Kind>& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
 }
 
-inline const cl_device_partition_property* InputPointer(
-    const DevicePartitionPropertiesArgument& arg) {
+template <typename Kind>
+const typename Kind::Type* InputPointer(const PartitionPropertiesArgument<Kind>& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
 }
 

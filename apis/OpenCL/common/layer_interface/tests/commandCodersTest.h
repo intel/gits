@@ -94,8 +94,8 @@ inline bool Equal(const ContextPropertiesArgument& a, const ContextPropertiesArg
          b.GetPlatform() == nullptr && b.Replayed.empty();
 }
 
-inline bool Equal(const DevicePartitionPropertiesArgument& a,
-                  const DevicePartitionPropertiesArgument& b) {
+template <typename Kind>
+bool Equal(const PartitionPropertiesArgument<Kind>& a, const PartitionPropertiesArgument<Kind>& b) {
   return a.HasValue == b.HasValue && a.Value == b.Value;
 }
 
@@ -390,27 +390,28 @@ public:
   }
 
   // A partition type with its value, or with its list of counts, and the terminating zero.
-  void Fill(DevicePartitionPropertiesArgument& arg) {
+  template <typename Kind>
+  void Fill(PartitionPropertiesArgument<Kind>& arg) {
+    using Type = typename Kind::Type;
     if (!Present()) {
       return;
     }
     arg.HasValue = true;
     switch (Next() % 3) {
     case 0:
-      arg.Value = {CL_DEVICE_PARTITION_EQUALLY, static_cast<cl_device_partition_property>(Next())};
+      arg.Value = {Kind::Equally, static_cast<Type>(Next())};
       break;
     case 1: {
-      arg.Value = {CL_DEVICE_PARTITION_BY_COUNTS};
+      arg.Value = {Kind::ByCounts};
       const size_t counts = Next() % 4;
       for (size_t i = 0; i < counts; ++i) {
-        arg.Value.push_back(static_cast<cl_device_partition_property>(Next() | 1));
+        arg.Value.push_back(static_cast<Type>(Next() | 1));
       }
-      arg.Value.push_back(CL_DEVICE_PARTITION_BY_COUNTS_LIST_END);
+      arg.Value.push_back(Kind::CountsEnd);
       break;
     }
     default:
-      arg.Value = {CL_DEVICE_PARTITION_BY_AFFINITY_DOMAIN,
-                   static_cast<cl_device_partition_property>(Next() % 64)};
+      arg.Value = {Kind::ByAffinityDomain, static_cast<Type>(Next() % 64)};
       break;
     }
     arg.Value.push_back(0);

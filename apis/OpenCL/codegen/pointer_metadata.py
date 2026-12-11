@@ -169,6 +169,12 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
         LengthSourceKind.CUSTOM, argument='DevicePartitionPropertiesArgument'),
     ('clCreateSubDevices', 'out_devices'): _out_array('num_devices', 'num_devices_ret'),
     ('clCreateSubDevices', 'num_devices_ret'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # As those of clCreateSubDevices, with the types, values and list ends of
+    # cl_ext_device_fission.
+    ('clCreateSubDevicesEXT', 'properties'): _in(
+        LengthSourceKind.CUSTOM, argument='DevicePartitionPropertiesExtArgument'),
+    ('clCreateSubDevicesEXT', 'out_devices'): _out_array('num_entries', 'num_devices'),
+    ('clCreateSubDevicesEXT', 'num_devices'): _out(LengthSourceKind.SINGLE_ELEMENT),
     # A list of names and values in which the value of CL_CONTEXT_PLATFORM is a platform.
     ('clCreateContext', 'properties'): _CONTEXT_PROPERTIES,
     ('clCreateContext', 'devices'): _in_array('num_devices'),
@@ -267,6 +273,7 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateBufferWithPropertiesINTEL', 'host_ptr'): _SVM_OR_HOST_POINTER,
     # An intermediate language module has the length the application gave.
     ('clCreateProgramWithIL', 'il'): _in_array('length'),
+    ('clCreateProgramWithILKHR', 'il'): _in_array('length'),
     ('clCreateProgramWithBuiltInKernels', 'device_list'): _in_array('num_devices'),
     ('clCreateProgramWithBuiltInKernels', 'kernel_names'): _in(LengthSourceKind.NULL_TERMINATED),
     ('clSetProgramSpecializationConstant', 'spec_value'): _in_array('spec_size'),

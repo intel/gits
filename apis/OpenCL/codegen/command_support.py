@@ -41,6 +41,7 @@ from pointer_metadata import (
 # entry. The player reaches the commands of an extension through the lookup of each that
 # the stream holds, as the application did.
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
+    'cl_ext_device_fission',
     'cl_intel_create_buffer_with_properties',
     'cl_intel_unified_shared_memory',
     'cl_khr_create_command_queue',
@@ -48,6 +49,7 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     'cl_khr_external_semaphore',
     'cl_khr_gl_event',
     'cl_khr_gl_sharing',
+    'cl_khr_il_program',
     'cl_khr_semaphore',
     'cl_khr_subgroups',
     'cl_khr_suggested_local_work_size',

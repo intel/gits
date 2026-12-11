@@ -418,7 +418,11 @@ it is by default. Otherwise it forwards the calls and records nothing.
   recorded one was, because the partition fails or creates another number of sub-devices, the
   player stops with an error that names the partition types and the maximum number of
   sub-devices of the device: the stream's later commands need these sub-devices. The commands
-  of `cl_ext_device_fission` (`clCreateSubDevicesEXT`) are not enabled.
+  of `cl_ext_device_fission`, `clCreateSubDevicesEXT`, `clRetainDeviceEXT` and
+  `clReleaseDeviceEXT`, are recorded and replayed in the same way, with the properties of that
+  extension (`DevicePartitionPropertiesExtArgument`: 64-bit numbers, and a list of names that
+  ends with `CL_PARTITION_BY_NAMES_LIST_END_EXT`); a subcapture counts the references of such a
+  sub-device with `clRetainDevice` and `clReleaseDevice`.
   `OpenCL_command_coders_test` checks the coding of the properties and
   `OpenCL_replay_arguments_test` when the player stops.
   The memory a command reads or writes for a region of an image takes as many bytes as the

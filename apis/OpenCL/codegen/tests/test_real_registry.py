@@ -721,7 +721,8 @@ class RealRegistryTest(unittest.TestCase):
     def test_commands_that_create_objects_from_simple_arguments_are_enabled(self):
         created = {
             'clCreateSamplerWithProperties': 'return', 'clCreateBufferWithProperties': 'return',
-            'clCreateProgramWithIL': 'return', 'clCreateProgramWithBuiltInKernels': 'return',
+            'clCreateProgramWithIL': 'return', 'clCreateProgramWithILKHR': 'return',
+            'clCreateProgramWithBuiltInKernels': 'return',
             'clLinkProgram': 'return', 'clCloneKernel': 'return',
             'clCreateKernelsInProgram': 'kernels',
         }
@@ -859,6 +860,25 @@ class RealRegistryTest(unittest.TestCase):
         self.assertEqual(queries['CL_DEVICE_PARENT_DEVICE'].kind, InfoValueKind.HANDLES)
         for name in ('CL_DEVICE_PARTITION_PROPERTIES', 'CL_DEVICE_PARTITION_TYPE'):
             self.assertEqual(queries[name].kind, InfoValueKind.INTPTRS, name)
+
+    def test_sub_devices_of_device_fission_are_created_as_the_core_ones(self):
+        capture = self.capture['clCreateSubDevicesEXT']
+        self.assertTrue(capture.enabled, capture.unsupported)
+        arguments = {a.name: a for a in capture.arguments}
+        # The properties are 64-bit numbers with other list ends than those of the core.
+        self.assertEqual(arguments['properties'].type, 'DevicePartitionPropertiesExtArgument')
+        devices = arguments['out_devices']
+        self.assertEqual((devices.kind, devices.role), (ArgumentKind.HANDLE_ARRAY,
+                                                         HandleRole.CREATE))
+        self.assertEqual((devices.pointer.length_param, devices.pointer.count_param),
+                         ('num_entries', 'num_devices'))
+        self.assertIn('clCreateSubDevicesEXT', CUSTOM_RUNNER_COMMANDS)
+        for name, role in (('clRetainDeviceEXT', HandleRole.RETAIN),
+                           ('clReleaseDeviceEXT', HandleRole.RELEASE)):
+            self.assertTrue(self.capture[name].enabled, name)
+            self.assertEqual(self.capture[name].arguments[0].role, role, name)
+        queries = self.capture['clGetDeviceInfo'].info_query
+        self.assertEqual(queries['CL_DEVICE_PARENT_DEVICE_EXT'].kind, InfoValueKind.HANDLES)
 
     def test_intel_memory_objects_with_properties_are_created_as_the_core_ones(self):
         for command in ('clCreateBufferWithPropertiesINTEL', 'clCreateImageWithPropertiesINTEL'):
