@@ -155,6 +155,11 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
         'CL_KERNEL_MAX_NUM_SUB_GROUPS': _SIZES,
         'CL_KERNEL_COMPILE_NUM_SUB_GROUPS': _SIZES,
     },
+    # The query of cl_khr_subgroups, with the two names of that extension.
+    'clGetKernelSubGroupInfoKHR': {
+        'CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE_KHR': _SIZES,
+        'CL_KERNEL_SUB_GROUP_COUNT_FOR_NDRANGE_KHR': _SIZES,
+    },
     'clGetEventInfo': {
         'CL_EVENT_COMMAND_QUEUE': _handles('cl_command_queue'),
         'CL_EVENT_CONTEXT': _handles('cl_context'),

@@ -251,6 +251,7 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     # The size_t values the query is about, such as the local work sizes of an NDRange, held
     # as the bytes the application gave, like the value of a kernel argument.
     ('clGetKernelSubGroupInfo', 'input_value'): _in_array('input_value_size'),
+    ('clGetKernelSubGroupInfoKHR', 'input_value'): _in_array('input_value_size'),
     # The properties the queue had before the command changed them.
     ('clSetCommandQueueProperty', 'old_properties'): _out(LengthSourceKind.SINGLE_ELEMENT),
     # The timestamps the driver read.

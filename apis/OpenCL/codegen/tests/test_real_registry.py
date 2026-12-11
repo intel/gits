@@ -332,13 +332,17 @@ class RealRegistryTest(unittest.TestCase):
             self.assertEqual(kinds, {(t, ArgumentKind.ARRAY, 'cl_ulong') for t in timestamps})
 
     def test_sub_group_query_is_recorded_with_its_input(self):
-        capture = self.capture['clGetKernelSubGroupInfo']
-        self.assertTrue(capture.enabled)
-        kinds = {a.name: (a.kind, a.type) for a in capture.arguments}
-        self.assertEqual(kinds['input_value'], (ArgumentKind.ARRAY, 'uint8_t'))
-        self.assertEqual(kinds['param_value'][0], ArgumentKind.INFO_QUERY)
-        self.assertEqual({value.kind for value in capture.info_query.values()},
-                         {InfoValueKind.SIZES})
+        for name in ('clGetKernelSubGroupInfo', 'clGetKernelSubGroupInfoKHR'):
+            capture = self.capture[name]
+            self.assertTrue(capture.enabled, capture.unsupported)
+            kinds = {a.name: (a.kind, a.type) for a in capture.arguments}
+            self.assertEqual(kinds['input_value'], (ArgumentKind.ARRAY, 'uint8_t'))
+            self.assertEqual(kinds['param_value'][0], ArgumentKind.INFO_QUERY)
+            self.assertEqual({value.kind for value in capture.info_query.values()},
+                             {InfoValueKind.SIZES})
+        self.assertEqual(set(self.capture['clGetKernelSubGroupInfoKHR'].info_query),
+                         {'CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE_KHR',
+                          'CL_KERNEL_SUB_GROUP_COUNT_FOR_NDRANGE_KHR'})
 
     def test_waiting_commands_take_their_key_when_they_returned(self):
         for name in WAITING_COMMANDS:

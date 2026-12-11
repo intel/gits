@@ -40,6 +40,7 @@ from pointer_metadata import (
 # the stream holds, as the application did.
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     'cl_khr_create_command_queue',
+    'cl_khr_subgroups',
     'cl_khr_suggested_local_work_size',
 })
 
