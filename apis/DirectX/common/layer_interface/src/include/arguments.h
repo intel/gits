@@ -27,7 +27,9 @@ struct INTCExtensionVersion;
 #include <vector>
 #include <map>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <memory_resource>
 
 namespace gits {
 namespace DirectX {
@@ -200,6 +202,8 @@ struct DescriptorHandleArgument {
 
 template <typename T>
 struct DescriptorHandleArrayArgument {
+  static constexpr size_t InlineSize = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
+
   DescriptorHandleArrayArgument(const T* value_, size_t size_)
       : Value(const_cast<T*>(value_)), Size(size_) {
     InterfaceKeys.resize(Size);
@@ -210,17 +214,26 @@ struct DescriptorHandleArrayArgument {
     Size = arg.Size;
     InterfaceKeys = arg.InterfaceKeys;
     Indexes = arg.Indexes;
-    Data.resize(Size);
-    memcpy(Data.data(), arg.Value, Size * sizeof(T));
-    Value = Data.data();
+    if (arg.Value) {
+      Data.assign(arg.Value, arg.Value + Size);
+      Value = Data.data();
+    }
   }
   DescriptorHandleArrayArgument& operator=(DescriptorHandleArrayArgument const&) = delete;
   ~DescriptorHandleArrayArgument() {}
+
+private:
+  alignas(std::max_align_t) std::byte
+      m_InlineBuffer[InlineSize * (sizeof(ObjectKey) + sizeof(unsigned) + sizeof(T)) +
+                     alignof(ObjectKey) + alignof(T)];
+  std::pmr::monotonic_buffer_resource m_MemoryResource{m_InlineBuffer, sizeof(m_InlineBuffer)};
+
+public:
   T* Value{};
   size_t Size{};
-  std::vector<ObjectKey> InterfaceKeys{};
-  std::vector<unsigned> Indexes{};
-  std::vector<T> Data;
+  std::pmr::vector<ObjectKey> InterfaceKeys{&m_MemoryResource};
+  std::pmr::vector<unsigned> Indexes{&m_MemoryResource};
+  std::pmr::vector<T> Data{&m_MemoryResource};
 };
 
 struct D3D12_GPU_VIRTUAL_ADDRESS_Argument {
