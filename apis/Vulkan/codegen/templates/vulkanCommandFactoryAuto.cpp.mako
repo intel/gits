@@ -31,6 +31,8 @@ stream::CommandRunner* VulkanCommandFactory::CreateCommand(unsigned id) {
     return new UpdateWindowMetaRunner();
   case CommandId::ID_META_MAPPED_DATA:
     return new MappedDataMetaRunner();
+  case CommandId::ID_META_IMPORTED_HANDLE:
+    return new ImportedHandleMetaRunner();
   case CommandId::ID_META_RESTORE_CONTENT_MANIFEST:
     return new RestoreContentManifestRunner();
   case CommandId::ID_META_RESTORE_CONTENT_DATA:

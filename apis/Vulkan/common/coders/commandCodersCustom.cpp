@@ -95,6 +95,24 @@ void Decode(char* src, UpdateWindowMetaCommand& command) {
   Decode(src, offset, command.m_Visible);
 }
 
+uint32_t GetSize(const ImportedHandleMetaCommand& command) {
+  return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_ExportKey);
+}
+
+void Encode(const ImportedHandleMetaCommand& command, char* dest) {
+  uint32_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_ExportKey);
+}
+
+void Decode(char* src, ImportedHandleMetaCommand& command) {
+  uint32_t offset = 0;
+  Decode(src, offset, command.m_Key);
+  Decode(src, offset, command.m_ThreadId);
+  Decode(src, offset, command.m_ExportKey);
+}
+
 uint32_t GetSize(const MappedDataMetaCommand& command) {
   return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_Device) +
          GetSize(command.m_Memory) + GetSize(command.m_Regions);

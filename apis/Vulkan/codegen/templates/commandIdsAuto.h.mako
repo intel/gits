@@ -28,6 +28,7 @@ enum class CommandId {
   ID_META_RESTORE_CONTENT_MANIFEST = 0xe0004,
   ID_META_RESTORE_CONTENT_DATA = 0xe0005,
   // ID_META_RESERVED_E0006 = 0xe0006,
+  ID_META_IMPORTED_HANDLE = 0xe000e,
 
   ID_COMMON_BEGIN = 0xe0500,
   %for cmd_name, cmd_id in command_ids.items():

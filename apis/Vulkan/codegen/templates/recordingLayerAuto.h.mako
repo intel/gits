@@ -38,6 +38,7 @@ public:
   // Custom-handled commands (implemented in recordingLayerCustom.cpp).
   void Post(CreateWindowMetaCommand& command) override;
   void Post(MappedDataMetaCommand& command) override;
+  void Post(ImportedHandleMetaCommand& command) override;
   void Post(vkQueuePresentKHRCommand& command) override;
 
   // Auto-generated Post overrides for every other Vulkan command.

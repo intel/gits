@@ -25,6 +25,10 @@ uint32_t GetSize(const UpdateWindowMetaCommand& command);
 void Encode(const UpdateWindowMetaCommand& command, char* dest);
 void Decode(char* src, UpdateWindowMetaCommand& command);
 
+uint32_t GetSize(const ImportedHandleMetaCommand& command);
+void Encode(const ImportedHandleMetaCommand& command, char* dest);
+void Decode(char* src, ImportedHandleMetaCommand& command);
+
 uint32_t GetSize(const MappedDataMetaCommand& command);
 void Encode(const MappedDataMetaCommand& command, char* dest);
 void Decode(char* src, MappedDataMetaCommand& command);

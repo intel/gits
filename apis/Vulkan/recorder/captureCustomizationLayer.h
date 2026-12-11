@@ -45,6 +45,10 @@ public:
   // Stores exported handles for the recorders of other APIs. See ExternalHandleService.
   void Post(vkGetMemoryWin32HandleKHRCommand& command) override;
   void Post(vkGetSemaphoreWin32HandleKHRCommand& command) override;
+  // Records an ImportedHandleMetaCommand before the import of a handle another recorded command
+  // exported. The import itself is recorded as it is.
+  void Pre(vkImportSemaphoreWin32HandleKHRCommand& command) override;
+  void Post(vkImportSemaphoreWin32HandleKHRCommand& command) override;
 #endif
 
 private:

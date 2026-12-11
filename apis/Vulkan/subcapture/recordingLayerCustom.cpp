@@ -42,6 +42,18 @@ void RecordingLayer::Post(MappedDataMetaCommand& command) {
 }
 
 // ---------------------------------------------------------------------------
+// ImportedHandleMetaCommand
+// Precedes the import of a handle another API exported. The export keeps its
+// recorded key in the subcapture, so the command is recorded as it is.
+// ---------------------------------------------------------------------------
+
+void RecordingLayer::Post(ImportedHandleMetaCommand& command) {
+  if (m_Range.InRange()) {
+    m_Recorder.Record(ImportedHandleMetaSerializer(command));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // vkQueuePresentKHR
 // Special handling: emit a FrameEnd marker after the present so that the
 // subcapture player can detect frame boundaries.  Also drives the range state

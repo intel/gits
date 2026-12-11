@@ -167,6 +167,40 @@ void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& comman
       owner, command.m_Key, *command.m_pHandle.Value,
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
+
+namespace {
+thread_local GITSKey tl_importedHandleMetaKey{};
+} // namespace
+
+// The meta command precedes the import, so its key is taken before the import takes its own. A
+// handle that no recorded command exported comes from outside the stream and is recorded as
+// before; so is an import by name.
+void CaptureCustomizationLayer::Pre(vkImportSemaphoreWin32HandleKHRCommand& command) {
+  tl_importedHandleMetaKey = 0;
+  const VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
+  if (info && info->handle &&
+      stream::ExternalHandleService::Get().HasRecordedExport(info->handle)) {
+    tl_importedHandleMetaKey = m_Manager.CreateCommandKey();
+  }
+}
+
+void CaptureCustomizationLayer::Post(vkImportSemaphoreWin32HandleKHRCommand& command) {
+  if (tl_importedHandleMetaKey == 0) {
+    return;
+  }
+  ImportedHandleMetaCommand meta(command.m_ThreadId);
+  meta.m_Key = tl_importedHandleMetaKey;
+  tl_importedHandleMetaKey = 0;
+  meta.m_ExportKey.Value = stream::ExternalHandleService::Get().GetRecordedExportKey(
+      command.m_pImportSemaphoreWin32HandleInfo.Value->handle, meta.m_Key);
+  if (meta.m_ExportKey.Value == 0) {
+    m_Recorder.Skip(meta.m_Key);
+    GITS_ASSERT(false, "vkImportSemaphoreWin32HandleKHR (key " + std::to_string(command.m_Key) +
+                           ") imports a handle that another recorded command exported, but no "
+                           "export of it precedes the import, so the stream cannot replay it.");
+  }
+  m_Recorder.Record(meta.m_Key, new ImportedHandleMetaSerializer(meta));
+}
 #endif // VK_USE_PLATFORM_WIN32_KHR
 
 } // namespace vulkan

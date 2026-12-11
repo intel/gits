@@ -47,6 +47,9 @@ public:
   virtual void Pre(UpdateWindowMetaCommand& command) {}
   virtual void Post(UpdateWindowMetaCommand& command) {}
 
+  virtual void Pre(ImportedHandleMetaCommand& command) {}
+  virtual void Post(ImportedHandleMetaCommand& command) {}
+
   virtual void Pre(RestoreContentManifestCommand& command) {}
   virtual void Post(RestoreContentManifestCommand& command) {}
 

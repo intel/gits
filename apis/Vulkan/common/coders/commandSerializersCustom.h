@@ -78,6 +78,19 @@ public:
   }
 };
 
+class ImportedHandleMetaSerializer : public stream::CommandSerializer {
+public:
+  ImportedHandleMetaSerializer(ImportedHandleMetaCommand& command) {
+    m_DataSize = GetSize(command);
+    m_Data.reset(new char[m_DataSize]);
+    Encode(command, m_Data.get());
+  }
+
+  uint32_t Id() const override {
+    return static_cast<uint32_t>(CommandId::ID_META_IMPORTED_HANDLE);
+  }
+};
+
 class MappedDataMetaSerializer : public stream::CommandSerializer {
 public:
   MappedDataMetaSerializer(MappedDataMetaCommand& command) {

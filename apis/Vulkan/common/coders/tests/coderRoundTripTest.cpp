@@ -20,6 +20,8 @@
 
 #include "argumentCoders.h"
 #include "argumentCodersAuto.h"
+#include "commandCodersCustom.h"
+#include "commandsCustom.h"
 
 #include <cstdio>
 #include <cstring>
@@ -308,6 +310,21 @@ void TestPNextStructureSize() {
   Check(GetPNextStructureSize(VK_STRUCTURE_TYPE_MAX_ENUM) == 0, "pNext size: unknown structure");
 }
 
+// The player gives the import that follows the command of the same thread the export it names.
+void TestImportedHandleMetaCommand() {
+  gits::vulkan::ImportedHandleMetaCommand src(7);
+  src.m_Key = 41;
+  src.m_ExportKey.Value = 40;
+  std::vector<char> blob(gits::vulkan::GetSize(src), '\0');
+  gits::vulkan::Encode(src, blob.data());
+  gits::vulkan::ImportedHandleMetaCommand decoded;
+  gits::vulkan::Decode(blob.data(), decoded);
+  Check(decoded.GetId() == gits::vulkan::CommandId::ID_META_IMPORTED_HANDLE,
+        "imported handle: command id");
+  Check(decoded.m_Key == 41 && decoded.m_ThreadId == 7 && decoded.m_ExportKey.Value == 40,
+        "imported handle: key, thread and export key");
+}
+
 } // namespace
 
 int main() {
@@ -317,6 +334,7 @@ int main() {
     TestAsBuildGeometryInfoPpGeometries();
     TestOpacityMicromapInPNextOfPpGeometries();
     TestPNextStructureSize();
+    TestImportedHandleMetaCommand();
   } catch (const std::exception& e) {
     std::printf("coderRoundTripTest: unexpected exception: %s\n", e.what());
     return 1;

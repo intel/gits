@@ -90,6 +90,20 @@ public:
   Argument<bool> m_Visible{};
 };
 
+// Precedes a Win32 handle import, recorded on its thread, when another recorded command exported
+// the handle. The handle the import holds is valid only in the recording process, so the player
+// imports the handle its replay of command m_ExportKey returned. Streams without this command
+// replay their imports with the recorded handles.
+class ImportedHandleMetaCommand : public Command {
+public:
+  ImportedHandleMetaCommand(uint32_t threadId)
+      : Command{CommandId::ID_META_IMPORTED_HANDLE, threadId} {}
+  ImportedHandleMetaCommand() : Command(CommandId::ID_META_IMPORTED_HANDLE) {}
+
+public:
+  Argument<uint64_t> m_ExportKey{};
+};
+
 class MappedDataMetaCommand : public Command {
 public:
   MappedDataMetaCommand(uint32_t threadId) : Command{CommandId::ID_META_MAPPED_DATA, threadId} {}

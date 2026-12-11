@@ -66,6 +66,11 @@ public:
   // Stores exported handles for the players of other APIs. See ExternalHandleService.
   void Post(vkGetMemoryWin32HandleKHRCommand& command) override;
   void Post(vkGetSemaphoreWin32HandleKHRCommand& command) override;
+  // An import after an ImportedHandleMetaCommand of its thread imports the handle the replay of
+  // the export returned, and holds the recorded handle again after the call.
+  void Post(ImportedHandleMetaCommand& command) override;
+  void Pre(vkImportSemaphoreWin32HandleKHRCommand& command) override;
+  void Post(vkImportSemaphoreWin32HandleKHRCommand& command) override;
 #endif
   void Pre(vkFreeMemoryCommand& command) override;
   void Post(vkBindBufferMemoryCommand& command) override;
@@ -209,6 +214,11 @@ private:
   };
   std::mutex m_DeviceMemoryInfosMutex;
   std::unordered_map<VkDevice, DeviceMemoryInfo> m_DeviceMemoryInfos;
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+  // The export key of the next import, by recorded thread.
+  std::mutex m_ImportedExportKeysMutex;
+  std::unordered_map<uint32_t, uint64_t> m_ImportedExportKeys;
+#endif
 
   // The recorder records only the mapped pages the application writes, and a host-visible
   // allocation starts zeroed in the recording, so pages read before being written must be zero in
