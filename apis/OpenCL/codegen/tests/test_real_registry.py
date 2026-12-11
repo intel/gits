@@ -33,7 +33,8 @@ from generator_dispatch import (
     unavailable_command_statements,
     unroutable_call_statements,
 )
-from generator_interceptor import generated_trampoline_commands, windows_export_commands
+from generator_interceptor import windows_export_commands
+from generator_recorder import generated_wrapper_commands
 from generator_types import type_declaration
 from intermediates import Platform, TypeCategory
 from intermediates_creator import load_registry
@@ -86,14 +87,16 @@ class RealRegistryTest(unittest.TestCase):
         self.assertIn('clGetICDLoaderInfoOCLICD', intercepted)
 
     def test_every_other_command_is_intercepted(self):
-        generated = generated_trampoline_commands(self.commands)
+        generated = generated_wrapper_commands(self.commands)
         self.assertEqual(len(generated) + 2 + len(LOADER_PLUMBING_COMMANDS),
                          len(self.registry.commands))
 
     def test_summary_adds_up(self):
         lines = summary_lines(self.registry, self.selection, self.routes)
         self.assertIn(f'Excluded: 7 commands of {len(self.registry.commands)}.', lines)
-        self.assertTrue(any(line.startswith(f'Interceptor: {len(self.commands)} commands')
+        self.assertTrue(any(line.startswith(f'Recorder: {len(self.commands)} commands')
+                            for line in lines))
+        self.assertTrue(any(line.startswith(f'Interceptor: {len(self.commands)} trampolines')
                             for line in lines))
 
     def test_every_command_can_fail(self):

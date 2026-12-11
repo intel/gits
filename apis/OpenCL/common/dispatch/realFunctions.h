@@ -10,8 +10,9 @@
 
 namespace gits::opencl::dispatch {
 
-// Implemented by each binary that links the dispatch table, using its own loader. Returns
-// the function the real OpenCL library exports under `name`, or null if it exports none.
-void* GetDriverExport(const char* name);
+// Implemented by each binary that links the dispatch table. Returns the real function of
+// the command `name` that the binary has without asking the OpenCL library for it by name,
+// such as a function the library exports, or null if it has none.
+void* GetRealFunction(const char* name);
 
 } // namespace gits::opencl::dispatch

@@ -20,6 +20,10 @@ if(MSVC)
     file(APPEND ${recorder_DEF}
       "  GITSRecorderOpenGL\n")
   endif()
+  if(WITH_OPENCL)
+    file(APPEND ${recorder_DEF}
+      "  GITSRecorderOpenCL\n")
+  endif()
   if(WITH_VULKAN)
     file(APPEND ${recorder_DEF}
       "  GITSRecorderVulkan2\n")
@@ -59,6 +63,10 @@ if(WITH_OPENGL)
   # includes imGuiHUD.h directly, and only a target's own link libraries contribute their
   # PUBLIC include directories to it - a PRIVATE dependency of `common` does not.
   set(recorderIfaceLibs ${recorderIfaceLibs} ${libPrefix} OpenGL_recorder hud)
+endif()
+
+if(WITH_OPENCL)
+  set(recorderIfaceLibs ${recorderIfaceLibs} ${libPrefix} OpenCL_recorder)
 endif()
 
 if(WITH_VULKAN)

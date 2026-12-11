@@ -27,7 +27,7 @@ Each graphics API has its own directory under `apis/` with recorder, player, and
 | `apis/DirectX/` | DirectX 12 recorder, player, layers (e.g. resource_dumping, subcapture, ccode), and common utilities. Windows x64 only. |
 | [`apis/Vulkan/`](codebase-map-vulkan.md) | Vulkan implementation (current recording/replay backend). Streams are tagged `API_VULKAN` and replay through the Vulkan path. |
 | `apis/OpenGL/` | Work-in-progress new OpenGL implementation. Streams are tagged `API_OPENGL` and replay through the OpenGL path. It replaced the older OpenGLLegacy backend, which has been removed. |
-| `apis/OpenCL/` | Work-in-progress OpenCL implementation. So far it has a code generator driven by the Khronos OpenCL XML registry (`cl.xml`), which `codegen/supplementary_cl.xml` supplements with driver functions the registry lacks, and an interceptor that forwards the commands of applications to the real OpenCL library, sending those the library does not export to the driver of the object they are called with; it does not record or replay yet. Windows x64 only. |
+| `apis/OpenCL/` | Work-in-progress OpenCL implementation. So far it has a code generator driven by the Khronos OpenCL XML registry (`cl.xml`), which `codegen/supplementary_cl.xml` supplements with driver functions the registry lacks; a recorder, linked into the GITS recorder library, that logs the commands of applications and forwards them to the real OpenCL library, sending those the library does not export to the driver of the object they are called with; and an interceptor that stands in for the OpenCL library and hands every command to the recorder. It does not record or replay yet. Windows x64 only. |
 
 ## Scripts and documentation
 

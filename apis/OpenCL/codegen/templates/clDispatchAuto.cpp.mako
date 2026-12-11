@@ -9,8 +9,8 @@ ${AUTO_GENERATED_HEADER}
 
 #include "clDispatchAuto.h"
 
-#include "driverExports.h"
 #include "log.h"
+#include "realFunctions.h"
 
 #include <mutex>
 #include <string>
@@ -43,18 +43,18 @@ struct DriverFunctionTable {
 
 DriverFunctionTable g_DriverFunctions;
 
-// Looks the library command `name` up among the exports of the real OpenCL library. A miss
+// Looks the library command `name` up among the real functions this binary has. A miss
 // is not cached, so the next call of the command looks again, and is reported once per
 // command.
 void* ResolveLibraryFunction(const char* name) {
-  void* real = dispatch::GetDriverExport(name);
+  void* real = dispatch::GetRealFunction(name);
   if (real == nullptr) {
     static std::mutex warningMutex;
     static std::unordered_set<std::string> alreadyWarnedNames;
     const std::lock_guard lock(warningMutex);
     if (alreadyWarnedNames.insert(name).second) {
       LOG_WARNING << "OpenCL function " << name
-                  << " is unavailable: the OpenCL library does not export it and it was not "
+                  << " is unavailable: the OpenCL library does not provide it and it was not "
                      "obtained through clGetExtensionFunctionAddress or "
                      "clGetExtensionFunctionAddressForPlatform. Calls to it fail with "
                      "${unavailable_error}.";
@@ -105,7 +105,7 @@ ${cmd.return_value.type} CL_API_CALL RouteToDriver_${cmd.name}(${param_declarati
 ${cmd.return_value.type} CL_API_CALL ResolveAndCall_${cmd.name}(${param_declarations(cmd)}) {
 % if routes[cmd.name]:
   auto ${real_function} = reinterpret_cast<OpenCLDispatchTable::${cmd.name}Ptr>(
-      dispatch::GetDriverExport("${cmd.name}"));
+      dispatch::GetRealFunction("${cmd.name}"));
   if (${real_function} == nullptr) {
     ${real_function} = &RouteToDriver_${cmd.name};
   }

@@ -11,19 +11,20 @@ ${AUTO_GENERATED_HEADER}
 // alike. There is a single global instance, `g_DispatchTable`.
 //
 // Each member starts out pointing at its own generated resolve-thunk (see
-// clDispatchAuto.cpp). The first call through a member looks the command up among the
-// exports of the real OpenCL library and overwrites the member with the result, so every
-// later call goes straight to the real function. The real library is the ICD loader,
-// which sends a call to the driver owning the objects passed in.
+// clDispatchAuto.cpp). The first call through a member asks the binary owning the table
+// for the real function of the command (see realFunctions.h) and overwrites the member
+// with the result, so every later call goes straight to the real function. The binary
+// has the functions of the real OpenCL library, which is the ICD loader: it sends a call
+// to the driver owning the objects passed in.
 //
-// The real library exports the core API and a few Khronos extensions only. Every other
+// The real library provides the core API and a few Khronos extensions only. Every other
 // function exists only as the pointers returned from clGetExtensionFunctionAddress and
 // clGetExtensionFunctionAddressForPlatform, and each driver returns its own function for
 // a name. Such pointers enter through the CommandBinding of the command (see
 // driverRouting.h), in one of two ways:
 //
 //  - Most commands take an OpenCL object, and their functions are kept per driver. The
-//    member of a command the real library does not export is overwritten with a generated
+//    member of a command the binary has no function for is overwritten with a generated
 //    route, which calls the function obtained from the driver of that object. A call with
 //    a null object, or with an object of a driver the function was not obtained from,
 //    fails without reaching any driver. Where the object does not show in the arguments
@@ -31,13 +32,13 @@ ${AUTO_GENERATED_HEADER}
 //    generated one.
 //  - A command of the OpenCL library as a whole has one function, kept in the member.
 //
-// A command that is neither exported nor obtained fails the way the Khronos ICD loader
+// A command that is neither provided nor obtained fails the way the Khronos ICD loader
 // fails a command the driver lacks: it reports ${unavailable_error}, and returns null if
 // it returns an object.
 //
 // The table is an object library linked into each binary that calls the real OpenCL
-// library. Each such binary has its own table and supplies dispatch::GetDriverExport
-// (see driverExports.h).
+// library. Each such binary has its own table and supplies dispatch::GetRealFunction
+// (see realFunctions.h).
 
 #pragma once
 

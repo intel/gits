@@ -20,12 +20,8 @@ from command_exclusion import CommandSelection, select_commands
 from command_routing import CustomRoute, DriverKey, command_routes
 from command_support import apply_command_support
 from generator_dispatch import generate_dispatch_files
-from generator_interceptor import (
-    CUSTOM_TRAMPOLINE_COMMANDS,
-    generate_interceptor_files,
-    generated_trampoline_commands,
-    windows_export_commands,
-)
+from generator_interceptor import generate_interceptor_files, windows_export_commands
+from generator_recorder import generate_recorder_files, generated_wrapper_commands
 from generator_types import generate_types_files
 from intermediates import Platform, Registry
 from intermediates_creator import load_registry
@@ -88,15 +84,15 @@ def summary_lines(registry: Registry, selection: CommandSelection,
                      f'({", ".join(c.name for c in commands)}). '
                      f'{selection.reasons[extension]}')
 
-    generated = generated_trampoline_commands(intercepted)
-    lines.append(f'Interceptor: {_count(len(intercepted), "command")} intercepted '
-                 f'({len(generated)} generated trampolines, '
+    generated = generated_wrapper_commands(intercepted)
+    lines.append(f'Recorder: {_count(len(intercepted), "command")} intercepted '
+                 f'({len(generated)} generated wrappers, '
                  f'{len(intercepted) - len(generated)} hand-written).')
     for platform in (Platform.WINDOWS, Platform.LINUX):
         only = [c for c in intercepted if c.platform == platform]
         lines.append(f'  {_count(len(only), "command")} compile on {platform} only.')
-    lines.append(f'  {_count(len(windows_export_commands(intercepted)), "command")} exported '
-                 f'on Windows.')
+    lines.append(f'Interceptor: {_count(len(intercepted), "trampoline")}, '
+                 f'{len(windows_export_commands(intercepted))} exported on Windows.')
 
     kinds = Counter(_route_kind(route) for route in routes.values())
     routed = kinds['parameter'] + kinds['rule'] + kinds['function']
@@ -131,6 +127,7 @@ def main() -> None:
 
     generate_types_files(registry, output_dir)
     generate_dispatch_files(registry, selection.intercepted, routes, output_dir)
+    generate_recorder_files(selection.intercepted, output_dir)
     generate_interceptor_files(selection.intercepted, output_dir)
     print('\n'.join(summary_lines(registry, selection, routes)))
 

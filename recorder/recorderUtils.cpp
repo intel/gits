@@ -25,8 +25,8 @@
 #if defined(WITH_DIRECTX) || defined(WITH_VULKAN)
 #include "imGuiHUD.h"
 #endif
-#if defined GITS_PLATFORM_WINDOWS &&                                                               \
-    (defined(WITH_DIRECTX) || defined(WITH_VULKAN) || defined(WITH_OPENGL))
+#if defined GITS_PLATFORM_WINDOWS && (defined(WITH_DIRECTX) || defined(WITH_VULKAN) ||             \
+                                      defined(WITH_OPENGL) || defined(WITH_OPENCL))
 #include <windows.h>
 #endif
 

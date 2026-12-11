@@ -19,6 +19,7 @@ set(SCRIPTS_SRC
   generator_dispatch.py
   generator_helpers.py
   generator_interceptor.py
+  generator_recorder.py
   generator_types.py
   intermediates.py
   intermediates_creator.py
@@ -49,6 +50,9 @@ set(OPENCL_GENERATED_DISPATCH_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/dispatch/clDispatchAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/dispatch/clDispatchAuto.cpp
 )
+set(OPENCL_GENERATED_RECORDER_FILES
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
+)
 set(OPENCL_GENERATED_INTERCEPTOR_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def
@@ -56,7 +60,7 @@ set(OPENCL_GENERATED_INTERCEPTOR_FILES
 
 add_custom_command(
   OUTPUT ${STAMP_FILE} ${OPENCL_GENERATED_TYPES_FILES} ${OPENCL_GENERATED_DISPATCH_FILES}
-         ${OPENCL_GENERATED_INTERCEPTOR_FILES}
+         ${OPENCL_GENERATED_RECORDER_FILES} ${OPENCL_GENERATED_INTERCEPTOR_FILES}
   COMMAND ${CMAKE_COMMAND} -E echo "Running OpenCL code generation script..."
   COMMAND ${Python3_EXECUTABLE} ${OPENCL_SCRIPTS_DIR}/generator.py
           --xml ${CL_XML_PATH} ${SUPPLEMENTARY_XML_ARGS}
