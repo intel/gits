@@ -3,7 +3,7 @@ icon: material/puzzle
 title: Plugins
 ---
 
-GITS supports **plugins** for both capture and replay on DirectX 12, Vulkan and OpenGL. Plugins are dynamic libraries loaded at runtime by `gitsPlayer.exe` or `gitsRecorder.dll`. Each plugin implements `IPlugin` defined in `plugins/IPlugin.h` and exposes a layer or service hooked into the recorder or player.
+GITS supports **plugins** for both capture and replay on DirectX 12, Vulkan, OpenGL and OpenCL. Plugins are dynamic libraries loaded at runtime by `gitsPlayer.exe` or `gitsRecorder.dll`. Each plugin implements `IPlugin` defined in `plugins/IPlugin.h` and exposes a layer or service hooked into the recorder or player.
 
 Built plugins install under an API-specific tree:
 
@@ -12,12 +12,14 @@ Built plugins install under an API-specific tree:
 | DirectX 12 | `Plugins/DirectX/` |
 | Vulkan | `Plugins/Vulkan/` |
 | OpenGL | `Plugins/OpenGL/` |
+| OpenCL | `Plugins/OpenCL/` |
 
 See the per-API catalogs for the full plugin list and API-specific enablement:
 
 - [DirectX plugins](DirectX/Plugins.md)
 - [Vulkan plugins](Vulkan/Plugins.md)
 - [OpenGL plugins](OpenGL/Plugins.md)
+- [OpenCL plugins](OpenCL/Plugins.md)
 
 # On-disk layout
 
@@ -46,7 +48,7 @@ At runtime, plugins load this file through `gits::LoadPluginConfig` defined in `
 
 # Enabling plugins
 
-DirectX 12, Vulkan and OpenGL share the same YAML keys:
+DirectX 12, Vulkan, OpenGL and OpenCL share the same YAML keys:
 
 | Recorder | Player |
 |----------|--------|
@@ -56,7 +58,7 @@ Each list entry must match `IPlugin::getName()` / `Info.Name`. See [DirectX plug
 
 > The older `DirectX.Player.Plugins` / `DirectX.Playback.Plugins` (Player) and `DirectX.Recorder.Plugins` / `DirectX.Capture.Plugins` (Recorder) paths are still accepted for backward compatibility, but are deprecated in favor of the `Common.*.Plugins` options above.
 
-> `Common.Recorder.Plugins` defaults to `[Benchmark]`, so the [`Benchmark`](DirectX/Plugins.md#directx-plugins) plugin is enabled during recording out of the box. Set `Common.Recorder.Plugins: []` (or list only the plugins you want) to disable it.
+> `Common.Recorder.Plugins` defaults to `[Benchmark]`, so the [`Benchmark`](DirectX/Plugins.md#directx-plugins) plugin is enabled during recording out of the box. That includes the [OpenCL `Benchmark`](OpenCL/Plugins.md#benchmark), which measures the CPU time between kernel launches. Set `Common.Recorder.Plugins: []` (or list only the plugins you want) to disable it.
 
 # Environment overrides
 

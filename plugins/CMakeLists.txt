@@ -52,6 +52,7 @@ endif()
 if(BUILD_OPENCL_PLUGINS)
   add_subdirectory(OpenCL/statistics)
   add_subdirectory(OpenCL/dump)
+  add_subdirectory(OpenCL/benchmark)
 endif()
 
 if(BUILD_OPENGL_PLUGINS)

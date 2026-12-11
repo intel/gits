@@ -770,6 +770,9 @@ plugin is `plugin.dll` in `Plugins/OpenCL/<name>/` of the installation (sources 
 `plugins/OpenCL/`), as in the OpenGL backend; the library of a plugin that is not named is
 not opened. The `Statistics` plugin counts the commands and writes them to `statistics.yml`:
 the player when it exits, the recorder into the dump directory when the application exits.
+The `Benchmark` plugin, which `Common.Recorder.Plugins` names by default, writes the CPU time
+between kernel launches to `benchmark.csv` in the same way (see Checking a stream). The plugins are
+described in the [OpenCL plugins](../../docs/documentation/OpenCL/Plugins.md) page.
 
 ## Player
 
@@ -1055,6 +1058,21 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   recorded; memory the application never
   initialised can differ between runs; results of floating-point kernels can differ between
   drivers, so compare on the driver that recorded.
+- **The time.** The `Benchmark` plugin (`plugins/OpenCL/benchmark`) measures CPU time, as the
+  Benchmark plugins of the other APIs do, and changes no command. Its time of a kernel launch
+  runs from the return of the enqueue before it, and for launch 1 from the start of the first
+  command, to the return of its own; launches are numbered as the `Dump` plugin numbers them.
+  It writes `Launch#,Time[sec]` to `Output` (`benchmark.csv`), logs the launch rate after
+  `WarmupLaunches` launches and the time from the start of the first command to the end of the
+  last. The recorder writes into the dump directory, the player into the working directory,
+  when the process exits:
+
+  ```
+  gitsPlayer.exe --Common.Player.Plugins=[Benchmark] <stream directory>
+  ```
+
+  It does not measure GPU time: event profiling needs `CL_QUEUE_PROFILING_ENABLE` on the
+  command queues and events the application did not ask for, which changes the replay.
 
 ## Not implemented yet
 

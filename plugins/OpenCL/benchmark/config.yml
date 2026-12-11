@@ -1,0 +1,15 @@
+## ===================== begin_copyright_notice ============================
+##
+## Copyright (C) 2023-2026 Intel Corporation
+##
+## SPDX-License-Identifier: MIT
+##
+## ===================== end_copyright_notice ==============================
+
+Info:
+  Name: 'Benchmark'
+  Description: 'Creates a .csv file with the CPU time between kernel launches (clEnqueueNDRangeKernel) and logs the launch rate and the time of all commands.'
+
+Config:
+  Output: 'benchmark.csv' # Name of the CSV file with the time of each launch, from the return of the launch before it in the stream (0 if it returned first). The recorder measures the launches up to its close.
+  WarmupLaunches: 3 # Number of initial launches excluded from the launch rate (warm-up).
