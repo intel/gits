@@ -10,6 +10,12 @@ import unittest
 
 from registry_fixture import REGISTRY_WITH_CAPTURE_XML, build_test_registry
 
+from gl_object_metadata import (
+    GlObject,
+    GlObjectMetadataError,
+    GlObjectParam,
+    check_gl_object_metadata,
+)
 from handle_metadata import (
     RETURN,
     HandleMetadataError,
@@ -274,6 +280,23 @@ class InfoQueriesTest(MetadataTestCase):
                                     'CL_NAME_LENGTH and CL_NAME_SIZE are two names'):
             check_info_query_metadata(registry, {'clGetContextInfo': {
                 'CL_NAME_SIZE': handles, 'CL_NAME_LENGTH': handles}})
+
+
+class GlObjectsTest(MetadataTestCase):
+    def test_entries_must_fit_the_registry(self):
+        buffer = GlObjectParam(kind=GlObject.BUFFER)
+        for params, message in (
+                ({('clDoesNotExist', 'bufobj'): buffer}, 'not a command'),
+                ({('clReleaseContext', 'bufobj'): buffer}, "no parameter 'bufobj'"),
+                ({('clReleaseContext', 'context'): buffer},
+                 'an OpenGL buffer is a cl_GLuint, not a cl_context'),
+                ({('clReleaseContext', 'context'): GlObjectParam(kind=GlObject.SYNC)},
+                 'an OpenGL sync is a cl_GLsync')):
+            with self.assertRaisesRegex(GlObjectMetadataError, message, msg=params):
+                check_gl_object_metadata(self.registry, params)
+
+    def test_no_entries_are_accepted(self):
+        check_gl_object_metadata(self.registry, {})
 
 
 if __name__ == '__main__':

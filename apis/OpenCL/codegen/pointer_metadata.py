@@ -119,6 +119,7 @@ def _out_array(length_param: str, count_param: str) -> PointerMetadata:
                 count_param=count_param)
 
 
+# The value of CL_CONTEXT_PLATFORM is a platform, that of CL_GL_CONTEXT_KHR an OpenGL context.
 _CONTEXT_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='ContextPropertiesArgument',
                           handles=True)
 
@@ -386,6 +387,14 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clEnqueueFillImage', 'fill_color'): _in_fixed(16),
     ('clEnqueueFillImage', 'origin'): _image_origin('image'),
     ('clEnqueueFillImage', 'region'): _in_fixed(3),
+    # cl_khr_gl_sharing. The properties of an OpenCL context name the OpenGL context whose
+    # devices the query returns.
+    ('clGetGLContextInfoKHR', 'properties'): _CONTEXT_PROPERTIES,
+    # The kind and the name of the OpenGL object a memory object was created from.
+    ('clGetGLObjectInfo', 'gl_object_type'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clGetGLObjectInfo', 'gl_object_name'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clEnqueueAcquireGLObjects', 'mem_objects'): _in_array('num_objects'),
+    ('clEnqueueReleaseGLObjects', 'mem_objects'): _in_array('num_objects'),
 }
 
 

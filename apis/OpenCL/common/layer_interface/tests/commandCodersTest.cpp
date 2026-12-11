@@ -227,6 +227,48 @@ void TestContextProperties(CoderTest& test) {
              EncodeArgument(ContextPropertiesArgument(nullptr)) == Bytes(ABSENT));
   test.Check(name, "a list without a platform has none",
              ContextPropertiesArgument(properties + 4).GetPlatform() == nullptr);
+
+  const cl_context_properties shared[] = {CL_CONTEXT_PLATFORM,
+                                          reinterpret_cast<cl_context_properties>(platform),
+                                          CL_GL_CONTEXT_KHR,
+                                          0x5000,
+                                          CL_WGL_HDC_KHR,
+                                          0x6000,
+                                          0};
+  ContextPropertiesArgument withGl(shared);
+  test.Check(name, "the OpenGL context is found by its name",
+             GlContextOfContextProperties(withGl.Value.data(), withGl.Value.size()) ==
+                 reinterpret_cast<const void*>(uintptr_t{0x5000}));
+  withGl.PlatformKey = 42;
+  withGl.GlContextKey = 7;
+  test.Check(name, "a key stands for the OpenGL context, the device context stays",
+             EncodeArgument(withGl) == Bytes(PRESENT, uint64_t{7}, int64_t{CL_CONTEXT_PLATFORM},
+                                             int64_t{42}, int64_t{CL_GL_CONTEXT_KHR}, int64_t{7},
+                                             int64_t{CL_WGL_HDC_KHR}, int64_t{0x6000}, int64_t{0}));
+  const auto decodedGl =
+      DecodeArgument<ContextPropertiesArgument>(EncodeArgument(withGl), consumedAll);
+  test.Check(name, "the key of the OpenGL context is decoded",
+             consumedAll && Equal(withGl, decodedGl) && decodedGl.GlContextKey == 7);
+  test.Check(name, "a list without an OpenGL context has none",
+             GlContextOfContextProperties(properties) == nullptr &&
+                 GlContextOfContextProperties(shared, 3) == nullptr);
+}
+
+void TestGlObject(CoderTest& test) {
+  const char* name = "object of OpenGL";
+  GlObjectArgument<cl_GLuint> texture(5);
+  texture.Key = 77;
+  test.Check(name, "the stream holds the key the OpenGL backend gave the object",
+             EncodeArgument(texture) == Bytes(GITSKey{77}));
+  bool consumedAll = false;
+  const auto decoded =
+      DecodeArgument<GlObjectArgument<cl_GLuint>>(EncodeArgument(texture), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(texture, decoded));
+  GlObjectArgument<cl_GLsync> sync(reinterpret_cast<cl_GLsync>(uintptr_t{0x7000}));
+  sync.Key = 78;
+  const auto decodedSync =
+      DecodeArgument<GlObjectArgument<cl_GLsync>>(EncodeArgument(sync), consumedAll);
+  test.Check(name, "a sync object as well", consumedAll && Equal(sync, decodedSync));
 }
 
 void TestMemProperties(CoderTest& test) {
@@ -669,6 +711,18 @@ void TestInfoQuery(CoderTest& test) {
                                            int64_t{CL_CONTEXT_INTEROP_USER_SYNC},
                                            int64_t{CL_CONTEXT_PLATFORM},
                                            int64_t{CL_CONTEXT_PLATFORM}, int64_t{42}, int64_t{0}));
+  const cl_context_properties withGl[] = {CL_GL_CONTEXT_KHR, 0x5000, 0};
+  InfoQueryArgument glList;
+  glList.Capture(withGl, sizeof(withGl));
+  glList.ContentType = Content::ContextProperties;
+  glList.Keys = {0, 43};
+  test.Check(name, "the key stands for the OpenGL context of a property list",
+             EncodeArgument(glList) == Bytes(PRESENT, Content::ContextProperties, uint64_t{3},
+                                             int64_t{CL_GL_CONTEXT_KHR}, int64_t{43}, int64_t{0}));
+  bool consumedGl = false;
+  const auto decodedGl = DecodeArgument<InfoQueryArgument>(EncodeArgument(glList), consumedGl);
+  test.Check(name, "the key of the OpenGL context is decoded after that of the platform",
+             consumedGl && Equal(glList, decodedGl));
   const cl_context_properties afterEnd[] = {0, 0, CL_CONTEXT_PLATFORM, 0x4000};
   InfoQueryArgument ended;
   ended.Capture(afterEnd, sizeof(afterEnd));
@@ -886,6 +940,7 @@ int main(int argc, char** argv) {
   TestArrayOfArrays(test);
   TestProgramBinaries(test);
   TestContextProperties(test);
+  TestGlObject(test);
   TestMemProperties(test);
   TestDevicePartitionProperties(test);
   TestBufferRegion(test);

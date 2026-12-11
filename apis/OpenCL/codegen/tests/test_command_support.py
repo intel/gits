@@ -88,7 +88,7 @@ class CommandSupportTest(unittest.TestCase):
         capture = resolve_command_support(self.registry, commands,
                                           supported_extensions=frozenset(),
                                           supported_commands=frozenset(), pointer_params={},
-                                          roles={}, info_queries={})
+                                          roles={}, info_queries={}, gl_object_params={})
         self.assertNotIn('clUnloadCompiler', capture)
         self.assertFalse(self.registry.command('clUnloadCompiler').enabled)
         self.assertTrue(self.registry.command('clReleaseContext').enabled)

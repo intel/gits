@@ -151,6 +151,27 @@ The recorder writes the same trace of the calls of an application, in the same f
 after the application and written to the current directory of the application, or to the
 directory that `Common.Player.OutputTracePath` names.
 
+# Sharing with OpenGL
+
+GITS records an application that shares OpenGL buffers, textures, renderbuffers and sync objects
+with OpenCL through `cl_khr_gl_sharing` and `cl_khr_gl_event`, on Windows with WGL
+(`CL_GL_CONTEXT_KHR` and `CL_WGL_HDC_KHR`), into one stream with the commands of both APIs.
+
+- Copy the interceptors of both APIs next to the application executable: `OpenGL32.dll` from
+  `Recorder/FilesToCopyOGL` and `OpenCL.dll` from `Recorder/FilesToCopyOCL`, together with one
+  `gits_config.yml`. OpenGL has to be recorded from the start of the application.
+- The stream holds the OpenGL objects that OpenCL commands take by the keys the OpenGL recorder
+  gave them; the trace shows them as `GL:O<key>`. Their contents come from the OpenGL commands
+  of the stream.
+- Replay the stream with `gitsPlayer` as usual. The player replays both APIs and gives the OpenCL
+  commands the OpenGL context and objects of the replay.
+
+The recorder stops with an error at an OpenCL context whose OpenGL context it did not see
+created, and at an OpenCL command that succeeded with an OpenGL object it did not see created:
+the application was not recorded with the OpenGL interceptor from its start. Sharing through
+EGL, GLX or CGL, and with Direct3D, DXVA or VA-API, is not recorded: the recorder stops at the
+context.
+
 # Shared virtual memory and unified shared memory
 
 Kernels may use memory by its address: shared virtual memory (SVM) that `clSVMAlloc` allocates,

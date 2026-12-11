@@ -38,19 +38,44 @@ inline bool IsContextPlatformValue(const cl_context_properties* properties, size
   return index % 2 == 1 && properties[index - 1] == CL_CONTEXT_PLATFORM;
 }
 
+// The OpenGL context in a list of context properties (CL_GL_CONTEXT_KHR), or null if the list
+// names none. The list is read as by PlatformOfContextProperties.
+inline const void* GlContextOfContextProperties(const cl_context_properties* properties,
+                                                size_t count = SIZE_MAX) noexcept {
+  if (properties == nullptr) {
+    return nullptr;
+  }
+  for (size_t i = 0; i + 1 < count && properties[i] != 0; i += 2) {
+    if (properties[i] == CL_GL_CONTEXT_KHR) {
+      return reinterpret_cast<const void*>(properties[i + 1]);
+    }
+  }
+  return nullptr;
+}
+
+// Whether the element at `index` of a list of context properties is the value of
+// CL_GL_CONTEXT_KHR, an OpenGL context.
+inline bool IsContextGlContextValue(const cl_context_properties* properties,
+                                    size_t index) noexcept {
+  return index % 2 == 1 && properties[index - 1] == CL_GL_CONTEXT_KHR;
+}
+
 // Context properties that share an object of another API with the context: an OpenGL context,
 // a display or a device context, or a Direct3D, DXVA or VA-API device. The value of such a
-// property is a handle of the other API, which GITS does not record. The names have the values
-// of the Khronos headers, as a platform does not include the headers of all of them.
+// property is a handle of the other API. GITS records only a WGL context, with the OpenGL
+// backend (WithOpenGL): CL_GL_CONTEXT_KHR and CL_WGL_HDC_KHR without the display of another
+// window system. The names have the values of the Khronos headers, as a platform does not
+// include the headers of all of them.
 struct InteropContextProperty {
   cl_context_properties Name;
   const char* Text;
+  bool WithOpenGL;
 };
 inline constexpr InteropContextProperty INTEROP_CONTEXT_PROPERTIES[] = {
-    {0x2008, "CL_GL_CONTEXT_KHR"},
+    {0x2008, "CL_GL_CONTEXT_KHR", true},
     {0x2009, "CL_EGL_DISPLAY_KHR"},
     {0x200A, "CL_GLX_DISPLAY_KHR"},
-    {0x200B, "CL_WGL_HDC_KHR"},
+    {0x200B, "CL_WGL_HDC_KHR", true},
     {0x200C, "CL_CGL_SHAREGROUP_KHR"},
     {0x2025, "CL_CONTEXT_ADAPTER_D3D9_KHR"},
     {0x2026, "CL_CONTEXT_ADAPTER_D3D9EX_KHR"},
@@ -64,16 +89,18 @@ inline constexpr InteropContextProperty INTEROP_CONTEXT_PROPERTIES[] = {
 };
 
 // The name of the first property in a list of context properties that shares an object of
-// another API with the context (INTEROP_CONTEXT_PROPERTIES), or null if there is none. The
+// another API with the context (INTEROP_CONTEXT_PROPERTIES) and that GITS does not record, or
+// null if there is none. With `withOpenGL`, GITS records the properties of a WGL context. The
 // list is read as by PlatformOfContextProperties.
 inline const char* InteropContextPropertyName(const cl_context_properties* properties,
-                                              size_t count = SIZE_MAX) noexcept {
+                                              size_t count = SIZE_MAX,
+                                              bool withOpenGL = false) noexcept {
   if (properties == nullptr) {
     return nullptr;
   }
   for (size_t i = 0; i + 1 < count && properties[i] != 0; i += 2) {
     for (const InteropContextProperty& property : INTEROP_CONTEXT_PROPERTIES) {
-      if (properties[i] == property.Name) {
+      if (properties[i] == property.Name && !(withOpenGL && property.WithOpenGL)) {
         return property.Text;
       }
     }

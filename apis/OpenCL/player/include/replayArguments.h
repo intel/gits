@@ -10,6 +10,7 @@
 
 #include "arguments.h"
 #include "clTypes.h"
+#include "glObjects.h"
 #include "handleMapService.h"
 #include "referenceCountService.h"
 #include "svmService.h"
@@ -20,6 +21,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // What the runners pass to the driver for the arguments of a command, and what they take
@@ -57,8 +59,24 @@ void UpdateHandle(HandleArrayArgument<T>& arg) {
   }
 }
 
-// The platform among the properties of a context.
+// The properties of a context the player passes (Replayed): the platform, and the OpenGL context
+// and the device context of WGL of the OpenGL replay, in the places of those of the stream.
+// Throws for a property that shares an object of an API the stream does not hold.
 void UpdateHandle(ContextPropertiesArgument& arg);
+
+// The object of the OpenGL replay in the place of the object of OpenGL of the stream, of the
+// kind `kind`. An object of the stream that the OpenGL replay did not create is passed as none,
+// with a warning of the OpenGL backend; so is one the recorder found no key for, which a command
+// that failed took.
+template <typename T>
+void UpdateGlObject(GlObjectArgument<T>& arg, GlObject kind) {
+  const uint64_t replayed = arg.Key != 0 ? ReplayedGlObject(kind, arg.Key) : 0;
+  if constexpr (std::is_pointer_v<T>) {
+    arg.Value = reinterpret_cast<T>(static_cast<uintptr_t>(replayed));
+  } else {
+    arg.Value = static_cast<T>(replayed);
+  }
+}
 
 // The devices among the properties of a memory object.
 void UpdateHandle(MemPropertiesArgument& arg);
@@ -119,8 +137,12 @@ inline const char** InputPointer(ArrayOfArrays<char>& arg) {
   return arg.Pointers.empty() ? detail::EmptyArray<const char*>() : arg.Pointers.data();
 }
 
+// The properties with the objects of the replay (see UpdateHandle).
 inline const cl_context_properties* InputPointer(const ContextPropertiesArgument& arg) {
-  return arg.HasValue ? arg.Value.data() : nullptr;
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  return arg.Replayed.empty() ? arg.Value.data() : arg.Replayed.data();
 }
 
 inline const cl_mem_properties* InputPointer(const MemPropertiesArgument& arg) {
@@ -298,6 +320,9 @@ T* OutputPointer(ArrayArgument<T>& arg, size_t capacity) {
 inline void* OutputPointer(InfoQueryArgument& arg, size_t capacity) {
   if (!arg.HasValue) {
     return nullptr;
+  }
+  if (arg.ContentType == InfoQueryArgument::Content::ContextProperties) {
+    arg.Recorded = arg.Data;
   }
   arg.Data.assign(capacity, uint8_t{0});
   return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();

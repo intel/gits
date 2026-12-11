@@ -939,6 +939,44 @@ class RealRegistryTest(unittest.TestCase):
         self.assertTrue(query.enabled)
         self.assertEqual(query.info_query['CL_PIPE_PROPERTIES'].kind, InfoValueKind.INTPTRS)
 
+    def test_commands_of_the_sharing_with_opengl_are_recorded_with_the_keys_of_opengl(self):
+        for command in ('clCreateFromGLBuffer', 'clCreateFromGLTexture',
+                        'clCreateFromGLTexture2D', 'clCreateFromGLTexture3D',
+                        'clCreateFromGLRenderbuffer', 'clGetGLObjectInfo', 'clGetGLTextureInfo',
+                        'clEnqueueAcquireGLObjects', 'clEnqueueReleaseGLObjects',
+                        'clGetGLContextInfoKHR', 'clCreateEventFromGLsyncKHR'):
+            with self.subTest(command=command):
+                self.assertTrue(self.capture[command].enabled, self.capture[command].unsupported)
+        objects = {'clCreateFromGLBuffer': ('bufobj', 'cl_GLuint', 'Buffer'),
+                   'clCreateFromGLTexture': ('texture', 'cl_GLuint', 'Texture'),
+                   'clCreateFromGLRenderbuffer': ('renderbuffer', 'cl_GLuint', 'Renderbuffer'),
+                   'clCreateEventFromGLsyncKHR': ('sync', 'cl_GLsync', 'Sync')}
+        for command, (name, type_, kind) in objects.items():
+            with self.subTest(command=command):
+                capture = self.capture[command]
+                argument = next(a for a in capture.arguments if a.name == name)
+                self.assertEqual((argument.kind, argument.type),
+                                 (ArgumentKind.GL_OBJECT, type_))
+                self.assertEqual(capture.return_value.role, HandleRole.CREATE)
+                wrapper = wrapper_capture(self.registry.command(command), capture)
+                self.assertIn(f'UpdateGlObject(command.m_{name}, GlObject::{kind}, context);',
+                              wrapper.before_call)
+                self.assertIn(f'RefuseUnrecordedGlObject("{command}", "{name}", '
+                              f'command.m_{name}, command.m_Return.Value != nullptr);',
+                              wrapper.after_call)
+                replay = runner_replay(self.registry.command(command), capture)
+                self.assertIn(f'UpdateGlObject(command.m_{name}, GlObject::{kind});',
+                              replay.handle_updates)
+                self.assertIn(f'command.m_{name}.Value', replay.call_arguments)
+        context = self.capture['clGetGLContextInfoKHR']
+        properties = next(a for a in context.arguments if a.name == 'properties')
+        self.assertEqual(properties.type, 'ContextPropertiesArgument')
+        self.assertEqual(context.info_query['CL_DEVICES_FOR_GL_CONTEXT_KHR'].kind,
+                         InfoValueKind.HANDLES)
+        acquire = next(a for a in self.capture['clEnqueueAcquireGLObjects'].arguments
+                       if a.name == 'mem_objects')
+        self.assertEqual((acquire.kind, acquire.type), (ArgumentKind.HANDLE_ARRAY, 'cl_mem'))
+
     def test_every_enabled_command_has_an_identifier(self):
         allocated = json.loads(COMMAND_IDS_PATH.read_text(encoding='utf-8'))['command_ids']
         missing = [command.name for command in self.commands

@@ -11,6 +11,7 @@
 #include "arguments.h"
 #include "captureManager.h"
 #include "contextProperties.h"
+#include "glObjects.h"
 #include "handleMapService.h"
 #include "kernelArgKindService.h"
 #include "log.h"
@@ -21,7 +22,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <type_traits>
 
 // Gives the arguments of a command the keys of the objects they hold, and keeps the
 // mapping between handles and keys (HandleMapService) up to date with the objects of the
@@ -69,19 +72,26 @@ void UpdateHandle(CaptureManager& manager, HandleArrayArgument<T>& arg) {
   }
 }
 
-// A property that shares an object of another API with a context holds a handle of that API,
-// which GITS does not record and a player could not give a driver. Why a stream cannot hold a
-// context with `properties`, naming such a property; empty if it can.
+// A property that shares an object of another API with a context holds a handle of that API.
+// GITS records a WGL context with the OpenGL backend, which gives it a key (see glObjects.h),
+// and no other such object: a player could not give it to a driver. Why a stream cannot hold a
+// context with `properties`, naming the property; empty if it can.
 inline std::string InteropContextRefusal(const cl_context_properties* properties, size_t count) {
-  const char* property = InteropContextPropertyName(properties, count);
-  if (property == nullptr) {
-    return {};
+  if (const char* property = InteropContextPropertyName(properties, count, GlObjectsRecorded())) {
+    return std::string("The application creates an OpenCL context with ") + property +
+           ", which shares an object of another API with it. GITS does not record that API.";
   }
-  return std::string("The application creates an OpenCL context with ") + property +
-         ", which shares an object of another API with it. GITS does not record that API.";
+  const void* glContext = GlContextOfContextProperties(properties, count);
+  if (glContext != nullptr && RecordedGlContextKey(glContext) == 0) {
+    return "The application creates an OpenCL context with CL_GL_CONTEXT_KHR, which shares the "
+           "objects of an OpenGL context with it, and the OpenGL recorder of GITS did not record "
+           "the creation of that OpenGL context. Record the application with the OpenGL "
+           "interceptor of GITS as well, from its start.";
+  }
+  return {};
 }
 
-// The platform among the properties of a context.
+// The platform and the OpenGL context among the properties of a context.
 inline void UpdateHandle(CaptureManager& manager, ContextPropertiesArgument& arg) {
   const std::string refusal = InteropContextRefusal(arg.Value.data(), arg.Value.size());
   if (!refusal.empty()) {
@@ -89,6 +99,45 @@ inline void UpdateHandle(CaptureManager& manager, ContextPropertiesArgument& arg
                     "is given to the trace and plugins as usual");
   }
   arg.PlatformKey = GetHandleKey(manager, arg.GetPlatform());
+  arg.GlContextKey =
+      RecordedGlContextKey(GlContextOfContextProperties(arg.Value.data(), arg.Value.size()));
+}
+
+// The OpenGL context of `context`, from the properties it was created with, or null.
+const void* GlContextOf(cl_context context);
+
+// The name, or the handle of a sync object, of an object of OpenGL as a number.
+template <typename T>
+uint64_t GlObjectNumber(T value) {
+  if constexpr (std::is_pointer_v<T>) {
+    return reinterpret_cast<uintptr_t>(value);
+  } else {
+    return static_cast<uint64_t>(value);
+  }
+}
+
+// An object of OpenGL that the OpenGL context of `context` shares, of the kind `kind`. One the
+// OpenGL recorder did not record keeps the key 0 (see RefuseUnrecordedGlObject).
+template <typename T>
+void UpdateGlObject(GlObjectArgument<T>& arg, GlObject kind, cl_context context) {
+  arg.Key = 0;
+  if (arg.Value != T{}) {
+    arg.Key = RecordedGlObjectKey(kind, GlContextOf(context), GlObjectNumber(arg.Value));
+  }
+}
+
+// A command that took the object of OpenGL `arg`, which the OpenGL recorder did not record,
+// and `succeeded`: a replay could not give the driver the object, and a stream being recorded
+// stops. A command that failed is recorded, and its replay is given no object.
+void RefuseUnrecordedGlObject(
+    const char* command, const char* name, uint64_t value, GITSKey key, bool succeeded);
+
+template <typename T>
+void RefuseUnrecordedGlObject(const char* command,
+                              const char* name,
+                              const GlObjectArgument<T>& arg,
+                              bool succeeded) {
+  RefuseUnrecordedGlObject(command, name, GlObjectNumber(arg.Value), arg.Key, succeeded);
 }
 
 // The devices among the properties of a memory object.
@@ -216,6 +265,10 @@ inline void UpdateInfoQueryContextProperties(CaptureManager& manager, InfoQueryA
   }
   arg.ContentType = InfoQueryArgument::Content::ContextProperties;
   arg.Keys.assign(1, GetHandleKey(manager, arg.GetPlatform()));
+  const std::vector<cl_context_properties> properties = arg.GetElements<cl_context_properties>();
+  if (const void* glContext = GlContextOfContextProperties(properties.data(), properties.size())) {
+    arg.Keys.push_back(RecordedGlContextKey(glContext));
+  }
 }
 
 // The value of an information query that consists of pointers into the memory of the

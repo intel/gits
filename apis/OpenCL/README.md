@@ -300,8 +300,9 @@ it is by default. Otherwise it forwards the calls and records nothing.
   writer that the recorders of all APIs share (`common/stream`). The first OpenCL call of the
   application opens the stream, `stream.gits` in the directory that
   `Common.Recorder.DumpDirectoryPath` names, and the GITS recorder library closes it when the
-  process exits. The header of the stream names OpenCL as its API. The stream holds only OpenCL
-  commands: the recorder writes none of the commands that the streams of all APIs share.
+  process exits. The header of the stream names OpenCL as its API, and OpenGL as well when the
+  OpenGL interceptor records into it (see [Sharing with OpenGL](#sharing-with-opengl)). The
+  OpenCL recorder writes none of the commands that the streams of all APIs share.
 - **Order.** A wrapper reserves the position of its command in the stream, the command key,
   before it calls the driver, and records the command after the driver returned. The stream
   therefore has the commands of all threads in the order in which the application called
@@ -441,6 +442,44 @@ it is by default. Otherwise it forwards the calls and records nothing.
   (`common/layer_interface/commandsCustom.h`), which holds the name of the command. The
   recorder logs a warning once per name as well:
   `Unsupported OpenCL command, recorded by name only and not replayed: <name>`.
+
+## Sharing with OpenGL
+
+An application shares the buffers, textures, renderbuffers and sync objects of an OpenGL
+context with an OpenCL context through `cl_khr_gl_sharing` and `cl_khr_gl_event`, on Windows
+with WGL: it creates the OpenCL context with `CL_GL_CONTEXT_KHR` (the `HGLRC`) and
+`CL_WGL_HDC_KHR` (the `HDC`). GITS records it with the OpenGL and the OpenCL interceptors
+(`OpenGL32.dll` and `OpenCL.dll` next to the application, one `gits_config.yml`), from the start
+of the application, into one stream that holds the commands of both APIs in the order the
+application called them.
+
+- **Objects of OpenGL.** The OpenGL backend gives its objects keys (`ContextHandleMapService`,
+  `ObjectNameMapService` and `SyncHandleMapService` in `apis/OpenGL/common/services`). A stream
+  holds the key of an object of OpenGL where an OpenCL command takes it: the OpenGL context
+  among the context properties (`ContextPropertiesArgument::GlContextKey`), and the name or
+  sync object a `clCreateFromGL*` or `clCreateEventFromGLsyncKHR` takes (`GlObjectArgument`;
+  `codegen/gl_object_metadata.py`). A name is looked up in the share group of the OpenGL
+  context of the OpenCL context. The trace prints such a key as `GL:O<key>`. The `HDC` is held
+  as recorded, as the OpenGL backend holds it.
+- **Contents.** The contents of a shared object are what the OpenGL commands of the stream
+  make them; the OpenCL backend records none of them. A memory object created from an object
+  of OpenGL is an OpenCL object as any other, which `clEnqueueAcquireGLObjects` and
+  `clEnqueueReleaseGLObjects` take.
+- **Player.** The player passes the OpenGL context and the `HDC` of the OpenGL replay
+  (`HdcVirtualizationService`), and the names and sync objects the OpenGL replay created. A
+  query of the properties of the context gives the trace the recorded `HDC` back.
+- **Isolation.** The OpenGL backend resolves its keys and objects in the common
+  `stream::CrossApiObjectRegistry` while it records or replays, which `glObjects.h` asks, so the
+  OpenCL backend includes no header of the OpenGL backend; both have headers of the same names.
+- **Refused.** The recorder stops with an error at a `clCreateContext` or
+  `clCreateContextFromType` whose OpenGL context the OpenGL recorder did not record, and at a
+  `clCreateFromGL*` or `clCreateEventFromGLsyncKHR` that succeeded with an object the OpenGL
+  recorder did not record: the application was not recorded with the OpenGL interceptor from
+  its start. A command that failed is recorded as it is. The player stops at a context whose
+  OpenGL context the OpenGL replay did not create.
+- **Known limits.** `clGetGLObjectInfo` reports the name of the OpenGL replay, which may differ
+  from the recorded one. EGL, GLX and CGL are not recorded. The depth and multisample images
+  of `cl_khr_gl_depth_images` and `cl_khr_gl_msaa_sharing` need nothing of their own.
 
 ## Shared virtual memory and unified shared memory
 
@@ -983,12 +1022,13 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   that create objects closes this.
 - The commands that the streams of all APIs share, such as the start and the end of the
   initialisation: the recorder writes none of them.
-- Sharing with other APIs: a context created with a property that shares an object of
-  OpenGL, EGL, Direct3D, DXVA or VA-API with it (`INTEROP_CONTEXT_PROPERTIES` in
-  `contextProperties.h`). When a stream is recorded, the recorder stops at the command that
-  creates it with an error that names the property; the player stops there too, for a stream
-  recorded before. Without a stream the command is captured for the trace and plugins, with a
-  warning once.
+- Sharing with other APIs than OpenGL through WGL: a context created with a property that
+  shares an object of EGL, GLX, CGL, Direct3D, DXVA or VA-API with it
+  (`INTEROP_CONTEXT_PROPERTIES` in `contextProperties.h`), and one that shares an OpenGL context
+  in a build without OpenGL (`WITH_OPENGL`). When a stream is recorded, the recorder stops at
+  the command that creates it with an error that names the property; the player stops there
+  too, for a stream recorded before. Without a stream the command is captured for the trace
+  and plugins, with a warning once. See [Sharing with OpenGL](#sharing-with-opengl).
 - CCode and subcapture.
 - Names in a trace: enumerants, flags and error codes are printed as numbers.
 - A configurable path of the real OpenCL library in the recorder, which always opens the

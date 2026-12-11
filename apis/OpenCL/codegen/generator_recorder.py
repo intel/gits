@@ -355,6 +355,19 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
             elif argument.role == HandleRole.PARENT:
                 after_success.append(f'HoldParent(command.{member_name(RETURN)}, {member});')
             continue
+        if argument.kind == ArgumentKind.GL_OBJECT:
+            # The OpenGL backend gave the object its key; the driver tells whether the command
+            # took an object that has none.
+            gl_object = argument.gl_object
+            before.append(f'UpdateGlObject({member}, GlObject::{gl_object.kind.value}, '
+                          f'{gl_object.context});')
+            succeeded = success_condition(capture.return_value)
+            if succeeded is None:
+                raise ValueError(f'{command.name} takes an object of OpenGL and does not '
+                                 f'report whether it succeeded')
+            counted.append(f'RefuseUnrecordedGlObject("{command.name}", "{name}", {member}, '
+                           f'{succeeded});')
+            continue
         if argument.kind == ArgumentKind.CUSTOM:
             if metadata.handles:
                 before.append(f'UpdateHandle(manager, {member});')

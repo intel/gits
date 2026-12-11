@@ -257,6 +257,11 @@ def runner_replay(command: Command, capture: CommandCapture,
         if kind == ArgumentKind.VALUE:
             call_arguments[param.name] = f'{member}.Value'
             continue
+        if kind == ArgumentKind.GL_OBJECT:
+            handle_updates.append(f'UpdateGlObject({member}, '
+                                  f'GlObject::{argument.gl_object.kind.value});')
+            call_arguments[param.name] = f'{member}.Value'
+            continue
         if kind == ArgumentKind.HANDLE:
             handle_updates.append(f'UpdateHandle({member});')
             call_arguments[param.name] = f'{member}.Value'

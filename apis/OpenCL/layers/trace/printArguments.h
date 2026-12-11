@@ -109,14 +109,23 @@ inline void PrintByteCount(FastOStream& stream, size_t count) {
   stream << "data[count=" << count << "]";
 }
 
+// An object of OpenGL is printed as its key in the trace of the OpenGL backend, after "GL:".
+inline void PrintGlKey(FastOStream& stream, GITSKey key) {
+  stream << "GL:";
+  PrintKey(stream, key);
+}
+
 // The names and values of the properties of a context, with `platformKey` in the place of
-// the value of CL_CONTEXT_PLATFORM.
+// the value of CL_CONTEXT_PLATFORM and `glContextKey` in that of CL_GL_CONTEXT_KHR.
 inline void PrintContextProperties(FastOStream& stream,
                                    const std::vector<cl_context_properties>& properties,
-                                   GITSKey platformKey) {
+                                   GITSKey platformKey,
+                                   GITSKey glContextKey) {
   PrintList(stream, properties.size(), [&](size_t index) {
     if (IsContextPlatformValue(properties.data(), index)) {
       PrintKey(stream, platformKey);
+    } else if (IsContextGlContextValue(properties.data(), index)) {
+      PrintGlKey(stream, glContextKey);
     } else {
       PrintPointer(stream, static_cast<uintptr_t>(properties[index]));
     }
@@ -202,7 +211,12 @@ inline void PrintArgument(FastOStream& stream, const ContextPropertiesArgument& 
     stream << "nullptr";
     return;
   }
-  PrintContextProperties(stream, argument.Value, argument.PlatformKey);
+  PrintContextProperties(stream, argument.Value, argument.PlatformKey, argument.GlContextKey);
+}
+
+template <typename T>
+void PrintArgument(FastOStream& stream, const GlObjectArgument<T>& argument) {
+  PrintGlKey(stream, argument.Key);
 }
 
 inline void PrintArgument(FastOStream& stream, const DevicePartitionPropertiesArgument& argument) {
@@ -336,8 +350,8 @@ inline void PrintArgument(FastOStream& stream, const InfoQueryArgument& argument
     PrintKeys(stream, argument.Keys);
     break;
   case InfoQueryArgument::Content::ContextProperties:
-    PrintContextProperties(stream, argument.GetElements<cl_context_properties>(),
-                           argument.Keys.empty() ? 0 : argument.Keys[0]);
+    PrintContextProperties(stream, argument.GetElements<cl_context_properties>(), argument.KeyAt(0),
+                           argument.KeyAt(1));
     break;
   case InfoQueryArgument::Content::Pointers:
     stream << "pointers[count=" << argument.Data.size() / sizeof(void*) << "]";

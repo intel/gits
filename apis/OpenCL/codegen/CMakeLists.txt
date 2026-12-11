@@ -27,6 +27,7 @@ set(SCRIPTS_SRC
   generator_recorder.py
   generator_trace.py
   generator_types.py
+  gl_object_metadata.py
   handle_metadata.py
   info_query_metadata.py
   intermediates.py

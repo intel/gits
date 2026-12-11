@@ -52,6 +52,7 @@ _MEMBER_TEMPLATES = {
     ArgumentKind.INFO_QUERY: 'InfoQueryArgument',
     ArgumentKind.POINTER: 'PointerArgument',
     ArgumentKind.CUSTOM: '{}',
+    ArgumentKind.GL_OBJECT: 'GlObjectArgument<{}>',
 }
 
 
@@ -62,7 +63,7 @@ def member_name(argument_name: str) -> str:
 
 def _initializer(argument: CapturedArgument, param: Parameter) -> str | None:
     name, metadata = argument.name, argument.pointer
-    if argument.kind in (ArgumentKind.VALUE, ArgumentKind.HANDLE):
+    if argument.kind in (ArgumentKind.VALUE, ArgumentKind.HANDLE, ArgumentKind.GL_OBJECT):
         return name
     if argument.kind == ArgumentKind.POINTER:
         return f'reinterpret_cast<uintptr_t>({name})'

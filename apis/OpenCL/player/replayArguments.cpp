@@ -186,19 +186,58 @@ void TranslateAndLog(const char* command, What what, Translate translate) {
                "stream.";
 }
 
+// The device context of WGL among the properties a context of the replay was created with is
+// one of the OpenGL replay; the stream names the device context of the recorded application,
+// as the OpenGL backend does.
+void RestoreRecordedDeviceContexts(InfoQueryArgument& arg) {
+  const size_t count =
+      std::min(arg.Data.size(), arg.Recorded.size()) / sizeof(cl_context_properties);
+  for (size_t i = 0; i + 1 < count; i += 2) {
+    cl_context_properties name{};
+    std::memcpy(&name, arg.Data.data() + i * sizeof(name), sizeof(name));
+    if (name == 0) {
+      break;
+    }
+    if (name == CL_WGL_HDC_KHR &&
+        std::memcmp(arg.Recorded.data() + i * sizeof(name), &name, sizeof(name)) == 0) {
+      std::memcpy(arg.Data.data() + (i + 1) * sizeof(name),
+                  arg.Recorded.data() + (i + 1) * sizeof(name), sizeof(name));
+    }
+  }
+  arg.Recorded.clear();
+}
+
 } // namespace
 
 void UpdateHandle(ContextPropertiesArgument& arg) {
-  if (const char* property = InteropContextPropertyName(arg.Value.data(), arg.Value.size())) {
+  if (const char* property =
+          InteropContextPropertyName(arg.Value.data(), arg.Value.size(), GlObjectsReplayed())) {
     throw std::runtime_error(
         std::string("The stream creates an OpenCL context with ") + property +
         ", which shares an object of another API with it. GITS did not record that API, so "
         "the player has no such object to give the driver: the stream cannot be replayed.");
   }
-  for (size_t i = 1; i < arg.Value.size(); i += 2) {
-    if (arg.Value[i - 1] == CL_CONTEXT_PLATFORM) {
-      arg.Value[i] = reinterpret_cast<cl_context_properties>(
+  arg.Replayed = arg.Value;
+  for (size_t i = 1; i < arg.Replayed.size(); i += 2) {
+    cl_context_properties& value = arg.Replayed[i];
+    if (arg.Replayed[i - 1] == CL_CONTEXT_PLATFORM) {
+      value = reinterpret_cast<cl_context_properties>(
           HandleMapService::Get().GetHandle<cl_platform_id>(arg.PlatformKey));
+    } else if (arg.Replayed[i - 1] == CL_GL_CONTEXT_KHR) {
+      void* const glContext = ReplayedGlContext(arg.GlContextKey);
+      if (glContext == nullptr) {
+        throw std::runtime_error(
+            "The stream creates an OpenCL context with CL_GL_CONTEXT_KHR, which shares the "
+            "objects of the OpenGL context GL:O" +
+            std::to_string(arg.GlContextKey) +
+            " with it, and the OpenGL replay created no such context: the stream cannot be "
+            "replayed. A stream holds it only if it was recorded with the OpenGL interceptor of "
+            "GITS as well.");
+      }
+      value = reinterpret_cast<cl_context_properties>(glContext);
+    } else if (arg.Replayed[i - 1] == CL_WGL_HDC_KHR) {
+      value = reinterpret_cast<cl_context_properties>(
+          ReplayedGlDeviceContext(reinterpret_cast<void*>(arg.Value[i])));
     }
   }
 }
@@ -445,6 +484,7 @@ void UpdateInfoQueryOutput(InfoQueryArgument& arg, size_t capacity, const uint64
     if (!arg.Keys.empty() && arg.Keys[0] != 0 && platform != nullptr) {
       handleMap.SetHandle(arg.Keys[0], platform);
     }
+    RestoreRecordedDeviceContexts(arg);
     break;
   }
   default:

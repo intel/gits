@@ -313,6 +313,52 @@ void TestInteropContextProperties() {
   Check("a context without a property of another API is recorded",
         InteropContextRefusal(none, 3).empty() && InteropContextRefusal(nullptr, 0).empty());
 
+  // The properties of OpenGL on Windows, when GITS records OpenGL as well.
+  Check("the properties of OpenGL are not named when OpenGL is recorded",
+        InteropContextPropertyName(shared, SIZE_MAX, true) == nullptr);
+  const cl_context_properties egl[] = {CL_GL_CONTEXT_KHR, platform, CL_EGL_DISPLAY_KHR, platform,
+                                       0};
+  Check("a property of OpenGL that is not of Windows is named when OpenGL is recorded",
+        std::string_view(InteropContextPropertyName(egl, SIZE_MAX, true)) == "CL_EGL_DISPLAY_KHR");
+  Check("the OpenGL context is found among the properties",
+        GlContextOfContextProperties(shared) == &g_Failures &&
+            GlContextOfContextProperties(none) == nullptr &&
+            GlContextOfContextProperties(shared, 3) == nullptr &&
+            GlContextOfContextProperties(value) == nullptr);
+  Check("the value of the OpenGL context is told from the names",
+        IsContextGlContextValue(shared, 3) && !IsContextGlContextValue(shared, 2) &&
+            !IsContextGlContextValue(shared, 5) && !IsContextGlContextValue(value, 1));
+  Check("without the OpenGL recorder a context shared with OpenGL is refused",
+        !GlObjectsRecorded() && InteropContextRefusal(shared, 7).find(
+                                    "GITS does not record that API") != std::string::npos);
+
+  // The OpenGL recorder knows the OpenGL context of `shared` and the texture 3 in its share group.
+  auto& registry = stream::CrossApiObjectRegistry::Get();
+  const uint64_t recordedContext = reinterpret_cast<uintptr_t>(&g_Failures);
+  registry.SetRecordedKeyResolver(
+      stream::StreamHeader::Api::API_OPENGL,
+      [recordedContext](uint32_t kind, uint64_t scope, uint64_t value) -> uint64_t {
+        if (kind == static_cast<uint32_t>(GlObject::Context)) {
+          return value == recordedContext ? 9 : 0;
+        }
+        return kind == static_cast<uint32_t>(GlObject::Texture) && scope == recordedContext &&
+                       value == 3
+                   ? 12
+                   : 0;
+      });
+  const cl_context_properties unrecorded[] = {
+      CL_GL_CONTEXT_KHR, reinterpret_cast<cl_context_properties>(&recordedContext), 0};
+  Check("a context shared with an OpenGL context GITS recorded is recorded",
+        GlObjectsRecorded() && InteropContextRefusal(shared, 7).empty());
+  Check("a context shared with an OpenGL context GITS did not record is refused",
+        InteropContextRefusal(unrecorded, 3).find("OpenGL interceptor of GITS") !=
+            std::string::npos);
+  Check("an object of OpenGL has the key of the OpenGL recorder in the share group of its context",
+        RecordedGlObjectKey(GlObject::Texture, &g_Failures, 3) == 12 &&
+            RecordedGlObjectKey(GlObject::Buffer, &g_Failures, 3) == 0 &&
+            RecordedGlObjectKey(GlObject::Texture, nullptr, 3) == 0);
+  registry.SetRecordedKeyResolver(stream::StreamHeader::Api::API_OPENGL, nullptr);
+
   // The names have the values of the headers this platform includes.
   struct Declared {
     cl_context_properties Name;

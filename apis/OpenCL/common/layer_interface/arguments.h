@@ -218,12 +218,29 @@ struct ProgramBinariesArgument : ArrayOfArrays<uint8_t> {
 // stream and has no meaning in another.
 typedef Argument<uint64_t> PointerArgument;
 
+// An object of OpenGL that the OpenCL context of the command shares: the name of a buffer, a
+// texture or a renderbuffer, or the handle of a sync object (see stream::CrossApiObjectRegistry).
+// Value is the name or handle in this process; the stream holds Key, the key the OpenGL backend
+// gave the object, which is 0 for an object it did not record.
+template <typename T>
+struct GlObjectArgument {
+  T Value{};
+  GITSKey Key{};
+  GlObjectArgument() {}
+  GlObjectArgument(T v) : Value(v) {}
+};
+
 // The properties of a context: names and values, ended by the name zero. The value of
-// CL_CONTEXT_PLATFORM is a platform; the stream holds PlatformKey in its place.
+// CL_CONTEXT_PLATFORM is a platform, that of CL_GL_CONTEXT_KHR an OpenGL context; the stream
+// holds PlatformKey and GlContextKey, the key the OpenGL backend gave the context, in their
+// places.
 struct ContextPropertiesArgument {
   std::vector<cl_context_properties> Value{};
   GITSKey PlatformKey{};
+  GITSKey GlContextKey{};
   bool HasValue{false};
+  // The properties the player passes, with the objects of the replay; not part of the stream.
+  std::vector<cl_context_properties> Replayed{};
 
   ContextPropertiesArgument() {}
 
@@ -528,7 +545,9 @@ struct InfoQueryArgument {
     // One handle or an array of them. The stream holds Keys.
     Handles = 1,
     // The properties a context was created with. The stream holds the list with Keys[0],
-    // the key of the platform, in the place of the value of CL_CONTEXT_PLATFORM.
+    // the key of the platform, in the place of the value of CL_CONTEXT_PLATFORM, and Keys[1],
+    // the key the OpenGL backend gave the OpenGL context, in the place of the value of
+    // CL_GL_CONTEXT_KHR.
     ContextProperties = 2,
     // Pointers into the memory of the application. The stream holds only how many there
     // are.
@@ -545,6 +564,9 @@ struct InfoQueryArgument {
   Content ContentType{Content::Data};
   std::vector<GITSKey> Keys{};
   bool HasValue{false};
+  // The player only, not in the stream: the bytes of the stream, while the command writes
+  // Data.
+  std::vector<uint8_t> Recorded{};
 
   InfoQueryArgument() {}
 
@@ -565,6 +587,11 @@ struct InfoQueryArgument {
       std::memcpy(elements.data(), Data.data(), elements.size() * sizeof(T));
     }
     return elements;
+  }
+
+  // The key at `index` of Keys, or 0 if Keys has none there.
+  GITSKey KeyAt(size_t index) const {
+    return index < Keys.size() ? Keys[index] : 0;
   }
 
   // The platform of the list, for a value that is the properties of a context.

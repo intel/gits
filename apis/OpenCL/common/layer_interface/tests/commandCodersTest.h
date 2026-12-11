@@ -18,6 +18,7 @@
 #include <cstring>
 #include <iostream>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 // Test data for the coders of the OpenCL commands and the comparison of what was decoded
@@ -70,12 +71,17 @@ inline bool Equal(const ProgramBinariesArgument& a, const ProgramBinariesArgumen
          b.Replaced == std::vector<bool>(b.Value.size(), false);
 }
 
-// The list `encoded` with a zero in the place of the platform, which is how a decoded
-// list holds it.
+template <typename T>
+bool Equal(const GlObjectArgument<T>& a, const GlObjectArgument<T>& b) {
+  return a.Key == b.Key && b.Value == T{};
+}
+
+// The list `encoded` with zeros in the places of the platform and of the OpenGL context,
+// which is how a decoded list holds them.
 inline std::vector<cl_context_properties> WithoutPlatform(
     std::vector<cl_context_properties> encoded) {
   for (size_t i = 1; i < encoded.size(); i += 2) {
-    if (encoded[i - 1] == CL_CONTEXT_PLATFORM) {
+    if (encoded[i - 1] == CL_CONTEXT_PLATFORM || encoded[i - 1] == CL_GL_CONTEXT_KHR) {
       encoded[i] = 0;
     }
   }
@@ -84,7 +90,8 @@ inline std::vector<cl_context_properties> WithoutPlatform(
 
 inline bool Equal(const ContextPropertiesArgument& a, const ContextPropertiesArgument& b) {
   return a.HasValue == b.HasValue && a.PlatformKey == b.PlatformKey &&
-         WithoutPlatform(a.Value) == b.Value && b.GetPlatform() == nullptr;
+         a.GlContextKey == b.GlContextKey && WithoutPlatform(a.Value) == b.Value &&
+         b.GetPlatform() == nullptr && b.Replayed.empty();
 }
 
 inline bool Equal(const DevicePartitionPropertiesArgument& a,
@@ -307,19 +314,50 @@ public:
     }
   }
 
-  // Names and values with the terminating name, a platform among them or not.
-  std::vector<cl_context_properties> ContextProperties(GITSKey& platformKey) {
+  template <typename T>
+  void Fill(GlObjectArgument<T>& arg) {
+    if (Present()) {
+      if constexpr (std::is_pointer_v<T>) {
+        arg.Value = Handle<T>();
+      } else {
+        arg.Value = Number<T>();
+      }
+      arg.Key = Next();
+    }
+  }
+
+  // The keys a list of context properties holds, and whether it names their objects.
+  struct ContextPropertyKeys {
+    GITSKey Platform{};
+    GITSKey GlContext{};
+    bool HasPlatform{false};
+    bool HasGlContext{false};
+  };
+
+  // Names and values with the terminating name, a platform and an OpenGL context among them
+  // or not, and a device context of WGL, which the stream holds as it is.
+  std::vector<cl_context_properties> ContextProperties(ContextPropertyKeys& keys) {
     std::vector<cl_context_properties> properties;
-    const size_t count = Next() % 4;
-    const size_t platformIndex = Next() % 4;
+    const size_t count = Next() % 5;
+    const size_t platformIndex = Next() % 5;
+    const size_t glContextIndex = Next() % 5;
     for (size_t i = 0; i < count; ++i) {
       if (i == platformIndex) {
         properties.push_back(CL_CONTEXT_PLATFORM);
         properties.push_back(static_cast<cl_context_properties>(Next() | 1));
-        platformKey = Next();
-      } else {
+        keys.Platform = Next();
+        keys.HasPlatform = true;
+      } else if (i == glContextIndex) {
+        properties.push_back(CL_GL_CONTEXT_KHR);
+        properties.push_back(static_cast<cl_context_properties>(Next() | 1));
+        keys.GlContext = Next();
+        keys.HasGlContext = true;
+      } else if (Present()) {
         properties.push_back(CL_CONTEXT_INTEROP_USER_SYNC);
         properties.push_back(static_cast<cl_context_properties>(Next() % 2));
+      } else {
+        properties.push_back(CL_WGL_HDC_KHR);
+        properties.push_back(static_cast<cl_context_properties>(Next()));
       }
     }
     properties.push_back(0);
@@ -329,7 +367,10 @@ public:
   void Fill(ContextPropertiesArgument& arg) {
     if (Present()) {
       arg.HasValue = true;
-      arg.Value = ContextProperties(arg.PlatformKey);
+      ContextPropertyKeys keys;
+      arg.Value = ContextProperties(keys);
+      arg.PlatformKey = keys.Platform;
+      arg.GlContextKey = keys.GlContext;
     }
   }
 
@@ -532,12 +573,16 @@ public:
       break;
     }
     case InfoQueryArgument::Content::ContextProperties: {
-      GITSKey platformKey = 0;
-      const std::vector<cl_context_properties> properties = ContextProperties(platformKey);
+      ContextPropertyKeys keys;
+      const std::vector<cl_context_properties> properties = ContextProperties(keys);
       arg.Data.resize(properties.size() * sizeof(properties[0]));
       std::memcpy(arg.Data.data(), properties.data(), arg.Data.size());
-      if (platformKey != 0) {
-        arg.Keys.push_back(platformKey);
+      // As the recorder keeps them: the platform, and the OpenGL context after it.
+      if (keys.HasPlatform || keys.HasGlContext) {
+        arg.Keys.push_back(keys.Platform);
+      }
+      if (keys.HasGlContext) {
+        arg.Keys.push_back(keys.GlContext);
       }
       break;
     }

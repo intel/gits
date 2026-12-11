@@ -171,6 +171,12 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
         'CL_MEM_ALLOC_SIZE_INTEL': _SIZES,
         'CL_MEM_ALLOC_DEVICE_INTEL': _handles('cl_device_id'),
     },
+    # The devices that can share objects with an OpenGL context (cl_khr_gl_sharing).
+    'clGetGLContextInfoKHR': {
+        'CL_CURRENT_DEVICE_FOR_GL_CONTEXT_KHR': _handles('cl_device_id'),
+        'CL_DEVICES_FOR_GL_CONTEXT_KHR': _handles('cl_device_id'),
+    },
+    'clGetGLTextureInfo': {},
 }
 
 # The parameters every query command has.

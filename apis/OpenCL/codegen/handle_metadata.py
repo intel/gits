@@ -79,6 +79,13 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateProgramWithBuiltInKernels', RETURN): HandleRole.CREATE,
     ('clLinkProgram', RETURN): HandleRole.CREATE,
     ('clCreateUserEvent', RETURN): HandleRole.CREATE,
+    # Memory objects and events of objects of OpenGL (cl_khr_gl_sharing, cl_khr_gl_event).
+    ('clCreateFromGLBuffer', RETURN): HandleRole.CREATE,
+    ('clCreateFromGLTexture', RETURN): HandleRole.CREATE,
+    ('clCreateFromGLTexture2D', RETURN): HandleRole.CREATE,
+    ('clCreateFromGLTexture3D', RETURN): HandleRole.CREATE,
+    ('clCreateFromGLRenderbuffer', RETURN): HandleRole.CREATE,
+    ('clCreateEventFromGLsyncKHR', RETURN): HandleRole.CREATE,
 }
 
 _REFERENCE_COUNT_COMMAND = re.compile(r'^cl(Retain|Release)[A-Z]')

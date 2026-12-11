@@ -30,6 +30,7 @@ add_library(OpenCL_recorder STATIC
   include/usmMemoryCapture.h
   include/usmMemoryService.h
   captureManager.cpp
+  glObjectCapture.cpp
   hostMemoryCheck.cpp
   kernelArgKindService.cpp
   programBinaryService.cpp

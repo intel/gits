@@ -280,20 +280,26 @@ inline void Decode(const char* src, uint64_t& offset, ProgramBinariesArgument& a
 }
 
 // The count, then the names and values in 64 bits each, with `platformKey` in the place of
-// the platform.
+// the platform and `glContextKey` in that of the OpenGL context.
 inline void EncodeContextProperties(char* dest,
                                     uint64_t& offset,
                                     const std::vector<cl_context_properties>& properties,
-                                    GITSKey platformKey) {
+                                    GITSKey platformKey,
+                                    GITSKey glContextKey) {
   Encode(dest, offset, static_cast<uint64_t>(properties.size()));
   for (size_t i = 0; i < properties.size(); ++i) {
-    const bool isPlatform = IsContextPlatformValue(properties.data(), i);
-    Encode(dest, offset,
-           isPlatform ? static_cast<int64_t>(platformKey) : static_cast<int64_t>(properties[i]));
+    int64_t element = static_cast<int64_t>(properties[i]);
+    if (IsContextPlatformValue(properties.data(), i)) {
+      element = static_cast<int64_t>(platformKey);
+    } else if (IsContextGlContextValue(properties.data(), i)) {
+      element = static_cast<int64_t>(glContextKey);
+    }
+    Encode(dest, offset, element);
   }
 }
 
-// ContextPropertiesArgument: as EncodeContextProperties writes them, with PlatformKey.
+// ContextPropertiesArgument: as EncodeContextProperties writes them, with PlatformKey and
+// GlContextKey.
 
 inline uint64_t GetSize(const ContextPropertiesArgument& arg) {
   uint64_t size = sizeof(uint8_t);
@@ -308,12 +314,14 @@ inline void Encode(char* dest, uint64_t& offset, const ContextPropertiesArgument
   if (!arg.HasValue) {
     return;
   }
-  EncodeContextProperties(dest, offset, arg.Value, arg.PlatformKey);
+  EncodeContextProperties(dest, offset, arg.Value, arg.PlatformKey, arg.GlContextKey);
 }
 
 inline void Decode(const char* src, uint64_t& offset, ContextPropertiesArgument& arg) {
   arg.Value.clear();
+  arg.Replayed.clear();
   arg.PlatformKey = 0;
+  arg.GlContextKey = 0;
   arg.HasValue = DecodeHasValue(src, offset);
   if (!arg.HasValue) {
     return;
@@ -326,6 +334,9 @@ inline void Decode(const char* src, uint64_t& offset, ContextPropertiesArgument&
     Decode(src, offset, element);
     if (IsContextPlatformValue(arg.Value.data(), i)) {
       arg.PlatformKey = static_cast<GITSKey>(element);
+      element = 0;
+    } else if (IsContextGlContextValue(arg.Value.data(), i)) {
+      arg.GlContextKey = static_cast<GITSKey>(element);
       element = 0;
     }
     arg.Value[i] = static_cast<cl_context_properties>(element);
@@ -367,6 +378,23 @@ inline void Decode(const char* src, uint64_t& offset, DevicePartitionPropertiesA
     Decode(src, offset, wide);
     element = static_cast<cl_device_partition_property>(wide);
   }
+}
+
+// GlObjectArgument: the key.
+
+template <typename T>
+uint64_t GetSize(const GlObjectArgument<T>& arg) {
+  return sizeof(arg.Key);
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const GlObjectArgument<T>& arg) {
+  Encode(dest, offset, arg.Key);
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, GlObjectArgument<T>& arg) {
+  Decode(src, offset, arg.Key);
 }
 
 // MemPropertiesArgument: the count, then the names and values in 64 bits each, with the keys
@@ -782,8 +810,8 @@ inline void Encode(char* dest, uint64_t& offset, const InfoQueryArgument& arg) {
     EncodeElements(dest, offset, arg.Keys);
     break;
   case InfoQueryArgument::Content::ContextProperties:
-    EncodeContextProperties(dest, offset, arg.GetElements<cl_context_properties>(),
-                            arg.Keys.empty() ? 0 : arg.Keys[0]);
+    EncodeContextProperties(dest, offset, arg.GetElements<cl_context_properties>(), arg.KeyAt(0),
+                            arg.KeyAt(1));
     break;
   case InfoQueryArgument::Content::Pointers:
     Encode(dest, offset, static_cast<uint64_t>(arg.Data.size() / sizeof(void*)));
@@ -821,15 +849,23 @@ inline void Decode(const char* src, uint64_t& offset, InfoQueryArgument& arg) {
     break;
   case InfoQueryArgument::Content::ContextProperties: {
     DecodeElementsAs<cl_context_properties, int64_t>(src, offset, arg.Data, count);
-    // The key of the platform, with a zero left in its place.
+    // The keys of the platform and of the OpenGL context, with zeros left in their places:
+    // Keys holds the platform, and the OpenGL context after it if the list names one.
     std::vector<cl_context_properties> properties = arg.GetElements<cl_context_properties>();
     for (size_t i = 1; i < properties.size(); i += 2) {
-      if (properties[i - 1] == CL_CONTEXT_PLATFORM) {
-        arg.Keys.assign(1, static_cast<GITSKey>(properties[i]));
-        properties[i] = 0;
-        std::memcpy(arg.Data.data() + i * sizeof(properties[i]), &properties[i],
-                    sizeof(properties[i]));
+      const size_t place = properties[i - 1] == CL_CONTEXT_PLATFORM ? 0
+                           : properties[i - 1] == CL_GL_CONTEXT_KHR ? 1
+                                                                    : SIZE_MAX;
+      if (place == SIZE_MAX) {
+        continue;
       }
+      if (arg.Keys.size() <= place) {
+        arg.Keys.resize(place + 1, 0);
+      }
+      arg.Keys[place] = static_cast<GITSKey>(properties[i]);
+      properties[i] = 0;
+      std::memcpy(arg.Data.data() + i * sizeof(properties[i]), &properties[i],
+                  sizeof(properties[i]));
     }
     break;
   }

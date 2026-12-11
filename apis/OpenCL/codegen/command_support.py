@@ -12,10 +12,10 @@
 # Capturing a command into a stream needs more than its C signature: how long each buffer
 # is, which pointers are outputs, how property lists end, which arguments are object handles
 # and what the command does with the objects. cl.xml carries none of that. The metadata
-# modules state it (pointer_metadata.py, handle_metadata.py, info_query_metadata.py), and
-# this module derives from them which commands are captured: a command is enabled once all
-# of its parameters and its return value are described. Nothing lists the enabled commands
-# by name.
+# modules state it (pointer_metadata.py, handle_metadata.py, info_query_metadata.py,
+# gl_object_metadata.py), and this module derives from them which commands are captured: a
+# command is enabled once all of its parameters and its return value are described. Nothing
+# lists the enabled commands by name.
 #
 # To enable a command, add the metadata it lacks; the summary of the generator says for
 # every command that is not enabled what that is. A command of an extension also needs its
@@ -24,6 +24,7 @@
 
 from dataclasses import dataclass
 
+from gl_object_metadata import GL_OBJECT_PARAMS, GlObjectParam, check_gl_object_metadata
 from handle_metadata import RETURN, HandleRole, check_handle_metadata, handle_roles
 from info_query_metadata import INFO_QUERIES, InfoValue, check_info_query_metadata
 from intermediates import Command, Registry, StrEnum, TypeCategory
@@ -43,6 +44,8 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
     'cl_intel_create_buffer_with_properties',
     'cl_intel_unified_shared_memory',
     'cl_khr_create_command_queue',
+    'cl_khr_gl_event',
+    'cl_khr_gl_sharing',
     'cl_khr_subgroups',
     'cl_khr_suggested_local_work_size',
 })
@@ -77,6 +80,8 @@ class ArgumentKind(StrEnum):
     # after it returned.
     POINTER = 'pointer'
     CUSTOM = 'custom'  # By a hand-written argument class.
+    # An object of OpenGL, by the key the OpenGL backend gave it (see gl_object_metadata.py).
+    GL_OBJECT = 'gl_object'
 
 
 class Unsupported(StrEnum):
@@ -97,10 +102,12 @@ class CapturedArgument:
     kind: ArgumentKind
     # VALUE: the type a stream holds the number in (see stream_type). HANDLE: the C type.
     # ARRAY: the type a stream holds an element in, uint8_t for what is declared void.
-    # HANDLE_ARRAY: the C type of an element. CUSTOM: the argument class.
+    # HANDLE_ARRAY: the C type of an element. CUSTOM: the argument class. GL_OBJECT: the C
+    # type.
     type: str | None = None
     pointer: PointerMetadata | None = None  # Pointer parameters only.
     role: HandleRole | None = None  # HANDLE, HANDLE_ARRAY only.
+    gl_object: GlObjectParam | None = None  # GL_OBJECT only.
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -153,7 +160,8 @@ def _capture(command: Command, registry: Registry, supported_extensions: frozens
              supported_commands: frozenset[str],
              pointer_params: dict[tuple[str, str], PointerMetadata] | None,
              roles: dict[tuple[str, str], HandleRole] | None,
-             info_queries: dict[str, dict[str, InfoValue]]) -> CommandCapture:
+             info_queries: dict[str, dict[str, InfoValue]],
+             gl_object_params: dict[tuple[str, str], GlObjectParam]) -> CommandCapture:
     unsupported: list[tuple[Unsupported, str]] = []
     if (not command.is_core and command.name not in supported_commands
             and not supported_extensions.intersection(command.extensions)):
@@ -168,7 +176,10 @@ def _capture(command: Command, registry: Registry, supported_extensions: frozens
             continue
         kind, type_name, role = None, None, None
         metadata = pointers.get(param.name)
-        if not param.is_pointer:
+        gl_object = gl_object_params.get((command.name, param.name))
+        if gl_object is not None:
+            kind, type_name = ArgumentKind.GL_OBJECT, param.type
+        elif not param.is_pointer:
             if registry.is_handle(param.base_type):
                 kind, type_name, role = ArgumentKind.HANDLE, param.type, handles[param.name]
             elif _is_number(param.base_type, registry):
@@ -206,7 +217,8 @@ def _capture(command: Command, registry: Registry, supported_extensions: frozens
             unsupported.append((Unsupported.TYPE, param.name))
         if kind is not None:
             arguments.append(CapturedArgument(name=param.name, kind=kind, type=type_name,
-                                              pointer=metadata, role=role))
+                                              pointer=metadata, role=role,
+                                              gl_object=gl_object))
 
     value = command.return_value
     return_value = None
@@ -244,6 +256,7 @@ def resolve_command_support(
     pointer_params: dict[tuple[str, str], PointerMetadata] | None = None,
     roles: dict[tuple[str, str], HandleRole] | None = None,
     info_queries: dict[str, dict[str, InfoValue]] | None = None,
+    gl_object_params: dict[tuple[str, str], GlObjectParam] | None = None,
 ) -> dict[str, CommandCapture]:
     """Derive how each of the intercepted `commands` is captured and set Command.enabled
     across the registry accordingly.
@@ -253,9 +266,12 @@ def resolve_command_support(
     """
     if info_queries is None:
         info_queries = INFO_QUERIES
+    if gl_object_params is None:
+        gl_object_params = GL_OBJECT_PARAMS
     check_pointer_metadata(registry, pointer_params)
     check_handle_metadata(registry, roles)
     check_info_query_metadata(registry, info_queries)
+    check_gl_object_metadata(registry, gl_object_params)
     unknown = sorted(supported_extensions - {e.name for e in registry.extensions})
     if unknown:
         raise ValueError(f'Supported extensions the OpenCL registry does not define: '
@@ -265,7 +281,8 @@ def resolve_command_support(
         raise ValueError(f'Supported commands the OpenCL registry does not define: '
                          f'{", ".join(unknown)}')
     capture = {command.name: _capture(command, registry, supported_extensions,
-                                      supported_commands, pointer_params, roles, info_queries)
+                                      supported_commands, pointer_params, roles, info_queries,
+                                      gl_object_params)
                for command in commands}
     for command in registry.commands:
         command.enabled = command.name in capture and capture[command.name].enabled
