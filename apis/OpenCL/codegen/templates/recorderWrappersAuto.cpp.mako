@@ -43,6 +43,7 @@ ${AUTO_GENERATED_HEADER}
 #include "commandsAuto.h"
 #include "handleArgumentUpdaters.h"
 #include "hostMemoryCheck.h"
+#include "imageQuery.h"
 #include "includeDirectories.h"
 #include "programBinaryCapture.h"
 #include "unsupportedCommand.h"

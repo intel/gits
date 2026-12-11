@@ -184,6 +184,18 @@ class PointerEntriesTest(MetadataTestCase):
             with self.assertRaises(PointerMetadataError, msg=metadata):
                 self.check('clEnqueueWriteBuffer', 'ptr', metadata)
 
+    def test_origin_of_an_image_names_a_memory_object(self):
+        self.check('clEnqueueWriteBuffer', 'ptr',
+                   pointer(IN, LengthSourceKind.FIXED_COUNT, count=3, image='buffer'))
+        for metadata in (
+                pointer(IN, LengthSourceKind.FIXED_COUNT, count=3, image='size'),
+                pointer(IN, LengthSourceKind.FIXED_COUNT, count=3, image='image'),
+                pointer(IN, LengthSourceKind.FIXED_COUNT, count=16, image='buffer'),
+                pointer(IN, LengthSourceKind.SIBLING_PARAM, length_param='size',
+                        image='buffer')):
+            with self.assertRaises(PointerMetadataError, msg=metadata):
+                self.check('clEnqueueWriteBuffer', 'ptr', metadata)
+
 
 class HandleRolesTest(MetadataTestCase):
     def resolve(self, name: str, roles=None):

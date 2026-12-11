@@ -39,6 +39,10 @@
 // the region it mapped before it unmaps it; a region mapped for reading only is not written
 // back.
 //
+// clEnqueueWriteImage and clEnqueueMapImage capture the mip level in the origin of a mipmapped
+// 2D image array or 3D image, as the generated wrappers of the other commands on images do
+// (ImageOriginCount).
+//
 // After a blocking call of clEnqueueMapBuffer, clEnqueueWriteImage, clEnqueueMapImage,
 // clEnqueueSVMMemcpy, clEnqueueMemcpyINTEL or clEnqueueSVMMap, the wrapper records where the
 // call returned, as the generated wrappers of blocking calls do (see WAITING_COMMANDS in
@@ -512,6 +516,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
         ptr != nullptr ? ImageRegionBytes(image, region, input_row_pitch, input_slice_pitch) : 0);
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_image);
+    command.m_origin.Capture(origin, ImageOriginCount(image));
     UpdateHandle(manager, command.m_event_wait_list);
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
@@ -558,6 +563,7 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
     command.m_Key = key;
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_image);
+    command.m_origin.Capture(origin, ImageOriginCount(image));
     UpdateHandle(manager, command.m_event_wait_list);
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);

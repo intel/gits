@@ -59,6 +59,7 @@ from generator_types import type_declaration
 from info_query_metadata import INFO_QUERIES, QUERY_PARAMS, InfoValueKind
 from intermediates import Platform, TypeCategory
 from intermediates_creator import load_registry
+from pointer_metadata import POINTER_PARAMS
 
 CL_XML_PATH = CODEGEN_DIR.parents[2] / 'third_party' / 'OpenCL-Docs' / 'xml' / 'cl.xml'
 
@@ -645,6 +646,37 @@ class RealRegistryTest(unittest.TestCase):
         color = next(a for a in self.capture['clEnqueueFillImage'].arguments
                      if a.name == 'fill_color')
         self.assertEqual(color.type, 'uint8_t')
+
+    def test_origins_of_images_get_the_mip_level(self):
+        origins = {
+            ('clEnqueueMapImage', 'origin'): 'image', ('clEnqueueReadImage', 'origin'): 'image',
+            ('clEnqueueWriteImage', 'origin'): 'image', ('clEnqueueFillImage', 'origin'): 'image',
+            ('clEnqueueCopyImage', 'src_origin'): 'src_image',
+            ('clEnqueueCopyImage', 'dst_origin'): 'dst_image',
+            ('clEnqueueCopyImageToBuffer', 'src_origin'): 'src_image',
+            ('clEnqueueCopyBufferToImage', 'dst_origin'): 'dst_image',
+        }
+        imaged = {key for key, metadata in POINTER_PARAMS.items() if metadata.image is not None}
+        self.assertEqual(imaged, set(origins))
+        custom = {'clEnqueueMapImage', 'clEnqueueWriteImage'}
+        for (command, name), image in origins.items():
+            with self.subTest(command=command, parameter=name):
+                self.assertEqual(POINTER_PARAMS[(command, name)].image, image)
+                argument = next(a for a in self.capture[command].arguments if a.name == name)
+                self.assertEqual((argument.kind, argument.pointer.count), (ArgumentKind.ARRAY, 3))
+                statement = f'command.m_{name}.Capture({name}, ImageOriginCount({image}));'
+                if command in custom:
+                    self.assertIn(command, CUSTOM_WRAPPER_COMMANDS)
+                    continue
+                before = wrapper_capture(self.registry.command(command),
+                                         self.capture[command]).before_call
+                self.assertIn(statement, before)
+                self.assertLess(before.index(f'UpdateHandle(manager, command.m_{image});'),
+                                before.index(statement))
+        # The regions and the rectangles of buffers keep three coordinates.
+        for key in (('clEnqueueCopyImage', 'region'), ('clEnqueueReadBufferRect', 'host_origin'),
+                    ('clEnqueueCopyBufferRect', 'src_origin')):
+            self.assertIsNone(POINTER_PARAMS[key].image, key)
 
     def test_commands_that_create_objects_from_simple_arguments_are_enabled(self):
         created = {

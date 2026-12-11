@@ -555,14 +555,16 @@ void clEnqueueFillBufferRunner::Run() {
 
 namespace {
 
-// The three coordinates of an origin or a region of the stream, 1 for those it lacks. False if
-// the stream holds none.
-bool Coordinates(const ArrayArgument<uint64_t>& arg, size_t (&coordinates)[3]) {
+// The coordinates of an origin or a region of the stream, zero for those it does not hold: an
+// origin of an image has room for four, of which the fourth is the mip level of a mipmapped 2D
+// image array or 3D image (ImageOriginCount). False if the stream holds fewer than three.
+template <size_t N>
+bool Coordinates(const ArrayArgument<uint64_t>& arg, size_t (&coordinates)[N]) {
   if (!arg.HasValue || arg.Data.size() < 3) {
     return false;
   }
-  for (size_t i = 0; i < 3; ++i) {
-    coordinates[i] = static_cast<size_t>(arg.Data[i]);
+  for (size_t i = 0; i < N; ++i) {
+    coordinates[i] = i < arg.Data.size() ? static_cast<size_t>(arg.Data[i]) : 0;
   }
   return true;
 }
@@ -631,7 +633,7 @@ void clEnqueueReadImageRunner::Run() {
     } else {
       ptr = SvmAddress(command.m_ptr.Value);
     }
-    size_t origin[3]{};
+    size_t origin[4]{};
     size_t region[3]{};
     command.m_Return.Value = g_DispatchTable.clEnqueueReadImage.load(std::memory_order_acquire)(
         command.m_command_queue.Value, command.m_image.Value, NonBlocking(blocking),
@@ -666,7 +668,7 @@ void clEnqueueWriteImageRunner::Run() {
   const cl_bool blocking = command.m_blocking_write.Value;
   cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
-    size_t origin[3]{};
+    size_t origin[4]{};
     size_t region[3]{};
     command.m_Return.Value = g_DispatchTable.clEnqueueWriteImage.load(std::memory_order_acquire)(
         command.m_command_queue.Value, command.m_image.Value, NonBlocking(blocking),
@@ -823,7 +825,7 @@ void clEnqueueMapImageRunner::Run() {
   cl_event own = nullptr;
   bool succeeded = false;
   if (manager.ExecuteCommands()) {
-    size_t origin[3]{};
+    size_t origin[4]{};
     size_t region[3]{};
     MappedRegion mappedRegion;
     mappedRegion.RecordedRowPitch = PitchOf(command.m_image_row_pitch);

@@ -131,6 +131,17 @@ void TestArrays(CoderTest& test) {
   written.Capture(numbers, 2);
   test.Check(name, "what a command wrote is captured",
              EncodeArgument(written) == Bytes(PRESENT, uint64_t{2}, cl_uint{7}, cl_uint{8}));
+  // The wrapper captures the origin of a region of a mipmapped 2D image array or 3D image
+  // again, with the mip level as the fourth coordinate (ImageOriginCount).
+  const size_t origin[] = {1, 2, 3, 1};
+  ArrayArgument<uint64_t> imageOrigin(origin, 3);
+  imageOrigin.Capture(origin, 4);
+  bool consumedAll = false;
+  const auto decodedOrigin =
+      DecodeArgument<ArrayArgument<uint64_t>>(EncodeArgument(imageOrigin), consumedAll);
+  test.Check(name, "an origin keeps its mip level",
+             consumedAll && decodedOrigin.HasValue &&
+                 decodedOrigin.Data == std::vector<uint64_t>{1, 2, 3, 1});
 
   const cl_event events[] = {reinterpret_cast<cl_event>(uintptr_t{0x10}),
                              reinterpret_cast<cl_event>(uintptr_t{0x20})};

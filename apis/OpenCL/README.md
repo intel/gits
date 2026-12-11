@@ -393,6 +393,12 @@ it is by default. Otherwise it forwards the calls and records nothing.
   (`common/dispatch/imageQuery.h`): the wrapper of `clEnqueueWriteImage` asks for it and copies
   the memory, the player asks for it to size the memory a read fills. A rectangle of a buffer
   (`clEnqueueReadBufferRect`, `clEnqueueWriteBufferRect`) needs only its own arguments.
+  Origins and regions have three coordinates, but for the origin of a region of a mipmapped 2D
+  image array or 3D image (`cl_khr_mipmap_image`), whose fourth coordinate is the mip level:
+  the wrappers ask the driver for the type of the image and its number of mip levels and
+  capture four coordinates then (`ImageOriginCount`), which the player passes as they are. An
+  image is mipmapped with more than one level: `num_mip_levels` 0 and 1 both create a single
+  level, of which the drivers read no fourth coordinate.
   `clEnqueueMapImage` is mapped like a buffer: the wrapper remembers the region, whose size
   comes from the pitches the driver returned, and the unmap of a region mapped for writing
   records it.

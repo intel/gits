@@ -366,6 +366,8 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
         if metadata is None or argument.kind == ArgumentKind.POINTER:
             continue
         if metadata.direction == PointerDirection.IN:
+            if metadata.image is not None:
+                before.append(f'{member}.Capture({name}, ImageOriginCount({metadata.image}));')
             if argument.kind == ArgumentKind.HANDLE_ARRAY:
                 before.append(f'UpdateHandle(manager, {member});')
             continue

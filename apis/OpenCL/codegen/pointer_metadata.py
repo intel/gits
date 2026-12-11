@@ -65,6 +65,10 @@ class PointerMetadata:
     count_param: str | None = None
     # FIXED_COUNT: the number of elements.
     count: int | None = None
+    # FIXED_COUNT, the origin of a region of an image: the parameter of the image. With
+    # cl_khr_mipmap_image the origin of a mipmapped 2D image array or 3D image has a fourth
+    # coordinate, the mip level, which the wrapper captures (ImageOriginCount).
+    image: str | None = None
     # IN SIBLING_PARAM: C++ condition on the parameters of the command under which it reads
     # through the pointer at all.
     condition: str | None = None
@@ -104,6 +108,10 @@ def _in_array(length_param: str, condition: str | None = None) -> PointerMetadat
 
 def _in_fixed(count: int) -> PointerMetadata:
     return _in(LengthSourceKind.FIXED_COUNT, count=count)
+
+
+def _image_origin(image: str) -> PointerMetadata:
+    return _in(LengthSourceKind.FIXED_COUNT, count=3, image=image)
 
 
 def _out_array(length_param: str, count_param: str) -> PointerMetadata:
@@ -208,11 +216,11 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     # The pitches of the mapped region, which the driver chooses.
     ('clEnqueueMapImage', 'image_row_pitch'): _out(LengthSourceKind.SINGLE_ELEMENT),
     ('clEnqueueMapImage', 'image_slice_pitch'): _out(LengthSourceKind.SINGLE_ELEMENT),
-    ('clEnqueueMapImage', 'origin'): _in_fixed(3),
+    ('clEnqueueMapImage', 'origin'): _image_origin('image'),
     ('clEnqueueMapImage', 'region'): _in_fixed(3),
-    ('clEnqueueReadImage', 'origin'): _in_fixed(3),
+    ('clEnqueueReadImage', 'origin'): _image_origin('image'),
     ('clEnqueueReadImage', 'region'): _in_fixed(3),
-    ('clEnqueueWriteImage', 'origin'): _in_fixed(3),
+    ('clEnqueueWriteImage', 'origin'): _image_origin('image'),
     ('clEnqueueWriteImage', 'region'): _in_fixed(3),
     ('clEnqueueReadBufferRect', 'buffer_origin'): _in_fixed(3),
     ('clEnqueueReadBufferRect', 'host_origin'): _in_fixed(3),
@@ -347,20 +355,21 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clGetSupportedImageFormats', 'image_formats'): _out_array('num_entries',
                                                                 'num_image_formats'),
     ('clGetSupportedImageFormats', 'num_image_formats'): _out(LengthSourceKind.SINGLE_ELEMENT),
-    # Origins and regions are three coordinates, whatever the dimension of the image.
-    ('clEnqueueCopyImage', 'src_origin'): _in_fixed(3),
-    ('clEnqueueCopyImage', 'dst_origin'): _in_fixed(3),
+    # Origins and regions are three coordinates, whatever the dimension of the image, but for
+    # the mip level in the origin of a mipmapped 2D image array or 3D image (_image_origin).
+    ('clEnqueueCopyImage', 'src_origin'): _image_origin('src_image'),
+    ('clEnqueueCopyImage', 'dst_origin'): _image_origin('dst_image'),
     ('clEnqueueCopyImage', 'region'): _in_fixed(3),
-    ('clEnqueueCopyImageToBuffer', 'src_origin'): _in_fixed(3),
+    ('clEnqueueCopyImageToBuffer', 'src_origin'): _image_origin('src_image'),
     ('clEnqueueCopyImageToBuffer', 'region'): _in_fixed(3),
-    ('clEnqueueCopyBufferToImage', 'dst_origin'): _in_fixed(3),
+    ('clEnqueueCopyBufferToImage', 'dst_origin'): _image_origin('dst_image'),
     ('clEnqueueCopyBufferToImage', 'region'): _in_fixed(3),
     ('clEnqueueCopyBufferRect', 'src_origin'): _in_fixed(3),
     ('clEnqueueCopyBufferRect', 'dst_origin'): _in_fixed(3),
     ('clEnqueueCopyBufferRect', 'region'): _in_fixed(3),
     # Four components of 32 bits, whatever the format of the image.
     ('clEnqueueFillImage', 'fill_color'): _in_fixed(16),
-    ('clEnqueueFillImage', 'origin'): _in_fixed(3),
+    ('clEnqueueFillImage', 'origin'): _image_origin('image'),
     ('clEnqueueFillImage', 'region'): _in_fixed(3),
 }
 
@@ -440,6 +449,14 @@ def _check_entry(command: Command, param: Parameter, metadata: PointerMetadata) 
                                        f'count, which is positive')
     elif metadata.count is not None:
         raise PointerMetadataError(f'{where}: only a fixed count pointer has a count')
+    if metadata.image is not None:
+        if metadata.kind != LengthSourceKind.FIXED_COUNT or metadata.count != 3:
+            raise PointerMetadataError(f'{where}: only an origin of three coordinates has an '
+                                       f'image')
+        image = command.param(metadata.image)
+        if image is None or image.type != 'cl_mem':
+            raise PointerMetadataError(f'{where}: image {metadata.image!r} is not a memory '
+                                       f'object parameter of {command.name}')
     counted = metadata.kind in (LengthSourceKind.SIBLING_PARAM, LengthSourceKind.INFO_QUERY)
     reported = counted and metadata.direction == PointerDirection.OUT and (
         metadata.kind == LengthSourceKind.INFO_QUERY or metadata.count_param is not None)
