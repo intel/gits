@@ -13,6 +13,8 @@ set_target_properties(OpenCL_codegen PROPERTIES FOLDER OpenCL)
 
 set(SCRIPTS_SRC
   command_exclusion.py
+  command_ids.json
+  command_ids.py
   command_routing.py
   command_support.py
   generator.py
@@ -20,10 +22,14 @@ set(SCRIPTS_SRC
   generator_dispatch.py
   generator_helpers.py
   generator_interceptor.py
+  generator_layer_interface.py
   generator_recorder.py
   generator_types.py
+  handle_metadata.py
+  info_query_metadata.py
   intermediates.py
   intermediates_creator.py
+  pointer_metadata.py
 )
 source_group("scripts" FILES ${SCRIPTS_SRC})
 
@@ -51,6 +57,16 @@ set(OPENCL_GENERATED_DISPATCH_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/dispatch/clDispatchAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/dispatch/clDispatchAuto.cpp
 )
+set(OPENCL_GENERATED_LAYER_INTERFACE_FILES
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandIdsAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandsAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.cpp
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.cpp
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/layerAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/tests/commandCodersTestAuto.cpp
+)
 set(OPENCL_GENERATED_RECORDER_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
 )
@@ -65,8 +81,8 @@ set(OPENCL_GENERATED_LAYER_FILES
 
 add_custom_command(
   OUTPUT ${STAMP_FILE} ${OPENCL_GENERATED_TYPES_FILES} ${OPENCL_GENERATED_DISPATCH_FILES}
-         ${OPENCL_GENERATED_RECORDER_FILES} ${OPENCL_GENERATED_INTERCEPTOR_FILES}
-         ${OPENCL_GENERATED_LAYER_FILES}
+         ${OPENCL_GENERATED_LAYER_INTERFACE_FILES} ${OPENCL_GENERATED_RECORDER_FILES}
+         ${OPENCL_GENERATED_INTERCEPTOR_FILES} ${OPENCL_GENERATED_LAYER_FILES}
   COMMAND ${CMAKE_COMMAND} -E echo "Running OpenCL code generation script..."
   COMMAND ${Python3_EXECUTABLE} ${OPENCL_SCRIPTS_DIR}/generator.py
           --xml ${CL_XML_PATH} ${SUPPLEMENTARY_XML_ARGS}

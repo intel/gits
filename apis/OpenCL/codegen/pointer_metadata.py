@@ -1,0 +1,250 @@
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+
+# What the pointer parameters of the OpenCL commands point to.
+#
+# cl.xml gives the C declaration of a parameter and nothing else. Capturing a call needs to
+# know, for every pointer, whether the command reads or writes through it and how much. This
+# module states it: for the parameters that follow a naming convention of the API by a rule,
+# for all others by an entry of POINTER_PARAMS. An entry takes precedence over the rules. A
+# pointer that neither describes is unresolved, and its command is not captured (see
+# command_support.py).
+
+from dataclasses import dataclass
+
+from intermediates import Command, Parameter, Registry, StrEnum
+
+
+class PointerDirection(StrEnum):
+    """Who writes what a pointer points to."""
+
+    IN = 'in'  # The application; the command reads it.
+    OUT = 'out'  # The command; the application reads it afterwards.
+
+
+class LengthSourceKind(StrEnum):
+    """How the number of elements behind a pointer is known."""
+
+    # Another parameter holds the count. For an OUT pointer that is the capacity the
+    # application offers; the count the command wrote comes through `count_param`.
+    SIBLING_PARAM = 'sibling_param'
+    SINGLE_ELEMENT = 'single_element'  # Exactly one element.
+    NULL_TERMINATED = 'null_terminated'  # A string, up to and including its terminator.
+    # Name and value pairs, up to and including the name zero that ends the list.
+    ZERO_TERMINATED_LIST = 'zero_terminated_list'
+    # The value of an information query: `length_param` bytes at most, of which the command
+    # reports through `count_param` how many it wrote (see info_query_metadata.py).
+    INFO_QUERY = 'info_query'
+    # Never read through: the value of the pointer itself is what the command gets.
+    OPAQUE = 'opaque'
+    CALLBACK = 'callback'  # A function of the application; handled like OPAQUE.
+    # A hand-written argument class captures it (see `argument`).
+    CUSTOM = 'custom'
+
+
+@dataclass(frozen=True, kw_only=True)
+class PointerMetadata:
+    """What one pointer parameter points to."""
+
+    direction: PointerDirection
+    kind: LengthSourceKind
+    # SIBLING_PARAM, INFO_QUERY: the parameter holding the count or the capacity.
+    length_param: str | None = None
+    # OUT SIBLING_PARAM, INFO_QUERY: the pointer parameter through which the command reports
+    # the count it wrote.
+    count_param: str | None = None
+    # IN SIBLING_PARAM: C++ condition on the parameters of the command under which it reads
+    # through the pointer at all.
+    condition: str | None = None
+    # OUT: the command writes through the pointer when it fails, too.
+    written_on_failure: bool = False
+    # CUSTOM: the argument class, and the parameters its constructor takes after the pointer.
+    argument: str | None = None
+    captured_with: tuple[str, ...] = ()
+    # CUSTOM: parameters the argument class captures the content of, which therefore get no
+    # argument of their own.
+    consumes: tuple[str, ...] = ()
+    # CUSTOM: the argument holds objects, which get their keys like any other.
+    handles: bool = False
+
+
+class PointerMetadataError(Exception):
+    """POINTER_PARAMS disagrees with the registry."""
+
+
+def _in(kind: LengthSourceKind, **kwargs) -> PointerMetadata:
+    return PointerMetadata(direction=PointerDirection.IN, kind=kind, **kwargs)
+
+
+def _out(kind: LengthSourceKind, **kwargs) -> PointerMetadata:
+    return PointerMetadata(direction=PointerDirection.OUT, kind=kind, **kwargs)
+
+
+def _in_array(length_param: str, condition: str | None = None) -> PointerMetadata:
+    return _in(LengthSourceKind.SIBLING_PARAM, length_param=length_param, condition=condition)
+
+
+def _out_array(length_param: str, count_param: str) -> PointerMetadata:
+    return _out(LengthSourceKind.SIBLING_PARAM, length_param=length_param,
+                count_param=count_param)
+
+
+_CONTEXT_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='ContextPropertiesArgument',
+                          handles=True)
+
+# Pointer parameters by (command, parameter).
+POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
+    ('clGetPlatformIDs', 'platforms'): _out_array('num_entries', 'num_platforms'),
+    ('clGetPlatformIDs', 'num_platforms'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clGetDeviceIDs', 'devices'): _out_array('num_entries', 'num_devices'),
+    ('clGetDeviceIDs', 'num_devices'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # A list of names and values in which the value of CL_CONTEXT_PLATFORM is a platform.
+    ('clCreateContext', 'properties'): _CONTEXT_PROPERTIES,
+    ('clCreateContext', 'devices'): _in_array('num_devices'),
+    ('clCreateContextFromType', 'properties'): _CONTEXT_PROPERTIES,
+    ('clCreateCommandQueueWithProperties', 'properties'):
+        _in(LengthSourceKind.ZERO_TERMINATED_LIST),
+    # Without one of these flags the command does not read the memory.
+    ('clCreateBuffer', 'host_ptr'): _in_array(
+        'size', condition='(flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0'),
+    # A string without a length, or with the length zero, ends at its terminator.
+    ('clCreateProgramWithSource', 'strings'): _in(
+        LengthSourceKind.CUSTOM, argument='ArrayOfArrays<char>',
+        captured_with=('count', 'lengths'), consumes=('lengths',)),
+    ('clBuildProgram', 'device_list'): _in_array('num_devices'),
+    ('clBuildProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clCreateKernel', 'kernel_name'): _in(LengthSourceKind.NULL_TERMINATED),
+    # The value of an argument, or the memory object or sampler passed as one: the command
+    # does not say which.
+    ('clSetKernelArg', 'arg_value'): _in(
+        LengthSourceKind.CUSTOM, argument='KernelArgValueArgument',
+        captured_with=('arg_size',)),
+    ('clEnqueueNDRangeKernel', 'global_work_offset'): _in_array('work_dim'),
+    ('clEnqueueNDRangeKernel', 'global_work_size'): _in_array('work_dim'),
+    ('clEnqueueNDRangeKernel', 'local_work_size'): _in_array('work_dim'),
+    ('clEnqueueWriteBuffer', 'ptr'): _in_array('size'),
+    # The command may fill the memory after it returned, so its content is not captured.
+    ('clEnqueueReadBuffer', 'ptr'): _out(LengthSourceKind.OPAQUE),
+    ('clWaitForEvents', 'event_list'): _in_array('num_events'),
+}
+
+
+def _rule(command: Command, param: Parameter, info_query_commands: frozenset[str],
+          ) -> PointerMetadata | None:
+    """Metadata of a parameter that follows a naming convention of the API, or None."""
+    if param.is_callback:
+        return _in(LengthSourceKind.CALLBACK)
+    index = command.params.index(param)
+    if (param.name == 'user_data' and param.type == 'void*' and index > 0
+            and command.params[index - 1].is_callback):
+        # Passed back to the callback unread.
+        return _in(LengthSourceKind.OPAQUE)
+    if param.name == 'errcode_ret' and param.type == 'cl_int*':
+        return _out(LengthSourceKind.SINGLE_ELEMENT, written_on_failure=True)
+    if (param.name == 'event_wait_list' and param.type == 'const cl_event*'
+            and command.param('num_events_in_wait_list') is not None):
+        return _in_array('num_events_in_wait_list')
+    if param.name == 'event' and param.type == 'cl_event*':
+        return _out(LengthSourceKind.SINGLE_ELEMENT)
+    if command.name in info_query_commands:
+        if param.name == 'param_value' and param.type == 'void*':
+            return _out(LengthSourceKind.INFO_QUERY, length_param='param_value_size',
+                        count_param='param_value_size_ret')
+        if param.name == 'param_value_size_ret' and param.type == 'size_t*':
+            return _out(LengthSourceKind.SINGLE_ELEMENT)
+    return None
+
+
+def pointer_metadata(command: Command, info_query_commands: frozenset[str],
+                     pointer_params: dict[tuple[str, str], PointerMetadata] | None = None,
+                     ) -> dict[str, PointerMetadata]:
+    """Metadata of the pointer parameters of `command` that have any, by parameter name.
+
+    `info_query_commands` are the commands whose information queries are described (see
+    info_query_metadata.py).
+    """
+    if pointer_params is None:
+        pointer_params = POINTER_PARAMS
+    resolved = {}
+    for param in command.params:
+        if not param.is_pointer:
+            continue
+        metadata = pointer_params.get((command.name, param.name))
+        if metadata is None:
+            metadata = _rule(command, param, info_query_commands)
+        if metadata is not None:
+            resolved[param.name] = metadata
+    return resolved
+
+
+def consumed_params(metadata: dict[str, PointerMetadata]) -> frozenset[str]:
+    """Parameters of a command that another parameter's argument captures."""
+    return frozenset(name for entry in metadata.values() for name in entry.consumes)
+
+
+def _check_entry(command: Command, param: Parameter, metadata: PointerMetadata) -> None:
+    where = f'{command.name}.{param.name}'
+    if not param.is_pointer:
+        raise PointerMetadataError(f'{where} is not a pointer')
+    if metadata.direction == PointerDirection.OUT and param.is_const:
+        raise PointerMetadataError(f'{where} points to const data, which no command writes')
+
+    def sibling(name: str | None, what: str, pointer: bool) -> None:
+        other = command.param(name) if name is not None else None
+        if other is None or other is param:
+            raise PointerMetadataError(f'{where}: {what} {name!r} is not another parameter of '
+                                       f'{command.name}')
+        if other.is_pointer != pointer:
+            raise PointerMetadataError(
+                f'{where}: {what} {name!r} must {"" if pointer else "not "}be a pointer')
+
+    counted = metadata.kind in (LengthSourceKind.SIBLING_PARAM, LengthSourceKind.INFO_QUERY)
+    reported = counted and (metadata.direction == PointerDirection.OUT)
+    if counted:
+        sibling(metadata.length_param, 'length parameter', pointer=False)
+    elif metadata.length_param is not None:
+        raise PointerMetadataError(f'{where}: a {metadata.kind} pointer has no length parameter')
+    if reported:
+        sibling(metadata.count_param, 'count parameter', pointer=True)
+    elif metadata.count_param is not None:
+        raise PointerMetadataError(f'{where}: only a command that writes an array reports a '
+                                   f'count')
+    if metadata.condition is not None and not (
+            metadata.kind == LengthSourceKind.SIBLING_PARAM
+            and metadata.direction == PointerDirection.IN):
+        raise PointerMetadataError(f'{where}: only an array the command reads has a condition')
+    if metadata.kind == LengthSourceKind.CUSTOM:
+        if not metadata.argument:
+            raise PointerMetadataError(f'{where}: a custom pointer names its argument class')
+        for name in metadata.captured_with:
+            if command.param(name) in (None, param):
+                raise PointerMetadataError(f'{where}: {name!r} is not another parameter of '
+                                           f'{command.name}')
+        if not set(metadata.consumes) <= set(metadata.captured_with):
+            raise PointerMetadataError(f'{where}: a consumed parameter must be captured with '
+                                       f'the pointer')
+    elif metadata.argument or metadata.captured_with or metadata.consumes or metadata.handles:
+        raise PointerMetadataError(f'{where}: only a custom pointer has an argument class')
+
+
+def check_pointer_metadata(
+    registry: Registry,
+    pointer_params: dict[tuple[str, str], PointerMetadata] | None = None,
+) -> None:
+    """Raise PointerMetadataError if an entry does not fit the command it is for."""
+    if pointer_params is None:
+        pointer_params = POINTER_PARAMS
+    commands = {command.name: command for command in registry.commands}
+    for (command_name, param_name), metadata in pointer_params.items():
+        command = commands.get(command_name)
+        if command is None:
+            raise PointerMetadataError(f'{command_name} is not a command of the registry')
+        param = command.param(param_name)
+        if param is None:
+            raise PointerMetadataError(f'{command_name} has no parameter {param_name!r}')
+        _check_entry(command, param, metadata)

@@ -1,0 +1,36 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+${AUTO_GENERATED_HEADER}
+
+// Identifiers of the OpenCL commands in a stream (see codegen/command_ids.py). Each
+// enabled command has the number its allocation table gave it; the numbers never change.
+
+#pragma once
+
+namespace gits::opencl {
+
+enum class CommandId {
+  // gits::stream::ApiId::ID_OPENCL * 0x10000
+  ID_META_BEGIN = ${f'0x{id_meta_begin:X}'},
+
+  // ID_META_BEGIN + 0x500
+  ID_CL_BEGIN = ${f'0x{id_cl_begin:X}'},
+% for name, command_id in command_ids.items():
+  ${name} = ${f'0x{command_id:X}'},
+% endfor
+% if supplementary_command_ids:
+
+  // ID_CL_BEGIN + 0x4000
+  ID_CL_SUPPLEMENTARY_BEGIN = ${f'0x{id_cl_supplementary_begin:X}'},
+% for name, command_id in supplementary_command_ids.items():
+  ${name} = ${f'0x{command_id:X}'},
+% endfor
+% endif
+};
+
+} // namespace gits::opencl

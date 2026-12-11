@@ -10,6 +10,7 @@
 # third_party/dependencies.yaml, merged with supplementary_cl.xml. Skipped when the
 # dependency has not been fetched.
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -26,8 +27,15 @@ from command_routing import (
     command_routes,
     object_parameter,
 )
-from command_support import apply_command_support
-from generator import SUPPLEMENTARY_XML_PATH, summary_lines
+from command_ids import command_id_name
+from command_support import (
+    STREAM_TYPES,
+    ArgumentKind,
+    Unsupported,
+    resolve_command_support,
+    stream_type,
+)
+from generator import COMMAND_IDS_PATH, SUPPLEMENTARY_XML_PATH, summary_lines
 from generator_dispatch import (
     check_thunk_local_names,
     unavailable_command_statements,
@@ -68,9 +76,9 @@ class RealRegistryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.registry = load_registry(CL_XML_PATH, [SUPPLEMENTARY_XML_PATH])
-        apply_command_support(cls.registry)
         cls.selection = select_commands(cls.registry)
         cls.commands = cls.selection.intercepted
+        cls.capture = resolve_command_support(cls.registry, cls.commands)
         cls.routes = command_routes(cls.commands, cls.registry)
 
     def test_every_command_has_a_source(self):
@@ -94,7 +102,8 @@ class RealRegistryTest(unittest.TestCase):
 
     def test_summary_adds_up(self):
         entry_points = layer_entry_points(self.selection)
-        lines = summary_lines(self.registry, self.selection, self.routes, entry_points)
+        lines = summary_lines(self.registry, self.selection, self.routes, entry_points,
+                              self.capture)
         self.assertIn(f'Excluded: 7 commands of {len(self.registry.commands)}.', lines)
         self.assertTrue(any(line.startswith(f'Recorder: {len(self.commands)} commands')
                             for line in lines))
@@ -102,6 +111,60 @@ class RealRegistryTest(unittest.TestCase):
                             for line in lines))
         self.assertTrue(any(line.startswith('Layer: 4 entry points exported')
                             for line in lines))
+
+    def test_metadata_fits_the_registry_and_enables_commands(self):
+        enabled = {name for name, entry in self.capture.items() if entry.enabled}
+        self.assertGreater(len(enabled), 40)
+        for name in ('clGetPlatformIDs', 'clGetDeviceInfo', 'clCreateContext', 'clCreateBuffer',
+                     'clCreateProgramWithSource', 'clBuildProgram', 'clSetKernelArg',
+                     'clEnqueueNDRangeKernel', 'clEnqueueReadBuffer', 'clFinish',
+                     'clReleaseMemObject'):
+            self.assertIn(name, enabled)
+        for command in self.registry.commands:
+            self.assertEqual(command.enabled, command.name in enabled, command.name)
+
+    def test_no_argument_has_a_type_whose_width_depends_on_the_process(self):
+        for name, entry in self.capture.items():
+            arguments = [*entry.arguments, *([entry.return_value] if entry.return_value else [])]
+            for argument in arguments:
+                if argument.kind in (ArgumentKind.VALUE, ArgumentKind.ARRAY):
+                    self.assertNotIn(self.registry.alias_chain(argument.type)[-1], STREAM_TYPES,
+                                     f'{name}: {argument.name}')
+
+        def types(name):
+            return {argument.name: argument.type for argument in self.capture[name].arguments}
+
+        self.assertEqual(types('clCreateBuffer')['size'], 'uint64_t')
+        self.assertEqual(types('clEnqueueNDRangeKernel')['global_work_size'], 'uint64_t')
+        self.assertEqual(types('clGetDeviceInfo')['param_value_size_ret'], 'uint64_t')
+        self.assertEqual(types('clCreateBuffer')['flags'], 'cl_mem_flags')
+        # Types declared from one of them follow it.
+        self.assertEqual(stream_type('cl_context_properties', self.registry), 'int64_t')
+        self.assertEqual(stream_type('cl_device_partition_property', self.registry), 'int64_t')
+
+    def test_only_core_commands_are_enabled(self):
+        for command in self.commands:
+            entry = self.capture[command.name]
+            if not command.is_core:
+                self.assertEqual(entry.unsupported[0][0], Unsupported.EXTENSION, command.name)
+
+    def test_what_a_command_lacks_is_stated(self):
+        def lacks(name):
+            return [reason for reason, _ in self.capture[name].unsupported]
+
+        self.assertEqual(lacks('clEnqueueMapBuffer'), [Unsupported.RETURN])
+        self.assertEqual(lacks('clCloneKernel'), [Unsupported.HANDLE])
+        self.assertIn(Unsupported.POINTER, lacks('clCreateImage'))
+        # The value of a query whose handle and pointer values are not described.
+        self.assertEqual(self.capture['clGetPipeInfo'].unsupported,
+                         ((Unsupported.POINTER, 'param_value'),
+                          (Unsupported.POINTER, 'param_value_size_ret')))
+
+    def test_every_enabled_command_has_an_identifier(self):
+        allocated = json.loads(COMMAND_IDS_PATH.read_text(encoding='utf-8'))['command_ids']
+        missing = [command.name for command in self.commands
+                   if command.enabled and command_id_name(command) not in allocated]
+        self.assertEqual(missing, [], 'Run the generator and commit command_ids.json.')
 
     def test_layer_entry_points_are_the_commands_of_its_extension(self):
         entry_points = {command.name for command in layer_entry_points(self.selection)}

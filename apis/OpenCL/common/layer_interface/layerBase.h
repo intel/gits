@@ -1,0 +1,38 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "command.h"
+
+#include <string>
+#include <utility>
+
+namespace gits::opencl {
+
+// Base of the generated Layer (layerAuto.h): the hooks that run for every command, whatever
+// its type. Layer adds a pair of hooks per command type, which call these by default.
+class LayerBase {
+public:
+  explicit LayerBase(std::string name) : m_Name(std::move(name)) {}
+  virtual ~LayerBase() = default;
+
+  const std::string& GetName() const {
+    return m_Name;
+  }
+
+  // Runs before the driver is called.
+  virtual void Pre(Command& /*command*/) {}
+  // Runs after the driver returned, when the command holds what the driver wrote.
+  virtual void Post(Command& /*command*/) {}
+
+private:
+  std::string m_Name;
+};
+
+} // namespace gits::opencl

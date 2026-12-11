@@ -19,7 +19,7 @@ sys.path.insert(0, str(CODEGEN_DIR))
 
 from command_exclusion import CommandSelection, select_commands
 from command_routing import CustomRoute, DriverKey, FirstHandle, command_routes
-from command_support import apply_command_support
+from command_support import CommandCapture, resolve_command_support
 from intermediates import Registry
 from intermediates_creator import build_registry
 
@@ -318,6 +318,36 @@ REGISTRY_WITH_LAYER_XML = REGISTRY_XML.replace("""    </commands>
         </extension>
 """)
 
+# The registry with core commands of the shapes that capture metadata describes: an
+# information query, and a command with a buffer, a wait list and an event.
+REGISTRY_WITH_CAPTURE_XML = REGISTRY_XML.replace("""    </commands>
+""", """        <command suffix="CL_API_SUFFIX__VERSION_2_0">
+            <proto><type>cl_int</type> <name>clGetContextInfo</name></proto>
+            <param><type>cl_context</type> <name>context</name></param>
+            <param><type>cl_uint</type> <name>param_name</name></param>
+            <param><type>size_t</type> <name>param_value_size</name></param>
+            <param><type>void</type>* <name>param_value</name></param>
+            <param><type>size_t</type>* <name>param_value_size_ret</name></param>
+        </command>
+        <command suffix="CL_API_SUFFIX__VERSION_2_0">
+            <proto><type>cl_int</type> <name>clEnqueueWriteBuffer</name></proto>
+            <param><type>cl_command_queue</type> <name>command_queue</name></param>
+            <param><type>cl_mem</type> <name>buffer</name></param>
+            <param><type>size_t</type> <name>size</name></param>
+            <param>const <type>void</type>* <name>ptr</name></param>
+            <param><type>cl_uint</type> <name>num_events_in_wait_list</name></param>
+            <param>const <type>cl_event</type>* <name>event_wait_list</name></param>
+            <param><type>cl_event</type>* <name>event</name></param>
+        </command>
+    </commands>
+""", 1).replace("""            <command name="clSVMAlloc"/>
+""", """            <command name="clSVMAlloc"/>
+            <command name="clGetContextInfo"/>
+            <command name="clEnqueueWriteBuffer"/>
+""").replace("""        <type category="define">typedef struct _cl_icd_dispatch""",
+             """        <type category="define">typedef struct _cl_event* <name>cl_event</name>;</type>
+        <type category="define">typedef struct _cl_icd_dispatch""")
+
 # Rules standing in for those of command_exclusion.py, command_routing.py and
 # generator_cl_layer.py, which name commands and extensions of the real registry.
 EXCLUDED_EXTENSIONS = {'cl_khr_egl_image': 'Left out for the test.'}
@@ -346,17 +376,14 @@ def parse_xml(xml_text: str = REGISTRY_XML) -> ET.Element:
     return ET.fromstring(xml_text)
 
 
-def build_test_registry(enabled_commands: frozenset[str] = frozenset(),
-                        supplementary_xml: str | None = None,
+def build_test_registry(supplementary_xml: str | None = None,
                         registry_xml: str = REGISTRY_XML) -> Registry:
     """Build the test registry, or the one of `registry_xml`, merged with
     `supplementary_xml` if given."""
     supplementary = []
     if supplementary_xml is not None:
         supplementary.append((SUPPLEMENTARY_NAME, parse_xml(supplementary_xml)))
-    registry = build_registry(parse_xml(registry_xml), supplementary)
-    apply_command_support(registry, enabled_commands)
-    return registry
+    return build_registry(parse_xml(registry_xml), supplementary)
 
 
 def select_test_commands(registry: Registry, with_layer: bool = False) -> CommandSelection:
@@ -366,6 +393,15 @@ def select_test_commands(registry: Registry, with_layer: bool = False) -> Comman
     if with_layer:
         excluded[LAYER_EXTENSION] = 'Entry points of the layer.'
     return select_commands(registry, excluded)
+
+
+def capture_test_commands(registry: Registry, selection: CommandSelection,
+                          **metadata) -> dict[str, CommandCapture]:
+    """Derive how the intercepted commands of a registry are captured, from the metadata
+    tables given and from no others."""
+    tables = {'supported_extensions': frozenset(), 'pointer_params': {}, 'roles': {},
+              'info_queries': {}}
+    return resolve_command_support(registry, selection.intercepted, **{**tables, **metadata})
 
 
 def route_test_commands(registry: Registry, selection: CommandSelection,

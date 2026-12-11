@@ -17,6 +17,7 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 | `codegen/`         | The code generator: Python modules, Mako templates, the supplementary registry and the generator tests. |
 | `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, and `contextProperties.h`, which finds the platform in a list of context properties. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
+| `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
 | `recorder/`        | The OpenCL recorder, a static library linked into the GITS recorder library (`gitsRecorder`). |
 | `interceptor/`     | The interceptor, an `OpenCL.dll` that an application loads in place of the real one. |
 | `layer/`           | The layer, a library that the real `OpenCL.dll` loads and passes the calls of the application through. |
@@ -163,14 +164,20 @@ Outputs:
 | ---------------------------------------- | -------- |
 | `common/types/clSupplementaryAuto.h`     | C declarations of what the supplementary registries add. |
 | `common/dispatch/clDispatchAuto.h/.cpp`  | The dispatch table, the resolution of real functions and the generated routes by driver. |
+| `common/layer_interface/commandIdsAuto.h` | The identifiers of the commands in a stream. |
+| `common/layer_interface/commandsAuto.h` | A class for each enabled command, holding its arguments. |
+| `common/layer_interface/commandCodersAuto.h/.cpp` | The layout of each enabled command in a stream. |
+| `common/layer_interface/commandSerializersAuto.h/.cpp` | The serializers that give a command to the stream writer. |
+| `common/layer_interface/layerAuto.h` | The layer interface: a function before and after each enabled command. |
+| `common/layer_interface/tests/commandCodersTestAuto.cpp` | The round trip of each enabled command through its coders. |
 | `recorder/recorderWrappersAuto.cpp`      | The recorder's wrappers and their lookup by name. |
 | `interceptor/interceptorAuto.cpp/.def`   | The interceptor's trampolines and its export list. |
 | `layer/layerDispatchAuto.h`              | The search for the members of the ICD dispatch table among the intercepted commands. |
 | `layer/layerAuto.def`                    | The export list of the layer: its entry points. |
 
 The generator prints a summary of what it covered: the number of commands, the excluded ones with
-the reason, what the recorder, the interceptor and the layer each get, and how the commands are
-routed.
+the reason, what the recorder, the interceptor and the layer each get, how the commands are
+routed, how many are enabled for capture and what the others lack.
 
 Run the generator tests from `codegen/`:
 
@@ -197,9 +204,27 @@ none.
   belong to the OpenCL library as a whole, and `DISPATCH_CUSTOM_COMMANDS` lists the commands
   whose driver cannot be told from their arguments; their routes are written by hand in
   `common/dispatch/clDispatchCustom.cpp`.
-- **Enabling for capture.** `codegen/command_support.py` is the one place that states which
-  commands GITS captures: add the name to `ENABLED_COMMANDS` together with the metadata its
-  capture needs. It lists none yet.
+- **Enabling for capture.** No list names the commands GITS captures.
+  `codegen/command_support.py` derives them: a command is enabled once all of its parameters
+  and its return value are described, and a command of an extension once its extension is in
+  `SUPPORTED_EXTENSIONS` as well. `cl.xml` gives C declarations only, so three modules state
+  the rest, by a rule for the parameters that follow a naming convention of the API and by an
+  entry for the others:
+    - `codegen/pointer_metadata.py`: whether a command reads or writes through a pointer, and
+      how much.
+    - `codegen/handle_metadata.py`: whether a command creates the object behind a handle, gets
+      one that exists, or looks it up, retains or releases it.
+    - `codegen/info_query_metadata.py`: the values of the information queries that are
+      handles, pointers or numbers as wide as a pointer, taken from the tables of the OpenCL
+      specification. Only the queries of a command listed there are captured.
+
+  To enable a command, add the metadata it lacks. The summary of the generator counts the
+  commands that are not enabled by what they lack.
+- **Command identifiers.** A stream identifies a command by a number. `codegen/command_ids.py`
+  gives a command its number when it is first enabled for capture and writes it to
+  `codegen/command_ids.json`, which is checked in. A number is never changed or given to another
+  command, also when its command is no longer enabled, because streams hold it. Commit the table
+  together with the change that enables a command.
 - **Adding a function the Khronos registry lacks.** Describe it in `codegen/supplementary_cl.xml`,
   following the rules in the comment at the top of that file: declare its types and constants
   before use, and require the command from an extension of the same file. The generator then
@@ -209,6 +234,46 @@ none.
 - **Hand-written wrappers.** `CUSTOM_WRAPPER_COMMANDS` in `codegen/generator_recorder.py` lists the
   commands whose wrappers are written by hand in `recorder/recorderWrappersCustom.cpp`. So far
   these are the two extension function lookups.
+
+## Commands in a stream
+
+`common/layer_interface/` holds what a stream contains of an enabled command. Nothing writes
+these commands into a stream yet.
+
+- **Command classes.** `commandsAuto.h` has one class per enabled command, derived from `Command`
+  in `command.h`, which carries the key of the command and the thread that called it. A class
+  has one member per parameter and `m_Return`. The types of the members are in `arguments.h`:
+  a value, a handle with its key, an array, an array of handles, an array of arrays, a pointer
+  kept as an address, and classes written by hand for the parameters a rule cannot describe.
+  The constructor copies what the command reads; what the command writes is captured after the
+  call.
+- **Handles.** A handle is an address that is valid only in the process that recorded it. A
+  stream holds the key of the object instead, a number that names one object throughout a
+  stream. Key 0 stands for a null handle.
+- **Layout.** `argumentCoders.h` and the generated `commandCodersAuto.cpp` define the bytes of a
+  command: its key, its thread and its members in the order of the class. A value is its own
+  bytes, a handle is its key, and everything a pointer leads to starts with a byte that says
+  whether the pointer was null, followed by the number of elements and the elements. Read
+  `argumentCoders.h` for the classes written by hand. `commandSerializersAuto.h` wraps the
+  encoding of a command for the stream writer.
+- **Widths.** A count takes 64 bits. So does every number whose type is as wide as a pointer:
+  `size_t`, `intptr_t`, `uintptr_t` and the types declared from them, such as
+  `cl_context_properties`. Its width in a stream does not depend on the process that recorded
+  it, unlike in the streams of the other APIs. `STREAM_TYPES` in `codegen/command_support.py`
+  gives the argument of such a parameter a type of 64 bits, and the coders of the classes
+  written by hand widen what they hold. That includes the values of the information queries
+  that `codegen/info_query_metadata.py` lists as sizes; the value of a query the OpenCL
+  specification does not describe, such as one of a vendor's extension, is held as the bytes
+  the driver wrote.
+- **Decoding.** A decoder takes the stream at its word, as the decoders of the other APIs do.
+  It refuses, with an exception, only what it could not hold: a content type it does not
+  know, and a count whose size in bytes does not fit.
+- **Layers.** `layerAuto.h` declares `Layer`, with a `Pre` and a `Post` function for each enabled
+  command, called before and after the driver.
+- **Test.** `OpenCL_command_coders_test` checks the layout: the bytes of each argument class
+  against bytes written out in the test, and for every enabled command that decoding what was
+  encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
+  the target and run the executable.
 
 ## Driver functions without a wrapper
 

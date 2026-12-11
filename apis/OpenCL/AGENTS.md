@@ -44,8 +44,8 @@ preserve.
 - The members of the ICD dispatch table are taken from `CL/cl_icd.h` by the compiler, through
   the generated `layer/layerDispatchAuto.h`. Do not list them by hand or by position.
 - Every intercepted command forwards to its real function, whether or not it is enabled for
-  capture. `Command.enabled`, set from `ENABLED_COMMANDS` in `codegen/command_support.py`, is the
-  only capture gate.
+  capture. `Command.enabled`, derived in `codegen/command_support.py` from the capture metadata,
+  is the only capture gate.
 - A call goes to the function of the driver that owns the object it is called with. Never fall
   back to the function of another driver; a call that selects no driver fails with an OpenCL
   error and a warning.
@@ -73,8 +73,19 @@ preserve.
 - The entry points of the layer are written by hand and named in `LAYER_ENTRY_POINTS` in
   `generator_cl_layer.py`. The generator stops if they are not exactly the commands of
   `cl_loader_layers`.
+- Enable a command by describing its parameters in `pointer_metadata.py`, `handle_metadata.py`
+  and `info_query_metadata.py`, never by listing its name. The metadata states facts of the
+  OpenCL specification: do not guess a length, a direction or what a command does with an
+  object. A command with a parameter nobody described stays not enabled.
+- `codegen/command_ids.json` holds the numbers that identify commands in a stream. The
+  generator appends to it; do not edit, reorder or remove its entries.
+- The classes in `common/layer_interface/arguments.h` and their coders in `argumentCoders.h`
+  define the bytes of a stream. Changing the members of a command or the layout of an argument
+  changes them; keep the class, its coders and `OpenCL_command_coders_test` in step. A handle
+  never goes into a stream as an address, only as the key of its object.
 - Run the generator tests in `codegen/tests` after changing the generator, the templates or a
-  registry, and add a test for what changed.
+  registry, and add a test for what changed. Run `OpenCL_command_coders_test` after changing
+  an argument class, a coder or the members of a command.
 
 
 

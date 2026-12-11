@@ -1,0 +1,348 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "argumentCoders.h"
+#include "arguments.h"
+#include "command.h"
+#include "commandSerializer.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <random>
+#include <vector>
+
+// Test data for the coders of the OpenCL commands and the comparison of what was decoded
+// with what was encoded. The test needs no OpenCL driver: it fills command objects with
+// reproducible pseudo-random arguments.
+
+namespace gits::opencl {
+
+// Whether a decoded argument holds what the stream keeps of the encoded one. A handle or
+// pointer of the process that encoded is not in the stream, so it does not come back.
+
+template <typename T>
+bool Equal(const Argument<T>& a, const Argument<T>& b) {
+  return std::memcmp(&a.Value, &b.Value, sizeof(T)) == 0;
+}
+
+template <typename T>
+bool Equal(const HandleArgument<T>& a, const HandleArgument<T>& b) {
+  return a.Key == b.Key && b.Value == T{};
+}
+
+template <typename T>
+bool Equal(const ArrayArgument<T>& a, const ArrayArgument<T>& b) {
+  return a.HasValue == b.HasValue && a.Data == b.Data;
+}
+
+template <typename T>
+bool Equal(const HandleArrayArgument<T>& a, const HandleArrayArgument<T>& b) {
+  return a.HasValue == b.HasValue && a.Key == b.Key && b.Value.size() == b.Key.size() &&
+         std::all_of(b.Value.begin(), b.Value.end(), [](T value) { return value == T{}; });
+}
+
+template <typename T>
+bool Equal(const ArrayOfArrays<T>& a, const ArrayOfArrays<T>& b) {
+  if (a.HasValue != b.HasValue || a.Value.size() != b.Value.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.Value.size(); ++i) {
+    if (!Equal(a.Value[i], b.Value[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The list `encoded` with a zero in the place of the platform, which is how a decoded
+// list holds it.
+inline std::vector<cl_context_properties> WithoutPlatform(
+    std::vector<cl_context_properties> encoded) {
+  for (size_t i = 1; i < encoded.size(); i += 2) {
+    if (encoded[i - 1] == CL_CONTEXT_PLATFORM) {
+      encoded[i] = 0;
+    }
+  }
+  return encoded;
+}
+
+inline bool Equal(const ContextPropertiesArgument& a, const ContextPropertiesArgument& b) {
+  return a.HasValue == b.HasValue && a.PlatformKey == b.PlatformKey &&
+         WithoutPlatform(a.Value) == b.Value && b.GetPlatform() == nullptr;
+}
+
+inline bool Equal(const InfoQueryArgument& a, const InfoQueryArgument& b) {
+  if (a.HasValue != b.HasValue || a.ContentType != b.ContentType) {
+    return false;
+  }
+  switch (a.ContentType) {
+  case InfoQueryArgument::Content::Data:
+    return a.Data == b.Data && b.Keys.empty();
+  case InfoQueryArgument::Content::Handles:
+    return a.Keys == b.Keys && b.Data.size() == b.Keys.size() * sizeof(void*);
+  case InfoQueryArgument::Content::ContextProperties: {
+    std::vector<cl_context_properties> encoded(a.Data.size() / sizeof(cl_context_properties));
+    std::vector<cl_context_properties> decoded(b.Data.size() / sizeof(cl_context_properties));
+    if (encoded.size() != decoded.size() || b.Data.size() % sizeof(cl_context_properties)) {
+      return false;
+    }
+    if (!encoded.empty()) {
+      std::memcpy(encoded.data(), a.Data.data(), encoded.size() * sizeof(encoded[0]));
+      std::memcpy(decoded.data(), b.Data.data(), decoded.size() * sizeof(decoded[0]));
+    }
+    return a.Keys == b.Keys && WithoutPlatform(encoded) == decoded;
+  }
+  case InfoQueryArgument::Content::Pointers:
+    return a.Data.size() == b.Data.size() && b.Keys.empty();
+  case InfoQueryArgument::Content::Sizes:
+  case InfoQueryArgument::Content::IntPtrs:
+    return a.Data == b.Data && b.Keys.empty();
+  }
+  return false;
+}
+
+inline bool Equal(const KernelArgValueArgument& a, const KernelArgValueArgument& b) {
+  if (a.HasValue != b.HasValue || a.ContentType != b.ContentType) {
+    return false;
+  }
+  if (a.ContentType == KernelArgValueArgument::Content::Data) {
+    return a.Data == b.Data && b.Key == 0;
+  }
+  return a.Key == b.Key;
+}
+
+class CoderTest {
+public:
+  explicit CoderTest(uint64_t seed) : m_Random(seed) {}
+
+  unsigned Failures() const {
+    return m_Failures;
+  }
+
+  void Check(const char* test, const char* what, bool passed) {
+    if (!passed) {
+      ++m_Failures;
+      std::cout << "FAILED " << test << ": " << what << std::endl;
+    }
+  }
+
+  uint64_t Next() {
+    return m_Random();
+  }
+
+  // Number of elements of an array: often none, sometimes many.
+  size_t Count() {
+    const uint64_t pick = Next() % 8;
+    return pick < 2 ? 0 : pick < 7 ? static_cast<size_t>(pick) : static_cast<size_t>(Next() % 300);
+  }
+
+  bool Present() {
+    return Next() % 4 != 0;
+  }
+
+  template <typename T>
+  T Number() {
+    T value{};
+    const uint64_t bits = Next();
+    std::memcpy(&value, &bits, std::min(sizeof(T), sizeof(bits)));
+    return value;
+  }
+
+  // A handle that is never null.
+  template <typename T>
+  T Handle() {
+    return reinterpret_cast<T>(static_cast<uintptr_t>(Next() | 1));
+  }
+
+  void Fill(Command& command) {
+    command.m_Key = Next();
+    command.m_ThreadId = Number<uint32_t>();
+  }
+
+  template <typename T>
+  void Fill(Argument<T>& arg) {
+    arg.Value = Number<T>();
+  }
+
+  template <typename T>
+  void Fill(HandleArgument<T>& arg) {
+    if (Present()) {
+      arg.Value = Handle<T>();
+      arg.Key = Next();
+    }
+  }
+
+  template <typename T>
+  void Fill(ArrayArgument<T>& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Data.resize(Count());
+      for (T& element : arg.Data) {
+        element = Number<T>();
+      }
+    }
+  }
+
+  template <typename T>
+  void Fill(HandleArrayArgument<T>& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      const size_t count = Count();
+      for (size_t i = 0; i < count; ++i) {
+        arg.Value.push_back(Handle<T>());
+        arg.Key.push_back(Next());
+      }
+    }
+  }
+
+  template <typename T>
+  void Fill(ArrayOfArrays<T>& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Value.resize(Count());
+      for (ArrayArgument<T>& element : arg.Value) {
+        Fill(element);
+      }
+    }
+  }
+
+  // Names and values with the terminating name, a platform among them or not.
+  std::vector<cl_context_properties> ContextProperties(GITSKey& platformKey) {
+    std::vector<cl_context_properties> properties;
+    const size_t count = Next() % 4;
+    const size_t platformIndex = Next() % 4;
+    for (size_t i = 0; i < count; ++i) {
+      if (i == platformIndex) {
+        properties.push_back(CL_CONTEXT_PLATFORM);
+        properties.push_back(static_cast<cl_context_properties>(Next() | 1));
+        platformKey = Next();
+      } else {
+        properties.push_back(CL_CONTEXT_INTEROP_USER_SYNC);
+        properties.push_back(static_cast<cl_context_properties>(Next() % 2));
+      }
+    }
+    properties.push_back(0);
+    return properties;
+  }
+
+  void Fill(ContextPropertiesArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Value = ContextProperties(arg.PlatformKey);
+    }
+  }
+
+  void Fill(InfoQueryArgument& arg) {
+    if (!Present()) {
+      return;
+    }
+    arg.HasValue = true;
+    arg.ContentType = static_cast<InfoQueryArgument::Content>(Next() % 6);
+    switch (arg.ContentType) {
+    case InfoQueryArgument::Content::Data:
+      arg.Data.resize(Count());
+      for (uint8_t& byte : arg.Data) {
+        byte = Number<uint8_t>();
+      }
+      break;
+    case InfoQueryArgument::Content::Pointers:
+    case InfoQueryArgument::Content::Sizes:
+    case InfoQueryArgument::Content::IntPtrs:
+      // Whole elements, each as wide as a pointer.
+      arg.Data.resize(Count() * sizeof(void*));
+      for (uint8_t& byte : arg.Data) {
+        byte = Number<uint8_t>();
+      }
+      break;
+    case InfoQueryArgument::Content::Handles: {
+      const size_t count = Count();
+      for (size_t i = 0; i < count; ++i) {
+        arg.Keys.push_back(Next());
+      }
+      arg.Data.resize(count * sizeof(void*));
+      for (uint8_t& byte : arg.Data) {
+        byte = Number<uint8_t>();
+      }
+      break;
+    }
+    case InfoQueryArgument::Content::ContextProperties: {
+      GITSKey platformKey = 0;
+      const std::vector<cl_context_properties> properties = ContextProperties(platformKey);
+      arg.Data.resize(properties.size() * sizeof(properties[0]));
+      std::memcpy(arg.Data.data(), properties.data(), arg.Data.size());
+      if (platformKey != 0) {
+        arg.Keys.push_back(platformKey);
+      }
+      break;
+    }
+    }
+  }
+
+  void Fill(KernelArgValueArgument& arg) {
+    if (!Present()) {
+      return;
+    }
+    arg.HasValue = true;
+    arg.ContentType = static_cast<KernelArgValueArgument::Content>(Next() % 3);
+    if (arg.ContentType == KernelArgValueArgument::Content::Data) {
+      arg.Data.resize(Count());
+    } else {
+      arg.Data.resize(sizeof(void*));
+      arg.Key = Next();
+    }
+    for (uint8_t& byte : arg.Data) {
+      byte = Number<uint8_t>();
+    }
+  }
+
+  // Encodes `command`, decodes the result into `decoded` and encodes that again. Checks
+  // the size, that no byte beyond it is written, that both encodings are the same, and
+  // that `serializer`, made from `command`, holds the same bytes under the identifier `id`.
+  template <typename CommandT>
+  void RoundTrip(const char* name,
+                 CommandId id,
+                 const CommandT& command,
+                 CommandT& decoded,
+                 const stream::CommandSerializer& serializer) {
+    constexpr char GUARD = 0x5A;
+    constexpr size_t GUARD_SIZE = 16;
+    const size_t size = static_cast<size_t>(GetSize(command));
+    std::vector<char> encoded(size + GUARD_SIZE, GUARD);
+    Encode(command, encoded.data());
+    Check(name, "bytes written beyond the size",
+          std::all_of(encoded.begin() + size, encoded.end(), [](char c) { return c == GUARD; }));
+
+    Decode(encoded.data(), decoded);
+    Check(name, "identifier", command.GetId() == id && decoded.GetId() == id);
+    Check(name, "key", decoded.m_Key == command.m_Key);
+    Check(name, "thread", decoded.m_ThreadId == command.m_ThreadId);
+
+    const size_t decodedSize = static_cast<size_t>(GetSize(decoded));
+    Check(name, "size of what was decoded", decodedSize == size);
+    std::vector<char> encodedAgain(decodedSize + GUARD_SIZE, GUARD);
+    Encode(decoded, encodedAgain.data());
+    Check(name, "second encoding differs", encodedAgain == encoded);
+
+    Check(name, "serializer",
+          serializer.Id() == static_cast<unsigned>(id) && serializer.Size() == size &&
+              (size == 0 || std::memcmp(serializer.Data(), encoded.data(), size) == 0));
+  }
+
+private:
+  std::mt19937_64 m_Random;
+  unsigned m_Failures{};
+};
+
+// Runs one round trip of every command enabled for capture and returns their number.
+unsigned RunCommandRoundTrips(CoderTest& test);
+
+} // namespace gits::opencl

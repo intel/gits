@@ -1,0 +1,139 @@
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+
+# Generates common/layer_interface: what the recorder, and later the player, share about
+# the commands of a stream. These are the command identifiers and, for every command
+# enabled for capture, its command class, the coders that lay it out in a stream, its
+# serializer and its hooks in a layer.
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from command_ids import (
+    ID_CL_BEGIN,
+    ID_CL_SUPPLEMENTARY_BEGIN,
+    ID_META_BEGIN,
+    command_id_name,
+)
+from command_support import ArgumentKind, CapturedArgument, CommandCapture
+from generator_helpers import enabled_commands, mako_write
+from handle_metadata import RETURN
+from intermediates import Command, Parameter
+from pointer_metadata import LengthSourceKind, PointerDirection
+
+
+@dataclass(frozen=True, kw_only=True)
+class Member:
+    """Member of a command class holding one argument of the command."""
+
+    name: str  # 'm_context', 'm_Return'.
+    type: str  # 'HandleArgument<cl_context>'.
+    # Arguments its constructor gets from the parameters of the command, or None for a
+    # member that is filled after the driver returned.
+    initializer: str | None
+    argument: CapturedArgument
+
+
+_MEMBER_TEMPLATES = {
+    ArgumentKind.VALUE: 'Argument<{}>',
+    ArgumentKind.HANDLE: 'HandleArgument<{}>',
+    ArgumentKind.ARRAY: 'ArrayArgument<{}>',
+    ArgumentKind.HANDLE_ARRAY: 'HandleArrayArgument<{}>',
+    ArgumentKind.INFO_QUERY: 'InfoQueryArgument',
+    ArgumentKind.POINTER: 'PointerArgument',
+    ArgumentKind.CUSTOM: '{}',
+}
+
+
+def member_name(argument_name: str) -> str:
+    """Name of the member for the parameter `argument_name`, or for RETURN."""
+    return 'm_Return' if argument_name == RETURN else f'm_{argument_name}'
+
+
+def _initializer(argument: CapturedArgument, param: Parameter) -> str | None:
+    name, metadata = argument.name, argument.pointer
+    if argument.kind in (ArgumentKind.VALUE, ArgumentKind.HANDLE):
+        return name
+    if argument.kind == ArgumentKind.POINTER:
+        return f'reinterpret_cast<uintptr_t>({name})'
+    if argument.kind == ArgumentKind.CUSTOM:
+        return ', '.join([name, *metadata.captured_with])
+    if argument.kind == ArgumentKind.INFO_QUERY or metadata.direction == PointerDirection.OUT:
+        return None
+    pointer = name
+    if param.base_type == 'void':
+        pointer = f'static_cast<const {argument.type}*>({name})'
+    if metadata.condition is not None:
+        pointer = f'({metadata.condition}) ? {pointer} : nullptr'
+    length = {
+        LengthSourceKind.SIBLING_PARAM: metadata.length_param,
+        LengthSourceKind.SINGLE_ELEMENT: '1',
+        LengthSourceKind.NULL_TERMINATED: 'NullTerminated',
+        LengthSourceKind.ZERO_TERMINATED_LIST: 'ZeroTerminatedList',
+    }[metadata.kind]
+    return f'{pointer}, {length}'
+
+
+def command_members(command: Command, capture: CommandCapture) -> list[Member]:
+    """Members of the class of an enabled `command`: its arguments in parameter order,
+    then its return value."""
+    def member(argument: CapturedArgument, initializer: str | None) -> Member:
+        return Member(name=member_name(argument.name),
+                      type=_MEMBER_TEMPLATES[argument.kind].format(argument.type),
+                      initializer=initializer, argument=argument)
+
+    members = [member(argument, _initializer(argument, command.param(argument.name)))
+               for argument in capture.arguments]
+    if capture.return_value is not None:
+        members.append(member(capture.return_value, None))
+    return members
+
+
+def constructor_params(command: Command, capture: CommandCapture) -> list[Parameter]:
+    """Parameters of `command` the constructor of its class takes: those it reads when the
+    command is called. What the command writes is captured after the driver returned."""
+    needed = set()
+    for member in command_members(command, capture):
+        if member.initializer is not None:
+            needed.update(re.findall(r'[A-Za-z_]\w*', member.initializer))
+    return [param for param in command.params if param.name in needed]
+
+
+def generate_layer_interface_files(commands: list[Command], capture: dict[str, CommandCapture],
+                                   command_ids: dict[str, int],
+                                   supplementary_command_ids: dict[str, int],
+                                   output_dir: Path) -> None:
+    """Generate the files of common/layer_interface.
+
+    `capture` says how the intercepted `commands` are captured (see command_support.py).
+    `command_ids` and `supplementary_command_ids` are the identifiers of the two
+    allocation tables (see command_ids.py).
+    """
+    layer_interface_dir = output_dir / 'common' / 'layer_interface'
+    mako_write('commandIdsAuto.h.mako', layer_interface_dir / 'commandIdsAuto.h',
+               command_ids=command_ids,
+               supplementary_command_ids=supplementary_command_ids,
+               id_meta_begin=ID_META_BEGIN,
+               id_cl_begin=ID_CL_BEGIN,
+               id_cl_supplementary_begin=ID_CL_SUPPLEMENTARY_BEGIN)
+    enabled = enabled_commands(commands)
+    objects = {
+        'commands': enabled,
+        'members': {command.name: command_members(command, capture[command.name])
+                    for command in enabled},
+        'constructor_params': {
+            command.name: constructor_params(command, capture[command.name])
+            for command in enabled},
+        'command_id_name': command_id_name,
+    }
+    for name in ('commandsAuto.h', 'commandCodersAuto.h', 'commandCodersAuto.cpp',
+                 'commandSerializersAuto.h', 'commandSerializersAuto.cpp', 'layerAuto.h'):
+        mako_write(f'{name}.mako', layer_interface_dir / name, **objects)
+    mako_write('commandCodersTestAuto.cpp.mako',
+               layer_interface_dir / 'tests' / 'commandCodersTestAuto.cpp', **objects)

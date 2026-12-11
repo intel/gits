@@ -19,6 +19,7 @@ from registry_fixture import (
     SUPPLEMENTARY_WITH_TOKENS_XML,
     SUPPLEMENTARY_XML,
     build_test_registry,
+    capture_test_commands,
     route_test_commands,
     select_test_commands,
 )
@@ -467,7 +468,7 @@ class CustomRouteFilesTest(unittest.TestCase):
         self.assertIn('Routing: 14 commands routed by the driver of an object (1 through a '
                       'hand-written rule, 2 by a hand-written function), 3 of the OpenCL '
                       'library as a whole.',
-                      summary_lines(self.registry, self.selection, self.routes, []))
+                      summary_lines(self.registry, self.selection, self.routes, [], {}))
 
 
 class LayerFilesTest(unittest.TestCase):
@@ -570,7 +571,8 @@ class LayerFilesTest(unittest.TestCase):
             layer_entry_points(selection, LAYER_EXTENSION, LAYER_ENTRY_POINTS)
 
     def test_summary_reports_the_layer(self):
-        lines = summary_lines(self.registry, self.selection, self.routes, self.entry_points)
+        lines = summary_lines(self.registry, self.selection, self.routes, self.entry_points,
+                              {})
         self.assertIn('Excluded: 3 commands of 18.', lines)
         self.assertIn('Interceptor: 15 trampolines, 14 exported on Windows.', lines)
         self.assertIn('Layer: 2 entry points exported, written by hand; 15 commands matched '
@@ -579,7 +581,7 @@ class LayerFilesTest(unittest.TestCase):
 
     def test_summary_rejects_entry_points_that_are_not_excluded(self):
         with self.assertRaisesRegex(ValueError, 'not among the excluded commands'):
-            summary_lines(self.registry, self.selection, self.routes, self.commands[:1])
+            summary_lines(self.registry, self.selection, self.routes, self.commands[:1], {})
 
 
 class SummaryTest(unittest.TestCase):
@@ -588,7 +590,8 @@ class SummaryTest(unittest.TestCase):
         cls.registry = build_test_registry(supplementary_xml=SUPPLEMENTARY_XML)
         cls.selection = select_test_commands(cls.registry)
         cls.routes = route_test_commands(cls.registry, cls.selection)
-        cls.lines = summary_lines(cls.registry, cls.selection, cls.routes, [])
+        cls.capture = capture_test_commands(cls.registry, cls.selection)
+        cls.lines = summary_lines(cls.registry, cls.selection, cls.routes, [], cls.capture)
 
     def test_registries_are_counted_apart(self):
         self.assertEqual(self.lines[0],
@@ -614,13 +617,19 @@ class SummaryTest(unittest.TestCase):
         self.assertIn('Routing: 12 commands routed by the driver of an object (1 through a '
                       'hand-written rule, 0 by a hand-written function), 3 of the OpenCL '
                       'library as a whole.', self.lines)
-        self.assertEqual(self.lines[-1],
-                         'Capture: 0 of 15 commands enabled (see command_support.py).')
+
+    def test_commands_that_are_not_captured_are_counted_by_what_they_lack(self):
+        self.assertEqual(self.lines[-4:], [
+            'Capture: 2 of 15 commands enabled (see command_support.py).',
+            '  Not enabled: 6 commands of extensions that are not supported.',
+            '  Not enabled: 6 commands with a pointer parameter that has no metadata.',
+            '  Not enabled: 1 command with a return value that is not captured.',
+        ])
 
     def test_commands_that_do_not_add_up_are_rejected(self):
         selection = replace(self.selection, intercepted=self.selection.intercepted[1:])
         with self.assertRaisesRegex(ValueError, 'do not add up'):
-            summary_lines(self.registry, selection, self.routes, [])
+            summary_lines(self.registry, selection, self.routes, [], self.capture)
 
 
 if __name__ == '__main__':

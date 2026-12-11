@@ -17,11 +17,14 @@ from collections import Counter
 from pathlib import Path
 
 from command_exclusion import CommandSelection, select_commands
+from command_ids import allocate_command_ids
 from command_routing import CustomRoute, DriverKey, command_routes
-from command_support import apply_command_support
+from command_support import CommandCapture, not_enabled_by_reason, resolve_command_support
 from generator_cl_layer import generate_cl_layer_files, layer_entry_points
 from generator_dispatch import generate_dispatch_files
+from generator_helpers import enabled_commands
 from generator_interceptor import generate_interceptor_files, windows_export_commands
+from generator_layer_interface import generate_layer_interface_files
 from generator_recorder import generate_recorder_files, generated_wrapper_commands
 from generator_types import generate_types_files
 from intermediates import Command, Platform, Registry
@@ -29,6 +32,8 @@ from intermediates_creator import load_registry
 
 # Registry of what cl.xml lacks, merged with it on every run.
 SUPPLEMENTARY_XML_PATH = Path(__file__).resolve().parent / 'supplementary_cl.xml'
+# Allocation table of the identifiers of the commands of cl.xml and supplementary_cl.xml.
+COMMAND_IDS_PATH = Path(__file__).resolve().parent / 'command_ids.json'
 
 
 def _count(number: int, noun: str) -> str:
@@ -48,9 +53,11 @@ def _route_kind(route: DriverKey | CustomRoute | None) -> str:
 
 def summary_lines(registry: Registry, selection: CommandSelection,
                   routes: dict[str, DriverKey | CustomRoute | None],
-                  entry_points: list[Command]) -> list[str]:
+                  entry_points: list[Command],
+                  capture: dict[str, CommandCapture]) -> list[str]:
     """Report what the registries contain and how much of it the generated code covers.
-    `entry_points` are the entry points of the layer."""
+    `entry_points` are the entry points of the layer, `capture` says how the intercepted
+    commands are captured."""
     khronos = [c for c in registry.commands if c.supplementary is None]
     core = [c for c in khronos if c.is_core]
     extensions = [e for e in registry.extensions if e.supplementary is None]
@@ -109,9 +116,11 @@ def summary_lines(registry: Registry, selection: CommandSelection,
                  f'hand-written function), {kinds["library"]} of the OpenCL library as a '
                  f'whole.')
 
-    enabled = [c for c in intercepted if c.enabled]
+    enabled = enabled_commands(intercepted)
     lines.append(f'Capture: {len(enabled)} of {_count(len(intercepted), "command")} enabled '
                  f'(see command_support.py).')
+    for reason, names in not_enabled_by_reason(capture).items():
+        lines.append(f'  Not enabled: {_count(len(names), "command")} {reason}.')
     return lines
 
 
@@ -121,6 +130,9 @@ def main() -> None:
     parser.add_argument('--supplementary-xml', type=Path, action='append', default=[],
                         help=f'Path to a further supplementary registry to merge, besides '
                              f'{SUPPLEMENTARY_XML_PATH.name}. Can be repeated.')
+    parser.add_argument('--supplementary-command-ids', type=Path,
+                        help='Path to the allocation table of the identifiers of the '
+                             'commands of the registries given with --supplementary-xml.')
     parser.add_argument('--output', type=Path, required=True,
                         help='Directory to output generated files (the OpenCL API folder).')
     args = parser.parse_args()
@@ -129,9 +141,13 @@ def main() -> None:
     supplementary_paths = [SUPPLEMENTARY_XML_PATH,
                            *(path.absolute() for path in args.supplementary_xml)]
     registry = load_registry(args.xml.absolute(), supplementary_paths)
-    apply_command_support(registry)
     selection = select_commands(registry)
+    capture = resolve_command_support(registry, selection.intercepted)
     routes = command_routes(selection.intercepted, registry)
+    command_ids, supplementary_command_ids = allocate_command_ids(
+        selection.intercepted, frozenset(path.name for path in args.supplementary_xml),
+        COMMAND_IDS_PATH,
+        args.supplementary_command_ids.absolute() if args.supplementary_command_ids else None)
 
     generate_types_files(registry, output_dir)
     generate_dispatch_files(registry, selection.intercepted, routes, output_dir)
@@ -139,7 +155,9 @@ def main() -> None:
     generate_interceptor_files(selection.intercepted, output_dir)
     entry_points = layer_entry_points(selection)
     generate_cl_layer_files(selection.intercepted, entry_points, output_dir)
-    print('\n'.join(summary_lines(registry, selection, routes, entry_points)))
+    generate_layer_interface_files(selection.intercepted, capture, command_ids,
+                                   supplementary_command_ids, output_dir)
+    print('\n'.join(summary_lines(registry, selection, routes, entry_points, capture)))
 
 
 if __name__ == '__main__':

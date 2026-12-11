@@ -36,6 +36,11 @@ _TEMPLATE_LOOKUP = mako.lookup.TemplateLookup(
 )
 
 
+def enabled_commands(commands: list[Command]) -> list[Command]:
+    """Return those of `commands` that are enabled for capture, keeping their order."""
+    return [command for command in commands if command.enabled]
+
+
 def param_declarations(command: Command) -> str:
     """Parameter list of a function definition: 'cl_context context, cl_int* errcode_ret'."""
     return ', '.join(param.declaration for param in command.params)

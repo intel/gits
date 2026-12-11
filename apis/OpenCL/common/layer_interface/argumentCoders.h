@@ -1,0 +1,487 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "arguments.h"
+
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+// How the arguments of a command are laid out in a stream. For every argument class
+// GetSize gives the number of bytes Encode writes, and Decode reads what Encode wrote.
+//
+// An argument that stands for a pointer starts with a byte that says whether the pointer
+// was null; nothing follows it then. A count is 64 bits wide.
+//
+// So is every number whose type is as wide as a pointer - size_t, intptr_t, uintptr_t and
+// the types declared from them, such as cl_context_properties: its width in a stream does
+// not depend on the process that recorded it. The generators give the argument of such a
+// number a type of 64 bits (codegen/command_support.py); the hand-written argument
+// classes hold what the application or the driver passed, and their coders widen it.
+//
+// A decoder takes the stream at its word, as those of the other APIs do. It only refuses
+// what it could not hold: a content type it does not know, and a count whose size in bytes
+// does not fit a size_t.
+
+namespace gits::opencl {
+
+template <typename T>
+uint64_t GetSize(const T& arg) {
+  return sizeof(arg);
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const T& arg) {
+  std::memcpy(dest + offset, &arg, sizeof(T));
+  offset += sizeof(T);
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, T& arg) {
+  std::memcpy(&arg, src + offset, sizeof(T));
+  offset += sizeof(T);
+}
+
+// Elements of an array, without their count.
+template <typename T>
+void EncodeElements(char* dest, uint64_t& offset, const std::vector<T>& elements) {
+  if (!elements.empty()) {
+    std::memcpy(dest + offset, elements.data(), elements.size() * sizeof(T));
+    offset += elements.size() * sizeof(T);
+  }
+}
+
+template <typename T>
+void DecodeElements(const char* src, uint64_t& offset, std::vector<T>& elements, uint64_t count) {
+  elements.resize(static_cast<size_t>(count));
+  if (count > 0) {
+    std::memcpy(elements.data(), src + offset, elements.size() * sizeof(T));
+    offset += count * sizeof(T);
+  }
+}
+
+// The byte that says whether a pointer had a value.
+inline void EncodeHasValue(char* dest, uint64_t& offset, bool hasValue) {
+  Encode(dest, offset, static_cast<uint8_t>(hasValue ? 1 : 0));
+}
+
+inline bool DecodeHasValue(const char* src, uint64_t& offset) {
+  uint8_t hasValue{};
+  Decode(src, offset, hasValue);
+  return hasValue != 0;
+}
+
+// The byte that says in which form an argument holds its value: one of the values of the
+// enumeration ContentT, of which `last` is the greatest. `what` names the argument.
+template <typename ContentT>
+ContentT DecodeContentType(const char* src, uint64_t& offset, ContentT last, const char* what) {
+  uint8_t contentType{};
+  Decode(src, offset, contentType);
+  if (contentType > static_cast<uint8_t>(last)) {
+    throw std::runtime_error("OpenCL stream: " + std::string(what) + " has the content type " +
+                             std::to_string(contentType) + ", which is not known.");
+  }
+  return static_cast<ContentT>(contentType);
+}
+
+// The number of bytes `count` elements of `elementSize` bytes take.
+inline size_t ElementBytes(uint64_t count, size_t elementSize) {
+  if (count > std::numeric_limits<size_t>::max() / elementSize) {
+    throw std::runtime_error("OpenCL stream: an argument has " + std::to_string(count) +
+                             " elements, more than fit into memory.");
+  }
+  return static_cast<size_t>(count) * elementSize;
+}
+
+// Argument: the value.
+
+template <typename T>
+uint64_t GetSize(const Argument<T>& arg) {
+  return sizeof(arg.Value);
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const Argument<T>& arg) {
+  Encode(dest, offset, arg.Value);
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, Argument<T>& arg) {
+  Decode(src, offset, arg.Value);
+}
+
+// HandleArgument: the key.
+
+template <typename T>
+uint64_t GetSize(const HandleArgument<T>& arg) {
+  return sizeof(arg.Key);
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const HandleArgument<T>& arg) {
+  Encode(dest, offset, arg.Key);
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, HandleArgument<T>& arg) {
+  Decode(src, offset, arg.Key);
+}
+
+// ArrayArgument: the count, then the elements.
+
+template <typename T>
+uint64_t GetSize(const ArrayArgument<T>& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint64_t) + static_cast<uint64_t>(arg.Data.size()) * sizeof(T);
+  }
+  return size;
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const ArrayArgument<T>& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
+  EncodeElements(dest, offset, arg.Data);
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, ArrayArgument<T>& arg) {
+  arg.Data.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t count{};
+  Decode(src, offset, count);
+  DecodeElements(src, offset, arg.Data, count);
+}
+
+// HandleArrayArgument: the count, then the keys.
+
+template <typename T>
+uint64_t GetSize(const HandleArrayArgument<T>& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint64_t) + static_cast<uint64_t>(arg.Key.size()) * sizeof(GITSKey);
+  }
+  return size;
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const HandleArrayArgument<T>& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint64_t>(arg.Key.size()));
+  EncodeElements(dest, offset, arg.Key);
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, HandleArrayArgument<T>& arg) {
+  arg.Key.clear();
+  arg.Value.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t count{};
+  Decode(src, offset, count);
+  DecodeElements(src, offset, arg.Key, count);
+  arg.Value.assign(static_cast<size_t>(count), T{});
+}
+
+// ArrayOfArrays: the count, then each array as an ArrayArgument.
+
+template <typename T>
+uint64_t GetSize(const ArrayOfArrays<T>& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint64_t);
+    for (const ArrayArgument<T>& element : arg.Value) {
+      size += GetSize(element);
+    }
+  }
+  return size;
+}
+
+template <typename T>
+void Encode(char* dest, uint64_t& offset, const ArrayOfArrays<T>& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint64_t>(arg.Value.size()));
+  for (const ArrayArgument<T>& element : arg.Value) {
+    Encode(dest, offset, element);
+  }
+}
+
+template <typename T>
+void Decode(const char* src, uint64_t& offset, ArrayOfArrays<T>& arg) {
+  arg.Value.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t count{};
+  Decode(src, offset, count);
+  arg.Value.resize(static_cast<size_t>(count));
+  for (ArrayArgument<T>& element : arg.Value) {
+    Decode(src, offset, element);
+  }
+}
+
+// The count, then the names and values in 64 bits each, with `platformKey` in the place of
+// the platform.
+inline void EncodeContextProperties(char* dest,
+                                    uint64_t& offset,
+                                    const std::vector<cl_context_properties>& properties,
+                                    GITSKey platformKey) {
+  Encode(dest, offset, static_cast<uint64_t>(properties.size()));
+  for (size_t i = 0; i < properties.size(); ++i) {
+    const bool isPlatform = IsContextPlatformValue(properties.data(), i);
+    Encode(dest, offset,
+           isPlatform ? static_cast<int64_t>(platformKey) : static_cast<int64_t>(properties[i]));
+  }
+}
+
+// ContextPropertiesArgument: as EncodeContextProperties writes them, with PlatformKey.
+
+inline uint64_t GetSize(const ContextPropertiesArgument& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint64_t) + static_cast<uint64_t>(arg.Value.size()) * sizeof(int64_t);
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ContextPropertiesArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  EncodeContextProperties(dest, offset, arg.Value, arg.PlatformKey);
+}
+
+inline void Decode(const char* src, uint64_t& offset, ContextPropertiesArgument& arg) {
+  arg.Value.clear();
+  arg.PlatformKey = 0;
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  uint64_t count{};
+  Decode(src, offset, count);
+  arg.Value.resize(static_cast<size_t>(count));
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    int64_t element{};
+    Decode(src, offset, element);
+    if (IsContextPlatformValue(arg.Value.data(), i)) {
+      arg.PlatformKey = static_cast<GITSKey>(element);
+      element = 0;
+    }
+    arg.Value[i] = static_cast<cl_context_properties>(element);
+  }
+}
+
+// InfoQueryArgument: the content type and a count, then
+//   Data: that many bytes,
+//   Handles: that many keys,
+//   ContextProperties: that many names and values, as in a ContextPropertiesArgument,
+//   Pointers: nothing; the count is the number of pointers the command wrote,
+//   Sizes, IntPtrs: that many numbers in 64 bits each.
+
+// The numbers of the type T in `bytes`, each as a StreamT.
+template <typename T, typename StreamT>
+void EncodeElementsAs(char* dest, uint64_t& offset, const std::vector<uint8_t>& bytes) {
+  for (size_t i = 0; i + sizeof(T) <= bytes.size(); i += sizeof(T)) {
+    T element{};
+    std::memcpy(&element, bytes.data() + i, sizeof(T));
+    Encode(dest, offset, static_cast<StreamT>(element));
+  }
+}
+
+template <typename T, typename StreamT>
+void DecodeElementsAs(const char* src,
+                      uint64_t& offset,
+                      std::vector<uint8_t>& bytes,
+                      uint64_t count) {
+  bytes.resize(ElementBytes(count, sizeof(T)));
+  for (size_t i = 0; i < bytes.size(); i += sizeof(T)) {
+    StreamT wide{};
+    Decode(src, offset, wide);
+    const T element = static_cast<T>(wide);
+    std::memcpy(bytes.data() + i, &element, sizeof(T));
+  }
+}
+
+inline uint64_t GetSize(const InfoQueryArgument& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint8_t) + sizeof(uint64_t);
+    switch (arg.ContentType) {
+    case InfoQueryArgument::Content::Data:
+      size += arg.Data.size();
+      break;
+    case InfoQueryArgument::Content::Handles:
+      size += static_cast<uint64_t>(arg.Keys.size()) * sizeof(GITSKey);
+      break;
+    case InfoQueryArgument::Content::ContextProperties:
+      size += (arg.Data.size() / sizeof(cl_context_properties)) * sizeof(int64_t);
+      break;
+    case InfoQueryArgument::Content::Pointers:
+      break;
+    case InfoQueryArgument::Content::Sizes:
+      size += (arg.Data.size() / sizeof(size_t)) * sizeof(uint64_t);
+      break;
+    case InfoQueryArgument::Content::IntPtrs:
+      size += (arg.Data.size() / sizeof(intptr_t)) * sizeof(int64_t);
+      break;
+    }
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const InfoQueryArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint8_t>(arg.ContentType));
+  switch (arg.ContentType) {
+  case InfoQueryArgument::Content::Data:
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
+    EncodeElements(dest, offset, arg.Data);
+    break;
+  case InfoQueryArgument::Content::Handles:
+    Encode(dest, offset, static_cast<uint64_t>(arg.Keys.size()));
+    EncodeElements(dest, offset, arg.Keys);
+    break;
+  case InfoQueryArgument::Content::ContextProperties:
+    EncodeContextProperties(dest, offset, arg.GetElements<cl_context_properties>(),
+                            arg.Keys.empty() ? 0 : arg.Keys[0]);
+    break;
+  case InfoQueryArgument::Content::Pointers:
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size() / sizeof(void*)));
+    break;
+  case InfoQueryArgument::Content::Sizes:
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size() / sizeof(size_t)));
+    EncodeElementsAs<size_t, uint64_t>(dest, offset, arg.Data);
+    break;
+  case InfoQueryArgument::Content::IntPtrs:
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size() / sizeof(intptr_t)));
+    EncodeElementsAs<intptr_t, int64_t>(dest, offset, arg.Data);
+    break;
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, InfoQueryArgument& arg) {
+  arg.Data.clear();
+  arg.Keys.clear();
+  arg.ContentType = InfoQueryArgument::Content::Data;
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  arg.ContentType = DecodeContentType(src, offset, InfoQueryArgument::Content::IntPtrs,
+                                      "the value of an information query");
+  uint64_t count{};
+  Decode(src, offset, count);
+  switch (arg.ContentType) {
+  case InfoQueryArgument::Content::Data:
+    DecodeElements(src, offset, arg.Data, count);
+    break;
+  case InfoQueryArgument::Content::Handles:
+    DecodeElements(src, offset, arg.Keys, count);
+    arg.Data.assign(ElementBytes(count, sizeof(void*)), uint8_t{0});
+    break;
+  case InfoQueryArgument::Content::ContextProperties: {
+    DecodeElementsAs<cl_context_properties, int64_t>(src, offset, arg.Data, count);
+    // The key of the platform, with a zero left in its place.
+    std::vector<cl_context_properties> properties = arg.GetElements<cl_context_properties>();
+    for (size_t i = 1; i < properties.size(); i += 2) {
+      if (properties[i - 1] == CL_CONTEXT_PLATFORM) {
+        arg.Keys.assign(1, static_cast<GITSKey>(properties[i]));
+        properties[i] = 0;
+        std::memcpy(arg.Data.data() + i * sizeof(properties[i]), &properties[i],
+                    sizeof(properties[i]));
+      }
+    }
+    break;
+  }
+  case InfoQueryArgument::Content::Pointers:
+    arg.Data.assign(ElementBytes(count, sizeof(void*)), uint8_t{0});
+    break;
+  case InfoQueryArgument::Content::Sizes:
+    DecodeElementsAs<size_t, uint64_t>(src, offset, arg.Data, count);
+    break;
+  case InfoQueryArgument::Content::IntPtrs:
+    DecodeElementsAs<intptr_t, int64_t>(src, offset, arg.Data, count);
+    break;
+  }
+}
+
+// KernelArgValueArgument: the content type, then
+//   Data: the count and that many bytes,
+//   MemObject, Sampler: the key.
+
+inline uint64_t GetSize(const KernelArgValueArgument& arg) {
+  uint64_t size = sizeof(uint8_t);
+  if (arg.HasValue) {
+    size += sizeof(uint8_t) + sizeof(uint64_t);
+    if (arg.ContentType == KernelArgValueArgument::Content::Data) {
+      size += arg.Data.size();
+    }
+  }
+  return size;
+}
+
+inline void Encode(char* dest, uint64_t& offset, const KernelArgValueArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (!arg.HasValue) {
+    return;
+  }
+  Encode(dest, offset, static_cast<uint8_t>(arg.ContentType));
+  if (arg.ContentType == KernelArgValueArgument::Content::Data) {
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
+    EncodeElements(dest, offset, arg.Data);
+  } else {
+    Encode(dest, offset, arg.Key);
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, KernelArgValueArgument& arg) {
+  arg.Data.clear();
+  arg.Key = 0;
+  arg.ContentType = KernelArgValueArgument::Content::Data;
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (!arg.HasValue) {
+    return;
+  }
+  arg.ContentType = DecodeContentType(src, offset, KernelArgValueArgument::Content::Sampler,
+                                      "the value of a kernel argument");
+  if (arg.ContentType == KernelArgValueArgument::Content::Data) {
+    uint64_t count{};
+    Decode(src, offset, count);
+    DecodeElements(src, offset, arg.Data, count);
+  } else {
+    Decode(src, offset, arg.Key);
+    arg.Data.assign(sizeof(void*), uint8_t{0});
+  }
+}
+
+} // namespace gits::opencl
