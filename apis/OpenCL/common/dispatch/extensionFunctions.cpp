@@ -10,7 +10,11 @@
 
 #include "clDispatchAuto.h"
 #include "driverRouting.h"
+#include "log.h"
 
+#include <mutex>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace gits::opencl {
@@ -67,6 +71,16 @@ ExtensionFunctionBinding BindExtensionFunction(const char* name,
   }
   return BindFunctionOfEveryPlatform(*binding, name) > 0 ? ExtensionFunctionBinding::Bound
                                                          : ExtensionFunctionBinding::DriverUnknown;
+}
+
+void WarnOnce(const char* message, const char* name) {
+  static std::mutex warningMutex;
+  static std::unordered_set<std::string> alreadyWarned;
+  std::string text = std::string(message) + name;
+  const std::lock_guard lock(warningMutex);
+  if (alreadyWarned.insert(text).second) {
+    LOG_WARNING << text;
+  }
 }
 
 } // namespace gits::opencl

@@ -227,7 +227,7 @@ class GeneratedFilesTest(unittest.TestCase):
         self.assertIn(
             'cl_int CL_API_CALL Wrapper_clEnqueueBarrierTEST(cl_command_queue command_queue, '
             'const cl_barrier_test* barriers) noexcept {\n'
-            '  return CallOrDie("clEnqueueBarrierTEST", [&] {\n'
+            '  return InvokeRecorderOrDie("clEnqueueBarrierTEST", [&] {\n'
             '    LogCommandName("clEnqueueBarrierTEST");\n', self.wrappers)
         self.assertIn(
             'CL_INTERCEPTOR_EXPORT cl_int CL_API_CALL clEnqueueBarrierTEST(cl_command_queue '
@@ -360,7 +360,7 @@ class GeneratedFilesTest(unittest.TestCase):
         self.assertIn(
             'void CL_API_CALL Wrapper_clSVMFree(cl_context context, void* svm_pointer) '
             'noexcept {\n'
-            '  return CallOrDie("clSVMFree", [&] {\n'
+            '  return InvokeRecorderOrDie("clSVMFree", [&] {\n'
             '    LogCommandName("clSVMFree");\n'
             '    const auto realFunction = '
             'g_DispatchTable.clSVMFree.load(std::memory_order_acquire);\n'

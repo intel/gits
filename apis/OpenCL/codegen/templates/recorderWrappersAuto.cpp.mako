@@ -62,7 +62,7 @@ namespace {
 % endif
 % for cmd in group:
 ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cmd)}) noexcept {
-  return CallOrDie("${cmd.name}", [&] {
+  return InvokeRecorderOrDie("${cmd.name}", [&] {
     LogCommandName("${cmd.name}");
     const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
 <% checks = captures[cmd.name].host_memory_checks if cmd.enabled else () %>\

@@ -39,10 +39,10 @@ void* CheckedWrapper(Command wrapper) noexcept {
 void LogCommandName(const char* name);
 
 // Logs that the wrapper of `command` failed because of `details` and ends the process.
-[[noreturn]] void FatalWrapperError(const char* command, const char* details) noexcept;
+[[noreturn]] void FatalRecorderError(const char* command, const char* details) noexcept;
 
 // Refuses `command` for `reason`, which says why a stream cannot hold it. When a stream is
-// recorded, throws, which stops the recording before the command (see CallOrDie).
+// recorded, throws, which stops the recording before the command (see InvokeRecorderOrDie).
 // Otherwise no stream is degraded: logs once that `command` `withoutStream`, and returns.
 void RefuseForStream(const std::string& command,
                      const std::string& reason,
@@ -51,13 +51,13 @@ void RefuseForStream(const std::string& command,
 // Runs `callable`, the body of the wrapper of `command`, and returns its result. A wrapper
 // is called through a C function pointer, which no C++ exception may leave.
 template <typename Callable>
-decltype(auto) CallOrDie(const char* command, Callable&& callable) noexcept {
+decltype(auto) InvokeRecorderOrDie(const char* command, Callable&& callable) noexcept {
   try {
     return std::forward<Callable>(callable)();
   } catch (const std::exception& exception) {
-    FatalWrapperError(command, exception.what());
+    FatalRecorderError(command, exception.what());
   } catch (...) {
-    FatalWrapperError(command, "Unknown error");
+    FatalRecorderError(command, "Unknown error");
   }
 }
 

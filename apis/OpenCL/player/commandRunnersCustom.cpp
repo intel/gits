@@ -35,7 +35,6 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -170,17 +169,6 @@ void PostEnqueue(PlayerManager& manager,
   manager.GetBlockingCallService().Called(call->Command.GetName(), call->Command.m_ThreadId,
                                           call->Command.m_Key, event, own != nullptr,
                                           std::move(finish), returned);
-}
-
-// Logs `message` followed by `name`, once per distinct text.
-void WarnOnce(const char* message, const char* name = "") {
-  static std::mutex warningMutex;
-  static std::unordered_set<std::string> alreadyWarned;
-  std::string text = std::string(message) + name;
-  const std::lock_guard lock(warningMutex);
-  if (alreadyWarned.insert(text).second) {
-    LOG_WARNING << text;
-  }
 }
 
 // Makes `function`, which the library returned to the player for the lookup of `name` for

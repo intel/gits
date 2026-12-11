@@ -155,7 +155,7 @@ void LogCommandName(const char* name) {
   LOG_TRACE << name;
 }
 
-[[noreturn]] void FatalWrapperError(const char* command, const char* details) noexcept {
+[[noreturn]] void FatalRecorderError(const char* command, const char* details) noexcept {
   try {
     LOG_ERROR << "Failure in the OpenCL recorder during " << command << ": " << details;
   } catch (...) {

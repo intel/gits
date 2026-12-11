@@ -79,8 +79,6 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
-#include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -88,22 +86,11 @@ namespace gits::opencl {
 
 namespace {
 
-// Logs `message` followed by `name`, once per distinct text.
-void WarnOnce(const char* message, const char* name = "") {
-  static std::mutex warningMutex;
-  static std::unordered_set<std::string> alreadyWarned;
-  std::string text = std::string(message) + name;
-  const std::lock_guard lock(warningMutex);
-  if (alreadyWarned.insert(text).second) {
-    LOG_WARNING << text;
-  }
-}
-
 // The wrapper of the intercepted command `name`, which the recorder has.
 void* GetRecorderWrapper(const char* name) {
   void* wrapper = FindRecorderWrapper(name);
   if (wrapper == nullptr) {
-    FatalWrapperError("recorder wrapper lookup", name);
+    FatalRecorderError("recorder wrapper lookup", name);
   }
   return wrapper;
 }
@@ -159,7 +146,7 @@ void* RecordLookUp(CaptureManager& manager, CommandT& command, LookUp lookUp) {
 }
 
 void* CL_API_CALL Wrapper_clGetExtensionFunctionAddress(const char* func_name) noexcept {
-  return CallOrDie("clGetExtensionFunctionAddress", [&] {
+  return InvokeRecorderOrDie("clGetExtensionFunctionAddress", [&] {
     LogCommandName("clGetExtensionFunctionAddress");
     const auto lookUp = [&] {
       return FunctionForApplication(
@@ -180,7 +167,7 @@ void* CL_API_CALL Wrapper_clGetExtensionFunctionAddress(const char* func_name) n
 
 void* CL_API_CALL Wrapper_clGetExtensionFunctionAddressForPlatform(cl_platform_id platform,
                                                                    const char* func_name) noexcept {
-  return CallOrDie("clGetExtensionFunctionAddressForPlatform", [&] {
+  return InvokeRecorderOrDie("clGetExtensionFunctionAddressForPlatform", [&] {
     LogCommandName("clGetExtensionFunctionAddressForPlatform");
     const auto lookUp = [&] {
       return FunctionForApplication(func_name,
@@ -323,7 +310,7 @@ cl_int CL_API_CALL Wrapper_clSetKernelArg(cl_kernel kernel,
                                           cl_uint arg_index,
                                           size_t arg_size,
                                           const void* arg_value) noexcept {
-  return CallOrDie("clSetKernelArg", [&] {
+  return InvokeRecorderOrDie("clSetKernelArg", [&] {
     LogCommandName("clSetKernelArg");
     const auto realFunction = g_DispatchTable.clSetKernelArg.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -435,7 +422,7 @@ void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
                                              const cl_event* event_wait_list,
                                              cl_event* event,
                                              cl_int* errcode_ret) noexcept {
-  return CallOrDie("clEnqueueMapBuffer", [&] {
+  return InvokeRecorderOrDie("clEnqueueMapBuffer", [&] {
     LogCommandName("clEnqueueMapBuffer");
     const auto realFunction = g_DispatchTable.clEnqueueMapBuffer.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -458,12 +445,9 @@ void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
                                 num_events_in_wait_list, event_wait_list, event, errcode_ret);
     command.m_Return.Value = reinterpret_cast<uintptr_t>(mapped);
     command.m_errcode_ret.Capture(errcode_ret, 1);
+    CaptureEvent(manager, command.m_event, event, mapped != nullptr);
     if (mapped != nullptr) {
-      command.m_event.Capture(event, 1);
-      UpdateOutputHandle(manager, command.m_event);
       GetMappedRegions().Mapped(buffer, mapped, size, map_flags);
-    } else {
-      command.m_event.Capture(event, 0);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
@@ -496,7 +480,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
                                                cl_uint num_events_in_wait_list,
                                                const cl_event* event_wait_list,
                                                cl_event* event) noexcept {
-  return CallOrDie("clEnqueueWriteImage", [&] {
+  return InvokeRecorderOrDie("clEnqueueWriteImage", [&] {
     LogCommandName("clEnqueueWriteImage");
     const auto realFunction = g_DispatchTable.clEnqueueWriteImage.load(std::memory_order_acquire);
     if (!CaptureActive() || !CheckHostMemory("clEnqueueWriteImage", "ptr", command_queue, ptr)) {
@@ -545,7 +529,7 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
                                             const cl_event* event_wait_list,
                                             cl_event* event,
                                             cl_int* errcode_ret) noexcept {
-  return CallOrDie("clEnqueueMapImage", [&] {
+  return InvokeRecorderOrDie("clEnqueueMapImage", [&] {
     LogCommandName("clEnqueueMapImage");
     const auto realFunction = g_DispatchTable.clEnqueueMapImage.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -570,11 +554,10 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
                                 event_wait_list, event, errcode_ret);
     command.m_Return.Value = reinterpret_cast<uintptr_t>(mapped);
     command.m_errcode_ret.Capture(errcode_ret, 1);
+    CaptureEvent(manager, command.m_event, event, mapped != nullptr);
     if (mapped != nullptr) {
       command.m_image_row_pitch.Capture(image_row_pitch, 1);
       command.m_image_slice_pitch.Capture(image_slice_pitch, 1);
-      command.m_event.Capture(event, 1);
-      UpdateOutputHandle(manager, command.m_event);
       // The pitches the driver returned are those of the mapped memory. The driver need not
       // write the slice pitch for an image that has no slices.
       const size_t rowPitch = image_row_pitch != nullptr ? *image_row_pitch : 0;
@@ -584,7 +567,6 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
     } else {
       command.m_image_row_pitch.Capture(image_row_pitch, 0);
       command.m_image_slice_pitch.Capture(image_slice_pitch, 0);
-      command.m_event.Capture(event, 0);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
@@ -596,15 +578,13 @@ void* CL_API_CALL Wrapper_clEnqueueMapImage(cl_command_queue command_queue,
   });
 }
 
-// The region is read before the driver is called: once the unmap is enqueued, the driver may
-// take the region back at any time.
 cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queue,
                                                    cl_mem memobj,
                                                    void* mapped_ptr,
                                                    cl_uint num_events_in_wait_list,
                                                    const cl_event* event_wait_list,
                                                    cl_event* event) noexcept {
-  return CallOrDie("clEnqueueUnmapMemObject", [&] {
+  return InvokeRecorderOrDie("clEnqueueUnmapMemObject", [&] {
     LogCommandName("clEnqueueUnmapMemObject");
     const auto realFunction =
         g_DispatchTable.clEnqueueUnmapMemObject.load(std::memory_order_acquire);
@@ -620,24 +600,15 @@ cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queu
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_memobj);
     UpdateHandle(manager, command.m_event_wait_list);
-    auto& regions = GetMappedRegions();
-    const std::optional<MappedRegions::Region> region = regions.Find(memobj, mapped_ptr);
-    if (region && region->Written) {
-      const auto* bytes = static_cast<const uint8_t*>(mapped_ptr);
-      command.m_mapped_ptr.HasData = true;
-      command.m_mapped_ptr.Data.assign(bytes, bytes + region->Size);
-    }
+    CaptureWrittenRegion(memobj, mapped_ptr, command.m_mapped_ptr);
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
     }
     command.m_Return.Value = realFunction(command_queue, memobj, mapped_ptr,
                                           num_events_in_wait_list, event_wait_list, event);
+    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
     if (command.m_Return.Value == CL_SUCCESS) {
-      command.m_event.Capture(event, 1);
-      UpdateOutputHandle(manager, command.m_event);
-      regions.Unmapped(memobj, mapped_ptr);
-    } else {
-      command.m_event.Capture(event, 0);
+      GetMappedRegions().Unmapped(memobj, mapped_ptr);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
@@ -650,7 +621,7 @@ void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
                                      cl_svm_mem_flags flags,
                                      size_t size,
                                      cl_uint alignment) noexcept {
-  return CallOrDie("clSVMAlloc", [&] {
+  return InvokeRecorderOrDie("clSVMAlloc", [&] {
     LogCommandName("clSVMAlloc");
     const auto realFunction = g_DispatchTable.clSVMAlloc.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -687,7 +658,7 @@ void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
 }
 
 void CL_API_CALL Wrapper_clSVMFree(cl_context context, void* svm_pointer) noexcept {
-  return CallOrDie("clSVMFree", [&] {
+  return InvokeRecorderOrDie("clSVMFree", [&] {
     LogCommandName("clSVMFree");
     const auto realFunction = g_DispatchTable.clSVMFree.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -721,7 +692,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
     cl_uint num_events_in_wait_list,
     const cl_event* event_wait_list,
     cl_event* event) noexcept {
-  return CallOrDie("clEnqueueSVMFree", [&] {
+  return InvokeRecorderOrDie("clEnqueueSVMFree", [&] {
     LogCommandName("clEnqueueSVMFree");
     const auto realFunction = g_DispatchTable.clEnqueueSVMFree.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -791,7 +762,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMemcpy(cl_command_queue command_queue,
                                               cl_uint num_events_in_wait_list,
                                               const cl_event* event_wait_list,
                                               cl_event* event) noexcept {
-  return CallOrDie("clEnqueueSVMMemcpy", [&] {
+  return InvokeRecorderOrDie("clEnqueueSVMMemcpy", [&] {
     LogCommandName("clEnqueueSVMMemcpy");
     const auto realFunction = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire);
     if (!CaptureActive() ||
@@ -829,7 +800,7 @@ cl_mem CL_API_CALL Wrapper_clCreateBuffer(cl_context context,
                                           size_t size,
                                           void* host_ptr,
                                           cl_int* errcode_ret) noexcept {
-  return CallOrDie("clCreateBuffer", [&] {
+  return InvokeRecorderOrDie("clCreateBuffer", [&] {
     LogCommandName("clCreateBuffer");
     const auto realFunction = g_DispatchTable.clCreateBuffer.load(std::memory_order_acquire);
     const size_t bytesRead = BufferBytesRead(flags, size);
@@ -862,7 +833,7 @@ cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
                                                         size_t size,
                                                         void* host_ptr,
                                                         cl_int* errcode_ret) noexcept {
-  return CallOrDie("clCreateBufferWithProperties", [&] {
+  return InvokeRecorderOrDie("clCreateBufferWithProperties", [&] {
     LogCommandName("clCreateBufferWithProperties");
     const auto realFunction =
         g_DispatchTable.clCreateBufferWithProperties.load(std::memory_order_acquire);
@@ -900,7 +871,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMap(cl_command_queue command_queue,
                                            cl_uint num_events_in_wait_list,
                                            const cl_event* event_wait_list,
                                            cl_event* event) noexcept {
-  return CallOrDie("clEnqueueSVMMap", [&] {
+  return InvokeRecorderOrDie("clEnqueueSVMMap", [&] {
     LogCommandName("clEnqueueSVMMap");
     const auto realFunction = g_DispatchTable.clEnqueueSVMMap.load(std::memory_order_acquire);
     if (!CaptureActive()) {
@@ -939,7 +910,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMUnmap(cl_command_queue command_queue,
                                              cl_uint num_events_in_wait_list,
                                              const cl_event* event_wait_list,
                                              cl_event* event) noexcept {
-  return CallOrDie("clEnqueueSVMUnmap", [&] {
+  return InvokeRecorderOrDie("clEnqueueSVMUnmap", [&] {
     LogCommandName("clEnqueueSVMUnmap");
     const auto realFunction = g_DispatchTable.clEnqueueSVMUnmap.load(std::memory_order_acquire);
     if (!CaptureActive()) {

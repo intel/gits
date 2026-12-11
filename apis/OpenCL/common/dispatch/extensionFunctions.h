@@ -41,4 +41,7 @@ ExtensionFunctionBinding BindExtensionFunction(const char* name,
                                                void* function,
                                                cl_platform_id platform);
 
+// Logs `message` followed by `name` as a warning, once per distinct text.
+void WarnOnce(const char* message, const char* name = "");
+
 } // namespace gits::opencl
