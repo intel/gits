@@ -59,7 +59,10 @@ from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENAB
                                 generate_recorder_files, generated_wrapper_commands,
                                 wrapper_capture)
 from generator_layer_interface import command_members
-from generator_trace import ERROR_CODES, enum_names, member_names, print_statement
+from generator_trace import (ERROR_CODES, enum_names, info_result_tables, info_statement,
+                             member_names, print_statement, property_list_names,
+                             property_list_statement)
+from trace_metadata import INFO_RESULTS, PROPERTY_LISTS
 from generator_types import type_declaration
 from info_query_metadata import INFO_QUERIES, QUERY_PARAMS, InfoValueKind
 from intermediates import Platform, TypeCategory
@@ -226,6 +229,36 @@ class RealRegistryTest(unittest.TestCase):
         members = command_members(query, self.capture[query.name])
         self.assertEqual(print_statement(members[1], member_names(members[1], query, names)),
                          'printer.AddEnum(command.m_param_name, CL_DEVICE_INFO_NAMES);')
+
+    def test_the_trace_names_property_lists_and_query_results(self):
+        names = enum_names(self.registry)
+        lists = property_list_names(self.registry, names, PROPERTY_LISTS)
+        results = info_result_tables(self.registry, names, lists, INFO_RESULTS)
+
+        def statements(name: str) -> list[str]:
+            command = self.registry.command(name)
+            members = command_members(command, self.capture[name])
+            return [property_list_statement(member, command, lists) or
+                    info_statement(member, members, results.get(name)) or ''
+                    for member in members]
+
+        self.assertIn('printer.AddProperties(command.m_properties, CL_QUEUE_PROPERTIES_LIST);',
+                      statements('clCreateCommandQueueWithProperties'))
+        self.assertIn('printer.AddProperties(command.m_properties, CL_CONTEXT_PROPERTIES_LIST);',
+                      statements('clCreateContext'))
+        self.assertIn('printer.AddProperties(command.m_properties, '
+                      'CL_DEVICE_PARTITION_PROPERTY_LIST);', statements('clCreateSubDevices'))
+        self.assertIn('printer.AddInfo(command.m_param_value, command.m_param_name, '
+                      'CL_GET_DEVICE_INFO_RESULTS);', statements('clGetDeviceInfo'))
+        queue = lists['cl_queue_properties']
+        self.assertIn((0x1093, 'CL_QUEUE_PROPERTIES'), queue.names)
+        partition = {value.number: value for value in lists['cl_device_partition_property'].values}
+        self.assertEqual(partition[0x1087].list_end, (0, 'CL_DEVICE_PARTITION_BY_COUNTS_LIST_END'))
+        device = {result.number: result for result in results['clGetDeviceInfo'].results}
+        self.assertEqual((device[0x1000].kind, device[0x1000].names),
+                         ('Flags', 'CL_DEVICE_TYPE_NAMES'))
+        image = {result.number: result for result in results['clGetImageInfo'].results}
+        self.assertEqual(image[0x1110].kind, 'ImageFormat')
 
     def test_the_pattern_of_a_fill_is_captured_and_replayed(self):
         capture = self.capture['clEnqueueFillBuffer']

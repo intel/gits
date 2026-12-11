@@ -34,6 +34,7 @@ set(SCRIPTS_SRC
   intermediates.py
   intermediates_creator.py
   pointer_metadata.py
+  trace_metadata.py
 )
 source_group("scripts" FILES ${SCRIPTS_SRC})
 
@@ -78,6 +79,7 @@ set(OPENCL_GENERATED_RECORDER_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
 )
 set(OPENCL_GENERATED_TRACE_FILES
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/layers/trace/printEnumsAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/layers/trace/traceLayerAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/layers/trace/traceLayerAuto.cpp
 )

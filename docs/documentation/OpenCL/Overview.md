@@ -139,16 +139,21 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   trace of a replay with the driver the stream was recorded with is that of the recording.
 
 ```
-23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [CL_SUCCESS]) = O4
+23 T4660 clCreateContext([CL_CONTEXT_PLATFORM, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [CL_SUCCESS]) = O4
 24 T4660 UnsupportedCommand("clCreateImage")
+28 T4660 clGetImageInfo(O9, CL_IMAGE_FORMAT, 8, {order=CL_RGBA, type=CL_UNORM_INT8}, nullptr) = CL_SUCCESS
 31 T4660 BlockingCallReturnedCommand(27)
 ```
 
 A line starts with the position of the command in the stream and the thread that called it.
 An object is shown by its key (`O4`), which is the same wherever the stream names that
 object; `O0` is a null handle. Enumerants, flags (`CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR`) and
-error codes (`CL_SUCCESS`) are shown by the names the OpenCL registry gives them, and lists of
-properties and the values queries return as numbers. A command
+error codes (`CL_SUCCESS`) are shown by the names the OpenCL registry gives them. So are the
+properties of a property list and those of their values that are enumerants or flags, the end
+of a value that is a list (`CL_DEVICE_PARTITION_BY_COUNTS_LIST_END`), the members of image
+formats and descriptors, and the values queries return where the specification gives their
+type, such as `CL_DEVICE_TYPE` or `CL_IMAGE_FORMAT`; any other value is shown as a number, or
+by its size for the bytes of a query. A command
 that is in the stream by its name only is shown as `UnsupportedCommand`. A read, write, copy
 or map the application called blocking, and a `clFinish`, is in the stream where it was
 called, and a `BlockingCallReturnedCommand` with its position where the call returned, after

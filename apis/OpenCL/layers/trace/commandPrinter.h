@@ -71,6 +71,33 @@ public:
     PrintFlags(m_Stream, value.Value, names);
   }
 
+  template <typename T>
+  void AddFlags(const ArrayArgument<T>& value, std::span<const EnumName> names) {
+    Separate();
+    if (!value.HasValue) {
+      m_Stream << "nullptr";
+      return;
+    }
+    PrintList(m_Stream, value.Data.size(),
+              [&](size_t index) { PrintFlags(m_Stream, value.Data[index], names); });
+  }
+
+  // For a property list, whose properties and some of whose values have names.
+  template <typename T>
+  void AddProperties(const T& value, const PropertyListNames& names) {
+    Separate();
+    PrintProperties(m_Stream, value, names);
+  }
+
+  // For the value of an information query, the property of which is `param`.
+  template <typename T>
+  void AddInfo(const InfoQueryArgument& value,
+               const Argument<T>& param,
+               std::span<const InfoResultNames> results) {
+    Separate();
+    PrintInfo(m_Stream, value, static_cast<int64_t>(param.Value), results);
+  }
+
   // For an argument `print` prints to the stream it is given.
   template <typename Print>
   void AddPrinted(Print print) {

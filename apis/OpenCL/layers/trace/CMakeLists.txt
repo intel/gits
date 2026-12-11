@@ -7,6 +7,7 @@
 # ===================== end_copyright_notice ==============================
 
 set(GENERATED_SRC
+  ${CMAKE_CURRENT_SOURCE_DIR}/printEnumsAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/traceLayerAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/traceLayerAuto.cpp
 )
@@ -40,4 +41,5 @@ set_target_properties(OpenCL_trace PROPERTIES FOLDER OpenCL)
 add_executable(OpenCL_print_arguments_test tests/printArgumentsTest.cpp)
 target_include_directories(OpenCL_print_arguments_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(OpenCL_print_arguments_test PRIVATE OpenCL_layer_interface fastOutput common)
+add_dependencies(OpenCL_print_arguments_test OpenCL_codegen)
 set_target_properties(OpenCL_print_arguments_test PROPERTIES FOLDER OpenCL)

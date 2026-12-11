@@ -10,11 +10,13 @@
 
 #include "arguments.h"
 #include "fastOStream.h"
+#include "printEnumsAuto.h"
 
 #include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -102,21 +104,23 @@ void PrintNumbers(FastOStream& stream, const std::vector<T>& numbers) {
   PrintList(stream, numbers.size(), [&](size_t index) { PrintNumber(stream, numbers[index]); });
 }
 
-// A value of a type of the registry with its name (codegen/generator_trace.py).
-struct EnumName {
-  int64_t Value;
-  const char* Name;
-};
+// Prints `value` as its name among `names` and returns true, or returns false if it has none.
+template <typename T>
+bool PrintName(FastOStream& stream, T value, std::span<const EnumName> names) {
+  const auto found = std::find_if(names.begin(), names.end(), [&](const EnumName& name) {
+    return name.Value == static_cast<int64_t>(value);
+  });
+  if (found == names.end()) {
+    return false;
+  }
+  stream << found->Name;
+  return true;
+}
 
 // Prints `value` as its name among `names`, or as a number if it has none.
 template <typename T>
 void PrintEnum(FastOStream& stream, T value, std::span<const EnumName> names) {
-  const auto found = std::find_if(names.begin(), names.end(), [&](const EnumName& name) {
-    return name.Value == static_cast<int64_t>(value);
-  });
-  if (found != names.end()) {
-    stream << found->Name;
-  } else {
+  if (!PrintName(stream, value, names)) {
     PrintNumber(stream, value);
   }
 }
@@ -153,6 +157,97 @@ void PrintFlags(FastOStream& stream, T value, std::span<const EnumName> names) {
   }
 }
 
+// Prints `value` by `names`, as a set of flags if `flags`.
+template <typename T>
+void PrintNamed(FastOStream& stream, T value, std::span<const EnumName> names, bool flags) {
+  if (flags) {
+    PrintFlags(stream, value, names);
+  } else {
+    PrintEnum(stream, value, names);
+  }
+}
+
+// What an element of a property list is. A list names a property, then gives its value, or
+// the elements of its value and the end of that list, and ends with the name 0.
+struct PropertyPlace {
+  enum class Role : uint8_t {
+    Name,
+    Value,
+    ListEnd,
+    Other,
+  };
+  Role Kind{Role::Other};
+  // How the value of the property is printed (Value, ListEnd), if the list names it.
+  const PropertyNames* Names{};
+};
+
+template <typename T>
+std::vector<PropertyPlace> PropertyPlaces(const std::vector<T>& values,
+                                          const PropertyListNames& names) {
+  std::vector<PropertyPlace> places(values.size());
+  size_t index = 0;
+  while (index < values.size() && values[index] != 0) {
+    const int64_t property = static_cast<int64_t>(values[index]);
+    places[index++].Kind = PropertyPlace::Role::Name;
+    const auto found =
+        std::find_if(names.Values.begin(), names.Values.end(),
+                     [&](const PropertyNames& value) { return value.Property == property; });
+    const PropertyNames* value = found != names.Values.end() ? &*found : nullptr;
+    if (value != nullptr && value->IsList) {
+      while (index < values.size() && static_cast<int64_t>(values[index]) != value->ListEnd) {
+        places[index++] = {PropertyPlace::Role::Value, value};
+      }
+      if (index < values.size()) {
+        places[index++] = {PropertyPlace::Role::ListEnd, value};
+      }
+    } else if (index < values.size()) {
+      places[index++] = {PropertyPlace::Role::Value, value};
+    }
+  }
+  return places;
+}
+
+// Prints a property list by `names`. `printValue` prints the element at an index if the stream
+// holds it in a form of its own, such as the key of an object, and returns whether it did; an
+// element without a name is printed by `printNumber`.
+template <typename T, typename PrintValue, typename PrintNumberFn>
+void PrintPropertyList(FastOStream& stream,
+                       const std::vector<T>& values,
+                       const PropertyListNames& names,
+                       PrintValue printValue,
+                       PrintNumberFn printNumber) {
+  const std::vector<PropertyPlace> places = PropertyPlaces(values, names);
+  PrintList(stream, values.size(), [&](size_t index) {
+    if (printValue(index)) {
+      return;
+    }
+    const PropertyPlace& place = places[index];
+    if (place.Kind == PropertyPlace::Role::Name &&
+        PrintName(stream, values[index], names.Properties)) {
+      return;
+    }
+    if (place.Kind == PropertyPlace::Role::ListEnd) {
+      stream << place.Names->ListEndName;
+      return;
+    }
+    if (place.Kind == PropertyPlace::Role::Value && place.Names != nullptr &&
+        !place.Names->Values.empty()) {
+      PrintNamed(stream, values[index], place.Names->Values, place.Names->Flags);
+      return;
+    }
+    printNumber(index);
+  });
+}
+
+template <typename T>
+void PrintPropertyList(FastOStream& stream,
+                       const std::vector<T>& values,
+                       const PropertyListNames& names) {
+  PrintPropertyList(
+      stream, values, names, [](size_t) { return false; },
+      [&](size_t index) { PrintNumber(stream, values[index]); });
+}
+
 inline void PrintKeys(FastOStream& stream, const std::vector<GITSKey>& keys) {
   PrintList(stream, keys.size(), [&](size_t index) { PrintKey(stream, keys[index]); });
 }
@@ -173,16 +268,21 @@ inline void PrintGlKey(FastOStream& stream, GITSKey key) {
 inline void PrintContextProperties(FastOStream& stream,
                                    const std::vector<cl_context_properties>& properties,
                                    GITSKey platformKey,
-                                   GITSKey glContextKey) {
-  PrintList(stream, properties.size(), [&](size_t index) {
-    if (IsContextPlatformValue(properties.data(), index)) {
-      PrintKey(stream, platformKey);
-    } else if (IsContextGlContextValue(properties.data(), index)) {
-      PrintGlKey(stream, glContextKey);
-    } else {
-      PrintPointer(stream, static_cast<uintptr_t>(properties[index]));
-    }
-  });
+                                   GITSKey glContextKey,
+                                   const PropertyListNames& names = CL_CONTEXT_PROPERTIES_LIST) {
+  PrintPropertyList(
+      stream, properties, names,
+      [&](size_t index) {
+        if (IsContextPlatformValue(properties.data(), index)) {
+          PrintKey(stream, platformKey);
+        } else if (IsContextGlContextValue(properties.data(), index)) {
+          PrintGlKey(stream, glContextKey);
+        } else {
+          return false;
+        }
+        return true;
+      },
+      [&](size_t index) { PrintPointer(stream, static_cast<uintptr_t>(properties[index])); });
 }
 
 template <typename T>
@@ -196,8 +296,11 @@ void PrintArgument(FastOStream& stream, const HandleArgument<T>& argument) {
 }
 
 inline void PrintImageFormat(FastOStream& stream, const cl_image_format& format) {
-  stream << "{order=" << format.image_channel_order << ", type=" << format.image_channel_data_type
-         << "}";
+  stream << "{order=";
+  PrintEnum(stream, format.image_channel_order, CL_CHANNEL_ORDER_NAMES);
+  stream << ", type=";
+  PrintEnum(stream, format.image_channel_data_type, CL_CHANNEL_TYPE_NAMES);
+  stream << "}";
 }
 
 // Text is printed as text, without the null character that ends it.
@@ -273,12 +376,42 @@ void PrintArgument(FastOStream& stream, const GlObjectArgument<T>& argument) {
 }
 
 template <typename Kind>
-void PrintArgument(FastOStream& stream, const PartitionPropertiesArgument<Kind>& argument) {
+void PrintProperties(FastOStream& stream,
+                     const PartitionPropertiesArgument<Kind>& argument,
+                     const PropertyListNames& names) {
   if (!argument.HasValue) {
     stream << "nullptr";
     return;
   }
-  PrintNumbers(stream, argument.Value);
+  PrintPropertyList(stream, argument.Value, names);
+}
+
+template <typename Kind>
+void PrintArgument(FastOStream& stream, const PartitionPropertiesArgument<Kind>& argument) {
+  PrintProperties(stream, argument, PropertyListNames{});
+}
+
+// A property list the stream holds as it is.
+template <typename T>
+void PrintProperties(FastOStream& stream,
+                     const ArrayArgument<T>& argument,
+                     const PropertyListNames& names) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintPropertyList(stream, argument.Data, names);
+}
+
+inline void PrintProperties(FastOStream& stream,
+                            const ContextPropertiesArgument& argument,
+                            const PropertyListNames& names) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintContextProperties(stream, argument.Value, argument.PlatformKey, argument.GlContextKey,
+                         names);
 }
 
 // A Windows handle another API exported is printed as the key of the command that exported it.
@@ -287,7 +420,9 @@ inline void PrintExportKey(FastOStream& stream, GITSKey key) {
 }
 
 template <typename Kind>
-void PrintArgument(FastOStream& stream, const PropertiesArgument<Kind>& argument) {
+void PrintProperties(FastOStream& stream,
+                     const PropertiesArgument<Kind>& argument,
+                     const PropertyListNames& names) {
   if (!argument.HasValue) {
     stream << "nullptr";
     return;
@@ -298,20 +433,30 @@ void PrintArgument(FastOStream& stream, const PropertiesArgument<Kind>& argument
   size_t device = 0;
   size_t handle = 0;
   size_t other = 0;
-  PrintList(stream, argument.Value.size(), [&](size_t index) {
-    if (device < devices.size() && devices[device] == index) {
-      PrintKey(stream, device < argument.DeviceKeys.size() ? argument.DeviceKeys[device] : 0);
-      ++device;
-    } else if (handle < handles.size() && handles[handle] == index) {
-      PrintExportKey(stream, handle < argument.ExportKeys.size() ? argument.ExportKeys[handle] : 0);
-      ++handle;
-    } else if (other < unsupported.size() && unsupported[other] == index) {
-      PrintNumber(stream, 0);
-      ++other;
-    } else {
-      PrintNumber(stream, argument.Value[index]);
-    }
-  });
+  PrintPropertyList(
+      stream, argument.Value, names,
+      [&](size_t index) {
+        if (device < devices.size() && devices[device] == index) {
+          PrintKey(stream, device < argument.DeviceKeys.size() ? argument.DeviceKeys[device] : 0);
+          ++device;
+        } else if (handle < handles.size() && handles[handle] == index) {
+          PrintExportKey(stream,
+                         handle < argument.ExportKeys.size() ? argument.ExportKeys[handle] : 0);
+          ++handle;
+        } else if (other < unsupported.size() && unsupported[other] == index) {
+          PrintNumber(stream, 0);
+          ++other;
+        } else {
+          return false;
+        }
+        return true;
+      },
+      [&](size_t index) { PrintNumber(stream, argument.Value[index]); });
+}
+
+template <typename Kind>
+void PrintArgument(FastOStream& stream, const PropertiesArgument<Kind>& argument) {
+  PrintProperties(stream, argument, PropertyListNames{});
 }
 
 inline void PrintArgument(FastOStream& stream, const ExportedHandleArgument& argument) {
@@ -394,11 +539,13 @@ inline void PrintArgument(FastOStream& stream, const ImageDescArgument& argument
     return;
   }
   const cl_image_desc& desc = argument.Value;
-  stream << "{type=" << desc.image_type << ", width=" << desc.image_width
-         << ", height=" << desc.image_height << ", depth=" << desc.image_depth
-         << ", array_size=" << desc.image_array_size << ", row_pitch=" << desc.image_row_pitch
-         << ", slice_pitch=" << desc.image_slice_pitch << ", mip_levels=" << desc.num_mip_levels
-         << ", samples=" << desc.num_samples << ", mem_object=";
+  stream << "{type=";
+  PrintEnum(stream, desc.image_type, CL_MEM_OBJECT_TYPE_NAMES);
+  stream << ", width=" << desc.image_width << ", height=" << desc.image_height
+         << ", depth=" << desc.image_depth << ", array_size=" << desc.image_array_size
+         << ", row_pitch=" << desc.image_row_pitch << ", slice_pitch=" << desc.image_slice_pitch
+         << ", mip_levels=" << desc.num_mip_levels << ", samples=" << desc.num_samples
+         << ", mem_object=";
   PrintKey(stream, argument.MemObjectKey);
   stream << "}";
 }
@@ -436,6 +583,85 @@ inline void PrintArgument(FastOStream& stream, const InfoQueryArgument& argument
   case InfoQueryArgument::Content::IntPtrs:
     PrintNumbers(stream, argument.GetElements<intptr_t>());
     break;
+  }
+}
+
+// The elements of `size` bytes of `data`, as numbers.
+inline std::vector<int64_t> InfoElements(const std::vector<uint8_t>& data,
+                                         uint8_t size,
+                                         bool isSigned) {
+  std::vector<int64_t> elements(data.size() / size);
+  for (size_t index = 0; index < elements.size(); ++index) {
+    const uint8_t* bytes = data.data() + index * size;
+    if (size == 1) {
+      elements[index] = isSigned ? int64_t{static_cast<int8_t>(bytes[0])} : int64_t{bytes[0]};
+    } else if (size == 2) {
+      uint16_t value{};
+      std::memcpy(&value, bytes, sizeof(value));
+      elements[index] = isSigned ? int64_t{static_cast<int16_t>(value)} : int64_t{value};
+    } else if (size == 4) {
+      uint32_t value{};
+      std::memcpy(&value, bytes, sizeof(value));
+      elements[index] = isSigned ? int64_t{static_cast<int32_t>(value)} : int64_t{value};
+    } else {
+      std::memcpy(&elements[index], bytes, sizeof(int64_t));
+    }
+  }
+  return elements;
+}
+
+// Prints `elements` by the names of `result`: one element as it is, more as a list.
+inline void PrintNamedElements(FastOStream& stream,
+                               const std::vector<int64_t>& elements,
+                               const InfoResultNames& result) {
+  const bool flags = result.Kind == InfoResultKind::Flags;
+  if (elements.size() == 1) {
+    PrintNamed(stream, elements[0], result.Names, flags);
+    return;
+  }
+  PrintList(stream, elements.size(),
+            [&](size_t index) { PrintNamed(stream, elements[index], result.Names, flags); });
+}
+
+// The value an information query returned for the property `param`, by the names `results`
+// give the values of some properties. A value the results do not name, or whose size does not
+// fit them, is printed as without them.
+inline void PrintInfo(FastOStream& stream,
+                      const InfoQueryArgument& argument,
+                      int64_t param,
+                      std::span<const InfoResultNames> results) {
+  const auto found =
+      std::find_if(results.begin(), results.end(),
+                   [&](const InfoResultNames& result) { return result.Param == param; });
+  if (!argument.HasValue || found == results.end()) {
+    PrintArgument(stream, argument);
+    return;
+  }
+  const InfoResultNames& result = *found;
+  const bool isList = result.Kind == InfoResultKind::PropertyList && result.List != nullptr;
+  if (argument.ContentType == InfoQueryArgument::Content::ContextProperties && isList) {
+    PrintContextProperties(stream, argument.GetElements<cl_context_properties>(), argument.KeyAt(0),
+                           argument.KeyAt(1), *result.List);
+  } else if (argument.ContentType == InfoQueryArgument::Content::IntPtrs) {
+    const std::vector<intptr_t> elements = argument.GetElements<intptr_t>();
+    if (isList) {
+      PrintPropertyList(stream, elements, *result.List);
+    } else {
+      PrintNamedElements(stream, std::vector<int64_t>(elements.begin(), elements.end()), result);
+    }
+  } else if (argument.ContentType != InfoQueryArgument::Content::Data || argument.Data.empty() ||
+             argument.Data.size() % result.ElementSize != 0) {
+    PrintArgument(stream, argument);
+  } else if (result.Kind == InfoResultKind::ImageFormat) {
+    cl_image_format format{};
+    std::memcpy(&format, argument.Data.data(), sizeof(format));
+    PrintImageFormat(stream, format);
+  } else if (isList) {
+    PrintPropertyList(stream, InfoElements(argument.Data, result.ElementSize, result.Signed),
+                      *result.List);
+  } else {
+    PrintNamedElements(stream, InfoElements(argument.Data, result.ElementSize, result.Signed),
+                       result);
   }
 }
 
