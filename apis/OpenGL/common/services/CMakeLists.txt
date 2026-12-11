@@ -15,6 +15,8 @@
 # UniformLocationMapService) live under recorder/ or player/ instead - see those headers' own
 # comments.
 add_library(OpenGL_services STATIC
+  crossApiObjectResolvers.h
+  crossApiObjectResolvers.cpp
   handleMapService.h
   handleMapService.cpp
   objectNameMapService.h
@@ -34,6 +36,7 @@ target_link_libraries(OpenGL_services PRIVATE
   OpenGL_layer_interface
   common_interface
   log
+  stream
 )
 
 # Groups this target under an "OpenGL_common" virtual folder in the IDE, matching how

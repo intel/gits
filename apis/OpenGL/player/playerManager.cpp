@@ -8,6 +8,8 @@
 
 #include "playerManager.h"
 
+#include "crossApiObjectResolvers.h"
+#include "hdcVirtualizationService.h"
 #include "messageBus.h"
 #include "openGLCommandFactory.h"
 
@@ -24,6 +26,10 @@ void OpenGLCommandFactory::CreatePlayer() {
 
 PlayerManager::PlayerManager() {
   m_LayerManager.LoadLayers();
+  RegisterReplayedCrossApiObjects([](uint64_t recorded) {
+    return reinterpret_cast<uint64_t>(
+        HdcVirtualizationService::Get().Resolve(reinterpret_cast<HDC>(recorded)));
+  });
   gits::MessageBus::get().subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
                                     [this](Topic, const MessagePtr&) { Shutdown(); });
 }
