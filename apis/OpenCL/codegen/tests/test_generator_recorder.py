@@ -37,6 +37,20 @@ class WrapperCaptureTest(LayerInterfaceTestCase):
             'UpdateHandle(manager, command.m_buffer);',
             'UpdateHandle(manager, command.m_event_wait_list);'))
 
+    def test_memory_of_the_host_is_checked_before_the_command_copies_it(self):
+        # Under the condition under which the command class copies it.
+        self.assertEqual(self.wrapper('clEnqueueWriteBuffer').host_memory_checks, (
+            'CheckHostMemory("clEnqueueWriteBuffer", "ptr", command_queue, '
+            '(buffer != nullptr) ? ptr : nullptr)',))
+        self.assertEqual(self.wrapper('clGetContextInfo').host_memory_checks, ())
+
+    def test_command_that_reads_memory_of_the_host_needs_an_object_with_a_context(self):
+        command = self.registry.command('clEnqueueWriteBuffer')
+        params = [replace(param, base_type='cl_mem', type='cl_mem')
+                  if param.name == 'command_queue' else param for param in command.params]
+        with self.assertRaisesRegex(ValueError, 'clEnqueueWriteBuffer reads memory of the host'):
+            wrapper_capture(replace(command, params=params), self.capture['clEnqueueWriteBuffer'])
+
     def test_error_code_and_created_object_are_captured_whether_the_command_succeeded(self):
         wrapper = self.wrapper('clCreateContext')
         self.assertEqual(wrapper.after_call, (
@@ -179,7 +193,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
         generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
                                 cls.custom_wrappers, frozenset({'clUnloadCompiler'}),
-                                frozenset({'clEnqueueWriteBuffer'}), {})
+                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, frozenset())
         cls.files = {path.name: path.read_text()
                      for path in Path(cls.directory.name).rglob('*Auto.*')}
         cls.enabled = [c.name for c in cls.commands if c.enabled]

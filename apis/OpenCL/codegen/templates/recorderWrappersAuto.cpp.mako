@@ -25,9 +25,11 @@ ${AUTO_GENERATED_HEADER}
 // records the command with its arguments. It copies what the command reads into the
 // command class before the call and what the command wrote after it, gives the objects
 // among the arguments their keys (see handleArgumentUpdaters.h), and passes the command to
-// the layers of the capture manager, the last of which writes it to the stream. The
-// wrapper of any other command records a marker with the name of the command (see
-// unsupportedCommand.h).
+// the layers of the capture manager, the last of which writes it to the stream. Before it
+// copies memory of the host, it checks that the memory is not that of a device (see
+// hostMemoryCheck.h). The wrapper of any other command records a marker with the name of
+// the command (see unsupportedCommand.h), unless a stream cannot do without the command
+// (REFUSED_USM_COMMANDS in codegen/generator_recorder.py).
 //
 // The table at the end checks each wrapper against the declaration of its command in the
 // Khronos headers or in clSupplementaryAuto.h, all of which clTypes.h includes.
@@ -39,6 +41,7 @@ ${AUTO_GENERATED_HEADER}
 #include "clTypes.h"
 #include "commandsAuto.h"
 #include "handleArgumentUpdaters.h"
+#include "hostMemoryCheck.h"
 #include "includeDirectories.h"
 #include "programBinaryCapture.h"
 #include "unsupportedCommand.h"
@@ -62,7 +65,8 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
   return CallOrDie("${cmd.name}", [&] {
     LogCommandName("${cmd.name}");
     const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
-    if (!CaptureActive()) {
+<% checks = captures[cmd.name].host_memory_checks if cmd.enabled else () %>\
+    if (!CaptureActive()${''.join(' || !' + check for check in checks)}) {
       return realFunction(${param_names(cmd)});
     }
 % if cmd.enabled:
@@ -126,6 +130,9 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
     return command.m_Return.Value;
 % endif
 % else:
+% if cmd.name in refused:
+    RefuseUsmCommand("${cmd.name}");
+% endif
     const uint64_t key = CaptureManager::Get().CreateCommandKey();
 % if cmd.return_value.type == 'void':
     realFunction(${param_names(cmd)});

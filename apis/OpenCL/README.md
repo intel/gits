@@ -390,6 +390,21 @@ it is by default. Otherwise it forwards the calls and records nothing.
   `clEnqueueMapImage` is mapped like a buffer: the wrapper remembers the region, whose size
   comes from the pitches the driver returned, and the unmap of a region mapped for writing
   records it.
+- **Device memory of unified shared memory.** Memory that a device allocated through
+  `cl_intel_unified_shared_memory` (`clDeviceMemAllocINTEL`) is not memory of the host, and the
+  recorder does not record it yet. Before a wrapper copies memory of the host a command reads,
+  such as that of `clEnqueueWriteBuffer`, a pattern of a fill or the memory of
+  `clCreateBuffer` with `CL_MEM_COPY_HOST_PTR`, it asks the driver of a device with the
+  extension for the type of the memory (`recorder/include/hostMemoryCheck.h`). When a stream
+  is recorded, device memory ends the application with an error that names the command and the
+  parameter, as any failure of a wrapper does, where reading it would crash the application;
+  the player reports such a stream as incomplete. Without a stream, for the trace or plugins
+  only, the command goes to the driver without being captured, with a warning once. The driver
+  of a platform without a device with the extension is not asked about the memory. The
+  allocations and commands of the extension themselves end a recording in the same way before
+  they reach the driver (`REFUSED_USM_COMMANDS` in `codegen/generator_recorder.py`), as a
+  stream would hold them by name only; the query `clGetMemAllocInfoINTEL`, which an application
+  may ask about any address, is still recorded by name only.
 - **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
   take and the counts of written elements. They need no OpenCL driver. Build the targets and
@@ -747,7 +762,14 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
 - Fine-grained shared virtual memory (`clSVMAlloc` with `CL_MEM_SVM_FINE_GRAIN_BUFFER`): the
   application writes to it without a command, so a stream cannot hold what it wrote. When a
   stream is recorded, the recorder stops at such a `clSVMAlloc` with an error; without a
-  stream the command is captured for the trace and plugins, with a warning once.
+  stream the command is captured for the trace and plugins, with a warning once. The same
+  holds for fine-grained system shared virtual memory, on a device that reports
+  `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`: the recorder stops where the application sets
+  `CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM` to `CL_TRUE`, and where it passes an address in
+  no allocation of `clSVMAlloc` or of USM to `clSetKernelArgSVMPointer`,
+  `CL_KERNEL_EXEC_INFO_SVM_PTRS`, `clEnqueueSVMMemFill`, `clEnqueueSVMMap` or
+  `clEnqueueSVMUnmap`. A kernel on such a device that reaches memory of the host only through
+  addresses stored in memory is not detected.
 - Telling an address from a number in shared virtual memory. When the player writes data to
   shared virtual memory, every 8-byte aligned word whose value is an address in, or just
   after, an allocation of the stream that was not freed is replaced by the address in the replay,

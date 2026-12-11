@@ -66,6 +66,7 @@
 #include "commandsAuto.h"
 #include "extensionFunctions.h"
 #include "handleArgumentUpdaters.h"
+#include "hostMemoryCheck.h"
 #include "imageQuery.h"
 #include "kernelArgKindService.h"
 #include "log.h"
@@ -498,7 +499,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
   return CallOrDie("clEnqueueWriteImage", [&] {
     LogCommandName("clEnqueueWriteImage");
     const auto realFunction = g_DispatchTable.clEnqueueWriteImage.load(std::memory_order_acquire);
-    if (!CaptureActive()) {
+    if (!CaptureActive() || !CheckHostMemory("clEnqueueWriteImage", "ptr", command_queue, ptr)) {
       return realFunction(command_queue, image, blocking_write, origin, region, input_row_pitch,
                           input_slice_pitch, ptr, num_events_in_wait_list, event_wait_list, event);
     }
@@ -793,7 +794,8 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMemcpy(cl_command_queue command_queue,
   return CallOrDie("clEnqueueSVMMemcpy", [&] {
     LogCommandName("clEnqueueSVMMemcpy");
     const auto realFunction = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire);
-    if (!CaptureActive()) {
+    if (!CaptureActive() ||
+        !CheckHostMemory("clEnqueueSVMMemcpy", "src_ptr", command_queue, src_ptr)) {
       return realFunction(command_queue, blocking_copy, dst_ptr, src_ptr, size,
                           num_events_in_wait_list, event_wait_list, event);
     }
@@ -830,14 +832,16 @@ cl_mem CL_API_CALL Wrapper_clCreateBuffer(cl_context context,
   return CallOrDie("clCreateBuffer", [&] {
     LogCommandName("clCreateBuffer");
     const auto realFunction = g_DispatchTable.clCreateBuffer.load(std::memory_order_acquire);
-    if (!CaptureActive()) {
+    const size_t bytesRead = BufferBytesRead(flags, size);
+    if (!CaptureActive() ||
+        (bytesRead != 0 && !CheckHostMemory("clCreateBuffer", "host_ptr", context, host_ptr))) {
       return realFunction(context, flags, size, host_ptr, errcode_ret);
     }
     CaptureManager& manager = CaptureManager::Get();
     const uint64_t key = manager.CreateCommandKey();
     clCreateBufferCommand command(GetCurrentThreadId(), context, flags, size, host_ptr);
     command.m_Key = key;
-    LocateAddress(command.m_host_ptr, host_ptr, BufferBytesRead(flags, size));
+    LocateAddress(command.m_host_ptr, host_ptr, bytesRead);
     UpdateHandle(manager, command.m_context);
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
@@ -862,7 +866,9 @@ cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
     LogCommandName("clCreateBufferWithProperties");
     const auto realFunction =
         g_DispatchTable.clCreateBufferWithProperties.load(std::memory_order_acquire);
-    if (!CaptureActive()) {
+    const size_t bytesRead = BufferBytesRead(flags, size);
+    if (!CaptureActive() || (bytesRead != 0 && !CheckHostMemory("clCreateBufferWithProperties",
+                                                                "host_ptr", context, host_ptr))) {
       return realFunction(context, properties, flags, size, host_ptr, errcode_ret);
     }
     CaptureManager& manager = CaptureManager::Get();
@@ -870,7 +876,7 @@ cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
     clCreateBufferWithPropertiesCommand command(GetCurrentThreadId(), context, properties, flags,
                                                 size, host_ptr);
     command.m_Key = key;
-    LocateAddress(command.m_host_ptr, host_ptr, BufferBytesRead(flags, size));
+    LocateAddress(command.m_host_ptr, host_ptr, bytesRead);
     UpdateHandle(manager, command.m_context);
     UpdateHandle(manager, command.m_properties);
     for (Layer* layer : manager.GetPreLayers()) {
@@ -906,6 +912,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMap(cl_command_queue command_queue,
     clEnqueueSVMMapCommand command(GetCurrentThreadId(), command_queue, blocking_map, flags,
                                    svm_ptr, size, num_events_in_wait_list, event_wait_list);
     command.m_Key = key;
+    CheckSystemSvmPointer("clEnqueueSVMMap", command_queue, svm_ptr);
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_event_wait_list);
     for (Layer* layer : manager.GetPreLayers()) {
@@ -943,6 +950,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMUnmap(cl_command_queue command_queue,
     clEnqueueSVMUnmapCommand command(GetCurrentThreadId(), command_queue, svm_ptr,
                                      num_events_in_wait_list, event_wait_list);
     command.m_Key = key;
+    CheckSystemSvmPointer("clEnqueueSVMUnmap", command_queue, svm_ptr);
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_event_wait_list);
     CaptureWrittenRegion(nullptr, svm_ptr, command.m_svm_ptr);

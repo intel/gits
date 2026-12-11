@@ -19,6 +19,7 @@ add_library(OpenCL_recorder STATIC
   ${GENERATED_SRC}
   include/captureManager.h
   include/handleArgumentUpdaters.h
+  include/hostMemoryCheck.h
   include/includeDirectories.h
   include/kernelArgKindService.h
   include/programBinaryCapture.h
@@ -27,6 +28,7 @@ add_library(OpenCL_recorder STATIC
   include/recorderWrappers.h
   include/unsupportedCommand.h
   captureManager.cpp
+  hostMemoryCheck.cpp
   kernelArgKindService.cpp
   programBinaryService.cpp
   recorder.cpp

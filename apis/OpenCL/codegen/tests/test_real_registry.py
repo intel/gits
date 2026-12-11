@@ -51,7 +51,8 @@ from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
                               CUSTOM_RUNNER_COMMANDS, WAITING_QUERIES, generate_player_files,
                               runner_replay)
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
-                                PROGRAM_BINARY_QUERIES, WAITING_COMMANDS,
+                                PROGRAM_BINARY_QUERIES, REFUSED_USM_COMMANDS, SYSTEM_SVM_CHECKS,
+                                WAITING_COMMANDS,
                                 generate_recorder_files, generated_wrapper_commands,
                                 wrapper_capture)
 from generator_types import type_declaration
@@ -258,6 +259,42 @@ class RealRegistryTest(unittest.TestCase):
                 generate_recorder_files(self.commands, self.capture, Path(directory),
                                         CUSTOM_WRAPPER_COMMANDS | {'clGetProgramInfo'})
 
+    def test_system_svm_is_checked_before_the_call(self):
+        for name, check in SYSTEM_SVM_CHECKS.items():
+            wrapper = wrapper_capture(self.registry.command(name), self.capture[name],
+                                      system_svm_check=check)
+            self.assertEqual(wrapper.before_call[0], check, name)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+            for check in SYSTEM_SVM_CHECKS.values():
+                self.assertIn(check, wrappers)
+            with self.assertRaisesRegex(ValueError, 'Checks of system shared virtual memory '
+                                                    'without a generated wrapper'):
+                generate_recorder_files(self.commands, self.capture, Path(directory),
+                                        CUSTOM_WRAPPER_COMMANDS | {'clSetKernelExecInfo'})
+
+    def test_usm_commands_are_refused_before_the_call(self):
+        extensions = {command: extension.name for extension in self.registry.extensions
+                      for command in extension.commands}
+        usm = {name for name, extension in extensions.items()
+               if extension == 'cl_intel_unified_shared_memory'}
+        self.assertEqual(usm - REFUSED_USM_COMMANDS, {'clGetMemAllocInfoINTEL'})
+        self.assertLessEqual(REFUSED_USM_COMMANDS, usm)
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+            for name in REFUSED_USM_COMMANDS:
+                body = wrappers[wrappers.index(f'Wrapper_{name}('):]
+                self.assertLess(body.index(f'    RefuseUsmCommand("{name}");\n'),
+                                body.index('CreateCommandKey()'), name)
+            self.assertNotIn('RefuseUsmCommand("clGetMemAllocInfoINTEL")', wrappers)
+            with self.assertRaisesRegex(ValueError, 'Refused commands without a generated '
+                                                    'wrapper of a command that is not enabled: '
+                                                    'clFinish'):
+                generate_recorder_files(self.commands, self.capture, Path(directory),
+                                        refused_commands=frozenset({'clFinish'}))
+
     def test_a_sub_buffer_holds_a_reference_to_its_buffer(self):
         command = self.registry.command('clCreateSubBuffer')
         capture = self.capture['clCreateSubBuffer']
@@ -270,6 +307,37 @@ class RealRegistryTest(unittest.TestCase):
         replay = runner_replay(command, capture)
         self.assertEqual(replay.call_arguments[3], 'InputPointer(command.m_buffer_create_info)')
         self.assertIn('HoldParent(command.m_Return, command.m_buffer);', replay.after_success)
+
+    def test_memory_of_the_host_a_wrapper_copies_is_checked_before(self):
+        expected = {
+            'clEnqueueWriteBuffer': 'CheckHostMemory("clEnqueueWriteBuffer", "ptr", '
+                                    'command_queue, ptr)',
+            'clEnqueueWriteBufferRect': 'CheckHostMemory("clEnqueueWriteBufferRect", "ptr", '
+                                        'command_queue, ptr)',
+            'clEnqueueFillBuffer': 'CheckHostMemory("clEnqueueFillBuffer", "pattern", '
+                                   'command_queue, pattern)',
+            'clCreateImage': 'CheckHostMemory("clCreateImage", "host_ptr", context, host_ptr)',
+            'clGetKernelSubGroupInfo': 'CheckHostMemory("clGetKernelSubGroupInfo", '
+                                       '"input_value", kernel, input_value)',
+        }
+        for name, check in expected.items():
+            wrapper = wrapper_capture(self.registry.command(name), self.capture[name])
+            self.assertIn(check, wrapper.host_memory_checks, name)
+        # Memory the recorder cannot copy sends the command to the driver uncaptured.
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+        self.assertIn('    if (!CaptureActive() || !CheckHostMemory("clCreateImage", "host_ptr", '
+                      'context, host_ptr)) {\n'
+                      '      return realFunction(context, flags, image_format, image_desc, '
+                      'host_ptr, errcode_ret);\n'
+                      '    }\n', wrappers)
+        # Memory of the driver, an address in shared virtual memory and a mapped region are
+        # not copied from memory of the host the application allocated.
+        for name in ('clEnqueueReadBuffer', 'clSetKernelArgSVMPointer', 'clEnqueueSVMMap',
+                     'clEnqueueUnmapMemObject'):
+            wrapper = wrapper_capture(self.registry.command(name), self.capture[name])
+            self.assertEqual(wrapper.host_memory_checks, (), name)
 
     def test_a_map_returns_the_address_its_unmap_names(self):
         capture = self.capture['clEnqueueMapBuffer']

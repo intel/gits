@@ -192,7 +192,8 @@ class GeneratedFilesTest(unittest.TestCase):
         output_dir = Path(cls.directory.name)
         generate_dispatch_files(cls.registry, cls.commands, cls.routes, output_dir)
         generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
-                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {})
+                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {},
+                                system_svm_checks={}, refused_commands=frozenset())
         generate_interceptor_files(cls.commands, output_dir)
         cls.dispatch_header = (output_dir / 'common/dispatch/clDispatchAuto.h').read_text()
         cls.dispatch_source = (output_dir / 'common/dispatch/clDispatchAuto.cpp').read_text()
@@ -459,7 +460,8 @@ class CustomRouteFilesTest(unittest.TestCase):
         output_dir = Path(cls.directory.name)
         generate_dispatch_files(cls.registry, cls.commands, cls.routes, output_dir)
         generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
-                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {})
+                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {},
+                                system_svm_checks={}, refused_commands=frozenset())
         generate_interceptor_files(cls.commands, output_dir)
         cls.dispatch_header = (output_dir / 'common/dispatch/clDispatchAuto.h').read_text()
         cls.dispatch_source = (output_dir / 'common/dispatch/clDispatchAuto.cpp').read_text()
@@ -535,7 +537,8 @@ class LayerFilesTest(unittest.TestCase):
         output_dir = Path(cls.directory.name)
         generate_dispatch_files(cls.registry, cls.commands, cls.routes, output_dir)
         generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
-                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {})
+                                output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {},
+                                system_svm_checks={}, refused_commands=frozenset())
         generate_interceptor_files(cls.commands, output_dir)
         generate_cl_layer_files(cls.commands, cls.entry_points, output_dir)
         cls.members = (output_dir / 'layer/layerDispatchAuto.h').read_text()

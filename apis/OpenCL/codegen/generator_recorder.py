@@ -117,6 +117,68 @@ PROGRAM_BINARY_QUERIES: dict[str, tuple[str, str]] = {
         'param_value_size, param_value);'),
 }
 
+# Commands that are not enabled for capture and that a stream recorded by name only would not
+# replay: the application relies on what they allocate or write. The wrapper refuses them
+# before the call (RefuseUsmCommand in hostMemoryCheck.h). Remove a command once it is enabled.
+REFUSED_USM_COMMANDS: frozenset[str] = frozenset({
+    'clHostMemAllocINTEL', 'clDeviceMemAllocINTEL', 'clSharedMemAllocINTEL', 'clMemFreeINTEL',
+    'clMemBlockingFreeINTEL', 'clSetKernelArgMemPointerINTEL', 'clEnqueueMemsetINTEL',
+    'clEnqueueMemFillINTEL', 'clEnqueueMemcpyINTEL', 'clEnqueueMigrateMemINTEL',
+    'clEnqueueMemAdviseINTEL'})
+
+# Commands that give a kernel or a queue an address that a device with fine-grained system
+# shared virtual memory may take for one in memory of the host, which a stream cannot hold, with
+# the statement that refuses that before the call (see hostMemoryCheck.h). The wrappers of the
+# maps of shared virtual memory, written by hand, do the same.
+SYSTEM_SVM_CHECKS: dict[str, str] = {
+    'clSetKernelArgSVMPointer':
+        'CheckSystemSvmPointer("clSetKernelArgSVMPointer", kernel, arg_value);',
+    'clSetKernelExecInfo':
+        'CheckKernelExecInfo(kernel, param_name, param_value_size, param_value);',
+    'clEnqueueSVMMemFill':
+        'CheckSystemSvmPointer("clEnqueueSVMMemFill", command_queue, svm_ptr);',
+}
+
+
+# Arguments that hold bytes the recorder copies from memory of the host, besides arrays of
+# untyped memory. Before the copy the wrapper checks that the memory is not that of a device
+# (CheckHostMemory, which asks the driver in the context of one of HOST_MEMORY_CONTEXT_TYPES),
+# and passes the command to the driver without capturing it if it is.
+HOST_MEMORY_ARGUMENTS: frozenset[str] = frozenset({'HostRegionArgument', 'ImageHostMemoryArgument'})
+HOST_MEMORY_CONTEXT_TYPES: tuple[str, ...] = ('cl_command_queue', 'cl_context', 'cl_kernel',
+                                              'cl_program')
+
+
+def host_memory_checks(command: Command, capture: CommandCapture) -> list[str]:
+    """Calls that check, before the recorder copies them, the memory of the host the enabled
+    `command` reads through untyped pointers (see HOST_MEMORY_ARGUMENTS); each is true if the
+    recorder can copy it.
+
+    Raises ValueError for a command that reads such memory and takes no object of
+    HOST_MEMORY_CONTEXT_TYPES to ask the driver in the context of.
+    """
+    params = {param.name: param for param in command.params}
+    checked = []  # The parameters, each with the condition under which the copy reads it.
+    for argument in capture.arguments:
+        param, metadata = params.get(argument.name), argument.pointer
+        if (param is None or metadata is None or not param.is_pointer
+                or param.base_type != 'void' or metadata.direction != PointerDirection.IN):
+            continue
+        if argument.kind == ArgumentKind.ARRAY:
+            checked.append((argument.name, metadata.condition))
+        elif argument.kind == ArgumentKind.CUSTOM and metadata.argument in HOST_MEMORY_ARGUMENTS:
+            checked.append((argument.name, None))
+    if not checked:
+        return []
+    owner = next((param.name for param in command.params
+                  if not param.is_pointer and param.base_type in HOST_MEMORY_CONTEXT_TYPES), None)
+    if owner is None:
+        raise ValueError(f'{command.name} reads memory of the host and takes no object to ask '
+                         f'the driver about it in the context of')
+    return [f'CheckHostMemory("{command.name}", "{name}", {owner}, '
+            f'{name if condition is None else f"({condition}) ? {name} : nullptr"})'
+            for name, condition in checked]
+
 
 def generated_wrapper_commands(
         commands: list[Command],
@@ -136,6 +198,9 @@ class WrapperCapture:
     """What the wrapper of an enabled command does besides calling the driver, as C++."""
 
     constructor_arguments: str  # Arguments of the constructor of the command class.
+    # Calls that tell, before the command class copies what the command reads, whether it can
+    # (host_memory_checks); if one is false, the command goes to the driver uncaptured.
+    host_memory_checks: tuple[str, ...]
     before_call: tuple[str, ...]  # Statements that run before the driver is called.
     call_arguments: str  # Arguments the driver is called with.
     # Condition under which the driver wrote what the command returns through pointers,
@@ -187,12 +252,16 @@ def _info_query_update(capture: CommandCapture, member: str) -> list[str]:
 
 
 def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = False,
-                    binary_query: tuple[str, str] | None = None) -> WrapperCapture:
+                    binary_query: tuple[str, str] | None = None,
+                    system_svm_check: str | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
-    is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES."""
+    is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES,
+    `system_svm_check` its statement in SYSTEM_SVM_CHECKS."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
+    if system_svm_check is not None:
+        before.append(system_svm_check)
     if command.name in BUILD_OPTION_COMMANDS:
         before.append(f'HoldIncludeDirectories("{command.name}", '
                       f'command.{member_name(BUILD_OPTION_COMMANDS[command.name])});')
@@ -273,6 +342,7 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
                    *(param.name for param in constructor_params(command, capture))]
     return WrapperCapture(
         constructor_arguments=', '.join(constructor),
+        host_memory_checks=tuple(host_memory_checks(command, capture)),
         before_call=tuple(before),
         call_arguments=', '.join(call_arguments[param.name] for param in command.params),
         succeeded=succeeded,
@@ -291,6 +361,8 @@ def generate_recorder_files(
         custom_wrappers_of_enabled: frozenset[str] = CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
         waiting_commands: frozenset[str] = WAITING_COMMANDS,
         binary_queries: dict[str, tuple[str, str]] = PROGRAM_BINARY_QUERIES,
+        system_svm_checks: dict[str, str] = SYSTEM_SVM_CHECKS,
+        refused_commands: frozenset[str] = REFUSED_USM_COMMANDS,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
@@ -298,8 +370,10 @@ def generate_recorder_files(
     `custom_wrappers` are the commands whose wrappers are written by hand,
     `custom_wrappers_of_enabled` those of them whose wrappers need their command enabled.
     `waiting_commands` are the commands that take their place in the stream when they
-    returned, `binary_queries` the queries of program binaries with their statements; both
-    need a generated wrapper and their command enabled.
+    returned, `binary_queries` the queries of program binaries with their statements,
+    `system_svm_checks` the commands with their checks of system shared virtual memory; all
+    need a generated wrapper and their command enabled. `refused_commands` need a generated
+    wrapper and their command not enabled.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -319,12 +393,22 @@ def generate_recorder_files(
     if not_recorded:
         raise ValueError(f'Queries of program binaries without a generated wrapper that records '
                          f'them: {", ".join(not_recorded)}')
+    not_recorded = sorted(set(system_svm_checks) - recorded)
+    if not_recorded:
+        raise ValueError(f'Checks of system shared virtual memory without a generated wrapper '
+                         f'that records the command: {", ".join(not_recorded)}')
+    unrecorded = {command.name for command in wrappers if not command.enabled}
+    not_refused = sorted(refused_commands - unrecorded)
+    if not_refused:
+        raise ValueError(f'Refused commands without a generated wrapper of a command that is not '
+                         f'enabled: {", ".join(not_refused)}')
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
-               commands=wrappers,
+               commands=wrappers, refused=refused_commands,
                captures={command.name: wrapper_capture(command, capture[command.name],
                                                        command.name in waiting_commands,
-                                                       binary_queries.get(command.name))
+                                                       binary_queries.get(command.name),
+                                                       system_svm_checks.get(command.name))
                          for command in wrappers if command.enabled})
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):
