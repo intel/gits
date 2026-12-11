@@ -9,6 +9,7 @@
 #include "renderTargetsDumpLayer.h"
 
 #include "configurator.h"
+#include "drawCommands.h"
 #include "framebufferImage.h"
 #include "glContextQueries.h"
 #include "glDispatchAuto.h"
@@ -30,86 +31,10 @@ namespace {
 
 using screenshot_detail::Real;
 
-bool IsDraw(CommandId id) {
-  switch (id) {
-  case CommandId::ID_GLDRAWARRAYS:
-  case CommandId::ID_GLDRAWARRAYSEXT:
-  case CommandId::ID_GLDRAWARRAYSINDIRECT:
-  case CommandId::ID_GLDRAWARRAYSINSTANCED:
-  case CommandId::ID_GLDRAWARRAYSINSTANCEDANGLE:
-  case CommandId::ID_GLDRAWARRAYSINSTANCEDARB:
-  case CommandId::ID_GLDRAWARRAYSINSTANCEDEXT:
-  case CommandId::ID_GLDRAWARRAYSINSTANCEDNV:
-  case CommandId::ID_GLDRAWARRAYSINSTANCEDBASEINSTANCE:
-  case CommandId::ID_GLDRAWARRAYSINSTANCEDBASEINSTANCEEXT:
-  case CommandId::ID_GLDRAWELEMENTARRAYAPPLE:
-  case CommandId::ID_GLDRAWELEMENTARRAYATI:
-  case CommandId::ID_GLDRAWELEMENTS:
-  case CommandId::ID_GLDRAWELEMENTSBASEVERTEX:
-  case CommandId::ID_GLDRAWELEMENTSBASEVERTEXEXT:
-  case CommandId::ID_GLDRAWELEMENTSBASEVERTEXOES:
-  case CommandId::ID_GLDRAWELEMENTSINDIRECT:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCED:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDANGLE:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDARB:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDEXT:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDNV:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEINSTANCE:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEINSTANCEEXT:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEVERTEX:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEVERTEXEXT:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEVERTEXOES:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEVERTEXBASEINSTANCE:
-  case CommandId::ID_GLDRAWELEMENTSINSTANCEDBASEVERTEXBASEINSTANCEEXT:
-  case CommandId::ID_GLDRAWMESHARRAYSSUN:
-  case CommandId::ID_GLDRAWMESHTASKSEXT:
-  case CommandId::ID_GLDRAWMESHTASKSNV:
-  case CommandId::ID_GLDRAWMESHTASKSINDIRECTEXT:
-  case CommandId::ID_GLDRAWMESHTASKSINDIRECTNV:
-  case CommandId::ID_GLDRAWRANGEELEMENTARRAYAPPLE:
-  case CommandId::ID_GLDRAWRANGEELEMENTARRAYATI:
-  case CommandId::ID_GLDRAWRANGEELEMENTS:
-  case CommandId::ID_GLDRAWRANGEELEMENTSEXT:
-  case CommandId::ID_GLDRAWRANGEELEMENTSBASEVERTEX:
-  case CommandId::ID_GLDRAWRANGEELEMENTSBASEVERTEXEXT:
-  case CommandId::ID_GLDRAWRANGEELEMENTSBASEVERTEXOES:
-  case CommandId::ID_GLMULTIDRAWARRAYS:
-  case CommandId::ID_GLMULTIDRAWARRAYSEXT:
-  case CommandId::ID_GLMULTIDRAWARRAYSINDIRECT:
-  case CommandId::ID_GLMULTIDRAWARRAYSINDIRECTAMD:
-  case CommandId::ID_GLMULTIDRAWARRAYSINDIRECTEXT:
-  case CommandId::ID_GLMULTIDRAWELEMENTARRAYAPPLE:
-  case CommandId::ID_GLMULTIDRAWELEMENTSBASEVERTEX:
-  case CommandId::ID_GLMULTIDRAWELEMENTSBASEVERTEXEXT:
-  case CommandId::ID_GLMULTIDRAWELEMENTSINDIRECT:
-  case CommandId::ID_GLMULTIDRAWELEMENTSINDIRECTAMD:
-  case CommandId::ID_GLMULTIDRAWELEMENTSINDIRECTEXT:
-  case CommandId::ID_GLMULTIDRAWMESHTASKSINDIRECTEXT:
-  case CommandId::ID_GLMULTIDRAWMESHTASKSINDIRECTNV:
-  case CommandId::ID_GLMULTIDRAWMESHTASKSINDIRECTCOUNTEXT:
-  case CommandId::ID_GLMULTIDRAWMESHTASKSINDIRECTCOUNTNV:
-  case CommandId::ID_GLMULTIDRAWRANGEELEMENTARRAYAPPLE:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACK:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACKEXT:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACKNV:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACKINSTANCED:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACKINSTANCEDEXT:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACKSTREAM:
-  case CommandId::ID_GLDRAWTRANSFORMFEEDBACKSTREAMINSTANCED:
-    return true;
-  default:
-    return false;
-  }
-}
-
 GLint GetInteger(GLenum parameter) {
   GLint value = 0;
   Real(g_DispatchTable.glGetIntegerv)(parameter, &value);
   return value;
-}
-
-bool IsCompilingDisplayList(std::pair<int, int> version) {
-  return version.first != 0 && CompatibilityContext(version) && GetInteger(GL_LIST_INDEX) != 0;
 }
 
 uint64_t CurrentShareGroup() {
@@ -304,8 +229,7 @@ RenderTargetsDumpLayer::~RenderTargetsDumpLayer() {
 }
 
 void RenderTargetsDumpLayer::Post(Command& command) {
-  if (command.m_Skip || (command.m_Key & STATE_RESTORE_KEY_MASK) != 0 || !m_Frames[m_Frame] ||
-      !IsDraw(command.GetId())) {
+  if (!m_Frames[m_Frame] || !IsReplayDrawCommand(command)) {
     return;
   }
   const auto version = CurrentContextGLVersion();

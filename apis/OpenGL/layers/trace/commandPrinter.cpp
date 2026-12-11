@@ -40,9 +40,12 @@ CommandPrinter::CommandPrinter(FastOStream& stream,
   m_Stream << command.m_Key << " T" << command.m_ThreadId << ' ' << name << '(';
 }
 
-void CommandPrinter::Finish(bool flush, const char* suffix) {
+void CommandPrinter::Finish(bool flush, const char* suffix, DrawLocation location) {
   if (!m_HasResult) {
     m_Stream << ')';
+  }
+  if (location.Draw != 0) {
+    m_Stream << " Frame #" << location.Frame << " Frame Draw #" << location.Draw;
   }
   m_Stream << suffix << '\n';
   if (flush) {

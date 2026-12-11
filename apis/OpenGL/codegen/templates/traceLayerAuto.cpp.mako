@@ -21,7 +21,8 @@ namespace {
 void Print${cmd.name}(FastOStream& stream,
                       std::mutex& mutex,
                       bool flush,
-                      ${cmd.name}Command& command) {
+                      ${cmd.name}Command& command,
+                      DrawLocation location = {}) {
   CommandPrinter printer(stream, mutex, command, "${cmd.name}");
 % for param in cmd.params:
 % if param.name not in consumed_pointer_params(cmd.name):
@@ -90,7 +91,7 @@ void Print${cmd.name}(FastOStream& stream,
   printer.Result(command.m_Return);
 % endif
 % endif
-  printer.Finish(flush);
+  printer.Finish(flush, "", location);
 }
 
 % endif
@@ -104,7 +105,7 @@ void TraceLayer::Pre(${cmd.name}Command& command) {
 }
 
 void TraceLayer::Post(${cmd.name}Command& command) {
-  Print${cmd.name}(m_PostStream, m_Mutex, m_Flush, command);
+  Print${cmd.name}(m_PostStream, m_Mutex, m_Flush, command, CountDraw(command));
 }
 
 % endif

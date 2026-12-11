@@ -8,7 +8,11 @@
 
 #include "traceLayerAuto.h"
 
+#include "configurator.h"
+#include "drawCommands.h"
+#include "glContextQueries.h"
 #include "log.h"
+#include "messageBus.h"
 
 #include <stdexcept>
 
@@ -26,8 +30,6 @@ namespace {
             << static_cast<uint32_t>(command.GetId());
   throw std::logic_error("Missing OpenGL trace formatter");
 }
-
-// TODO: Decide whether FrameEndCommand belongs in layers or needs trace-local counters.
 
 void PrintMappedDataMeta(FastOStream& stream,
                          std::mutex& mutex,
@@ -129,6 +131,47 @@ void PrintUnsupportedCommand(FastOStream& stream,
 }
 
 } // namespace
+
+TraceLayer::TraceLayer(FastOStream& preStream,
+                       FastOStream& postStream,
+                       std::mutex& mutex,
+                       bool flush)
+    : Layer("Trace"),
+      m_PreStream(preStream),
+      m_PostStream(postStream),
+      m_Mutex(mutex),
+      m_Flush(flush) {
+  m_FrameEndSubscription = MessageBus::get().subscribe(
+      {PUBLISHER_PLAYER, TOPIC_FRAME_END}, [this](Topic, const MessagePtr& message) {
+        EndFrame(static_cast<const FrameEndMessage&>(*message).getFrameNumber());
+      });
+}
+
+TraceLayer::~TraceLayer() {
+  MessageBus::get().unsubscribe(m_FrameEndSubscription);
+}
+
+DrawLocation TraceLayer::CountDraw(const Command& command) {
+  if (IsReplayDrawCommand(command) && Configurator::Get().common.player.execute &&
+      !IsCompilingDisplayList(CurrentContextGLVersion())) {
+    return {m_Frame, ++m_Draw};
+  }
+  return {};
+}
+
+void TraceLayer::EndFrame(unsigned frame) {
+  std::lock_guard lock(m_Mutex);
+  for (FastOStream* stream : {&m_PreStream, &m_PostStream}) {
+    if (stream->IsOpen()) {
+      *stream << "Frame #" << frame << " end\n";
+      if (m_Flush) {
+        stream->Flush();
+      }
+    }
+  }
+  m_Frame = frame + 1;
+  m_Draw = 0;
+}
 
 void TraceLayer::Pre(Command& command) {
   PrintMissingFormatter(m_PreStream, m_Mutex, command);

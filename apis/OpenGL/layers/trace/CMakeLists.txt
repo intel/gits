@@ -24,5 +24,8 @@ add_library(OpenGL_trace STATIC
 )
 add_dependencies(OpenGL_trace OpenGL_codegen)
 target_include_directories(OpenGL_trace PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(OpenGL_trace PUBLIC OpenGL_layer_interface fastOutput common_interface)
+target_link_libraries(OpenGL_trace
+  PUBLIC OpenGL_layer_interface fastOutput common_interface
+  PRIVATE OpenGL_utils
+)
 set_target_properties(OpenGL_trace PROPERTIES FOLDER OpenGL)

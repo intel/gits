@@ -16,6 +16,11 @@
 
 namespace gits::opengl {
 
+struct DrawLocation {
+  unsigned Frame{};
+  unsigned Draw{};
+};
+
 class CommandPrinter {
 public:
   CommandPrinter(FastOStream& stream, std::mutex& mutex, const Command& command, const char* name);
@@ -93,7 +98,7 @@ public:
     m_HasResult = true;
   }
 
-  void Finish(bool flush, const char* suffix = "");
+  void Finish(bool flush, const char* suffix = "", DrawLocation location = {});
 
 private:
   FastOStream& m_Stream;

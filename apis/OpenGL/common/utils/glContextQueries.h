@@ -54,6 +54,8 @@ bool CurrentContextIsCoreOrForwardCompatible(std::pair<int, int> version,
 // requires the compatibility bit and is not simply the inverse of the core profile bit.
 bool CompatibilityContext(std::pair<int, int> version);
 
+bool IsCompilingDisplayList(std::pair<int, int> version);
+
 // Checks core support first, then the extensions in order. Does not cache the result.
 bool SupportsCoreOrExtension(std::pair<int, int> version,
                              int coreMajor,

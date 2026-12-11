@@ -133,6 +133,10 @@ bool CompatibilityContext(std::pair<int, int> version) {
   return (GetInteger(GL_CONTEXT_PROFILE_MASK) & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
 }
 
+bool IsCompilingDisplayList(std::pair<int, int> version) {
+  return CompatibilityContext(version) && GetInteger(GL_LIST_INDEX) != 0;
+}
+
 bool SupportsCoreOrExtension(std::pair<int, int> version,
                              int coreMajor,
                              int coreMinor,

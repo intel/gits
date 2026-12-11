@@ -31,6 +31,7 @@ add_library(OpenGL_layer_interface STATIC
   argumentCoders.h
   clientArraysMetaTypes.h
   command.h
+  drawCommands.h
   layerBase.h
   mappedDataMetaTypes.h
   mappedTextureDataMetaTypes.h

@@ -18,12 +18,8 @@ namespace gits::opengl {
 // Pre hooks print to preStream and Post hooks to postStream.
 class TraceLayer : public Layer {
 public:
-  TraceLayer(FastOStream& preStream, FastOStream& postStream, std::mutex& mutex, bool flush)
-      : Layer("Trace"),
-        m_PreStream(preStream),
-        m_PostStream(postStream),
-        m_Mutex(mutex),
-        m_Flush(flush) {}
+  TraceLayer(FastOStream& preStream, FastOStream& postStream, std::mutex& mutex, bool flush);
+  ~TraceLayer() override;
 
   void Pre(Command& command) override;
   void Post(Command& command) override;
@@ -45,10 +41,16 @@ public:
 % endfor
 
 private:
+  DrawLocation CountDraw(const Command& command);
+  void EndFrame(unsigned frame);
+
   FastOStream& m_PreStream;
   FastOStream& m_PostStream;
   std::mutex& m_Mutex;
   bool m_Flush;
+  unsigned m_Frame{1};
+  unsigned m_Draw{};
+  unsigned m_FrameEndSubscription{};
 };
 
 } // namespace gits::opengl
