@@ -51,9 +51,6 @@ CaptureManager::CaptureManager() {
   if (tracesPostCalls) {
     m_PostLayers.push_back(m_TraceLayer.get());
   }
-  // The manager is never destroyed, so the trace files are flushed when the process exits.
-  MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
-                              [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
   // The layer that writes the stream is there only when a stream is recorded, and so is the
   // one that follows host and shared memory of unified shared memory for it.
   if (RecordingEnabled()) {
@@ -83,6 +80,10 @@ CaptureManager::CaptureManager() {
       m_PostLayers.push_back(layer);
     }
   }
+  // The manager is never destroyed, so the trace files are flushed when the process exits.
+  // Subscribed last, as a constructor that throws leaves the handler on destroyed members.
+  MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
+                              [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
 }
 
 CaptureManager::~CaptureManager() = default;
