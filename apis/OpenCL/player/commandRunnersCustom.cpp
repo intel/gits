@@ -8,11 +8,13 @@
 
 // The runners codegen/generator_player.py lists in CUSTOM_RUNNER_COMMANDS. They do what the
 // generated runners do (see commandRunnersAuto.cpp) and keep the memory the driver uses
-// after the command returned (see hostMemoryService.h).
+// after the command returned (see hostMemoryService.h), or make the function a lookup of an
+// extension function returned the one the commands after it are given to.
 
 #include "commandRunnersAuto.h"
 
 #include "clDispatchAuto.h"
+#include "extensionFunctions.h"
 #include "imageQuery.h"
 #include "layerAuto.h"
 #include "log.h"
@@ -20,6 +22,9 @@
 #include "replayArguments.h"
 
 #include <algorithm>
+#include <mutex>
+#include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -67,6 +72,55 @@ template <typename CommandT>
 void WaitedIfBlocking(PlayerManager& manager, const CommandT& command, cl_bool blocking) {
   if (manager.ExecuteCommands() && command.m_Return.Value == CL_SUCCESS && blocking == CL_TRUE) {
     manager.GetHostMemoryService().Waited();
+  }
+}
+
+// Logs `message` followed by `name`, once per distinct text.
+void WarnOnce(const char* message, const char* name) {
+  static std::mutex warningMutex;
+  static std::unordered_set<std::string> alreadyWarned;
+  std::string text = std::string(message) + name;
+  const std::lock_guard lock(warningMutex);
+  if (alreadyWarned.insert(text).second) {
+    LOG_WARNING << text;
+  }
+}
+
+// Makes `function`, which the library returned to the player for the lookup of `name` for
+// `platform`, or for no platform in particular if `platform` is null, the function the
+// commands after the lookup are given to. `recorded` is the function the application got,
+// which the command keeps for the layers, as the stream holds it.
+void UseLookedUpFunction(const char* name,
+                         void* function,
+                         cl_platform_id platform,
+                         uint64_t recorded) {
+  if (name == nullptr) {
+    return;
+  }
+  if (function == nullptr) {
+    if (recorded != 0) {
+      WarnOnce("The OpenCL library returns no function for a name the application obtained "
+               "one for when the stream was recorded. The commands that call it fail: ",
+               name);
+    }
+    return;
+  }
+  switch (BindExtensionFunction(name, function, platform)) {
+  case ExtensionFunctionBinding::NotACommand:
+  case ExtensionFunctionBinding::Bound:
+    break;
+  case ExtensionFunctionBinding::OtherFunctionInUse:
+    WarnOnce("The OpenCL library returned a function other than the one already in use, for "
+             "a command that takes no object to tell the two apart by. The commands after "
+             "the lookup are given to the one in use: ",
+             name);
+    break;
+  case ExtensionFunctionBinding::DriverUnknown:
+    WarnOnce("The OpenCL library returned a function when asked for no platform in "
+             "particular, but no platform returns it when asked directly. The commands that "
+             "call it fail: ",
+             name);
+    break;
   }
 }
 
@@ -661,6 +715,43 @@ void clWaitForEventsRunner::Run() {
     if (command.m_Return.Value == CL_SUCCESS) {
       manager.GetHostMemoryService().Waited();
     }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+void clGetExtensionFunctionAddressRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    const char* name = InputPointer(command.m_func_name);
+    void* function =
+        g_DispatchTable.clGetExtensionFunctionAddress.load(std::memory_order_acquire)(name);
+    UseLookedUpFunction(name, function, nullptr, command.m_Return.Value);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+void clGetExtensionFunctionAddressForPlatformRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_platform);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    const char* name = InputPointer(command.m_func_name);
+    void* function = g_DispatchTable.clGetExtensionFunctionAddressForPlatform.load(
+        std::memory_order_acquire)(command.m_platform.Value, name);
+    UseLookedUpFunction(name, function, command.m_platform.Value, command.m_Return.Value);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);

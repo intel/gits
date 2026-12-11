@@ -36,8 +36,12 @@ from pointer_metadata import (
 )
 
 # Extensions whose commands are captured, given the metadata. A core command needs no
-# entry.
-SUPPORTED_EXTENSIONS: frozenset[str] = frozenset()
+# entry. The player reaches the commands of an extension through the lookup of each that
+# the stream holds, as the application did.
+SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
+    'cl_khr_create_command_queue',
+    'cl_khr_suggested_local_work_size',
+})
 
 
 # Structs of numbers without padding, of which a stream holds an array as it is: the elements

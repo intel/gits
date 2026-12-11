@@ -19,6 +19,8 @@ add_library(OpenCL_dispatch OBJECT
   clDispatchCustom.cpp
   driverRouting.h
   driverRouting.cpp
+  extensionFunctions.h
+  extensionFunctions.cpp
   imageQuery.h
   makePluginDriver.h
   realFunctions.h

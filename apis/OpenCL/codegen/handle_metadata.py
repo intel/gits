@@ -52,6 +52,7 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateContextFromType', RETURN): HandleRole.CREATE,
     ('clCreateCommandQueue', RETURN): HandleRole.CREATE,
     ('clCreateCommandQueueWithProperties', RETURN): HandleRole.CREATE,
+    ('clCreateCommandQueueWithPropertiesKHR', RETURN): HandleRole.CREATE,
     ('clCreateBuffer', RETURN): HandleRole.CREATE,
     ('clCreateSubBuffer', RETURN): HandleRole.CREATE,
     # The driver keeps the buffer as long as one of its sub-buffers exists.
@@ -68,6 +69,7 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateKernelsInProgram', 'kernels'): HandleRole.CREATE,
     ('clCreateSamplerWithProperties', RETURN): HandleRole.CREATE,
     ('clCreateBufferWithProperties', RETURN): HandleRole.CREATE,
+    ('clCreatePipe', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithIL', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithBuiltInKernels', RETURN): HandleRole.CREATE,
     ('clLinkProgram', RETURN): HandleRole.CREATE,

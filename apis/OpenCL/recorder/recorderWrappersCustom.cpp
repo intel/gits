@@ -26,7 +26,8 @@
 // the real library returned it, with a warning that GITS will not observe calls to it:
 // reporting it as unavailable would change what the application does.
 //
-// A stream holds a marker for a call of either of the two: they are not enabled for capture.
+// The stream holds the lookup and the function the application got. The player repeats
+// the lookup, so that the commands after it reach the function (see extensionFunctions.h).
 //
 // clEnqueueWriteImage: the memory the command reads takes as many bytes as the region of the
 // image says, whose pixels have the size the driver reports for the image.
@@ -43,12 +44,11 @@
 #include "clDispatchAuto.h"
 #include "clTypes.h"
 #include "commandsAuto.h"
-#include "driverRouting.h"
+#include "extensionFunctions.h"
 #include "handleArgumentUpdaters.h"
 #include "imageQuery.h"
 #include "kernelArgKindService.h"
 #include "log.h"
-#include "unsupportedCommand.h"
 
 #include <windows.h>
 
@@ -85,43 +85,16 @@ void* GetRecorderWrapper(const char* name) {
   return wrapper;
 }
 
-// The platforms of the real OpenCL library.
-std::vector<cl_platform_id> GetRealPlatforms() {
-  const auto getPlatformIDs = g_DispatchTable.clGetPlatformIDs.load(std::memory_order_acquire);
-  cl_uint count = 0;
-  if (getPlatformIDs(0, nullptr, &count) != CL_SUCCESS || count == 0) {
-    return {};
-  }
-  std::vector<cl_platform_id> platforms(count);
-  if (getPlatformIDs(count, platforms.data(), &count) != CL_SUCCESS) {
-    return {};
-  }
-  platforms.resize(count);
-  return platforms;
-}
-
-// Asks every platform of the real library for its function `name` and binds each one
-// returned to the driver of its platform. Returns the number of functions bound.
-size_t BindFunctionOfEveryPlatform(const CommandBinding& binding, const char* name) {
-  const auto getFunctionForPlatform =
-      g_DispatchTable.clGetExtensionFunctionAddressForPlatform.load(std::memory_order_acquire);
-  size_t bound = 0;
-  for (const cl_platform_id platform : GetRealPlatforms()) {
-    void* function = getFunctionForPlatform(platform, name);
-    if (function != nullptr) {
-      binding.BindDriverFunction(GetDriverId(platform), function);
-      ++bound;
-    }
-  }
-  return bound;
-}
-
 // The pointer to hand the application for the function `name`, which the real library
-// returned as the valid `realFunction` when asked for `platform`, or for no platform in
-// particular if `platform` is null.
+// returned as `realFunction` when asked for `platform`, or for no platform in particular
+// if `platform` is null.
 void* FunctionForApplication(const char* name, void* realFunction, cl_platform_id platform) {
-  const CommandBinding* binding = FindCommandBinding(name);
-  if (binding == nullptr) {
+  // If the real library does not have this function, report that faithfully.
+  if (realFunction == nullptr || name == nullptr) {
+    return nullptr;
+  }
+  switch (BindExtensionFunction(name, realFunction, platform)) {
+  case ExtensionFunctionBinding::NotACommand:
     // Asked for no platform in particular, the real library chose the driver whose
     // function this is; the application gets that same function.
     WarnOnce("The OpenCL library provides a function that GITS has no wrapper for. It is "
@@ -129,77 +102,79 @@ void* FunctionForApplication(const char* name, void* realFunction, cl_platform_i
              "it: ",
              name);
     return realFunction;
-  }
-
-  if (!binding->IsRoutedByDriver()) {
-    if (!binding->BindLibraryFunction(realFunction)) {
-      WarnOnce("The OpenCL library returned a function other than the one already in use, "
-               "for a command that takes no object to tell the two apart by. It is "
-               "reported to the application as unavailable: ",
-               name);
-      return nullptr;
-    }
-    return GetRecorderWrapper(name);
-  }
-
-  if (platform != nullptr) {
-    binding->BindDriverFunction(GetDriverId(platform), realFunction);
-    return GetRecorderWrapper(name);
-  }
-
-  // Without a platform there is no telling which driver `realFunction` belongs to, and
-  // the wrapper has to reach the function of whichever driver owns the objects it is
-  // called with. Ask every platform for its own function instead.
-  if (BindFunctionOfEveryPlatform(*binding, name) == 0) {
+  case ExtensionFunctionBinding::OtherFunctionInUse:
+    WarnOnce("The OpenCL library returned a function other than the one already in use, "
+             "for a command that takes no object to tell the two apart by. It is "
+             "reported to the application as unavailable: ",
+             name);
+    return nullptr;
+  case ExtensionFunctionBinding::DriverUnknown:
     WarnOnce("The OpenCL library returned a function when asked for no platform in "
              "particular, but no platform returns it when asked directly, so the driver "
              "it belongs to is unknown. It is reported to the application as unavailable: ",
              name);
     return nullptr;
+  case ExtensionFunctionBinding::Bound:
+    break;
   }
   return GetRecorderWrapper(name);
 }
 
-// The body of the wrappers of `command`, one of the two commands that return extension
-// functions. `getRealFunction` asks the real library for the function `name`, for
-// `platform` or for no platform in particular if `platform` is null.
-template <typename GetRealFunction>
-void* LookUpExtensionFunction(const char* command,
-                              const char* name,
-                              cl_platform_id platform,
-                              GetRealFunction getRealFunction) {
-  LogCommandName(command);
-  const uint64_t key = CaptureActive() ? CaptureManager::Get().CreateCommandKey() : 0;
-  void* realFunction = getRealFunction();
-  // If the real library does not have this function, report that faithfully.
-  void* function = nullptr;
-  if (realFunction != nullptr && name != nullptr) {
-    function = FunctionForApplication(name, realFunction, platform);
+// Gives `command`, a lookup of an extension function, to the layers with the function
+// `lookUp` returns for the application, and returns that function.
+template <typename CommandT, typename LookUp>
+void* RecordLookUp(CaptureManager& manager, CommandT& command, LookUp lookUp) {
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
   }
-  if (CaptureActive()) {
-    ReportUnsupportedCommand(command, key);
+  void* function = lookUp();
+  command.m_Return.Value = reinterpret_cast<uintptr_t>(function);
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
   }
   return function;
 }
 
 void* CL_API_CALL Wrapper_clGetExtensionFunctionAddress(const char* func_name) noexcept {
-  static constexpr char command[] = "clGetExtensionFunctionAddress";
-  return CallOrDie(command, [&] {
-    return LookUpExtensionFunction(command, func_name, nullptr, [&] {
-      return g_DispatchTable.clGetExtensionFunctionAddress.load(std::memory_order_acquire)(
-          func_name);
-    });
+  return CallOrDie("clGetExtensionFunctionAddress", [&] {
+    LogCommandName("clGetExtensionFunctionAddress");
+    const auto lookUp = [&] {
+      return FunctionForApplication(
+          func_name,
+          g_DispatchTable.clGetExtensionFunctionAddress.load(std::memory_order_acquire)(func_name),
+          nullptr);
+    };
+    if (!CaptureActive()) {
+      return lookUp();
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clGetExtensionFunctionAddressCommand command(GetCurrentThreadId(), func_name);
+    command.m_Key = key;
+    return RecordLookUp(manager, command, lookUp);
   });
 }
 
 void* CL_API_CALL Wrapper_clGetExtensionFunctionAddressForPlatform(cl_platform_id platform,
                                                                    const char* func_name) noexcept {
-  static constexpr char command[] = "clGetExtensionFunctionAddressForPlatform";
-  return CallOrDie(command, [&] {
-    return LookUpExtensionFunction(command, func_name, platform, [&] {
-      return g_DispatchTable.clGetExtensionFunctionAddressForPlatform.load(
-          std::memory_order_acquire)(platform, func_name);
-    });
+  return CallOrDie("clGetExtensionFunctionAddressForPlatform", [&] {
+    LogCommandName("clGetExtensionFunctionAddressForPlatform");
+    const auto lookUp = [&] {
+      return FunctionForApplication(func_name,
+                                    g_DispatchTable.clGetExtensionFunctionAddressForPlatform.load(
+                                        std::memory_order_acquire)(platform, func_name),
+                                    platform);
+    };
+    if (!CaptureActive()) {
+      return lookUp();
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clGetExtensionFunctionAddressForPlatformCommand command(GetCurrentThreadId(), platform,
+                                                            func_name);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_platform);
+    return RecordLookUp(manager, command, lookUp);
   });
 }
 

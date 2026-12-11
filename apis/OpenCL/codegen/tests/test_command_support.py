@@ -16,7 +16,6 @@ from registry_fixture import (
 )
 
 from command_support import (
-    SUPPORTED_EXTENSIONS,
     ArgumentKind,
     Unsupported,
     not_enabled_by_reason,
@@ -86,7 +85,8 @@ class CommandSupportTest(unittest.TestCase):
 
     def test_command_that_is_not_intercepted_is_not_enabled(self):
         commands = [c for c in self.selection.intercepted if c.name != 'clUnloadCompiler']
-        capture = resolve_command_support(self.registry, commands, pointer_params={},
+        capture = resolve_command_support(self.registry, commands,
+                                          supported_extensions=frozenset(), pointer_params={},
                                           roles={}, info_queries={})
         self.assertNotIn('clUnloadCompiler', capture)
         self.assertFalse(self.registry.command('clUnloadCompiler').enabled)
@@ -108,9 +108,6 @@ class CommandSupportTest(unittest.TestCase):
     def test_unknown_supported_extension_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'cl_khr_unknown'):
             self.capture(supported_extensions=frozenset({'cl_khr_unknown'}))
-
-    def test_no_extension_is_supported_yet(self):
-        self.assertEqual(SUPPORTED_EXTENSIONS, frozenset())
 
     def test_what_a_command_lacks_is_named(self):
         self.assertEqual(self.unsupported('clSVMFree'), [(Unsupported.POINTER, 'svm_pointer')])

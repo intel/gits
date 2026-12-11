@@ -63,6 +63,11 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
                           'unmap of the region is given in place of the recorded one.',
     'clEnqueueUnmapMemObject': 'What the application wrote to the region is copied to it '
                                'before the driver takes it back.',
+    'clGetExtensionFunctionAddress': 'The function the driver returns becomes the one the '
+                                     'commands after the lookup are given to.',
+    'clGetExtensionFunctionAddressForPlatform': 'The function the driver returns becomes the '
+                                                'one the commands after the lookup are given '
+                                                'to.',
 }
 
 # Commands the player cannot give to a driver yet, with the reason for each. Their runners

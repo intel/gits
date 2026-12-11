@@ -149,6 +149,13 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clBuildProgram', 'device_list'): _in_array('num_devices'),
     ('clBuildProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
     ('clCreateKernel', 'kernel_name'): _in(LengthSourceKind.NULL_TERMINATED),
+    # The function the application got, by its address in the process that recorded the
+    # stream; the player looks the function up by its name again.
+    ('clGetExtensionFunctionAddress', 'func_name'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clGetExtensionFunctionAddress', RETURN): _out(LengthSourceKind.OPAQUE),
+    ('clGetExtensionFunctionAddressForPlatform', 'func_name'):
+        _in(LengthSourceKind.NULL_TERMINATED),
+    ('clGetExtensionFunctionAddressForPlatform', RETURN): _out(LengthSourceKind.OPAQUE),
     # The value of an argument, or the memory object or sampler passed as one: the command
     # does not say which.
     ('clSetKernelArg', 'arg_value'): _in(
@@ -223,8 +230,22 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clGetKernelSuggestedLocalWorkSize', 'global_work_size'): _in_array('work_dim'),
     ('clGetKernelSuggestedLocalWorkSize', 'suggested_local_work_size'): _out(
         LengthSourceKind.SIBLING_PARAM, length_param='work_dim'),
+    ('clGetKernelSuggestedLocalWorkSizeKHR', 'global_work_offset'): _in_array('work_dim'),
+    ('clGetKernelSuggestedLocalWorkSizeKHR', 'global_work_size'): _in_array('work_dim'),
+    ('clGetKernelSuggestedLocalWorkSizeKHR', 'suggested_local_work_size'): _out(
+        LengthSourceKind.SIBLING_PARAM, length_param='work_dim'),
+    ('clCreateCommandQueueWithPropertiesKHR', 'properties'):
+        _in(LengthSourceKind.ZERO_TERMINATED_LIST),
+    ('clCreatePipe', 'properties'): _in(LengthSourceKind.ZERO_TERMINATED_LIST),
+    # The size_t values the query is about, such as the local work sizes of an NDRange, held
+    # as the bytes the application gave, like the value of a kernel argument.
+    ('clGetKernelSubGroupInfo', 'input_value'): _in_array('input_value_size'),
     # The properties the queue had before the command changed them.
     ('clSetCommandQueueProperty', 'old_properties'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # The timestamps the driver read.
+    ('clGetDeviceAndHostTimer', 'device_timestamp'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clGetDeviceAndHostTimer', 'host_timestamp'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    ('clGetHostTimer', 'host_timestamp'): _out(LengthSourceKind.SINGLE_ELEMENT),
     # The format of the pixels and the description of an image, and the memory the application
     # gives to an image created with CL_MEM_USE_HOST_PTR or CL_MEM_COPY_HOST_PTR, which takes
     # as many bytes as the two say.

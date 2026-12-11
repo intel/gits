@@ -31,7 +31,8 @@ from command_routing import (
 from command_ids import command_id_name
 from handle_metadata import HandleRole
 from command_support import (
-     STREAM_TYPES,
+    STREAM_TYPES,
+    SUPPORTED_EXTENSIONS,
     ArgumentKind,
     Unsupported,
     resolve_command_support,
@@ -47,10 +48,11 @@ from generator_cl_layer import LAYER_ENTRY_POINTS, layer_entry_points
 from generator_interceptor import windows_export_commands
 from generator_player import (COMMANDS_WITHOUT_CALLBACK, CUSTOM_RUNNER_COMMANDS,
                               generate_player_files, runner_replay)
-from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, WAITING_COMMANDS,
-                                generate_recorder_files, generated_wrapper_commands,
-                                wrapper_capture)
+from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
+                                WAITING_COMMANDS, generate_recorder_files,
+                                generated_wrapper_commands, wrapper_capture)
 from generator_types import type_declaration
+from info_query_metadata import INFO_QUERIES, QUERY_PARAMS, InfoValueKind
 from intermediates import Platform, TypeCategory
 from intermediates_creator import load_registry
 
@@ -222,6 +224,41 @@ class RealRegistryTest(unittest.TestCase):
         mapped = next(argument for argument in unmap.arguments if argument.name == 'mapped_ptr')
         self.assertEqual((mapped.kind, mapped.type), (ArgumentKind.CUSTOM, 'MappedPointerArgument'))
 
+    def test_a_lookup_of_an_extension_function_is_recorded_and_repeated(self):
+        runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
+        for name in ('clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform'):
+            capture = self.capture[name]
+            self.assertTrue(capture.enabled, name)
+            self.assertEqual(capture.return_value.kind, ArgumentKind.POINTER)
+            func_name = next(a for a in capture.arguments if a.name == 'func_name')
+            self.assertEqual((func_name.kind, func_name.type), (ArgumentKind.ARRAY, 'char'))
+            self.assertIn(name, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+            self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
+            # The trace of the replay prints the function the application got, as that of the
+            # recorder does.
+            start = runners.index(f'void {name}Runner::Run() {{')
+            runner = runners[start:runners.index('\n}\n', start)]
+            self.assertIn('UseLookedUpFunction(name, function, ', runner, name)
+            self.assertNotIn('command.m_Return.Value =', runner, name)
+
+    def test_timers_are_recorded_with_the_timestamps_the_driver_read(self):
+        for name, timestamps in (('clGetDeviceAndHostTimer', {'device_timestamp',
+                                                              'host_timestamp'}),
+                                 ('clGetHostTimer', {'host_timestamp'})):
+            capture = self.capture[name]
+            self.assertTrue(capture.enabled, name)
+            kinds = {(a.name, a.kind, a.type) for a in capture.arguments if a.name in timestamps}
+            self.assertEqual(kinds, {(t, ArgumentKind.ARRAY, 'cl_ulong') for t in timestamps})
+
+    def test_sub_group_query_is_recorded_with_its_input(self):
+        capture = self.capture['clGetKernelSubGroupInfo']
+        self.assertTrue(capture.enabled)
+        kinds = {a.name: (a.kind, a.type) for a in capture.arguments}
+        self.assertEqual(kinds['input_value'], (ArgumentKind.ARRAY, 'uint8_t'))
+        self.assertEqual(kinds['param_value'][0], ArgumentKind.INFO_QUERY)
+        self.assertEqual({value.kind for value in capture.info_query.values()},
+                         {InfoValueKind.SIZES})
+
     def test_waiting_commands_take_their_key_when_they_returned(self):
         for name in WAITING_COMMANDS:
             capture = wrapper_capture(self.registry.command(name), self.capture[name], True)
@@ -376,22 +413,39 @@ class RealRegistryTest(unittest.TestCase):
         self.assertEqual(stream_type('cl_context_properties', self.registry), 'int64_t')
         self.assertEqual(stream_type('cl_device_partition_property', self.registry), 'int64_t')
 
-    def test_only_core_commands_are_enabled(self):
+    def test_only_core_commands_and_those_of_supported_extensions_are_enabled(self):
+        extensions = {command: extension.name for extension in self.registry.extensions
+                      for command in extension.commands}
         for command in self.commands:
             entry = self.capture[command.name]
-            if not command.is_core:
+            if not command.is_core and extensions.get(command.name) not in SUPPORTED_EXTENSIONS:
                 self.assertEqual(entry.unsupported[0][0], Unsupported.EXTENSION, command.name)
+        for name in ('clCreateCommandQueueWithPropertiesKHR',
+                     'clGetKernelSuggestedLocalWorkSizeKHR'):
+            self.assertTrue(self.capture[name].enabled, name)
 
     def test_what_a_command_lacks_is_stated(self):
         def lacks(name):
             return [reason for reason, _ in self.capture[name].unsupported]
 
         self.assertEqual(lacks('clSVMAlloc'), [Unsupported.RETURN])
-        self.assertIn(Unsupported.POINTER, lacks('clCreatePipe'))
+        self.assertIn(Unsupported.POINTER, lacks('clEnqueueNativeKernel'))
         # The value of a query whose handle and pointer values are not described.
-        self.assertEqual(self.capture['clGetPipeInfo'].unsupported,
-                         ((Unsupported.POINTER, 'param_value'),
-                          (Unsupported.POINTER, 'param_value_size_ret')))
+        for command in self.commands:
+            names = [param.name for param in command.params]
+            if all(name in names for name in QUERY_PARAMS) and command.name not in INFO_QUERIES:
+                self.assertIn((Unsupported.POINTER, 'param_value'),
+                              self.capture[command.name].unsupported, command.name)
+
+    def test_pipes_are_recorded_with_their_properties(self):
+        create = self.capture['clCreatePipe']
+        self.assertTrue(create.enabled)
+        properties = next(a for a in create.arguments if a.name == 'properties')
+        self.assertEqual((properties.kind, properties.type), (ArgumentKind.ARRAY, 'int64_t'))
+        self.assertEqual(create.return_value.kind, ArgumentKind.HANDLE)
+        query = self.capture['clGetPipeInfo']
+        self.assertTrue(query.enabled)
+        self.assertEqual(query.info_query['CL_PIPE_PROPERTIES'].kind, InfoValueKind.INTPTRS)
 
     def test_every_enabled_command_has_an_identifier(self):
         allocated = json.loads(COMMAND_IDS_PATH.read_text(encoding='utf-8'))['command_ids']

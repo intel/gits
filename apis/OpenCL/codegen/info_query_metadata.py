@@ -120,6 +120,9 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
         'CL_IMAGE_DEPTH': _SIZES,
         'CL_IMAGE_ARRAY_SIZE': _SIZES,
     },
+    'clGetPipeInfo': {
+        'CL_PIPE_PROPERTIES': _INTPTRS,
+    },
     'clGetSamplerInfo': {
         'CL_SAMPLER_CONTEXT': _handles('cl_context'),
     },
@@ -144,6 +147,13 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
         'CL_KERNEL_WORK_GROUP_SIZE': _SIZES,
         'CL_KERNEL_COMPILE_WORK_GROUP_SIZE': _SIZES,
         'CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE': _SIZES,
+    },
+    'clGetKernelSubGroupInfo': {
+        'CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE': _SIZES,
+        'CL_KERNEL_SUB_GROUP_COUNT_FOR_NDRANGE': _SIZES,
+        'CL_KERNEL_LOCAL_SIZE_FOR_SUB_GROUP_COUNT': _SIZES,
+        'CL_KERNEL_MAX_NUM_SUB_GROUPS': _SIZES,
+        'CL_KERNEL_COMPILE_NUM_SUB_GROUPS': _SIZES,
     },
     'clGetEventInfo': {
         'CL_EVENT_COMMAND_QUEUE': _handles('cl_command_queue'),

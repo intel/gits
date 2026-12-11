@@ -47,6 +47,7 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
 # Those of them whose wrappers record the command with its arguments. The command class
 # they use exists only while the command is enabled for capture.
 CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
+    'clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform',
     'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject', 'clEnqueueMapImage',
     'clEnqueueWriteImage'})
 
