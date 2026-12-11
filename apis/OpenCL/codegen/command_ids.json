@@ -1,5 +1,5 @@
 {
-    "command_count": 95,
+    "command_count": 96,
     "command_ids": {
         "ID_CLGETPLATFORMIDS": 1049856,
         "ID_CLGETPLATFORMINFO": 1049857,
@@ -95,6 +95,7 @@
         "ID_CLENQUEUEWRITEBUFFERRECT": 1049947,
         "ID_CLENQUEUEREADIMAGE": 1049948,
         "ID_CLENQUEUEWRITEIMAGE": 1049949,
-        "ID_CLENQUEUEMAPIMAGE": 1049950
+        "ID_CLENQUEUEMAPIMAGE": 1049950,
+        "ID_CLCOMPILEPROGRAM": 1049951
     }
 }

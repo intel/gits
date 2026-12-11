@@ -75,6 +75,9 @@ COMMANDS_WITHOUT_CALLBACK: dict[str, str] = {
     'clBuildProgram': 'Given a callback, the command may return before the build completed, '
                       'and the commands after it in the stream would use a program that '
                       'is not built yet.',
+    'clCompileProgram': 'Given a callback, the command may return before the compilation '
+                        'completed, and the commands after it in the stream would use a '
+                        'program that is not compiled yet.',
     'clLinkProgram': 'Given a callback, the command may return before the link completed, and '
                      'the commands after it in the stream would use a program that is not '
                      'linked yet.',

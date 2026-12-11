@@ -325,6 +325,15 @@ class RealRegistryTest(unittest.TestCase):
         self.assertIn('clEnqueueMapImage', CUSTOM_WRAPPER_COMMANDS)
         self.assertIn('clEnqueueWriteImage', CUSTOM_WRAPPER_COMMANDS)
 
+    def test_programs_are_compiled_and_linked_without_the_callback_of_the_application(self):
+        for command in ('clCompileProgram', 'clLinkProgram'):
+            self.assertTrue(self.capture[command].enabled, self.capture[command].unsupported)
+            self.assertIn(command, COMMANDS_WITHOUT_CALLBACK)
+        names = next(a for a in self.capture['clCompileProgram'].arguments
+                     if a.name == 'header_include_names')
+        self.assertEqual((names.kind, names.type), (ArgumentKind.CUSTOM, 'ArrayOfArrays<char>'))
+        self.assertEqual(names.pointer.captured_with, ('num_input_headers',))
+
     def test_platforms_and_devices_go_through_their_selection(self):
         def after_success(name: str):
             return runner_replay(self.registry.command(name), self.capture[name]).after_success
@@ -364,7 +373,7 @@ class RealRegistryTest(unittest.TestCase):
             return [reason for reason, _ in self.capture[name].unsupported]
 
         self.assertEqual(lacks('clSVMAlloc'), [Unsupported.RETURN])
-        self.assertIn(Unsupported.POINTER, lacks('clCompileProgram'))
+        self.assertIn(Unsupported.POINTER, lacks('clCreatePipe'))
         # The value of a query whose handle and pointer values are not described.
         self.assertEqual(self.capture['clGetPipeInfo'].unsupported,
                          ((Unsupported.POINTER, 'param_value'),

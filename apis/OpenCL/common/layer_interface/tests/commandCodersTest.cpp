@@ -228,6 +228,19 @@ void TestBufferRegion(CoderTest& test) {
              EncodeArgument(BufferRegionArgument(&region, 0)) == Bytes(ABSENT));
 }
 
+void TestNullTerminatedStrings(CoderTest& test) {
+  const char* name = "null-terminated strings";
+  const char* const names[] = {"a.h", "dir/b.h"};
+  const ArrayOfArrays<char> arg(names, 2);
+  test.Check(name, "each string is held with its terminator",
+             arg.HasValue && arg.Value.size() == 2 && arg.Value[0].Data.size() == 4 &&
+                 arg.Value[1].Data.size() == 8 && arg.Value[1].Data.back() == '\0');
+  test.Check(name, "a null array is not held", !ArrayOfArrays<char>(nullptr, 2).HasValue);
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<ArrayOfArrays<char>>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+}
+
 void TestImageFormat(CoderTest& test) {
   const char* name = "image format";
   const cl_image_format format = {CL_RGBA, CL_UNORM_INT8};
@@ -569,6 +582,7 @@ int main(int argc, char** argv) {
   TestContextProperties(test);
   TestMemProperties(test);
   TestBufferRegion(test);
+  TestNullTerminatedStrings(test);
   TestImageFormat(test);
   TestImageDesc(test);
   TestImageSize(test);

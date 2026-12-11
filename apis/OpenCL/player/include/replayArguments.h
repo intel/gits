@@ -82,6 +82,18 @@ T* InputPointer(HandleArrayArgument<T>& arg) {
   return arg.Value.empty() ? detail::EmptyArray<T>() : arg.Value.data();
 }
 
+// The strings an array of arrays holds, each with the terminator it was captured with.
+inline const char** InputPointer(ArrayOfArrays<char>& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Pointers.clear();
+  for (ArrayArgument<char>& string : arg.Value) {
+    arg.Pointers.push_back(InputPointer(string));
+  }
+  return arg.Pointers.empty() ? detail::EmptyArray<const char*>() : arg.Pointers.data();
+}
+
 inline const cl_context_properties* InputPointer(const ContextPropertiesArgument& arg) {
   return arg.HasValue ? arg.Value.data() : nullptr;
 }

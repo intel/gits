@@ -135,8 +135,26 @@ template <typename T>
 struct ArrayOfArrays {
   std::vector<ArrayArgument<T>> Value{};
   bool HasValue{false};
+  // The addresses of the arrays, which the player builds to pass them to a command.
+  std::vector<const T*> Pointers{};
 
   ArrayOfArrays() {}
+
+  // Strings that end with a null character, such as the names of headers. Each one is held
+  // with its terminator, so that it can be passed on as it is.
+  template <typename U = T, typename = std::enable_if_t<std::is_same_v<U, char>>>
+  ArrayOfArrays(const T* const* v, size_t count) {
+    if (!v) {
+      return;
+    }
+    HasValue = true;
+    Value.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+      if (v[i]) {
+        Value[i] = ArrayArgument<T>(v[i], NullTerminated);
+      }
+    }
+  }
 
   // `lengths` may be null, and a length may be zero: a string ends at its terminator then,
   // and any other array is empty.

@@ -207,6 +207,13 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateProgramWithBuiltInKernels', 'device_list'): _in_array('num_devices'),
     ('clCreateProgramWithBuiltInKernels', 'kernel_names'): _in(LengthSourceKind.NULL_TERMINATED),
     ('clSetProgramSpecializationConstant', 'spec_value'): _in_array('spec_size'),
+    ('clCompileProgram', 'device_list'): _in_array('num_devices'),
+    ('clCompileProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
+    ('clCompileProgram', 'input_headers'): _in_array('num_input_headers'),
+    # The names of the headers are strings that end with a null character.
+    ('clCompileProgram', 'header_include_names'): _in(
+        LengthSourceKind.CUSTOM, argument='ArrayOfArrays<char>',
+        captured_with=('num_input_headers',)),
     ('clLinkProgram', 'device_list'): _in_array('num_devices'),
     ('clLinkProgram', 'options'): _in(LengthSourceKind.NULL_TERMINATED),
     ('clLinkProgram', 'input_programs'): _in_array('num_input_programs'),
