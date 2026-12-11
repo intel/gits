@@ -83,6 +83,9 @@ public:
   // those that complete within `wait`, and logs the others, whose entries say so when this
   // thread could check them. Returns their number. Called at the exit.
   size_t Drain(std::chrono::milliseconds wait);
+  // Dumps no launch or read after this; the reads of those dumped are still written. Called
+  // when the recorder closes, as the commands after that are not in the stream.
+  void StopDumping();
 
   void Pre(clReleaseCommandQueueCommand& command) override;
   // The application may free the memory of an object created with CL_MEM_USE_HOST_PTR once it
@@ -371,6 +374,7 @@ private:
   // The allocations of fine-grained shared virtual memory, the size by the start in the stream.
   std::map<uint64_t, uint64_t> m_FineGrainedSvm;
   LaunchCounter m_Launches;
+  std::atomic<bool> m_Stopped{false};
   std::atomic<bool> m_WarnedNonBlocking{false};
   std::atomic<bool> m_WarnedAllocationRead{false};
 

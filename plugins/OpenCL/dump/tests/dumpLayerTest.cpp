@@ -629,6 +629,30 @@ void TestLaunchNumbers() {
         lines.size() == 1 && Has(lines[0], "Key: 300, Launch: 3,"));
 }
 
+// A plugin closes the recorder before the application exits; the stream holds the commands up
+// to the close.
+void TestRecorderClose() {
+  DumpConfig config;
+  config.Kernels = "+";
+  config.Reads = true;
+  Fixture fixture("close.yml", config, false);
+  g_Objects[Mem(0)].Bytes = {1};
+  fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+  fixture.Launch(Kernel(0), 100);
+  fixture.layer->StopDumping();
+  fixture.Launch(Kernel(0), 200);
+  const std::vector<uint8_t> bytes = {5, 6, 7, 8};
+  clEnqueueReadBufferCommand read(1, Queue(), Mem(0), CL_TRUE, 0, 4,
+                                  const_cast<uint8_t*>(bytes.data()), 0, nullptr);
+  read.m_ptr.InHostMemory = true;
+  read.m_Key = 300;
+  read.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(read);
+  const auto lines = Lines(fixture.path);
+  Check("the launches and reads after the close of the recorder are not dumped",
+        lines.size() == 1 && Has(lines[0], "Key: 100, Launch: 1,"));
+}
+
 // A command of the application that is not a launch, after which the layer checks its reads.
 void OtherCommand(DumpLayer& dumpLayer) {
   clFlushCommand command(1, Queue());
@@ -1758,6 +1782,7 @@ void TestRawData() {
 int main() {
   gits::opencl::TestKernelSelection();
   gits::opencl::TestLaunchNumbers();
+  gits::opencl::TestRecorderClose();
   gits::opencl::TestLaunchWaitingForApplication();
   gits::opencl::TestReadsThatDoNotComplete();
   gits::opencl::TestOutOfOrderQueue();

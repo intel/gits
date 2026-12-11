@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace gits::opencl {
 
@@ -28,8 +29,10 @@ public:
   DumpPlugin(IPluginContext context, const char* pluginPath)
       : IPlugin(context, pluginPath), m_Context(context), m_PluginPath(pluginPath) {}
   ~DumpPlugin() override {
-    if (m_PluginLayer && m_Context.msgBus) {
-      m_Context.msgBus->unsubscribe(m_SubscriptionId);
+    if (m_Context.msgBus) {
+      for (const unsigned id : m_SubscriptionIds) {
+        m_Context.msgBus->unsubscribe(id);
+      }
     }
   }
   DumpPlugin(const DumpPlugin&) = delete;
@@ -63,11 +66,20 @@ public:
       m_PluginLayer =
           std::make_unique<DumpLayer>(dumpConfig, *m_Context.clDriver, m_Context.isPlayer);
       if (m_Context.msgBus) {
+        if (!m_Context.isPlayer) {
+          // The recorder drops the commands made while it closes, before it saves the stream.
+          // It closes when a plugin asks it to and at program exit.
+          const auto stop = [this](Topic, const MessagePtr&) { m_PluginLayer->StopDumping(); };
+          m_SubscriptionIds.push_back(
+              m_Context.msgBus->subscribe({PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER}, stop));
+          m_SubscriptionIds.push_back(
+              m_Context.msgBus->subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED}, stop));
+        }
         // The reads of the last launches may still run when the process exits.
         const PublisherId publisher = m_Context.isPlayer ? PUBLISHER_PLAYER : PUBLISHER_RECORDER;
-        m_SubscriptionId = m_Context.msgBus->subscribe(
+        m_SubscriptionIds.push_back(m_Context.msgBus->subscribe(
             {publisher, TOPIC_PROGRAM_EXIT},
-            [this](Topic, const MessagePtr&) { m_PluginLayer->Drain(std::chrono::seconds(5)); });
+            [this](Topic, const MessagePtr&) { m_PluginLayer->Drain(std::chrono::seconds(5)); }));
       }
     }
     return m_PluginLayer.get();
@@ -77,7 +89,7 @@ private:
   IPluginContext m_Context;
   std::filesystem::path m_PluginPath;
   std::unique_ptr<DumpLayer> m_PluginLayer;
-  unsigned m_SubscriptionId{};
+  std::vector<unsigned> m_SubscriptionIds;
 };
 
 } // namespace gits::opencl

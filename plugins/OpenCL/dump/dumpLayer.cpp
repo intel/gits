@@ -729,7 +729,8 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
   {
     const std::lock_guard lock(m_Mutex);
     launch = m_Launches.Count(command.GetId());
-    if (command.m_Return.Value != CL_SUCCESS || !m_Kernels[static_cast<size_t>(launch)]) {
+    if (m_Stopped.load(std::memory_order_relaxed) || command.m_Return.Value != CL_SUCCESS ||
+        !m_Kernels[static_cast<size_t>(launch)]) {
       return;
     }
     arguments = ValueOf(m_KernelArguments, kernel);
@@ -1120,6 +1121,10 @@ std::vector<GITSKey> DumpLayer::QueuesReading(GITSKey object) {
     }
   }
   return queues;
+}
+
+void DumpLayer::StopDumping() {
+  m_Stopped.store(true, std::memory_order_relaxed);
 }
 
 size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
@@ -1525,6 +1530,9 @@ void DumpLayer::RecordRead(uint64_t key,
                            size_t slicePitch,
                            uint64_t offset,
                            std::optional<BufferRows> buffer) {
+  if (m_Stopped.load(std::memory_order_relaxed)) {
+    return;
+  }
   DefaultPitches(rowBytes, rows, rowPitch, slicePitch);
   XXH3_state_t* state = XXH3_createState();
   XXH3_64bits_reset(state);

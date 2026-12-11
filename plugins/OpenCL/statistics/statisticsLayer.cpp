@@ -16,17 +16,40 @@ namespace gits::opencl {
 
 StatisticsLayer::StatisticsLayer(const StatisticsConfig& cfg, gits::MessageBus& msgBus)
     : Layer("StatisticsPlugin"), m_Cfg(cfg), m_MsgBus(msgBus), m_Writer("OpenCL", msgBus) {
-  const PublisherId publisher = cfg.IsCapture ? PUBLISHER_RECORDER : PUBLISHER_PLAYER;
-  m_SubscriptionId = m_MsgBus.subscribe({publisher, TOPIC_PROGRAM_EXIT},
-                                        [this](Topic, const MessagePtr&) { WriteResults(); });
+  const auto write = [this](Topic, const MessagePtr&) { WriteResults(); };
+  if (cfg.IsCapture && !cfg.IsRecording) {
+    // No stream is saved, so the results are written when the recorder closes.
+    m_SubscriptionIds.push_back(
+        m_MsgBus.subscribe({PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER}, write));
+    m_SubscriptionIds.push_back(
+        m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT}, write));
+  } else if (cfg.IsCapture) {
+    // The recorder drops the commands made while it closes, before it saves the stream. It
+    // closes when a plugin asks it to and at program exit.
+    const auto stop = [this](Topic, const MessagePtr&) {
+      std::lock_guard<std::mutex> lock(m_Mutex);
+      m_Stopped = true;
+    };
+    m_SubscriptionIds.push_back(m_MsgBus.subscribe({PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER}, stop));
+    m_SubscriptionIds.push_back(m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT}, stop));
+    m_SubscriptionIds.push_back(
+        m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED}, write));
+  } else {
+    m_SubscriptionIds.push_back(m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT}, write));
+  }
 }
 
 StatisticsLayer::~StatisticsLayer() {
-  m_MsgBus.unsubscribe(m_SubscriptionId);
+  for (const unsigned id : m_SubscriptionIds) {
+    m_MsgBus.unsubscribe(id);
+  }
 }
 
 void StatisticsLayer::Post(Command& command) {
   std::lock_guard<std::mutex> lock(m_Mutex);
+  if (m_Stopped) {
+    return;
+  }
   ++m_CallsNum;
   ++m_Calls[command.GetName()];
 }
@@ -36,6 +59,11 @@ void StatisticsLayer::WriteResults() {
   StatisticsSummary summary;
   {
     std::lock_guard<std::mutex> lock(m_Mutex);
+    m_Stopped = true;
+    if (m_ResultsWritten) {
+      return;
+    }
+    m_ResultsWritten = true;
     for (const auto& [name, num] : m_Calls) {
       YAML::Node call;
       call["Name"] = name;

@@ -290,7 +290,9 @@ was not read says why in `Skipped:`: `OutOfOrderNoEvent` or `OutOfOrderWaitList`
 an out-of-order queue, `MemoryLimit` or `OutOfHostMemory` for an object that did not fit,
 `AmbiguousAddress` for memory with a word that may be either of two addresses of the stream, and
 `NotCompleteAtExit` for reads that did not complete within 5 seconds of the exit, at which the
-plugin logs an error.
+plugin logs an error. When a plugin closes the recorder before the application exits, the
+launches and reads after the close are not dumped, as they are not in the stream; the `Statistics`
+plugin likewise counts the commands up to the close.
 
 ## Known limits
 
