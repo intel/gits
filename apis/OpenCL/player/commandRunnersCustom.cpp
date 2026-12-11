@@ -44,13 +44,26 @@ namespace {
 
 // A buffer or an image created with CL_MEM_USE_HOST_PTR uses the memory it was created with
 // for as long as it exists.
+void KeepHostMemory(PlayerManager& manager,
+                    cl_mem memObject,
+                    cl_mem_flags flags,
+                    SvmOrHostPointerArgument& hostPtr) {
+  if (manager.ExecuteCommands() && memObject != nullptr && (flags & CL_MEM_USE_HOST_PTR) != 0) {
+    manager.GetHostMemoryService().KeepForMemObject(memObject, std::move(hostPtr.Data));
+  }
+}
+
 template <typename CommandT>
 void KeepHostMemory(PlayerManager& manager, CommandT& command) {
-  if (manager.ExecuteCommands() && command.m_Return.Value != nullptr &&
-      (command.m_flags.Value & CL_MEM_USE_HOST_PTR) != 0) {
-    manager.GetHostMemoryService().KeepForMemObject(command.m_Return.Value,
-                                                    std::move(command.m_host_ptr.Data));
-  }
+  KeepHostMemory(manager, command.m_Return.Value, command.m_flags.Value, command.m_host_ptr);
+}
+
+// The flags of a memory object clCreateBufferWithPropertiesINTEL or
+// clCreateImageWithPropertiesINTEL created, as `command` holds them.
+template <typename CommandT>
+cl_mem_flags MemFlagsOf(const CommandT& command) {
+  const auto& properties = command.m_properties.Value;
+  return IntelMemFlags(command.m_flags.Value, properties.data(), properties.size());
 }
 
 // The blocking argument the driver is given for a command the application called with
@@ -356,6 +369,30 @@ void clCreateBufferWithPropertiesRunner::Run() {
   KeepHostMemory(manager, command);
 }
 
+void clCreateBufferWithPropertiesINTELRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+    UpdateHandle(command.m_properties);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    command.m_Return.Value =
+        g_DispatchTable.clCreateBufferWithPropertiesINTEL.load(std::memory_order_acquire)(
+            command.m_context.Value, InputPointer(command.m_properties), command.m_flags.Value,
+            command.m_size.Value, InputPointer(command.m_host_ptr),
+            OutputPointer(command.m_errcode_ret, 1));
+    UpdateCreatedHandle(command.m_Return);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  KeepHostMemory(manager, command.m_Return.Value, MemFlagsOf(command), command.m_host_ptr);
+}
+
 void clCreateImageRunner::Run() {
   CheckDecoded();
   auto& manager = PlayerManager::Get();
@@ -402,6 +439,31 @@ void clCreateImageWithPropertiesRunner::Run() {
     layer->Post(command);
   }
   KeepHostMemory(manager, command);
+}
+
+void clCreateImageWithPropertiesINTELRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+    UpdateHandle(command.m_properties);
+    UpdateHandle(command.m_imageDesc);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    command.m_Return.Value =
+        g_DispatchTable.clCreateImageWithPropertiesINTEL.load(std::memory_order_acquire)(
+            command.m_context.Value, InputPointer(command.m_properties), command.m_flags.Value,
+            InputPointer(command.m_imageFormat), InputPointer(command.m_imageDesc),
+            InputPointer(command.m_hostPtr), OutputPointer(command.m_errcode_ret, 1));
+    UpdateCreatedHandle(command.m_Return);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  KeepHostMemory(manager, command.m_Return.Value, MemFlagsOf(command), command.m_hostPtr);
 }
 
 void clCreateImage2DRunner::Run() {

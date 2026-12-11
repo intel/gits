@@ -86,7 +86,8 @@ class CommandSupportTest(unittest.TestCase):
     def test_command_that_is_not_intercepted_is_not_enabled(self):
         commands = [c for c in self.selection.intercepted if c.name != 'clUnloadCompiler']
         capture = resolve_command_support(self.registry, commands,
-                                          supported_extensions=frozenset(), pointer_params={},
+                                          supported_extensions=frozenset(),
+                                          supported_commands=frozenset(), pointer_params={},
                                           roles={}, info_queries={})
         self.assertNotIn('clUnloadCompiler', capture)
         self.assertFalse(self.registry.command('clUnloadCompiler').enabled)
@@ -108,6 +109,18 @@ class CommandSupportTest(unittest.TestCase):
     def test_unknown_supported_extension_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'cl_khr_unknown'):
             self.capture(supported_extensions=frozenset({'cl_khr_unknown'}))
+
+    def test_supported_command_needs_no_extension(self):
+        name = 'clGetDeviceIDsFromD3D10KHR'
+        self.assertIn(name, self.enabled(supported_commands=frozenset({name})))
+        # The other commands of its extension are not supported with it.
+        self.assertEqual(
+            self.unsupported('clCreateFromD3D10BufferKHR', supported_commands=frozenset({name}))[0],
+            (Unsupported.EXTENSION, 'cl_khr_d3d10_sharing'))
+
+    def test_unknown_supported_command_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'clUnknownTEST'):
+            self.capture(supported_commands=frozenset({'clUnknownTEST'}))
 
     def test_what_a_command_lacks_is_named(self):
         self.assertEqual(self.unsupported('clSVMFree'), [(Unsupported.POINTER, 'svm_pointer')])

@@ -34,10 +34,16 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
                       'created with for as long as it exists.',
     'clCreateBufferWithProperties': 'A buffer created with CL_MEM_USE_HOST_PTR uses the '
                                     'memory it was created with for as long as it exists.',
+    'clCreateBufferWithPropertiesINTEL': 'A buffer created with CL_MEM_USE_HOST_PTR, in the '
+                                         'flags or the properties, uses the memory it was '
+                                         'created with for as long as it exists.',
     'clCreateImage': 'An image created with CL_MEM_USE_HOST_PTR uses the memory it was '
                      'created with for as long as it exists.',
     'clCreateImageWithProperties': 'An image created with CL_MEM_USE_HOST_PTR uses the memory '
                                    'it was created with for as long as it exists.',
+    'clCreateImageWithPropertiesINTEL': 'An image created with CL_MEM_USE_HOST_PTR, in the '
+                                        'flags or the properties, uses the memory it was '
+                                        'created with for as long as it exists.',
     'clCreateImage2D': 'An image created with CL_MEM_USE_HOST_PTR uses the memory it was '
                        'created with for as long as it exists.',
     'clCreateImage3D': 'An image created with CL_MEM_USE_HOST_PTR uses the memory it was '

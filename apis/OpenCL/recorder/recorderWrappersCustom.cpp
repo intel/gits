@@ -60,9 +60,9 @@
 // it when the command completed. clEnqueueSVMMemcpy copies to and
 // from that memory and the memory of the host alike; the stream holds which of the two each
 // address is in, and of memory of the host the command reads, the bytes it reads
-// (LocateAddress). So does clCreateBuffer, and clCreateBufferWithProperties, of the memory a
-// buffer uses or is filled from, as the generated wrappers do of the memory of reads, writes
-// and images.
+// (LocateAddress). So do clCreateBuffer, clCreateBufferWithProperties and
+// clCreateBufferWithPropertiesINTEL, of the memory a buffer uses or is filled from, as the
+// generated wrappers do of the memory of reads, writes and images.
 //
 // clDeviceMemAllocINTEL, clHostMemAllocINTEL, clSharedMemAllocINTEL, clMemFreeINTEL and
 // clMemBlockingFreeINTEL keep unified shared memory (USM) as clSVMAlloc and clSVMFree keep shared
@@ -875,6 +875,44 @@ cl_mem CL_API_CALL Wrapper_clCreateBuffer(cl_context context,
   });
 }
 
+// clCreateBufferWithProperties and clCreateBufferWithPropertiesINTEL, `name`, which take the
+// same arguments. `effectiveFlags` are the flags the buffer gets, which tell whether the
+// command reads the memory of the host.
+template <typename CommandT, typename RealFunction>
+cl_mem RecordBufferWithProperties(const char* name,
+                                  RealFunction realFunction,
+                                  cl_mem_flags effectiveFlags,
+                                  cl_context context,
+                                  const cl_mem_properties* properties,
+                                  cl_mem_flags flags,
+                                  size_t size,
+                                  void* host_ptr,
+                                  cl_int* errcode_ret) {
+  const size_t bytesRead = BufferBytesRead(effectiveFlags, size);
+  if (!CaptureActive() ||
+      (bytesRead != 0 && !CheckHostMemory(name, "host_ptr", context, host_ptr))) {
+    return realFunction(context, properties, flags, size, host_ptr, errcode_ret);
+  }
+  CaptureManager& manager = CaptureManager::Get();
+  CaptureUsmOfMemObject(name, effectiveFlags, host_ptr);
+  const uint64_t key = manager.CreateCommandKey();
+  CommandT command(GetCurrentThreadId(), context, properties, flags, size, host_ptr);
+  command.m_Key = key;
+  LocateAddress(command.m_host_ptr, host_ptr, bytesRead);
+  UpdateHandle(manager, command.m_context);
+  UpdateHandle(manager, command.m_properties);
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  command.m_Return.Value = realFunction(context, properties, flags, size, host_ptr, errcode_ret);
+  command.m_errcode_ret.Capture(errcode_ret, 1);
+  UpdateOutputHandle(manager, command.m_Return);
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  return command.m_Return.Value;
+}
+
 cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
                                                         const cl_mem_properties* properties,
                                                         cl_mem_flags flags,
@@ -883,32 +921,26 @@ cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
                                                         cl_int* errcode_ret) noexcept {
   return InvokeRecorderOrDie("clCreateBufferWithProperties", [&] {
     LogCommandName("clCreateBufferWithProperties");
-    const auto realFunction =
-        g_DispatchTable.clCreateBufferWithProperties.load(std::memory_order_acquire);
-    const size_t bytesRead = BufferBytesRead(flags, size);
-    if (!CaptureActive() || (bytesRead != 0 && !CheckHostMemory("clCreateBufferWithProperties",
-                                                                "host_ptr", context, host_ptr))) {
-      return realFunction(context, properties, flags, size, host_ptr, errcode_ret);
-    }
-    CaptureManager& manager = CaptureManager::Get();
-    CaptureUsmOfMemObject("clCreateBufferWithProperties", flags, host_ptr);
-    const uint64_t key = manager.CreateCommandKey();
-    clCreateBufferWithPropertiesCommand command(GetCurrentThreadId(), context, properties, flags,
-                                                size, host_ptr);
-    command.m_Key = key;
-    LocateAddress(command.m_host_ptr, host_ptr, bytesRead);
-    UpdateHandle(manager, command.m_context);
-    UpdateHandle(manager, command.m_properties);
-    for (Layer* layer : manager.GetPreLayers()) {
-      layer->Pre(command);
-    }
-    command.m_Return.Value = realFunction(context, properties, flags, size, host_ptr, errcode_ret);
-    command.m_errcode_ret.Capture(errcode_ret, 1);
-    UpdateOutputHandle(manager, command.m_Return);
-    for (Layer* layer : manager.GetPostLayers()) {
-      layer->Post(command);
-    }
-    return command.m_Return.Value;
+    return RecordBufferWithProperties<clCreateBufferWithPropertiesCommand>(
+        "clCreateBufferWithProperties",
+        g_DispatchTable.clCreateBufferWithProperties.load(std::memory_order_acquire), flags,
+        context, properties, flags, size, host_ptr, errcode_ret);
+  });
+}
+
+cl_mem CL_API_CALL
+Wrapper_clCreateBufferWithPropertiesINTEL(cl_context context,
+                                          const cl_mem_properties_intel* properties,
+                                          cl_mem_flags flags,
+                                          size_t size,
+                                          void* host_ptr,
+                                          cl_int* errcode_ret) noexcept {
+  return InvokeRecorderOrDie("clCreateBufferWithPropertiesINTEL", [&] {
+    LogCommandName("clCreateBufferWithPropertiesINTEL");
+    return RecordBufferWithProperties<clCreateBufferWithPropertiesINTELCommand>(
+        "clCreateBufferWithPropertiesINTEL",
+        g_DispatchTable.clCreateBufferWithPropertiesINTEL.load(std::memory_order_acquire),
+        IntelMemFlags(flags, properties), context, properties, flags, size, host_ptr, errcode_ret);
   });
 }
 
@@ -1249,6 +1281,10 @@ void* GetCustomRecorderWrapper(const char* name) {
   if (std::strcmp(name, "clCreateBufferWithProperties") == 0) {
     return CheckedWrapper<decltype(&::clCreateBufferWithProperties)>(
         &Wrapper_clCreateBufferWithProperties);
+  }
+  if (std::strcmp(name, "clCreateBufferWithPropertiesINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clCreateBufferWithPropertiesINTEL)>(
+        &Wrapper_clCreateBufferWithPropertiesINTEL);
   }
   if (std::strcmp(name, "clEnqueueSVMUnmap") == 0) {
     return CheckedWrapper<decltype(&::clEnqueueSVMUnmap)>(&Wrapper_clEnqueueSVMUnmap);

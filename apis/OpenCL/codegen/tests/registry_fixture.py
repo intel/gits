@@ -402,8 +402,8 @@ def capture_test_commands(registry: Registry, selection: CommandSelection,
                           **metadata) -> dict[str, CommandCapture]:
     """Derive how the intercepted commands of a registry are captured, from the metadata
     tables given and from no others."""
-    tables = {'supported_extensions': frozenset(), 'pointer_params': {}, 'roles': {},
-              'info_queries': {}}
+    tables = {'supported_extensions': frozenset(), 'supported_commands': frozenset(),
+              'pointer_params': {}, 'roles': {}, 'info_queries': {}}
     return resolve_command_support(registry, selection.intercepted, **{**tables, **metadata})
 
 

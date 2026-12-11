@@ -69,6 +69,8 @@ HANDLE_ROLES: dict[tuple[str, str], HandleRole] = {
     ('clCreateKernelsInProgram', 'kernels'): HandleRole.CREATE,
     ('clCreateSamplerWithProperties', RETURN): HandleRole.CREATE,
     ('clCreateBufferWithProperties', RETURN): HandleRole.CREATE,
+    ('clCreateBufferWithPropertiesINTEL', RETURN): HandleRole.CREATE,
+    ('clCreateImageWithPropertiesINTEL', RETURN): HandleRole.CREATE,
     ('clCreatePipe', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithIL', RETURN): HandleRole.CREATE,
     ('clCreateProgramWithBuiltInKernels', RETURN): HandleRole.CREATE,

@@ -202,7 +202,12 @@ bool CreateHugeImages(cl_mem_flags flags, void* hostPtr) {
   image = Wrapper<decltype(&::clCreateImage3D)>("clCreateImage3D")(
       CONTEXT, flags, &format, HUGE_SIZE, HUGE_SIZE, HUGE_SIZE, 0, 0, hostPtr, &error);
   check(image, error);
-  return returned && g_Calls == 4;
+  // Intel's driver takes the flags among the properties too.
+  const cl_mem_properties_intel properties[] = {CL_MEM_FLAGS, flags, 0};
+  image = Wrapper<decltype(&::clCreateImageWithPropertiesINTEL)>(
+      "clCreateImageWithPropertiesINTEL")(CONTEXT, properties, 0, &format, &desc, hostPtr, &error);
+  check(image, error);
+  return returned && g_Calls == 5;
 }
 
 // Writes a rectangle whose host memory starts beyond what fits into memory.
@@ -219,6 +224,7 @@ cl_int WriteHugeRectangle(const void* hostPtr) {
 void InstallFakes() {
   g_DispatchTable.clCreateImage.store(&FakeCreateImage);
   g_DispatchTable.clCreateImageWithProperties.store(&FakeCreateImageWithProperties);
+  g_DispatchTable.clCreateImageWithPropertiesINTEL.store(&FakeCreateImageWithProperties);
   g_DispatchTable.clCreateImage2D.store(&FakeCreateImage2D);
   g_DispatchTable.clCreateImage3D.store(&FakeCreateImage3D);
   g_DispatchTable.clEnqueueWriteBufferRect.store(&FakeEnqueueWriteBufferRect);
@@ -265,6 +271,9 @@ void TestMemoryOfUncountedSizeReachesTheDriver() {
                                      " succeeded, but the OpenCL "
                                      "recorder cannot count the bytes it read through host_ptr"));
   }
+  Check("clCreateImageWithPropertiesINTEL with the flags among the properties is refused",
+        g_Warnings.Logged("clCreateImageWithPropertiesINTEL succeeded, but the OpenCL recorder "
+                          "cannot count the bytes it read through hostPtr"));
   Check("clEnqueueWriteBufferRect is refused",
         g_Warnings.Logged("clEnqueueWriteBufferRect succeeded, but the OpenCL recorder cannot "
                           "count the bytes it read through ptr"));

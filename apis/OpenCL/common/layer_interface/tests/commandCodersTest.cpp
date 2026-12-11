@@ -251,6 +251,21 @@ void TestMemProperties(CoderTest& test) {
   test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
   test.Check(name, "a null pointer is one byte",
              EncodeArgument(MemPropertiesArgument(nullptr)) == Bytes(ABSENT));
+
+  const cl_mem_properties intel[] = {CL_MEM_ALLOC_FLAGS_INTEL,
+                                     CL_MEM_ALLOC_WRITE_COMBINED_INTEL,
+                                     CL_MEM_DEVICE_HANDLE_LIST_KHR,
+                                     CL_MEM_FLAGS,
+                                     CL_MEM_DEVICE_HANDLE_LIST_END_KHR,
+                                     CL_MEM_FLAGS,
+                                     CL_MEM_USE_HOST_PTR,
+                                     0,
+                                     CL_MEM_FLAGS,
+                                     CL_MEM_COPY_HOST_PTR};
+  test.Check(name, "Intel's flags add CL_MEM_FLAGS of the properties to the flags",
+             IntelMemFlags(CL_MEM_READ_ONLY, intel) == (CL_MEM_READ_ONLY | CL_MEM_USE_HOST_PTR));
+  test.Check(name, "Intel's flags take no device and no element after the end for CL_MEM_FLAGS",
+             IntelMemFlags(0, intel, 6) == 0 && IntelMemFlags(0, nullptr) == 0);
 }
 
 void TestBufferRegion(CoderTest& test) {

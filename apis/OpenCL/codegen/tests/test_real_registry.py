@@ -32,6 +32,7 @@ from command_ids import command_id_name
 from handle_metadata import HandleRole
 from command_support import (
     STREAM_TYPES,
+    SUPPORTED_COMMANDS,
     SUPPORTED_EXTENSIONS,
     ArgumentKind,
     Unsupported,
@@ -312,8 +313,7 @@ class RealRegistryTest(unittest.TestCase):
         for function, statement in (('RecordCopy', 'CaptureUsmAt(src_ptr);'),
                                     ('Wrapper_clEnqueueWriteImage', 'CaptureUsmAt(ptr);'),
                                     ('Wrapper_clCreateBuffer(', 'CaptureUsmOfMemObject('),
-                                    ('Wrapper_clCreateBufferWithProperties(',
-                                     'CaptureUsmOfMemObject(')):
+                                    ('RecordBufferWithProperties(', 'CaptureUsmOfMemObject(')):
             body = custom[custom.index(function):]
             self.assertLess(body.index(statement), body.index('CreateCommandKey()'), function)
 
@@ -745,6 +745,33 @@ class RealRegistryTest(unittest.TestCase):
                 self.assertEqual(properties.type, 'MemPropertiesArgument')
                 self.assertTrue(properties.pointer.handles)
 
+    def test_intel_memory_objects_with_properties_are_created_as_the_core_ones(self):
+        for command in ('clCreateBufferWithPropertiesINTEL', 'clCreateImageWithPropertiesINTEL'):
+            with self.subTest(command=command):
+                capture = self.capture[command]
+                self.assertTrue(capture.enabled, capture.unsupported)
+                self.assertEqual(capture.return_value.role, HandleRole.CREATE)
+                arguments = {a.name: a for a in capture.arguments}
+                self.assertEqual(arguments['properties'].type, 'MemPropertiesArgument')
+                self.assertTrue(arguments['properties'].pointer.handles)
+                self.assertIn(command, CUSTOM_RUNNER_COMMANDS)
+        self.assertIn('clCreateBufferWithPropertiesINTEL', CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+        # The flags in the properties tell whether the image reads or uses memory of the host.
+        image = {a.name: a for a in self.capture['clCreateImageWithPropertiesINTEL'].arguments}
+        self.assertEqual(image['imageFormat'].type, 'ImageFormatArgument')
+        self.assertEqual(image['imageDesc'].type, 'ImageDescArgument')
+        self.assertEqual(image['hostPtr'].type, 'SvmOrHostPointerArgument')
+        self.assertEqual(image['hostPtr'].pointer.bytes_read,
+                         'ImageHostMemoryBytes(IntelMemFlags(flags, properties), imageFormat, '
+                         'imageDesc)')
+        self.assertIn('IntelMemFlags(flags, properties)',
+                      USM_CAPTURE_POINTS['clCreateImageWithPropertiesINTEL'])
+        # Of the entry points the driver returns without an extension, only those listed are.
+        unregistered = next(e for e in self.registry.extensions
+                            if e.name == 'Commands.intel_unregistered')
+        self.assertEqual({name for name in unregistered.commands if self.capture[name].enabled},
+                         set(SUPPORTED_COMMANDS))
+
     def test_supported_image_formats_are_an_array_with_a_count(self):
         formats = next(a for a in self.capture['clGetSupportedImageFormats'].arguments
                        if a.name == 'image_formats')
@@ -861,7 +888,8 @@ class RealRegistryTest(unittest.TestCase):
                       for command in extension.commands}
         for command in self.commands:
             entry = self.capture[command.name]
-            if not command.is_core and extensions.get(command.name) not in SUPPORTED_EXTENSIONS:
+            if (not command.is_core and command.name not in SUPPORTED_COMMANDS
+                    and extensions.get(command.name) not in SUPPORTED_EXTENSIONS):
                 self.assertEqual(entry.unsupported[0][0], Unsupported.EXTENSION, command.name)
         for name in ('clCreateCommandQueueWithPropertiesKHR',
                      'clGetKernelSuggestedLocalWorkSizeKHR'):

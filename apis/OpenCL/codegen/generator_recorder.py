@@ -64,6 +64,7 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     # the recorder copies.
     'clCreateBuffer',
     'clCreateBufferWithProperties',
+    'clCreateBufferWithPropertiesINTEL',
     # The recorder keeps unified shared memory as it keeps shared virtual memory, and compares
     # host and shared memory with what it last knew of it (see usmMemoryService.h). The blocking
     # free takes its place in the stream where it returned: it waits for the commands that use
@@ -87,8 +88,9 @@ CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
     'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject', 'clEnqueueMapImage',
     'clEnqueueWriteImage', 'clSVMAlloc', 'clSVMFree', 'clEnqueueSVMFree', 'clEnqueueSVMMap',
     'clEnqueueSVMUnmap', 'clEnqueueSVMMemcpy', 'clCreateBuffer', 'clCreateBufferWithProperties',
-    'clDeviceMemAllocINTEL', 'clHostMemAllocINTEL', 'clSharedMemAllocINTEL', 'clMemFreeINTEL',
-    'clMemBlockingFreeINTEL', 'clEnqueueMemcpyINTEL', 'clSetEventCallback'})
+    'clCreateBufferWithPropertiesINTEL', 'clDeviceMemAllocINTEL', 'clHostMemAllocINTEL',
+    'clSharedMemAllocINTEL', 'clMemFreeINTEL', 'clMemBlockingFreeINTEL', 'clEnqueueMemcpyINTEL',
+    'clSetEventCallback'})
 
 # Commands that wait in the calling thread until the commands their queue got before the call
 # completed. Such a command takes its place at the call, where it divides the commands of its
@@ -159,6 +161,9 @@ USM_CAPTURE_POINTS: dict[str, str] = {
     'clCreateImage': 'CaptureUsmOfMemObject("clCreateImage", flags, host_ptr);',
     'clCreateImageWithProperties':
         'CaptureUsmOfMemObject("clCreateImageWithProperties", flags, host_ptr);',
+    'clCreateImageWithPropertiesINTEL':
+        'CaptureUsmOfMemObject("clCreateImageWithPropertiesINTEL", '
+        'IntelMemFlags(flags, properties), hostPtr);',
     'clCreateImage2D': 'CaptureUsmOfMemObject("clCreateImage2D", flags, host_ptr);',
     'clCreateImage3D': 'CaptureUsmOfMemObject("clCreateImage3D", flags, host_ptr);',
 }

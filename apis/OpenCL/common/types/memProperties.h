@@ -43,4 +43,29 @@ size_t VisitMemPropertiesDevices(const cl_mem_properties* properties,
   return i < count ? i + 1 : count;
 }
 
+// The flags of a memory object that clCreateBufferWithPropertiesINTEL or
+// clCreateImageWithPropertiesINTEL creates: Intel's driver adds the value of CL_MEM_FLAGS in
+// the properties to `flags`. No more than `count` elements of the properties are read, as by
+// VisitMemPropertiesDevices.
+inline cl_mem_flags IntelMemFlags(cl_mem_flags flags,
+                                  const cl_mem_properties* properties,
+                                  size_t count = SIZE_MAX) {
+  if (properties == nullptr) {
+    return flags;
+  }
+  size_t i = 0;
+  while (i < count && properties[i] != 0) {
+    const cl_mem_properties name = properties[i++];
+    if (name == CL_MEM_DEVICE_HANDLE_LIST_KHR) {
+      while (i < count && properties[i] != CL_MEM_DEVICE_HANDLE_LIST_END_KHR) {
+        ++i;
+      }
+    } else if (name == CL_MEM_FLAGS && i < count) {
+      flags |= static_cast<cl_mem_flags>(properties[i]);
+    }
+    ++i;
+  }
+  return flags;
+}
+
 } // namespace gits::opencl

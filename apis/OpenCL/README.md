@@ -16,7 +16,7 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 | Folder             | Contents |
 | ------------------ | -------- |
 | `codegen/`         | The code generator: Python modules, Mako templates, the supplementary registry and the generator tests. |
-| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, `contextProperties.h`, which finds the platform in a list of context properties and the properties that share an object of another API with the context, and `memProperties.h`, which finds the devices in a list of the properties of a memory object. |
+| `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, `contextProperties.h`, which finds the platform in a list of context properties and the properties that share an object of another API with the context, and `memProperties.h`, which finds the devices in a list of the properties of a memory object and the flags Intel's driver takes from it. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
 | `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
 | `common/services/` | The mapping between the handles of the objects of an application and their keys in a stream, in both directions. |
@@ -217,7 +217,10 @@ none.
 - **Enabling for capture.** No list names the commands GITS captures.
   `codegen/command_support.py` derives them: a command is enabled once all of its parameters
   and its return value are described, and a command of an extension once its extension is in
-  `SUPPORTED_EXTENSIONS` as well. `cl.xml` gives C declarations only, so three modules state
+  `SUPPORTED_EXTENSIONS` as well. A command of a group of the supplementary registry that is
+  no extension a driver reports, such as `Commands.intel_unregistered`, is named in
+  `SUPPORTED_COMMANDS` instead, so that the other commands of the group stay out.
+  `cl.xml` gives C declarations only, so three modules state
   the rest, by a rule for the parameters that follow a naming convention of the API and by an
   entry for the others:
     - `codegen/pointer_metadata.py`: whether a command reads or writes through a pointer, and
@@ -388,6 +391,17 @@ it is by default. Otherwise it forwards the calls and records nothing.
   of `clEnqueueWriteBufferRect`). The player keeps the memory of an image created
   with `CL_MEM_USE_HOST_PTR` as long as the image exists, as it does for a buffer.
   `clGetSupportedImageFormats` records the formats the driver wrote.
+- **Memory objects with Intel's properties.** `clCreateBufferWithPropertiesINTEL`, of
+  `cl_intel_create_buffer_with_properties`, and `clCreateImageWithPropertiesINTEL`, which
+  Intel's driver returns by name without an extension, are recorded and replayed as
+  `clCreateBufferWithProperties` and `clCreateImageWithProperties`: the properties
+  (`MemPropertiesArgument`, with the device of `CL_MEM_DEVICE_ID_INTEL` by its key), the
+  memory of the host, the format and the description. The driver adds the value of
+  `CL_MEM_FLAGS` among the properties to the flags, so whether a command reads or uses memory
+  of the host comes from both (`IntelMemFlags` in `common/types/memProperties.h`), in the
+  recorder and in the player, which keeps the memory of such an object created with
+  `CL_MEM_USE_HOST_PTR`. The player reaches both commands through the lookup the stream holds,
+  as the application did.
   The memory a command reads or writes for a region of an image takes as many bytes as the
   region does, where the size of a pixel is what the driver reports for the image
   (`common/dispatch/imageQuery.h`): the wrapper of `clEnqueueWriteImage` asks for it and copies

@@ -19,7 +19,8 @@
 #
 # To enable a command, add the metadata it lacks; the summary of the generator says for
 # every command that is not enabled what that is. A command of an extension also needs its
-# extension in SUPPORTED_EXTENSIONS.
+# extension in SUPPORTED_EXTENSIONS, or, if it is in a group of the supplementary registry
+# that no driver reports, its name in SUPPORTED_COMMANDS.
 
 from dataclasses import dataclass
 
@@ -39,10 +40,18 @@ from pointer_metadata import (
 # entry. The player reaches the commands of an extension through the lookup of each that
 # the stream holds, as the application did.
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset({
+    'cl_intel_create_buffer_with_properties',
     'cl_intel_unified_shared_memory',
     'cl_khr_create_command_queue',
     'cl_khr_subgroups',
     'cl_khr_suggested_local_work_size',
+})
+
+# Commands captured, given the metadata, of a group of entry points that is not an extension a
+# driver reports, such as Commands.intel_unregistered of supplementary_cl.xml: the other
+# commands of such a group need not be supported with them.
+SUPPORTED_COMMANDS: frozenset[str] = frozenset({
+    'clCreateImageWithPropertiesINTEL',
 })
 
 
@@ -141,11 +150,13 @@ def stream_type(base_type: str, registry: Registry, declared_type: str | None = 
 
 
 def _capture(command: Command, registry: Registry, supported_extensions: frozenset[str],
+             supported_commands: frozenset[str],
              pointer_params: dict[tuple[str, str], PointerMetadata] | None,
              roles: dict[tuple[str, str], HandleRole] | None,
              info_queries: dict[str, dict[str, InfoValue]]) -> CommandCapture:
     unsupported: list[tuple[Unsupported, str]] = []
-    if not command.is_core and not supported_extensions.intersection(command.extensions):
+    if (not command.is_core and command.name not in supported_commands
+            and not supported_extensions.intersection(command.extensions)):
         unsupported.append((Unsupported.EXTENSION, ', '.join(command.extensions)))
 
     pointers = pointer_metadata(command, frozenset(info_queries), pointer_params)
@@ -229,6 +240,7 @@ def _capture(command: Command, registry: Registry, supported_extensions: frozens
 def resolve_command_support(
     registry: Registry, commands: list[Command], *,
     supported_extensions: frozenset[str] = SUPPORTED_EXTENSIONS,
+    supported_commands: frozenset[str] = SUPPORTED_COMMANDS,
     pointer_params: dict[tuple[str, str], PointerMetadata] | None = None,
     roles: dict[tuple[str, str], HandleRole] | None = None,
     info_queries: dict[str, dict[str, InfoValue]] | None = None,
@@ -248,8 +260,12 @@ def resolve_command_support(
     if unknown:
         raise ValueError(f'Supported extensions the OpenCL registry does not define: '
                          f'{", ".join(unknown)}')
+    unknown = sorted(supported_commands - {c.name for c in registry.commands})
+    if unknown:
+        raise ValueError(f'Supported commands the OpenCL registry does not define: '
+                         f'{", ".join(unknown)}')
     capture = {command.name: _capture(command, registry, supported_extensions,
-                                      pointer_params, roles, info_queries)
+                                      supported_commands, pointer_params, roles, info_queries)
                for command in commands}
     for command in registry.commands:
         command.enabled = command.name in capture and capture[command.name].enabled

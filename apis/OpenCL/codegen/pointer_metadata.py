@@ -245,6 +245,10 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
         _in(LengthSourceKind.ZERO_TERMINATED_LIST),
     ('clCreateBufferWithProperties', 'properties'): _MEM_PROPERTIES,
     ('clCreateBufferWithProperties', 'host_ptr'): _SVM_OR_HOST_POINTER,
+    # Intel's driver adds the value of CL_MEM_FLAGS in the properties to the flags
+    # (IntelMemFlags), which tell whether the command reads the memory.
+    ('clCreateBufferWithPropertiesINTEL', 'properties'): _MEM_PROPERTIES,
+    ('clCreateBufferWithPropertiesINTEL', 'host_ptr'): _SVM_OR_HOST_POINTER,
     # An intermediate language module has the length the application gave.
     ('clCreateProgramWithIL', 'il'): _in_array('length'),
     ('clCreateProgramWithBuiltInKernels', 'device_list'): _in_array('num_devices'),
@@ -344,6 +348,11 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateImageWithProperties', 'image_desc'): _IMAGE_DESC,
     ('clCreateImageWithProperties', 'host_ptr'): _svm_or_host(
         'ImageHostMemoryBytes(flags, image_format, image_desc)'),
+    ('clCreateImageWithPropertiesINTEL', 'properties'): _MEM_PROPERTIES,
+    ('clCreateImageWithPropertiesINTEL', 'imageFormat'): _IMAGE_FORMAT,
+    ('clCreateImageWithPropertiesINTEL', 'imageDesc'): _IMAGE_DESC,
+    ('clCreateImageWithPropertiesINTEL', 'hostPtr'): _svm_or_host(
+        'ImageHostMemoryBytes(IntelMemFlags(flags, properties), imageFormat, imageDesc)'),
     ('clCreateImage2D', 'image_format'): _IMAGE_FORMAT,
     ('clCreateImage2D', 'host_ptr'): _svm_or_host(
         'ImageHostMemoryBytes(flags, image_format, image_width, image_height, '
