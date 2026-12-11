@@ -20,13 +20,24 @@ namespace gits::opencl {
 // object a call is for, or a thunk that resolves either.
 inline PluginDriverFunctions MakePluginDriverFunctions() {
   PluginDriverFunctions functions;
-  functions.clFinish = g_DispatchTable.clFinish.load(std::memory_order_acquire);
   functions.clGetMemObjectInfo = g_DispatchTable.clGetMemObjectInfo.load(std::memory_order_acquire);
+  functions.clRetainMemObject = g_DispatchTable.clRetainMemObject.load(std::memory_order_acquire);
+  functions.clReleaseMemObject = g_DispatchTable.clReleaseMemObject.load(std::memory_order_acquire);
   functions.clGetImageInfo = g_DispatchTable.clGetImageInfo.load(std::memory_order_acquire);
   functions.clGetKernelInfo = g_DispatchTable.clGetKernelInfo.load(std::memory_order_acquire);
   functions.clEnqueueReadBuffer =
       g_DispatchTable.clEnqueueReadBuffer.load(std::memory_order_acquire);
   functions.clEnqueueReadImage = g_DispatchTable.clEnqueueReadImage.load(std::memory_order_acquire);
+  functions.clGetCommandQueueInfo =
+      g_DispatchTable.clGetCommandQueueInfo.load(std::memory_order_acquire);
+  functions.clEnqueueMarkerWithWaitList =
+      g_DispatchTable.clEnqueueMarkerWithWaitList.load(std::memory_order_acquire);
+  functions.clEnqueueBarrierWithWaitList =
+      g_DispatchTable.clEnqueueBarrierWithWaitList.load(std::memory_order_acquire);
+  functions.clGetEventInfo = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire);
+  functions.clRetainEvent = g_DispatchTable.clRetainEvent.load(std::memory_order_acquire);
+  functions.clReleaseEvent = g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire);
+  functions.clFlush = g_DispatchTable.clFlush.load(std::memory_order_acquire);
   return functions;
 }
 

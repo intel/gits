@@ -1,0 +1,23 @@
+## ===================== begin_copyright_notice ============================
+##
+## Copyright (C) 2023-2026 Intel Corporation
+##
+## SPDX-License-Identifier: MIT
+##
+## ===================== end_copyright_notice ==============================
+
+Info:
+  Name: 'Dump'
+  Description: 'Writes a hash of the contents of the memory objects after kernel launches and of what the application reads, to compare a recording with its replay.'
+
+# Each option can be overridden for one run with GITS_PLUGIN_DUMP_<OPTION>, such as
+# GITS_PLUGIN_DUMP_KERNELS=+ (see docs/documentation/Plugins.md).
+Config:
+  Output: 'opencl_dump.yml' # The file the entries are appended to.
+  Kernels: '-' # Launches of kernels after which the objects of their arguments are read: '-' none, '+' all, or a range such as '1-7,14'. Launch N is the N-th clEnqueueNDRangeKernel, failed ones included; only those that succeeded are read.
+  Reads: false # Record what blocking reads of the application got.
+  OmitReadOnly: false # Leave out objects created with CL_MEM_READ_ONLY.
+  RawData: false # Write the bytes to files next to the output as well.
+  # The most bytes the reads after launches that did not complete yet may hold. An object that
+  # does not fit is not read while others are pending; its entry says Skipped: MemoryLimit.
+  MaxPendingBytes: 1073741824

@@ -1,0 +1,1193 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#include "dumpLayer.h"
+
+#include "imageSize.h"
+#include "log.h"
+
+#include <xxhash.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <iterator>
+#include <set>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+namespace gits::opencl {
+
+namespace {
+
+const char* const SKIPPED_OUT_OF_ORDER_NO_EVENT = "OutOfOrderNoEvent";
+const char* const SKIPPED_OUT_OF_ORDER_WAIT_LIST = "OutOfOrderWaitList";
+const char* const SKIPPED_OUT_OF_HOST_MEMORY = "OutOfHostMemory";
+const char* const SKIPPED_MEMORY_LIMIT = "MemoryLimit";
+const char* const SKIPPED_NOT_COMPLETE_AT_EXIT = "NotCompleteAtExit";
+// How often a wait for the reads of objects the application released warns that it waits.
+constexpr std::chrono::seconds RELEASE_WARNING_INTERVAL{5};
+
+// Whether the thread checks the reads, which it leaves to itself when a driver function calls
+// back into the application meanwhile.
+thread_local bool g_Polling = false;
+
+struct PollingScope {
+  PollingScope() : Previous(g_Polling) {
+    g_Polling = true;
+  }
+  ~PollingScope() {
+    g_Polling = Previous;
+  }
+  PollingScope(const PollingScope&) = delete;
+  PollingScope& operator=(const PollingScope&) = delete;
+  const bool Previous;
+};
+
+std::string Hex(uint64_t value) {
+  char text[19];
+  std::snprintf(text, sizeof(text), "0x%016llx", static_cast<unsigned long long>(value));
+  return text;
+}
+
+// A name in double quotes, as YAML has it.
+std::string Quoted(const std::string& text) {
+  std::string quoted = "\"";
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      quoted += '\\';
+    }
+    quoted += (static_cast<unsigned char>(c) < 32) ? '?' : c;
+  }
+  return quoted + "\"";
+}
+
+std::string Object(GITSKey key) {
+  return "O" + std::to_string(key);
+}
+
+// The handle a kernel argument that is a memory object holds.
+cl_mem MemObjectOf(const KernelArgValueArgument& arg) {
+  cl_mem handle = nullptr;
+  if (arg.ContentType == KernelArgValueArgument::Content::MemObject &&
+      arg.Data.size() == sizeof(handle)) {
+    std::memcpy(&handle, arg.Data.data(), sizeof(handle));
+  }
+  return handle;
+}
+
+const char* TypeName(cl_mem_object_type type) {
+  switch (type) {
+  case CL_MEM_OBJECT_BUFFER:
+    return "Buffer";
+  case CL_MEM_OBJECT_IMAGE1D:
+    return "Image1D";
+  case CL_MEM_OBJECT_IMAGE1D_BUFFER:
+    return "Image1DBuffer";
+  case CL_MEM_OBJECT_IMAGE1D_ARRAY:
+    return "Image1DArray";
+  case CL_MEM_OBJECT_IMAGE2D:
+    return "Image2D";
+  case CL_MEM_OBJECT_IMAGE2D_ARRAY:
+    return "Image2DArray";
+  case CL_MEM_OBJECT_IMAGE3D:
+    return "Image3D";
+  default:
+    return "Other";
+  }
+}
+
+// The memory a read filled: that of the application in the recorder, that of the replayed
+// command in the player.
+template <typename ReadCommand>
+const void* ReadMemory(const ReadCommand& command, bool isPlayer) {
+  return isPlayer ? command.m_HostMemory : reinterpret_cast<const void*>(command.m_ptr.Value);
+}
+
+// A pitch of zero means no padding: the rows lie `rowBytes` apart, and the slices `rows` rows.
+void DefaultPitches(size_t rowBytes, size_t rows, size_t& rowPitch, size_t& slicePitch) {
+  if (rowPitch == 0) {
+    rowPitch = rowBytes;
+  }
+  if (slicePitch == 0) {
+    slicePitch = rowPitch * rows;
+  }
+}
+
+} // namespace
+
+DumpLayer::DumpLayer(const DumpConfig& config, const PluginDriverFunctions& driver, bool isPlayer)
+    : Layer("DumpPlugin"),
+      m_Config(config),
+      m_Driver(driver),
+      m_IsPlayer(isPlayer),
+      m_Kernels(config.Kernels),
+      m_File(config.Output, std::ios::trunc) {
+  if (!m_File) {
+    LOG_ERROR << "Dump - cannot write " << config.Output;
+  }
+  if (m_Config.RawData) {
+    std::error_code error;
+    std::filesystem::create_directories(config.Output + ".data", error);
+  }
+}
+
+DumpLayer::~DumpLayer() {
+  // The reads that did not complete may still write into the memory of their launches, which is
+  // left to them; a leak checker reports it.
+  for (auto& [key, queue] : m_Pending) {
+    for (auto& launch : queue.Launches) {
+      static_cast<void>(launch.release());
+    }
+  }
+}
+
+void DumpLayer::Append(const std::string& line) {
+  // One line at a time, flushed: a process that is killed leaves what it dumped.
+  m_File << line << '\n';
+  m_File.flush();
+}
+
+void DumpLayer::WriteRaw(const std::string& name, const std::vector<uint8_t>& bytes) {
+  if (!m_Config.RawData) {
+    return;
+  }
+  std::ofstream file(m_Config.Output + ".data/" + name, std::ios::binary | std::ios::trunc);
+  file.write(reinterpret_cast<const char*>(bytes.data()),
+             static_cast<std::streamsize>(bytes.size()));
+}
+
+void DumpLayer::Post(clCreateKernelCommand& command) {
+  Poll();
+  const std::lock_guard lock(m_Mutex);
+  // A new kernel starts without arguments, whatever an earlier kernel at its address had.
+  m_KernelArguments.erase(command.m_Return.Value);
+}
+
+void DumpLayer::Post(clCreateKernelsInProgramCommand& command) {
+  Poll();
+  const std::lock_guard lock(m_Mutex);
+  for (const cl_kernel kernel : command.m_kernels.Value) {
+    m_KernelArguments.erase(kernel);
+  }
+}
+
+void DumpLayer::Post(clCloneKernelCommand& command) {
+  Poll();
+  const std::lock_guard lock(m_Mutex);
+  if (command.m_Return.Value == nullptr) {
+    return;
+  }
+  const auto source = m_KernelArguments.find(command.m_source_kernel.Value);
+  if (source != m_KernelArguments.end()) {
+    m_KernelArguments[command.m_Return.Value] = source->second;
+  } else {
+    m_KernelArguments.erase(command.m_Return.Value);
+  }
+}
+
+void DumpLayer::Post(clSetKernelArgCommand& command) {
+  Poll();
+  if (command.m_Return.Value != CL_SUCCESS) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  auto& arguments = m_KernelArguments[command.m_kernel.Value];
+  const cl_mem object = MemObjectOf(command.m_arg_value);
+  if (object != nullptr) {
+    arguments[command.m_arg_index.Value] = {object, command.m_arg_value.Key};
+  } else {
+    // A value or a sampler takes the place of an object.
+    arguments.erase(command.m_arg_index.Value);
+  }
+}
+
+void DumpLayer::Post(clSetKernelArgSVMPointerCommand& command) {
+  Poll();
+  if (command.m_Return.Value != CL_SUCCESS) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  // Shared virtual memory takes the place of an object.
+  const auto found = m_KernelArguments.find(command.m_kernel.Value);
+  if (found != m_KernelArguments.end()) {
+    found->second.erase(command.m_arg_index.Value);
+  }
+}
+
+void DumpLayer::Post(clEnqueueNDRangeKernelCommand& command) {
+  Launched(command);
+  Poll();
+}
+
+std::string DumpLayer::KernelName(cl_kernel kernel) {
+  size_t size = 0;
+  if (m_Driver.clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, 0, nullptr, &size) != CL_SUCCESS ||
+      size == 0) {
+    return {};
+  }
+  std::string name(size, '\0');
+  if (m_Driver.clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, size, name.data(), nullptr) !=
+      CL_SUCCESS) {
+    return {};
+  }
+  name.resize(std::strlen(name.c_str()));
+  return name;
+}
+
+bool DumpLayer::QueryImage(cl_mem image, size_t& elementSize, cl_mem_object_type& type) {
+  return m_Driver.clGetImageInfo(image, CL_IMAGE_ELEMENT_SIZE, sizeof(elementSize), &elementSize,
+                                 nullptr) == CL_SUCCESS &&
+         m_Driver.clGetMemObjectInfo(image, CL_MEM_TYPE, sizeof(type), &type, nullptr) ==
+             CL_SUCCESS;
+}
+
+bool DumpLayer::Reserve(uint64_t bytes, ObjectContents& contents) {
+  uint64_t pending = m_PendingBytes.load(std::memory_order_relaxed);
+  do {
+    if (pending != 0 && pending + bytes > m_Config.MaxPendingBytes) {
+      contents.Skipped = SKIPPED_MEMORY_LIMIT;
+      ++m_SkippedObjects;
+      if (!m_WarnedMemory.exchange(true)) {
+        LOG_ERROR << "Dump - the reads that did not complete hold " << pending
+                  << " bytes, so objects that do not fit in " << m_Config.MaxPendingBytes
+                  << " bytes are not dumped until they complete; their entries say Skipped: "
+                  << SKIPPED_MEMORY_LIMIT;
+      }
+      return false;
+    }
+  } while (!m_PendingBytes.compare_exchange_weak(pending, pending + bytes));
+  try {
+    contents.Bytes.resize(static_cast<size_t>(bytes));
+  } catch (const std::exception&) {
+    // std::bad_alloc, or std::length_error for more bytes than a vector holds.
+    m_PendingBytes.fetch_sub(bytes);
+    contents.Skipped = SKIPPED_OUT_OF_HOST_MEMORY;
+    ++m_SkippedObjects;
+    LOG_ERROR << "Dump - cannot allocate " << bytes
+              << " bytes to read an object, so it is not dumped; its entry says Skipped: "
+              << SKIPPED_OUT_OF_HOST_MEMORY;
+    return false;
+  }
+  return true;
+}
+
+void DumpLayer::PrepareRead(cl_mem object, ObjectContents& contents) {
+  cl_mem_object_type type = 0;
+  contents.Error = m_Driver.clGetMemObjectInfo(object, CL_MEM_TYPE, sizeof(type), &type, nullptr);
+  if (contents.Error != CL_SUCCESS) {
+    contents.Type = "Other";
+    return;
+  }
+  contents.Type = TypeName(type);
+  if (type == CL_MEM_OBJECT_BUFFER) {
+    size_t size = 0;
+    contents.Error = m_Driver.clGetMemObjectInfo(object, CL_MEM_SIZE, sizeof(size), &size, nullptr);
+    if (contents.Error == CL_SUCCESS && size != 0) {
+      Reserve(size, contents);
+    }
+    return;
+  }
+  if (type < CL_MEM_OBJECT_IMAGE2D || type > CL_MEM_OBJECT_IMAGE1D_BUFFER) {
+    // A pipe or another object that has no contents to read.
+    return;
+  }
+  size_t elementSize = 0;
+  size_t width = 0;
+  size_t height = 0;
+  size_t depth = 0;
+  size_t arraySize = 0;
+  const auto query = [&](cl_image_info name, size_t& value) {
+    return contents.Error == CL_SUCCESS &&
+           (contents.Error = m_Driver.clGetImageInfo(object, name, sizeof(value), &value,
+                                                     nullptr)) == CL_SUCCESS;
+  };
+  if (!(query(CL_IMAGE_ELEMENT_SIZE, elementSize) && query(CL_IMAGE_WIDTH, width) &&
+        query(CL_IMAGE_HEIGHT, height) && query(CL_IMAGE_DEPTH, depth) &&
+        query(CL_IMAGE_ARRAY_SIZE, arraySize))) {
+    return;
+  }
+  size_t* region = contents.Region;
+  region[0] = width;
+  region[1] = std::max<size_t>(height, 1);
+  region[2] = std::max<size_t>(depth, 1);
+  if (type == CL_MEM_OBJECT_IMAGE1D_ARRAY) {
+    region[1] = arraySize;
+    region[2] = 1;
+  } else if (type == CL_MEM_OBJECT_IMAGE2D_ARRAY) {
+    region[2] = arraySize;
+  }
+  size_t size = 0;
+  try {
+    size = ImageEnqueueExtent(elementSize, type, region, 0, 0);
+  } catch (const std::exception& exception) {
+    LOG_WARNING << "Dump - " << exception.what();
+    contents.Error = CL_OUT_OF_RESOURCES;
+    return;
+  }
+  if (size != 0 && Reserve(size, contents)) {
+    contents.IsImage = true;
+  }
+}
+
+void DumpLayer::EnqueueRead(cl_command_queue queue,
+                            cl_mem object,
+                            cl_event after,
+                            ObjectContents& contents) {
+  if (contents.Error != CL_SUCCESS || contents.Skipped != nullptr || contents.Bytes.empty()) {
+    return;
+  }
+  if (!contents.IsImage) {
+    contents.Error =
+        m_Driver.clEnqueueReadBuffer(queue, object, CL_FALSE, 0, contents.Bytes.size(),
+                                     contents.Bytes.data(), 1, &after, &contents.Event);
+    return;
+  }
+  const size_t origin[3] = {0, 0, 0};
+  contents.Error =
+      m_Driver.clEnqueueReadImage(queue, object, CL_FALSE, origin, contents.Region, 0, 0,
+                                  contents.Bytes.data(), 1, &after, &contents.Event);
+}
+
+void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
+  const cl_kernel kernel = command.m_kernel.Value;
+  uint64_t launch = 0;
+  std::map<cl_uint, KernelArgument> arguments;
+  {
+    const std::lock_guard lock(m_Mutex);
+    // A failed launch takes a number too, so that the numbers of a recording and its replay
+    // stay the same when a launch fails in only one of them.
+    launch = ++m_Launches;
+    if (command.m_Return.Value != CL_SUCCESS || !m_Kernels[static_cast<size_t>(launch)]) {
+      return;
+    }
+    const auto found = m_KernelArguments.find(kernel);
+    if (found == m_KernelArguments.end() || found->second.empty()) {
+      return;
+    }
+    arguments = found->second;
+  }
+  auto pending = std::make_unique<PendingLaunch>();
+  pending->Key = command.m_Key;
+  pending->Launch = launch;
+  pending->Name = Quoted(KernelName(kernel));
+  for (const auto& [index, argument] : arguments) {
+    cl_mem_flags flags = 0;
+    if (m_Config.OmitReadOnly &&
+        m_Driver.clGetMemObjectInfo(argument.Object, CL_MEM_FLAGS, sizeof(flags), &flags,
+                                    nullptr) == CL_SUCCESS &&
+        (flags & CL_MEM_READ_ONLY) != 0) {
+      continue;
+    }
+    pending->Reads.push_back({index, argument.Object, argument.Key, {}});
+  }
+  if (pending->Reads.empty()) {
+    return;
+  }
+
+  const cl_command_queue queue = command.m_command_queue.Value;
+  const cl_event launchEvent = command.m_event.Value.empty() ? nullptr : command.m_event.Value[0];
+  cl_command_queue_properties properties = 0;
+  const cl_int queueError = m_Driver.clGetCommandQueueInfo(
+      queue, CL_QUEUE_PROPERTIES, sizeof(properties), &properties, nullptr);
+  if (queueError != CL_SUCCESS) {
+    LOG_ERROR << "Dump - cannot query the queue of launch " << launch << " (error " << queueError
+              << "), so the objects of its arguments are not read";
+    pending->Error = queueError;
+    Retire(*pending);
+    return;
+  }
+  const bool outOfOrder = (properties & CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE) != 0;
+  if (outOfOrder && (launchEvent == nullptr || command.m_num_events_in_wait_list.Value != 0)) {
+    // On an out-of-order queue, the reads need the barrier after them, which makes every later
+    // command wait for the launch. Without the event of the launch, the reads could only wait
+    // for a marker of all earlier commands; and a launch that waits for events may wait for the
+    // application, which may wait for a later command. Either could hang the application.
+    pending->Skipped =
+        launchEvent == nullptr ? SKIPPED_OUT_OF_ORDER_NO_EVENT : SKIPPED_OUT_OF_ORDER_WAIT_LIST;
+    ++m_SkippedLaunches;
+    if (!m_WarnedOutOfOrder.exchange(true)) {
+      LOG_WARNING << "Dump - on an out-of-order queue, the objects are dumped only after a launch "
+                     "that has an event and waits for no events, so that the reads cannot make "
+                     "the application wait. Launch "
+                  << launch
+                  << " is the first not dumped; the entries of such launches say Skipped: "
+                  << SKIPPED_OUT_OF_ORDER_NO_EVENT << " or " << SKIPPED_OUT_OF_ORDER_WAIT_LIST;
+    }
+    Retire(*pending);
+    return;
+  }
+
+  bool anyRead = false;
+  for (ArgumentRead& read : pending->Reads) {
+    PrepareRead(read.Handle, read.Contents);
+    pending->Bytes += read.Contents.Bytes.size();
+    anyRead = anyRead || !read.Contents.Bytes.empty();
+  }
+  if (!anyRead) {
+    Retire(*pending);
+    return;
+  }
+  // The reads wait for the launch through its event, or for a marker after it, rather than
+  // through the order of the queue alone, which has not kept every read from starting before a
+  // launch that waits for an event.
+  cl_event after = launchEvent;
+  cl_event marker = nullptr;
+  if (after == nullptr) {
+    const cl_int error = m_Driver.clEnqueueMarkerWithWaitList(queue, 0, nullptr, &marker);
+    if (error != CL_SUCCESS) {
+      LOG_ERROR << "Dump - cannot enqueue a marker after launch " << launch << " (error " << error
+                << "), so the objects of its arguments are not read";
+      pending->Error = error;
+      Retire(*pending);
+      return;
+    }
+    after = marker;
+  }
+  std::vector<cl_event> events;
+  for (ArgumentRead& read : pending->Reads) {
+    EnqueueRead(queue, read.Handle, after, read.Contents);
+    if (read.Contents.Event != nullptr) {
+      events.push_back(read.Contents.Event);
+    }
+  }
+  if (marker == nullptr && m_Driver.clRetainEvent(after) != CL_SUCCESS) {
+    after = nullptr;
+  }
+  pending->After = after;
+  if (events.empty()) {
+    Retire(*pending);
+    return;
+  }
+  if (outOfOrder) {
+    // The later commands wait for the reads, which wait only for the launch, which waits for no
+    // event, so the barrier makes no command wait for the application.
+    const cl_int error = m_Driver.clEnqueueBarrierWithWaitList(
+        queue, static_cast<cl_uint>(events.size()), events.data(), nullptr);
+    if (error != CL_SUCCESS) {
+      LOG_ERROR << "Dump - cannot enqueue a barrier after the reads of launch " << launch
+                << " (error " << error
+                << "), so later commands may change the objects first; they are not dumped";
+      pending->Error = error;
+    }
+  }
+  const std::lock_guard lock(m_PendingMutex);
+  PendingQueue& pendingQueue = m_Pending[command.m_command_queue.Key];
+  pendingQueue.Handle = queue;
+  auto& launches = pendingQueue.Launches;
+  // In the order of the launches, also when threads launch on the queue at once.
+  const auto position = std::find_if(launches.rbegin(), launches.rend(), [&](const auto& other) {
+                          return other->Launch < launch;
+                        }).base();
+  launches.insert(position, std::move(pending));
+  m_HasPending.store(true, std::memory_order_release);
+}
+
+bool DumpLayer::HasCompleted(PendingLaunch& launch) {
+  for (; launch.Completed < launch.Reads.size(); ++launch.Completed) {
+    ObjectContents& contents = launch.Reads[launch.Completed].Contents;
+    if (contents.Event == nullptr) {
+      continue;
+    }
+    cl_int status = CL_QUEUED;
+    const cl_int error = m_Driver.clGetEventInfo(contents.Event, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                                 sizeof(status), &status, nullptr);
+    if (error == CL_SUCCESS && status > CL_COMPLETE) {
+      return false;
+    }
+    if (error != CL_SUCCESS) {
+      contents.Error = error;
+      // Whether the read still writes into the bytes is not known, so they are left to it.
+      static_cast<void>(new std::vector<uint8_t>(std::move(contents.Bytes)));
+    } else if (status < 0) {
+      contents.Error = status;
+    }
+    m_Driver.clReleaseEvent(contents.Event);
+    contents.Event = nullptr;
+  }
+  return true;
+}
+
+void DumpLayer::Retire(PendingLaunch& launch) {
+  WriteLaunch(launch);
+  m_PendingBytes.fetch_sub(launch.Bytes);
+  launch.Bytes = 0;
+  if (launch.After != nullptr) {
+    m_Driver.clReleaseEvent(launch.After);
+    launch.After = nullptr;
+  }
+}
+
+void DumpLayer::WriteLaunch(const PendingLaunch& launch) {
+  std::vector<std::string> lines;
+  std::vector<std::pair<std::string, const std::vector<uint8_t>*>> rawFiles;
+  for (const ArgumentRead& read : launch.Reads) {
+    const ObjectContents& contents = read.Contents;
+    std::string line = "- {Kind: Kernel, Key: " + std::to_string(launch.Key) +
+                       ", Launch: " + std::to_string(launch.Launch) + ", Kernel: " + launch.Name +
+                       ", Arg: " + std::to_string(read.Index) + ", Object: " + Object(read.Object);
+    const char* skipped = nullptr;
+    if (launch.Skipped != nullptr) {
+      skipped = launch.Skipped;
+    } else if (contents.Skipped != nullptr) {
+      skipped = contents.Skipped;
+    }
+    const cl_int error = launch.Error != CL_SUCCESS ? launch.Error : contents.Error;
+    if (skipped != nullptr) {
+      line += std::string(", Skipped: ") + skipped + "}";
+    } else if (error != CL_SUCCESS) {
+      if (!contents.Type.empty()) {
+        line += ", Type: " + contents.Type;
+      }
+      line += ", Error: " + std::to_string(error) + "}";
+    } else if (contents.Type == "Other") {
+      line += ", Type: " + contents.Type + "}";
+    } else {
+      line += ", Type: " + contents.Type + ", Size: " + std::to_string(contents.Bytes.size()) +
+              ", Hash: " + Hex(XXH3_64bits(contents.Bytes.data(), contents.Bytes.size())) + "}";
+      if (m_Config.RawData) {
+        rawFiles.emplace_back("K" + std::to_string(launch.Key) + "_A" + std::to_string(read.Index) +
+                                  ".bin",
+                              &contents.Bytes);
+      }
+    }
+    lines.push_back(std::move(line));
+  }
+  const std::lock_guard lock(m_Mutex);
+  for (const auto& [fileName, bytes] : rawFiles) {
+    WriteRaw(fileName, *bytes);
+  }
+  for (const std::string& line : lines) {
+    Append(line);
+  }
+}
+
+DumpLayer::QueueClaim::~QueueClaim() {
+  const std::lock_guard lock(m_Layer.m_PendingMutex);
+  const auto queue = m_Layer.m_Pending.find(m_Queue);
+  GITS_ASSERT(queue != m_Layer.m_Pending.end());
+  if (queue->second.Launches.empty()) {
+    m_Layer.m_Pending.erase(queue);
+    m_Layer.m_HasPending.store(!m_Layer.m_Pending.empty(), std::memory_order_release);
+  } else {
+    queue->second.Claimed = false;
+  }
+}
+
+std::unique_ptr<DumpLayer::PendingLaunch> DumpLayer::Remove(GITSKey key,
+                                                            const PendingLaunch* launch) {
+  const std::lock_guard lock(m_PendingMutex);
+  const auto queue = m_Pending.find(key);
+  GITS_ASSERT(queue != m_Pending.end());
+  auto& launches = queue->second.Launches;
+  const auto found = std::find_if(launches.begin(), launches.end(),
+                                  [&](const auto& other) { return other.get() == launch; });
+  GITS_ASSERT(found != launches.end());
+  std::unique_ptr<PendingLaunch> removed = std::move(*found);
+  launches.erase(found);
+  if (!removed->Released.empty()) {
+    --m_ReleasedLaunches;
+  }
+  return removed;
+}
+
+void DumpLayer::Poll() {
+  if (g_Polling || !m_HasPending.load(std::memory_order_acquire)) {
+    return;
+  }
+  const PollingScope polling;
+  for (const GITSKey queue : ClaimQueues()) {
+    PollQueue(queue);
+  }
+}
+
+std::vector<GITSKey> DumpLayer::ClaimQueues() {
+  std::vector<GITSKey> queues;
+  const std::lock_guard lock(m_PendingMutex);
+  for (auto& [key, queue] : m_Pending) {
+    if (!queue.Claimed) {
+      queue.Claimed = true;
+      queues.push_back(key);
+    }
+  }
+  return queues;
+}
+
+bool DumpLayer::ReadsObject(const PendingLaunch& launch, GITSKey object) {
+  return std::any_of(launch.Reads.begin(), launch.Reads.end(),
+                     [&](const ArgumentRead& read) { return read.Object == object; });
+}
+
+void DumpLayer::PollQueue(GITSKey key) {
+  const QueueClaim claim(*this, key);
+  while (true) {
+    PendingLaunch* launch = nullptr;
+    {
+      const std::lock_guard lock(m_PendingMutex);
+      const auto queue = m_Pending.find(key);
+      GITS_ASSERT(queue != m_Pending.end());
+      if (queue->second.Launches.empty()) {
+        return;
+      }
+      launch = queue->second.Launches.front().get();
+    }
+    if (!HasCompleted(*launch)) {
+      // The application may wait only for its own events, which flushes no queue the reads are
+      // left in once the launch ended.
+      cl_int status = CL_QUEUED;
+      if (!launch->Flushed &&
+          (launch->After == nullptr ||
+           m_Driver.clGetEventInfo(launch->After, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status),
+                                   &status, nullptr) != CL_SUCCESS ||
+           status <= CL_COMPLETE)) {
+        launch->Flushed = true;
+        Flush({key});
+      }
+      return;
+    }
+    Retire(*launch);
+    Remove(key, launch);
+  }
+}
+
+bool DumpLayer::DrainQueue(GITSKey key) {
+  std::vector<PendingLaunch*> launches;
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    const auto queue = m_Pending.find(key);
+    GITS_ASSERT(queue != m_Pending.end());
+    for (const auto& launch : queue->second.Launches) {
+      launches.push_back(launch.get());
+    }
+  }
+  bool left = false;
+  for (PendingLaunch* launch : launches) {
+    if (HasCompleted(*launch)) {
+      Retire(*launch);
+      Remove(key, launch);
+    } else {
+      left = true;
+    }
+  }
+  return !left;
+}
+
+void DumpLayer::Flush(const std::vector<GITSKey>& queues) {
+  const std::lock_guard flushing(m_QueueMutex);
+  std::vector<cl_command_queue> handles;
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    for (const GITSKey key : queues) {
+      const auto queue = m_Pending.find(key);
+      if (queue != m_Pending.end() && queue->second.Handle != nullptr) {
+        handles.push_back(queue->second.Handle);
+      }
+    }
+  }
+  // A flush does not call back into the application, so m_QueueMutex may be held across it.
+  for (const cl_command_queue handle : handles) {
+    m_Driver.clFlush(handle);
+  }
+}
+
+std::vector<GITSKey> DumpLayer::QueuesReading(GITSKey object) {
+  std::vector<GITSKey> queues;
+  const std::lock_guard lock(m_PendingMutex);
+  for (const auto& [key, queue] : m_Pending) {
+    for (const auto& launch : queue.Launches) {
+      if (ReadsObject(*launch, object)) {
+        queues.push_back(key);
+        break;
+      }
+    }
+  }
+  return queues;
+}
+
+size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
+  const PollingScope polling;
+  const auto deadline = std::chrono::steady_clock::now() + wait;
+  const std::vector<GITSKey> queues = ClaimQueues();
+  std::vector<std::unique_ptr<QueueClaim>> claims;
+  for (const GITSKey queue : queues) {
+    claims.push_back(std::make_unique<QueueClaim>(*this, queue));
+  }
+  // The application may have left commands that the reads wait for unflushed.
+  Flush(queues);
+  while (true) {
+    bool left = false;
+    for (const GITSKey queue : queues) {
+      left = !DrainQueue(queue) || left;
+    }
+    if (!left || std::chrono::steady_clock::now() >= deadline) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  std::vector<std::unique_ptr<PendingLaunch>> lost;
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    for (const GITSKey key : queues) {
+      const auto queue = m_Pending.find(key);
+      GITS_ASSERT(queue != m_Pending.end());
+      for (auto& launch : queue->second.Launches) {
+        if (!launch->Released.empty()) {
+          --m_ReleasedLaunches;
+        }
+        lost.push_back(std::move(launch));
+      }
+      queue->second.Launches.clear();
+    }
+  }
+  claims.clear();
+  std::string numbers;
+  for (const auto& launch : lost) {
+    numbers += (numbers.empty() ? "" : ", ") + std::to_string(launch->Launch);
+    launch->Skipped = SKIPPED_NOT_COMPLETE_AT_EXIT;
+    WriteLaunch(*launch);
+  }
+  if (!lost.empty()) {
+    LOG_ERROR << "Dump - the reads after " << lost.size()
+              << " kernel launches did not complete before the exit, so they are not dumped: "
+              << "launches " << numbers
+              << "; their entries say Skipped: " << SKIPPED_NOT_COMPLETE_AT_EXIT;
+  }
+  size_t others = 0;
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    for (const auto& [key, queue] : m_Pending) {
+      others += queue.Launches.size();
+    }
+  }
+  if (others != 0) {
+    LOG_ERROR << "Dump - " << others
+              << " kernel launches that another thread was checking, or that were launched "
+                 "after the exit began, are not dumped";
+  }
+  if (m_SkippedLaunches != 0 || m_SkippedObjects != 0) {
+    LOG_ERROR
+        << "Dump - not dumped: the objects of " << m_SkippedLaunches.load()
+        << " kernel launches on out-of-order queues and " << m_SkippedObjects.load()
+        << " objects that did not fit in the memory for pending reads or in the memory of the "
+           "host";
+  }
+  // The reads that did not complete may still write into the memory of their launches, which is
+  // left to them; a leak checker reports it.
+  for (auto& launch : lost) {
+    static_cast<void>(launch.release());
+  }
+  return lost.size() + others;
+}
+
+void DumpLayer::Synchronized(bool waits) {
+  Poll();
+  if (waits) {
+    WaitForReleasedReads();
+  }
+}
+
+std::string DumpLayer::ReleasedLaunches() {
+  std::string launches;
+  const std::lock_guard lock(m_PendingMutex);
+  for (const auto& [key, queue] : m_Pending) {
+    for (const auto& launch : queue.Launches) {
+      if (!launch->Released.empty()) {
+        launches += (launches.empty() ? "" : ", ") + std::to_string(launch->Launch);
+      }
+    }
+  }
+  return launches;
+}
+
+void DumpLayer::WaitForReleasedReads() {
+  // A command that the driver calls back for while this thread checks the reads cannot wait for
+  // the queues the thread claimed; the next command that may wait does.
+  if (m_IsPlayer || g_Polling || m_ReleasedLaunches.load(std::memory_order_acquire) == 0) {
+    return;
+  }
+  const PollingScope polling;
+  const auto start = std::chrono::steady_clock::now();
+  auto nextWarning = start + RELEASE_WARNING_INTERVAL;
+  bool flushed = false;
+  while (true) {
+    // The queues of the launches that read a released object, other than those another thread
+    // claimed, which it leaves soon.
+    bool othersClaimed = false;
+    std::vector<GITSKey> queues;
+    std::vector<std::pair<GITSKey, PendingLaunch*>> released;
+    {
+      const std::lock_guard lock(m_PendingMutex);
+      for (auto& [key, queue] : m_Pending) {
+        const bool releases =
+            std::any_of(queue.Launches.begin(), queue.Launches.end(),
+                        [](const auto& launch) { return !launch->Released.empty(); });
+        if (!releases) {
+          continue;
+        }
+        if (queue.Claimed) {
+          othersClaimed = true;
+          continue;
+        }
+        queue.Claimed = true;
+        queues.push_back(key);
+        for (const auto& launch : queue.Launches) {
+          if (!launch->Released.empty()) {
+            released.emplace_back(key, launch.get());
+          }
+        }
+      }
+    }
+    std::vector<std::unique_ptr<QueueClaim>> claims;
+    for (const GITSKey queue : queues) {
+      claims.push_back(std::make_unique<QueueClaim>(*this, queue));
+    }
+    std::string waiting;
+    for (const auto& [key, launch] : released) {
+      cl_int status = CL_QUEUED;
+      const bool ended = launch->After == nullptr ||
+                         m_Driver.clGetEventInfo(launch->After, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                                 sizeof(status), &status, nullptr) != CL_SUCCESS ||
+                         status <= CL_COMPLETE;
+      if (!ended) {
+        continue;
+      }
+      if (HasCompleted(*launch)) {
+        Retire(*launch);
+        Remove(key, launch);
+      } else {
+        waiting += (waiting.empty() ? "" : ", ") + std::to_string(launch->Launch);
+      }
+    }
+    if (!waiting.empty() && !flushed) {
+      // The application may have left the reads unflushed.
+      Flush(queues);
+      flushed = true;
+    }
+    claims.clear();
+    if (waiting.empty() && !othersClaimed) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!waiting.empty() && now >= nextWarning) {
+      LOG_WARNING << "Dump - waiting "
+                  << std::chrono::duration_cast<std::chrono::seconds>(now - start).count()
+                  << " s for the reads after launches " << waiting
+                  << " of objects created with CL_MEM_USE_HOST_PTR that the application "
+                     "released, whose memory it may free once they ended";
+      nextWarning = now + RELEASE_WARNING_INTERVAL;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+bool DumpLayer::HasPendingCallbacks() {
+  std::vector<cl_event> events;
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    events.swap(m_CallbackEvents);
+  }
+  std::vector<cl_event> pending;
+  for (const cl_event event : events) {
+    cl_int status = CL_QUEUED;
+    // A status the driver does not report does not show that the callback ran.
+    if (m_Driver.clGetEventInfo(event, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status,
+                                nullptr) != CL_SUCCESS ||
+        status > CL_COMPLETE) {
+      pending.push_back(event);
+    } else {
+      m_Driver.clReleaseEvent(event);
+    }
+  }
+  const std::lock_guard lock(m_PendingMutex);
+  m_CallbackEvents.insert(m_CallbackEvents.end(), pending.begin(), pending.end());
+  return !m_CallbackEvents.empty();
+}
+
+void DumpLayer::Post(clSetEventCallbackCommand& command) {
+  Poll();
+  if (m_IsPlayer || m_Kernels.empty() || command.m_Return.Value != CL_SUCCESS) {
+    return;
+  }
+  const std::string launches = ReleasedLaunches();
+  if (!launches.empty()) {
+    throw std::runtime_error(
+        "Dump - the application sets an event callback while the plugin reads objects created "
+        "with CL_MEM_USE_HOST_PTR that it released, after launches " +
+        launches +
+        ": the callback may free their memory while the reads read it, and the plugin cannot "
+        "wait in a callback. Leave these launches out of Kernels.");
+  }
+  HasPendingCallbacks();
+  if (m_Driver.clRetainEvent(command.m_event.Value) == CL_SUCCESS) {
+    const std::lock_guard lock(m_PendingMutex);
+    m_CallbackEvents.push_back(command.m_event.Value);
+  }
+}
+
+void DumpLayer::Post(clFinishCommand&) {
+  Synchronized(true);
+}
+
+void DumpLayer::Post(clWaitForEventsCommand&) {
+  Synchronized(true);
+}
+
+void DumpLayer::Post(clGetEventInfoCommand& command) {
+  Synchronized(command.m_param_name.Value == CL_EVENT_COMMAND_EXECUTION_STATUS);
+}
+
+void DumpLayer::Post(clGetEventProfilingInfoCommand& command) {
+  Synchronized(command.m_Return.Value == CL_SUCCESS);
+}
+
+void DumpLayer::Post(clEnqueueWriteBufferCommand& command) {
+  Synchronized(command.m_blocking_write.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clEnqueueWriteImageCommand& command) {
+  Synchronized(command.m_blocking_write.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clEnqueueWriteBufferRectCommand& command) {
+  Synchronized(command.m_blocking_write.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clEnqueueMapBufferCommand& command) {
+  Synchronized(command.m_blocking_map.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clEnqueueMapImageCommand& command) {
+  Synchronized(command.m_blocking_map.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clEnqueueSVMMemcpyCommand& command) {
+  Synchronized(command.m_blocking_copy.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
+  Synchronized(command.m_blocking_map.Value == CL_TRUE);
+}
+
+void DumpLayer::Pre(clReleaseCommandQueueCommand& command) {
+  if (!m_HasPending.load(std::memory_order_acquire)) {
+    return;
+  }
+  cl_uint references = 0;
+  if (m_Driver.clGetCommandQueueInfo(command.m_command_queue.Value, CL_QUEUE_REFERENCE_COUNT,
+                                     sizeof(references), &references, nullptr) == CL_SUCCESS &&
+      references > 1) {
+    return;
+  }
+  // The last reference, which also flushes the queue: it is not flushed again.
+  const std::lock_guard flushing(m_QueueMutex);
+  const std::lock_guard lock(m_PendingMutex);
+  const auto queue = m_Pending.find(command.m_command_queue.Key);
+  if (queue != m_Pending.end()) {
+    queue->second.Handle = nullptr;
+  }
+}
+
+void DumpLayer::Pre(clReleaseMemObjectCommand& command) {
+  if (!m_HasPending.load(std::memory_order_acquire)) {
+    return;
+  }
+  cl_mem_flags flags = 0;
+  if (m_Driver.clGetMemObjectInfo(command.m_memobj.Value, CL_MEM_FLAGS, sizeof(flags), &flags,
+                                  nullptr) != CL_SUCCESS ||
+      (flags & CL_MEM_USE_HOST_PTR) == 0) {
+    return;
+  }
+  cl_uint references = 0;
+  if (m_Driver.clGetMemObjectInfo(command.m_memobj.Value, CL_MEM_REFERENCE_COUNT,
+                                  sizeof(references), &references, nullptr) == CL_SUCCESS &&
+      references > 1) {
+    return;
+  }
+  const GITSKey object = command.m_memobj.Key;
+  if (QueuesReading(object).empty()) {
+    return;
+  }
+  // A driver may fail when an object that a pending read reads is destroyed, so the layer holds
+  // a reference until the reads complete; the application, which released its last one, cannot
+  // see it.
+  std::shared_ptr<_cl_mem> held;
+  if (m_Driver.clRetainMemObject(command.m_memobj.Value) == CL_SUCCESS) {
+    held.reset(command.m_memobj.Value,
+               [driver = m_Driver.clReleaseMemObject](cl_mem object) { driver(object); });
+  }
+  std::string launches;
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    for (auto& [key, queue] : m_Pending) {
+      for (auto& launch : queue.Launches) {
+        if (ReadsObject(*launch, object)) {
+          if (launch->Released.empty()) {
+            ++m_ReleasedLaunches;
+          }
+          launch->Released.insert(object);
+          if (held) {
+            launch->Held.push_back(held);
+          }
+          launches += (launches.empty() ? "" : ", ") + std::to_string(launch->Launch);
+        }
+      }
+    }
+  }
+  if (launches.empty() || m_IsPlayer) {
+    return;
+  }
+  if (g_Polling) {
+    throw std::runtime_error(
+        "Dump - the application releases " + Object(object) +
+        ", created with CL_MEM_USE_HOST_PTR, in a callback that the driver runs while the plugin "
+        "checks its reads, after launches " +
+        launches +
+        ": the application may free its memory while they read it, and the plugin cannot wait "
+        "there. Leave these launches out of Kernels.");
+  }
+  WaitForReleasedReads();
+  // The application may free the memory once the launches left ended, which it learns where the
+  // layer waits for the reads, or in an event callback, where it cannot.
+  launches.clear();
+  {
+    const std::lock_guard lock(m_PendingMutex);
+    for (const auto& [key, queue] : m_Pending) {
+      for (const auto& launch : queue.Launches) {
+        if (launch->Released.count(object) != 0) {
+          launches += (launches.empty() ? "" : ", ") + std::to_string(launch->Launch);
+        }
+      }
+    }
+  }
+  if (!launches.empty() && HasPendingCallbacks()) {
+    throw std::runtime_error(
+        "Dump - the application releases " + Object(object) +
+        ", created with CL_MEM_USE_HOST_PTR, before the launches after which the plugin reads it "
+        "ended (launches " +
+        launches +
+        "), while an event callback of the application may still run: the callback may free the "
+        "memory of the object while the reads read it, and the plugin cannot wait in a "
+        "callback. Leave these launches out of Kernels.");
+  }
+}
+
+void DumpLayer::Post(Command&) {
+  Poll();
+}
+
+void DumpLayer::RecordRead(uint64_t key,
+                           const char* command,
+                           GITSKey object,
+                           const uint8_t* memory,
+                           size_t rowBytes,
+                           size_t rows,
+                           size_t slices,
+                           size_t rowPitch,
+                           size_t slicePitch,
+                           uint64_t offset) {
+  DefaultPitches(rowBytes, rows, rowPitch, slicePitch);
+  XXH3_state_t* state = XXH3_createState();
+  XXH3_64bits_reset(state);
+  std::vector<uint8_t> raw;
+  uint64_t size = 0;
+  for (size_t slice = 0; slice < slices; ++slice) {
+    for (size_t row = 0; row < rows; ++row) {
+      const uint8_t* bytes = memory + slice * slicePitch + row * rowPitch;
+      XXH3_64bits_update(state, bytes, rowBytes);
+      size += rowBytes;
+      if (m_Config.RawData) {
+        raw.insert(raw.end(), bytes, bytes + rowBytes);
+      }
+    }
+  }
+  const uint64_t hash = XXH3_64bits_digest(state);
+  XXH3_freeState(state);
+  const std::lock_guard lock(m_Mutex);
+  WriteRaw("R" + std::to_string(key) + ".bin", raw);
+  Append("- {Kind: Read, Key: " + std::to_string(key) + ", Command: " + command +
+         ", Object: " + Object(object) + ", Offset: " + std::to_string(offset) +
+         ", Size: " + std::to_string(size) + ", Hash: " + Hex(hash) + "}");
+}
+
+template <typename ReadCommand>
+const void* DumpLayer::FilledReadMemory(const ReadCommand& command) {
+  Synchronized(command.m_blocking_read.Value == CL_TRUE);
+  if (!m_Config.Reads || command.m_Return.Value != CL_SUCCESS) {
+    return nullptr;
+  }
+  if (!IsBlockingRead(command.m_blocking_read.Value)) {
+    return nullptr;
+  }
+  return ReadMemory(command, m_IsPlayer);
+}
+
+bool DumpLayer::IsBlockingRead(cl_bool blocking) {
+  if (blocking == CL_TRUE) {
+    return true;
+  }
+  if (!m_WarnedNonBlocking.exchange(true)) {
+    LOG_WARNING << "Dump - reads that do not block are not recorded: the memory is not "
+                   "filled when the command returns.";
+  }
+  return false;
+}
+
+void DumpLayer::Post(clEnqueueReadBufferCommand& command) {
+  const void* memory = FilledReadMemory(command);
+  if (memory == nullptr) {
+    return;
+  }
+  RecordRead(command.m_Key, "clEnqueueReadBuffer", command.m_buffer.Key,
+             static_cast<const uint8_t*>(memory), static_cast<size_t>(command.m_size.Value), 1, 1,
+             0, 0, command.m_offset.Value);
+}
+
+void DumpLayer::Post(clEnqueueReadImageCommand& command) {
+  const void* memory = FilledReadMemory(command);
+  size_t elementSize = 0;
+  cl_mem_object_type type = 0;
+  if (memory == nullptr || !command.m_region.HasValue || command.m_region.Data.size() < 3 ||
+      !QueryImage(command.m_image.Value, elementSize, type)) {
+    return;
+  }
+  const auto& region = command.m_region.Data;
+  // The region of a 1D array counts its images in the second coordinate, which lie a slice
+  // pitch apart.
+  const bool oneDimensionalArray = type == CL_MEM_OBJECT_IMAGE1D_ARRAY;
+  RecordRead(command.m_Key, "clEnqueueReadImage", command.m_image.Key,
+             static_cast<const uint8_t*>(memory), static_cast<size_t>(region[0]) * elementSize,
+             oneDimensionalArray ? 1 : static_cast<size_t>(region[1]),
+             oneDimensionalArray ? static_cast<size_t>(region[1]) : static_cast<size_t>(region[2]),
+             static_cast<size_t>(command.m_row_pitch.Value),
+             static_cast<size_t>(command.m_slice_pitch.Value), 0);
+}
+
+void DumpLayer::Post(clEnqueueReadBufferRectCommand& command) {
+  const void* memory = FilledReadMemory(command);
+  if (memory == nullptr || command.m_region.Data.size() < 3 ||
+      command.m_host_origin.Data.size() < 3) {
+    return;
+  }
+  const auto& region = command.m_region.Data;
+  const auto& origin = command.m_host_origin.Data;
+  size_t rowPitch = static_cast<size_t>(command.m_host_row_pitch.Value);
+  size_t slicePitch = static_cast<size_t>(command.m_host_slice_pitch.Value);
+  DefaultPitches(static_cast<size_t>(region[0]), static_cast<size_t>(region[1]), rowPitch,
+                 slicePitch);
+  // Only the rows of the region: the memory around them is not filled by the command.
+  const size_t start = static_cast<size_t>(origin[2]) * slicePitch +
+                       static_cast<size_t>(origin[1]) * rowPitch + static_cast<size_t>(origin[0]);
+  RecordRead(command.m_Key, "clEnqueueReadBufferRect", command.m_buffer.Key,
+             static_cast<const uint8_t*>(memory) + start, static_cast<size_t>(region[0]),
+             static_cast<size_t>(region[1]), static_cast<size_t>(region[2]), rowPitch, slicePitch,
+             start);
+}
+
+} // namespace gits::opencl

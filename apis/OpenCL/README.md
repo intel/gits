@@ -544,6 +544,80 @@ gitsPlayer.exe --Common.Shared.Trace.Enabled <stream directory>
 gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <stream directory>
 ```
 
+## Checking a stream
+
+- **The commands.** Record with `Common.Shared.Trace.Enabled`, then replay the stream with
+  `--Common.Player.Execute.Value=0` and the trace on. The two traces are the same lines (see
+  Trace), so a difference after sorting by the key of the command and dropping timestamps
+  means a coder lost something. A replay with `Execute` on and the driver that recorded gives
+  the same lines again, with what the driver returned.
+- **What is missing.** `Common.Player.Plugins=[Statistics]` writes `statistics.yml`; the
+  `UnsupportedCommand` entry counts the commands the stream holds by their name only.
+- **The data.** The `Dump` plugin (`plugins/OpenCL/dump`) writes a hash of the contents of
+  memory, in the recorder and in the player, so that the two files can be compared:
+
+  ```
+  Common.Recorder.Plugins=[Dump]  Common.Player.Plugins=[Dump]
+  ```
+
+  
+
+  The options are in the `config.yml` of the plugin (`Plugins/OpenCL/dump`) and can be
+  overridden for one run with `GITS_PLUGIN_DUMP_<OPTION>` (see
+  [Plugins](../../docs/documentation/Plugins.md#environment-overrides)). The recorder and the
+  player read the same file, so give them different outputs, for example
+  `GITS_PLUGIN_DUMP_OUTPUT=replayed.yml` in the shell of the replay only. A relative `Output` is
+  relative to the working directory of the process.
+
+  One line is appended for each memory object that is an argument of a kernel after the launches
+  `Kernels` selects (`-` none, `+` all, or a range such as `1-7,14`), and for each blocking read
+  of a buffer, an image or a rectangle of a buffer when `Reads` is on. Launch N is the N-th call
+  of `clEnqueueNDRangeKernel`, failed ones included, so that a recording and its replay number
+  the launches alike when one fails in only one of them; only launches that succeeded are read.
+  `clEnqueueTask` is neither numbered nor read. The plugin does not wait for a launch, which may
+  wait for the application, such as for a user event: it enqueues reads that do not block, which
+  wait for the event of the launch or for a marker after it, and writes the entries once the reads
+  completed, which it checks after each command. At the exit, it flushes the queues that the
+  application did not release and waits up to five seconds; the entries of the launches whose
+  reads did not complete by then say `Skipped: NotCompleteAtExit`.
+
+  On an out-of-order queue, a barrier after the reads keeps the later commands from changing the
+  objects first, and makes them wait for the launch. A launch there is dumped only when the
+  application asks for its event and it waits for no events, so that the later commands do not
+  wait for events that the application completes later; the entries of the others say
+  `Skipped: OutOfOrderNoEvent` or `Skipped: OutOfOrderWaitList`, and their number is logged at the
+  exit. A kernel that, while it runs, waits for a later command or for the host that waits for
+  one, such as a consumer that waits through atomics in fine-grained shared virtual memory for a
+  producer enqueued after it, still makes the application wait forever when its launch on an
+  out-of-order queue is dumped: leave such launches out of `Kernels`.
+
+  The application may free the memory of an object created with `CL_MEM_USE_HOST_PTR` once it
+  released the object and the launches that use it ended, while a read of the plugin still reads
+  that memory. So the last release waits for the reads after the launches that ended, which wait
+  for nothing else, with no limit, and warns every five seconds while it waits. The reads after a
+  launch that did not end, such as one that waits for a user event, are waited for where the
+  application learns that commands ended: after `clFinish`, `clWaitForEvents`, a blocking enqueue,
+  and a query of the status or the profiling of an event. The plugin keeps the object until the
+  reads complete, because a driver has been seen to crash when such an object is destroyed while a
+  read of it waits; the player, which keeps the memory of the object until the driver deleted it,
+  does not wait. The plugin cannot wait in an event callback, which may free the memory too: the
+  recorder stops with an error when the application releases such an object before a launch ended
+  while an event callback may still run, sets a callback before the reads complete, or releases the
+  object in a callback that the driver runs while the plugin checks its reads. Leave such launches
+  out of `Kernels`. The reads that did not complete hold at most 1 GiB: an object that does
+  not fit is not read, and its entry says `Skipped: MemoryLimit`. The recorder signals the exit
+  only on Windows, so elsewhere the entries of the last launches may be missing. `OmitReadOnly`
+  leaves out objects created with `CL_MEM_READ_ONLY`; `RawData` writes the bytes next to the file.
+  Entries are matched by the keys of the commands and objects, which a recording and its replay
+  share. The plugin needs no stream, and works with `Common.Recorder.Enabled` off.
+
+  
+
+  Limits: a read that does not block is not recorded, because its memory is not filled when
+  the command returns; mapped regions are not recorded; memory the application never
+  initialised can differ between runs; results of floating-point kernels can differ between
+  drivers, so compare on the driver that recorded.
+
 ## Not implemented yet
 
 - Recording the arguments of the commands that are not enabled; the summary of the generator
