@@ -11,6 +11,8 @@
 #include "captureManager.h"
 
 #include <wrl/client.h>
+#include <mutex>
+#include <shared_mutex>
 
 namespace gits {
 namespace DirectX {
@@ -18,17 +20,15 @@ namespace DirectX {
 void RootSignatureService::SerializeRootSignature(D3D12_ROOT_SIGNATURE_DESC* desc,
                                                   ObjectKey blobKey) {
 
-  std::lock_guard<std::mutex> lock(m_Mutex);
-
   RootSignatureInfo* info = new RootSignatureInfo{};
   ParseRootSignatureDesc(*desc, info);
+
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   m_RootSignatureByBlobKey[blobKey] = info;
 }
 
 void RootSignatureService::SerializeVersionedRootSignature(
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc, ObjectKey blobKey) {
-
-  std::lock_guard<std::mutex> lock(m_Mutex);
 
   RootSignatureInfo* info = new RootSignatureInfo{};
 
@@ -44,6 +44,7 @@ void RootSignatureService::SerializeVersionedRootSignature(
     break;
   }
 
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   m_RootSignatureByBlobKey[blobKey] = info;
 }
 
@@ -71,7 +72,15 @@ void RootSignatureService::ParseRootSignatureDesc(ROOT_SIGNATURE_DESC& desc,
 
 void RootSignatureService::SetBlobBufferPointer(ObjectKey blobKey, void* blobPointer) {
 
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  // Called for every blob, exclusive locking is expensive
+  {
+    std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
+    if (!m_RootSignatureByBlobKey.contains(blobKey)) {
+      return;
+    }
+  }
+
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
 
   auto it = m_RootSignatureByBlobKey.find(blobKey);
   if (it != m_RootSignatureByBlobKey.end()) {
@@ -84,16 +93,17 @@ void RootSignatureService::CreateRootSignature(void* blobPointer,
                                                unsigned blobLength,
                                                ObjectKey RootSignatureKey) {
 
-  std::lock_guard<std::mutex> lock(m_Mutex);
-
   RootSignatureInfo* info{};
+  {
+    std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
+    auto it = m_RootSignatureByBlobPointer.find(blobPointer);
+    if (it != m_RootSignatureByBlobPointer.end()) {
+      info = it->second;
+    }
+  }
 
-  auto it = m_RootSignatureByBlobPointer.find(blobPointer);
-  if (it != m_RootSignatureByBlobPointer.end()) {
-
-    info = it->second;
-    m_RootSignatureByBlobPointer.erase(blobPointer);
-  } else {
+  const bool serialized = info != nullptr;
+  if (!serialized) {
 
     info = new RootSignatureInfo{};
 
@@ -106,49 +116,82 @@ void RootSignatureService::CreateRootSignature(void* blobPointer,
     ParseRootSignatureDesc(*desc, info);
   }
 
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
+  if (serialized) {
+    m_RootSignatureByBlobPointer.erase(blobPointer);
+  }
   m_RootSignatureByRootSignatureKey[RootSignatureKey] = info;
 }
 
 void RootSignatureService::SetGraphicsRootSignature(ObjectKey commandListKey,
                                                     ObjectKey RootSignatureKey) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
-  auto it = m_RootSignatureByRootSignatureKey.find(RootSignatureKey);
-  GITS_ASSERT(it != m_RootSignatureByRootSignatureKey.end());
-  m_GraphicsRootSignatureByCommandListKey[commandListKey] = it->second;
+  SetRootSignature(commandListKey, RootSignatureKey, &CommandListRootSignatures::Graphics);
 }
 
 void RootSignatureService::SetComputeRootSignature(ObjectKey commandListKey,
                                                    ObjectKey RootSignatureKey) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
-  auto it = m_RootSignatureByRootSignatureKey.find(RootSignatureKey);
-  GITS_ASSERT(it != m_RootSignatureByRootSignatureKey.end());
-  m_ComputeRootSignatureByCommandListKey[commandListKey] = it->second;
+  SetRootSignature(commandListKey, RootSignatureKey, &CommandListRootSignatures::Compute);
+}
+
+void RootSignatureService::SetRootSignature(ObjectKey commandListKey,
+                                            ObjectKey rootSignatureKey,
+                                            RootSignatureMember rootSignature) {
+  RootSignatureInfo* info{};
+  {
+    std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
+    auto itRootSignature = m_RootSignatureByRootSignatureKey.find(rootSignatureKey);
+    GITS_ASSERT(itRootSignature != m_RootSignatureByRootSignatureKey.end());
+    info = itRootSignature->second;
+    auto it = m_RootSignaturesByCommandListKey.find(commandListKey);
+    if (it != m_RootSignaturesByCommandListKey.end()) {
+      it->second.*rootSignature = info;
+      return;
+    }
+  }
+
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
+  m_RootSignaturesByCommandListKey[commandListKey].*rootSignature = info;
 }
 
 void RootSignatureService::ResetRootSignatures(ObjectKey commandListKey) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
-  m_GraphicsRootSignatureByCommandListKey.erase(commandListKey);
-  m_ComputeRootSignatureByCommandListKey.erase(commandListKey);
+  std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
+  auto it = m_RootSignaturesByCommandListKey.find(commandListKey);
+  if (it != m_RootSignaturesByCommandListKey.end()) {
+    it->second = CommandListRootSignatures{};
+  }
+}
+
+void RootSignatureService::DestroyCommandList(ObjectKey commandListKey) {
+  // Called for every destroyed object, exclusive locking is expensive
+  {
+    std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
+    if (!m_RootSignaturesByCommandListKey.contains(commandListKey)) {
+      return;
+    }
+  }
+
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
+  m_RootSignaturesByCommandListKey.erase(commandListKey);
 }
 
 D3D12_DESCRIPTOR_HEAP_TYPE RootSignatureService::GetGraphicsRootSignatureDescriptorHeapType(
     ObjectKey commandListKey, unsigned parameterIndex) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
-  D3D12_DESCRIPTOR_HEAP_TYPE type{};
-  auto it = m_GraphicsRootSignatureByCommandListKey.find(commandListKey);
-  if (it != m_GraphicsRootSignatureByCommandListKey.end()) {
-    type = it->second->GetDescriptorTableHeapType(parameterIndex);
-  }
-  return type;
+  return GetDescriptorHeapType(commandListKey, parameterIndex,
+                               &CommandListRootSignatures::Graphics);
 }
 
 D3D12_DESCRIPTOR_HEAP_TYPE RootSignatureService::GetComputeRootSignatureDescriptorHeapType(
     ObjectKey commandListKey, unsigned parameterIndex) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  return GetDescriptorHeapType(commandListKey, parameterIndex, &CommandListRootSignatures::Compute);
+}
+
+D3D12_DESCRIPTOR_HEAP_TYPE RootSignatureService::GetDescriptorHeapType(
+    ObjectKey commandListKey, unsigned parameterIndex, RootSignatureMember rootSignature) {
+  std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
   D3D12_DESCRIPTOR_HEAP_TYPE type{};
-  auto it = m_ComputeRootSignatureByCommandListKey.find(commandListKey);
-  if (it != m_ComputeRootSignatureByCommandListKey.end()) {
-    type = it->second->GetDescriptorTableHeapType(parameterIndex);
+  auto it = m_RootSignaturesByCommandListKey.find(commandListKey);
+  if (it != m_RootSignaturesByCommandListKey.end() && it->second.*rootSignature) {
+    type = (it->second.*rootSignature)->GetDescriptorTableHeapType(parameterIndex);
   }
   return type;
 }

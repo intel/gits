@@ -65,6 +65,7 @@ void CaptureCustomizationLayer::Post(IUnknownReleaseCommand& c) {
     m_Manager.GetDescriptorHandleService().DestroyDescriptorHeap(c.m_Object.Key);
     m_Manager.GetMapTrackingService().DestroyResource(c.m_Object.Key);
     m_Manager.GetGpuAddressService().DestroyInterface(c.m_Object.Key);
+    m_Manager.GetRootSignatureService().DestroyCommandList(c.m_Object.Key);
     m_Manager.GetFenceService().DestroyFence(c.m_Object.Key);
   }
 }

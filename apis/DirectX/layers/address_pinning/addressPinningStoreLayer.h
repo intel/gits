@@ -9,8 +9,8 @@
 #pragma once
 
 #include "layerAuto.h"
+#include "asymmetricSharedMutex.h"
 
-#include <mutex>
 #include <unordered_map>
 
 namespace gits {
@@ -55,9 +55,10 @@ private:
 
   template <typename CommandT>
   void HandleGetGPUVirtualAddress(CommandT& command);
+  bool IsAddressStored(ObjectKey resourceKey) const;
 
 private:
-  std::mutex m_Mutex;
+  mutable AsymmetricSharedMutex m_Mutex;
   std::unordered_map<ObjectKey, D3D12_GPU_VIRTUAL_ADDRESS_RANGE> m_ResourceAddressRanges;
 
   struct HeapAllocationInfo {

@@ -14,6 +14,8 @@
 #include "exception.h"
 
 #include <fstream>
+#include <mutex>
+#include <shared_mutex>
 
 namespace gits {
 namespace DirectX {
@@ -41,7 +43,7 @@ void AddressPinningStoreLayer::StoreAddressRanges() {
       Configurator::IsRecorder()
           ? Configurator::Get().common.recorder.dumpPath / "addressRanges.txt"
           : Configurator::Get().common.player.streamDir / "addressRanges.txt";
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   std::ofstream dumpFile(dumpPath);
   GITS_ASSERT(!dumpFile.fail());
   dumpFile << "RESOURCES\n";
@@ -160,7 +162,7 @@ void AddressPinningStoreLayer::HandleResource(CommandT& command, const ResourceD
       desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
     return;
   }
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   D3D12_GPU_VIRTUAL_ADDRESS_RANGE range{};
   range.SizeInBytes = desc->Width;
   m_ResourceAddressRanges[command.m_ppvResource.Key] = range;
@@ -179,7 +181,7 @@ void AddressPinningStoreLayer::HandlePlacedResource(CommandT& command, const Res
     return;
   }
 
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   HeapInfo heapInfo{};
   heapInfo.HeapKey = command.m_pHeap.Key;
   heapInfo.Offset = command.m_HeapOffset.Value;
@@ -199,7 +201,7 @@ void AddressPinningStoreLayer::HandleHeap(CommandT& command) {
     return;
   }
 
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   HeapAllocationInfo heapAllocationInfo{};
   D3D12_GPU_VIRTUAL_ADDRESS_RANGE range{};
   range.SizeInBytes = heapDesc.SizeInBytes;
@@ -214,7 +216,12 @@ void AddressPinningStoreLayer::HandleGetGPUVirtualAddress(CommandT& command) {
     return;
   }
 
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  // Called for every GetGPUVirtualAddress, exclusive locking is expensive
+  if (IsAddressStored(command.m_Object.Key)) {
+    return;
+  }
+
+  std::lock_guard<AsymmetricSharedMutex> lock(m_Mutex);
   auto itResource = m_ResourceAddressRanges.find(command.m_Object.Key);
   if (itResource != m_ResourceAddressRanges.end()) {
     if (itResource->second.StartAddress == 0) {
@@ -236,6 +243,20 @@ void AddressPinningStoreLayer::HandleGetGPUVirtualAddress(CommandT& command) {
     return;
   }
   itHeap->second.AddressRange.StartAddress = command.m_Result.Value - itHeapInfo->second.Offset;
+}
+
+bool AddressPinningStoreLayer::IsAddressStored(ObjectKey resourceKey) const {
+  std::shared_lock<AsymmetricSharedMutex> lock(m_Mutex);
+  auto itResource = m_ResourceAddressRanges.find(resourceKey);
+  if (itResource != m_ResourceAddressRanges.end()) {
+    return itResource->second.StartAddress != 0;
+  }
+  auto itHeapInfo = m_HeapInfoByPlacedResource.find(resourceKey);
+  if (itHeapInfo == m_HeapInfoByPlacedResource.end()) {
+    return true;
+  }
+  auto itHeap = m_HeapAddressRanges.find(itHeapInfo->second.HeapKey);
+  return itHeap != m_HeapAddressRanges.end() && itHeap->second.AddressRange.StartAddress != 0;
 }
 
 } // namespace DirectX

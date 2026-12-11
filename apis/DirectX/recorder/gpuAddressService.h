@@ -10,7 +10,7 @@
 #include "arguments.h"
 
 #include "directx.h"
-#include "tbb/spin_rw_mutex.h"
+#include "asymmetricSharedMutex.h"
 
 #include <unordered_set>
 #include <map>
@@ -69,7 +69,7 @@ private:
   std::unordered_map<ObjectKey, std::unique_ptr<PlacedResourceInfo>> m_PlacedResourcesByKey;
   std::unordered_map<ObjectKey, std::unordered_set<ObjectKey>> m_PlacedResourcesByHeap;
 
-  mutable tbb::spin_rw_mutex m_RwMutex;
+  mutable AsymmetricSharedMutex m_RwMutex;
 
 private:
   const ResourceInfo* GetResourceFromHeap(HeapInfoLayered* heapInfo,

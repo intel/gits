@@ -11,6 +11,8 @@
 #include "log.h"
 
 #include <wrl/client.h>
+#include <mutex>
+#include <shared_mutex>
 
 namespace gits {
 namespace DirectX {
@@ -22,7 +24,7 @@ void GpuAddressService::CreateResource(ObjectKey resourceKey, ID3D12Resource* re
     return;
   }
 
-  tbb::spin_rw_mutex::scoped_lock lock(m_RwMutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_RwMutex);
 
   ResourceInfo* resourceInfo = new ResourceInfo{};
   resourceInfo->Key = resourceKey;
@@ -69,7 +71,7 @@ void GpuAddressService::CreatePlacedResource(ObjectKey resourceKey,
     return;
   }
 
-  tbb::spin_rw_mutex::scoped_lock lock(m_RwMutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_RwMutex);
 
   auto itHeapByKey = m_HeapsByKey.find(heapKey);
   GITS_ASSERT(itHeapByKey != m_HeapsByKey.end());
@@ -133,7 +135,7 @@ void GpuAddressService::CreateHeap(ObjectKey heapKey, ID3D12Heap* heap) {
     return;
   }
 
-  tbb::spin_rw_mutex::scoped_lock lock(m_RwMutex);
+  std::lock_guard<AsymmetricSharedMutex> lock(m_RwMutex);
 
   // check for resources intersections
   {
@@ -209,7 +211,7 @@ GpuAddressService::GpuAddressInfo GpuAddressService::GetGpuAddressInfo(
     return GpuAddressInfo{};
   }
 
-  tbb::spin_rw_mutex::scoped_lock lock(m_RwMutex, false);
+  std::shared_lock<AsymmetricSharedMutex> lock(m_RwMutex);
 
   const ResourceInfo* resourceInfo = nullptr;
 
@@ -302,7 +304,16 @@ const GpuAddressService::ResourceInfo* GpuAddressService::GetResourceFromHeap(
 
 void GpuAddressService::DestroyInterface(ObjectKey interfaceKey) {
 
-  tbb::spin_rw_mutex::scoped_lock lock(m_RwMutex);
+  // Called for every destroyed object, exclusive locking is expensive
+  {
+    std::shared_lock<AsymmetricSharedMutex> lock(m_RwMutex);
+    if (!m_ResourcesByKey.contains(interfaceKey) &&
+        !m_PlacedResourcesByKey.contains(interfaceKey) && !m_HeapsByKey.contains(interfaceKey)) {
+      return;
+    }
+  }
+
+  std::lock_guard<AsymmetricSharedMutex> lock(m_RwMutex);
 
   auto itResource = m_ResourcesByKey.find(interfaceKey);
   if (itResource != m_ResourcesByKey.end()) {
