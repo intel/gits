@@ -1,0 +1,326 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#include "commandsAuto.h"
+#include "stateTracker.h"
+
+#include <iostream>
+#include <vector>
+
+// Tests which commands the state restore of a subcapture writes again, from commands made up
+// with the keys a stream would give them.
+
+namespace gits::opencl {
+
+namespace {
+
+unsigned g_Failures = 0;
+
+void Check(const char* what, bool passed) {
+  if (!passed) {
+    ++g_Failures;
+    std::cout << "FAILED: " << what << std::endl;
+  }
+}
+
+constexpr GITSKey PLATFORM = 1;
+constexpr GITSKey DEVICE = 2;
+constexpr GITSKey CONTEXT = 3;
+constexpr GITSKey QUEUE = 4;
+
+// Gives each command the next key and bytes that name it.
+class Stream {
+public:
+  StateTracker Tracker;
+
+  template <typename T>
+  T& Add(T& command) {
+    command.m_Key = ++m_Key;
+    const char bytes[] = {static_cast<char>(m_Key)};
+    Tracker.Track(command, bytes, sizeof(bytes));
+    return command;
+  }
+
+  // The keys of the commands the state restore writes again.
+  std::vector<GITSKey> Written() const {
+    std::vector<GITSKey> keys;
+    for (const auto& command : Tracker.Plan().Commands) {
+      keys.push_back(command->Key);
+    }
+    return keys;
+  }
+
+  // The keys of the commands so far: the next has the key after them.
+  GITSKey Key() const {
+    return m_Key;
+  }
+
+  // Creates the platform, its device, a context and a queue, with the commands 1 to 4.
+  void Start() {
+    clGetPlatformIDsCommand platforms;
+    platforms.m_platforms.Key = {PLATFORM};
+    Add(platforms);
+    clGetDeviceIDsCommand devices;
+    devices.m_platform.Key = PLATFORM;
+    devices.m_devices.Key = {DEVICE};
+    Add(devices);
+    clCreateContextCommand context;
+    context.m_devices.Key = {DEVICE};
+    context.m_Return.Key = CONTEXT;
+    Add(context);
+    clCreateCommandQueueWithPropertiesCommand queue;
+    queue.m_context.Key = CONTEXT;
+    queue.m_device.Key = DEVICE;
+    queue.m_Return.Key = QUEUE;
+    Add(queue);
+  }
+
+  GITSKey Buffer() {
+    clCreateBufferCommand buffer;
+    buffer.m_context.Key = CONTEXT;
+    buffer.m_Return.Key = 100 + m_Key;
+    return Add(buffer).m_Return.Key;
+  }
+
+  void ReleaseBuffer(GITSKey key) {
+    clReleaseMemObjectCommand release;
+    release.m_memobj.Key = key;
+    Add(release);
+  }
+
+  GITSKey Program() {
+    clCreateProgramWithSourceCommand program;
+    program.m_context.Key = CONTEXT;
+    program.m_Return.Key = 100 + m_Key;
+    Add(program);
+    clBuildProgramCommand build;
+    build.m_program.Key = program.m_Return.Key;
+    Add(build);
+    return program.m_Return.Key;
+  }
+
+  GITSKey Kernel(GITSKey program) {
+    clCreateKernelCommand kernel;
+    kernel.m_program.Key = program;
+    kernel.m_Return.Key = 100 + m_Key;
+    return Add(kernel).m_Return.Key;
+  }
+
+  void SetArgument(GITSKey kernel, cl_uint index, GITSKey buffer) {
+    clSetKernelArgCommand argument;
+    argument.m_kernel.Key = kernel;
+    argument.m_arg_index.Value = index;
+    argument.m_arg_value.HasValue = true;
+    if (buffer != 0) {
+      argument.m_arg_value.ContentType = KernelArgValueArgument::Content::MemObject;
+      argument.m_arg_value.Key = buffer;
+    }
+    Add(argument);
+  }
+
+  GITSKey Launch(GITSKey kernel, std::vector<GITSKey> waits = {}) {
+    clEnqueueNDRangeKernelCommand launch;
+    launch.m_command_queue.Key = QUEUE;
+    launch.m_kernel.Key = kernel;
+    launch.m_event_wait_list.Key = std::move(waits);
+    launch.m_event.Key = {100 + m_Key};
+    return Add(launch).m_event.Key[0];
+  }
+
+private:
+  GITSKey m_Key{};
+};
+
+void TestStart() {
+  Stream stream;
+  stream.Start();
+  Check("the platform, the device, the context and the queue are written again",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4}));
+  const auto plan = stream.Tracker.Plan();
+  Check("the context and the queue are live", plan.Live == std::vector<GITSKey>({CONTEXT, QUEUE}));
+  Check("a queue knows its context", stream.Tracker.Find(QUEUE)->Context == CONTEXT);
+}
+
+void TestReleasedObjects() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kept = stream.Buffer();
+  const GITSKey released = stream.Buffer();
+  stream.ReleaseBuffer(released);
+  Check("a released buffer is not written again",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4, 5}));
+  Check("a live buffer knows its context", stream.Tracker.Find(kept)->Context == CONTEXT);
+
+  clRetainMemObjectCommand retain;
+  retain.m_memobj.Key = kept;
+  stream.Add(retain);
+  stream.ReleaseBuffer(kept);
+  Check("a retained buffer stays after a release", stream.Tracker.Find(kept)->References == 1);
+  stream.ReleaseBuffer(kept);
+  Check("a buffer released as often as it was referenced is not live",
+        !stream.Tracker.Find(kept)->IsLive());
+  stream.ReleaseBuffer(kept);
+  Check("a release more than the references does nothing",
+        stream.Tracker.Find(kept)->References == 0);
+}
+
+void TestKernelArguments() {
+  Stream stream;
+  stream.Start();
+  const GITSKey program = stream.Program(); // 5, 6
+  const GITSKey kernel = stream.Kernel(program);
+  const GITSKey first = stream.Buffer();  // 8
+  const GITSKey second = stream.Buffer(); // 9
+  stream.SetArgument(kernel, 0, first);   // 10
+  stream.SetArgument(kernel, 1, 0);       // 11
+  stream.SetArgument(kernel, 0, second);  // 12
+  stream.ReleaseBuffer(first);
+  stream.ReleaseBuffer(second); // 14
+
+  clReleaseProgramCommand releaseProgram;
+  releaseProgram.m_program.Key = program;
+  stream.Add(releaseProgram);
+  Check("a kernel keeps its program, its build, the last argument at each index and the "
+        "buffers its arguments take",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4, 5, 6, 7, 9, 11, 12}));
+  const auto plan = stream.Tracker.Plan();
+  Check("the released objects a kernel needs are released after the state restore",
+        plan.Released == std::vector<GITSKey>({program, second}));
+
+  const GITSKey event = stream.Launch(kernel);
+  Check("a launch is not written again", stream.Written().size() == 10);
+  Check("the event of a launch knows its queue",
+        stream.Tracker.Find(event)->Queue == QUEUE && stream.Tracker.Find(event)->IsLive());
+
+  clReleaseKernelCommand releaseKernel;
+  releaseKernel.m_kernel.Key = kernel;
+  stream.Add(releaseKernel);
+  clReleaseEventCommand releaseEvent;
+  releaseEvent.m_event.Key = event;
+  stream.Add(releaseEvent);
+  Check("objects nothing live needs are not written again",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4}));
+}
+
+void TestClone() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kernel = stream.Kernel(stream.Program()); // 5, 6, 7
+  const GITSKey first = stream.Buffer();                  // 8
+  stream.SetArgument(kernel, 0, first);                   // 9
+  clCloneKernelCommand clone;
+  clone.m_source_kernel.Key = kernel;
+  clone.m_Return.Key = 200;
+  stream.Add(clone);                      // 10
+  const GITSKey second = stream.Buffer(); // 11
+  stream.SetArgument(kernel, 0, second);  // 12
+  clReleaseKernelCommand release;
+  release.m_kernel.Key = kernel;
+  stream.Add(release);
+  stream.ReleaseBuffer(first);
+  stream.ReleaseBuffer(second);
+  Check("a clone keeps the arguments its kernel had when it was cloned",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}));
+}
+
+void TestSubBuffer() {
+  Stream stream;
+  stream.Start();
+  const GITSKey buffer = stream.Buffer(); // 5
+  clCreateSubBufferCommand sub;
+  sub.m_buffer.Key = buffer;
+  sub.m_Return.Key = 300;
+  stream.Add(sub);
+  stream.ReleaseBuffer(buffer);
+  Check("a sub-buffer keeps its buffer",
+        stream.Written() == std::vector<GITSKey>({1, 2, 3, 4, 5, 6}));
+  Check("a sub-buffer knows its buffer", stream.Tracker.Find(300)->Parent == buffer);
+}
+
+void TestUserEvents() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kernel = stream.Kernel(stream.Program());
+  clCreateUserEventCommand user;
+  user.m_context.Key = CONTEXT;
+  user.m_Return.Key = 400;
+  stream.Add(user);
+  stream.Launch(kernel, {400});
+  Check("a launch that waits for a user event without status is pending",
+        stream.Tracker.PendingUserEvents() == std::vector<GITSKey>({400}));
+  clSetUserEventStatusCommand status;
+  status.m_event.Key = 400;
+  status.m_execution_status.Value = CL_COMPLETE;
+  stream.Add(status);
+  Check("a user event with a status is not pending", stream.Tracker.PendingUserEvents().empty());
+  Check("a user event keeps its status", stream.Written().back() == stream.Key());
+}
+
+void TestFailedCommands() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kernel = stream.Kernel(stream.Program()); // 5, 6, 7
+  clSetKernelArgCommand argument;
+  argument.m_kernel.Key = kernel;
+  argument.m_Return.Value = CL_INVALID_ARG_SIZE;
+  stream.Add(argument);
+  Check("a command that failed is not written again", stream.Written().size() == 7);
+}
+
+void TestMaps() {
+  Stream stream;
+  stream.Start();
+  const GITSKey buffer = stream.Buffer();
+  clEnqueueMapBufferCommand map;
+  map.m_command_queue.Key = QUEUE;
+  map.m_buffer.Key = buffer;
+  stream.Add(map);
+  Check("a mapped buffer counts its region", stream.Tracker.Find(buffer)->Maps == 1);
+  clEnqueueUnmapMemObjectCommand unmap;
+  unmap.m_command_queue.Key = QUEUE;
+  unmap.m_memobj.Key = buffer;
+  stream.Add(unmap);
+  Check("an unmapped buffer has no region", stream.Tracker.Find(buffer)->Maps == 0);
+}
+
+void TestCompaction() {
+  Stream stream;
+  stream.Start();
+  const GITSKey kernel = stream.Kernel(stream.Program());
+  const GITSKey needed = stream.Buffer();
+  stream.SetArgument(kernel, 0, needed);
+  stream.ReleaseBuffer(needed);
+  for (int i = 0; i < 3000; ++i) {
+    stream.ReleaseBuffer(stream.Buffer());
+  }
+  Check("released objects nothing needs are forgotten", stream.Tracker.ReleasedCount() < 2000);
+  Check("a released object a live one needs stays", stream.Tracker.Find(needed) != nullptr);
+}
+
+} // namespace
+
+} // namespace gits::opencl
+
+int main() {
+  using namespace gits::opencl;
+  TestStart();
+  TestReleasedObjects();
+  TestKernelArguments();
+  TestClone();
+  TestSubBuffer();
+  TestUserEvents();
+  TestFailedCommands();
+  TestMaps();
+  TestCompaction();
+  if (g_Failures != 0) {
+    std::cout << g_Failures << " state tracker test(s) failed" << std::endl;
+    return 1;
+  }
+  std::cout << "All state tracker tests passed" << std::endl;
+  return 0;
+}

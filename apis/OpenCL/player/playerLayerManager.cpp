@@ -8,14 +8,21 @@
 
 #include "playerLayerManager.h"
 
+#include "blockingCallService.h"
 #include "configurator.h"
 #include "layerAuto.h"
 #include "logClErrorLayer.h"
 #include "makePluginDriver.h"
 #include "pluginService.h"
 #include "replayArguments.h"
+#include "subcaptureLayer.h"
+#include "subcaptureSession.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
+
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace gits::opencl {
 
@@ -27,14 +34,34 @@ PlayerLayerManager::~PlayerLayerManager() {
   (void)m_PluginService.release();
 }
 
-void PlayerLayerManager::LoadLayers() {
+void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
+  const auto& cfg = Configurator::Get();
   // Without the driver the commands keep the error codes of the recording.
-  if (Configurator::Get().common.player.execute) {
+  if (cfg.common.player.execute) {
     auto logClErrorLayer = std::make_unique<LogClErrorLayer>();
     m_LogClErrorLayer = logClErrorLayer.get();
     m_PreLayers.push_back(logClErrorLayer.get());
     m_PostLayers.push_back(logClErrorLayer.get());
     m_LayersOwner.push_back(std::move(logClErrorLayer));
+  }
+
+  const auto& subcapture = cfg.common.player.subcapture;
+  const std::optional<LaunchRange> range =
+      LaunchRangeToSubcapture({subcapture.enabled, subcapture.frames, subcapture.opencl.launches,
+                               cfg.common.player.execute, stream::SubcaptureSession::IsShared()});
+  if (range) {
+    auto pendingCalls = [&blockingCallService] {
+      std::vector<std::pair<uint32_t, uint64_t>> calls;
+      for (const BlockingCallService::Call& call : blockingCallService.PendingCalls()) {
+        calls.emplace_back(call.ThreadId, call.Key);
+      }
+      return calls;
+    };
+    auto subcaptureLayer = std::make_unique<SubcaptureLayer>(*range, pendingCalls);
+    m_SubcaptureLayer = subcaptureLayer.get();
+    m_PreLayers.push_back(subcaptureLayer.get());
+    m_PostLayers.push_back(subcaptureLayer.get());
+    m_LayersOwner.push_back(std::move(subcaptureLayer));
   }
 
   m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
@@ -64,6 +91,10 @@ void PlayerLayerManager::LoadLayers() {
 }
 
 void PlayerLayerManager::Shutdown() {
+  if (m_SubcaptureLayer != nullptr) {
+    m_SubcaptureLayer->Finish();
+    m_SubcaptureLayer = nullptr;
+  }
   if (m_LogClErrorLayer != nullptr) {
     m_LogClErrorLayer->LogSummary();
     m_LogClErrorLayer = nullptr;

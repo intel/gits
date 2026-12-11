@@ -728,9 +728,7 @@ void DumpLayer::Launched(const clEnqueueNDRangeKernelCommand& command) {
   std::vector<KernelArgument> svmPointers;
   {
     const std::lock_guard lock(m_Mutex);
-    // A failed launch takes a number too, so that the numbers of a recording and its replay
-    // stay the same when a launch fails in only one of them.
-    launch = ++m_Launches;
+    launch = m_Launches.Count(command.GetId());
     if (command.m_Return.Value != CL_SUCCESS || !m_Kernels[static_cast<size_t>(launch)]) {
       return;
     }

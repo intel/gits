@@ -31,6 +31,7 @@ from generator_recorder import (
     generate_recorder_files,
     generated_wrapper_commands,
 )
+from generator_subcapture import generate_subcapture_files
 from generator_trace import generate_trace_files
 from generator_types import generate_types_files
 from intermediates import Command, Platform, Registry
@@ -162,6 +163,7 @@ def main() -> None:
     generate_recorder_files(selection.intercepted, capture, output_dir)
     generate_trace_files(selection.intercepted, capture, output_dir)
     generate_player_files(selection.intercepted, capture, output_dir)
+    generate_subcapture_files(selection.intercepted, capture, output_dir)
     generate_interceptor_files(selection.intercepted, output_dir)
     entry_points = layer_entry_points(selection)
     generate_cl_layer_files(selection.intercepted, entry_points, output_dir)

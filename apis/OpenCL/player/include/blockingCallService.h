@@ -95,6 +95,10 @@ public:
     return m_LaunchingBlocking;
   }
 
+  // The calls that did not return yet: the deferred one first, then those of each thread, the
+  // one made last first.
+  std::vector<Call> PendingCalls() const;
+
   // The stream ended: launches the deferred call without blocking, then finishes the pending
   // calls whose command the driver reports ended within EVENT_STATUS_TIMEOUT. The stream of an
   // application that ended within a blocking call has one. The driver may still use the memory

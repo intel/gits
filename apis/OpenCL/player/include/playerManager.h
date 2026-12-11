@@ -10,6 +10,7 @@
 
 #include "blockingCallService.h"
 #include "hostMemoryService.h"
+#include "messageBus.h"
 #include "playerLayerManager.h"
 
 #include <vector>
@@ -50,6 +51,9 @@ public:
   const std::vector<Layer*>& GetPostLayers() const {
     return m_LayerManager.GetPostLayers();
   }
+  SubcaptureLayer* GetSubcaptureLayer() const {
+    return m_LayerManager.GetSubcaptureLayer();
+  }
 
 private:
   PlayerManager();
@@ -62,6 +66,23 @@ private:
   BlockingCallService m_BlockingCallService;
   PlayerLayerManager m_LayerManager;
   bool m_Shutdown{false};
+
+  // Unsubscribes the handlers of the manager from the message bus when destroyed.
+  class Subscriptions {
+  public:
+    Subscriptions() = default;
+    ~Subscriptions();
+    Subscriptions(const Subscriptions&) = delete;
+    Subscriptions& operator=(const Subscriptions&) = delete;
+
+    void Add(Topic topic, SubscriberCb callback);
+
+  private:
+    std::vector<unsigned> m_Ids;
+  };
+  // The last member, so that no handler runs on the members once they are destroyed, also when
+  // the constructor throws.
+  Subscriptions m_Subscriptions;
 };
 
 } // namespace gits::opencl

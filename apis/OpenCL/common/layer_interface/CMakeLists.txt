@@ -33,6 +33,7 @@ add_library(OpenCL_layer_interface STATIC
   commandsCustom.h
   glObjects.h
   imageSize.h
+  launchNumbering.h
   pluginDriver.h
   layerBase.h
 )

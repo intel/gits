@@ -118,6 +118,19 @@ void BlockingCallService::LaunchDeferred(std::optional<Call> returned) {
   deferred.OnLaunch();
 }
 
+std::vector<BlockingCallService::Call> BlockingCallService::PendingCalls() const {
+  std::vector<Call> calls;
+  if (m_Deferred) {
+    calls.push_back(m_Deferred->Of);
+  }
+  for (const auto& [threadId, pending] : m_ByThread) {
+    for (auto call = pending.rbegin(); call != pending.rend(); ++call) {
+      calls.push_back({threadId, call->Key});
+    }
+  }
+  return calls;
+}
+
 void BlockingCallService::FinishAll() {
   try {
     LaunchDeferred(std::nullopt);

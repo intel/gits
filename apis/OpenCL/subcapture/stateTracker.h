@@ -1,0 +1,126 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "arguments.h"
+#include "command.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace gits::opencl {
+
+// A command as the stream holds it, which a state restore writes again.
+struct StreamCommand {
+  CommandId Id{};
+  // The key of the command.
+  GITSKey Key{};
+  std::vector<char> Data;
+  // The objects the command takes, which have to exist when it is written again.
+  std::vector<GITSKey> Objects;
+};
+using StreamCommandPtr = std::shared_ptr<const StreamCommand>;
+
+// The objects of a stream with OpenCL only, by their keys, and the commands of the stream that
+// give each object the state it has, from the commands the player runs.
+//
+// OpenCL objects hardly change after they were created. An object gets its state from the
+// command that created it and from a few commands after it: the builds of a program and the
+// queries of its binaries, the last argument a kernel was given at each index and the last
+// value of each of its exec infos, the status of a user event. A state restore writes those
+// commands again as the stream holds them, with the keys of the stream, in the order of the
+// stream (Plan), and synthesizes the rest: the references, the contents of memory, the events
+// of enqueued commands.
+//
+// An object the application released stays while an object it holds a command for needs it: a
+// kernel needs its program, a kernel argument its memory object, a sub-buffer its buffer, a
+// program created from a binary the program the binary came from.
+//
+// The commands of all threads arrive in the order of the stream, on one thread.
+class StateTracker {
+public:
+  struct Object {
+    // The HandleTypeIndex of its type.
+    size_t Type{};
+    // The references the application holds; an object whose creation the stream does not
+    // hold, such as a platform, is not counted.
+    uint32_t References{};
+    // The context the object was created in, the queue an event was created by, the buffer a
+    // sub-buffer is part of; 0 for none.
+    GITSKey Context{};
+    GITSKey Queue{};
+    GITSKey Parent{};
+    // The commands that created the object and that changed it after, in the order of the
+    // stream, but the kernel arguments and exec infos, which hold the last one each.
+    std::vector<StreamCommandPtr> Commands;
+    std::map<uint64_t, StreamCommandPtr> Arguments;
+    std::map<uint64_t, StreamCommandPtr> ExecInfos;
+    // Queries by name of the information, the last one each.
+    std::map<uint64_t, StreamCommandPtr> Queries;
+    bool UserEvent{};
+    // Whether the status of a user event was set.
+    bool StatusSet{};
+    // Whether an enqueued command waits for the user event.
+    bool Waited{};
+    // How many regions of a memory object are mapped.
+    uint32_t Maps{};
+
+    bool IsLive() const {
+      return References != 0;
+    }
+  };
+
+  // Tracks `command`; `data` holds the `size` bytes the stream holds of it, which the state
+  // restore may write again. Null for a command whose bytes are not known; a command that the
+  // state restore writes again needs them.
+  void Track(const Command& command, const char* data, uint64_t size);
+
+  // What a state restore writes, at the place in the stream reached.
+  struct RestorePlan {
+    // The commands that give the objects their state, in the order of the stream.
+    std::vector<StreamCommandPtr> Commands;
+    // The objects the application holds, in the order of their keys.
+    std::vector<GITSKey> Live;
+    // The objects the application released that an object it holds needs, in the order of
+    // their keys. The state restore creates them and releases them at its end.
+    std::vector<GITSKey> Released;
+  };
+  RestorePlan Plan() const;
+
+  // Null for a key of no object the stream created.
+  const Object* Find(GITSKey key) const;
+  // The objects of the type `type` the application holds, in the order of their keys.
+  std::vector<GITSKey> Live(size_t type) const;
+  // The user events whose status was not set that an enqueued command waits for: a state
+  // restore cannot finish the queues.
+  std::vector<GITSKey> PendingUserEvents() const;
+
+  // How many objects are kept that the application released, for a test.
+  size_t ReleasedCount() const;
+
+private:
+  void Release(GITSKey key);
+  // Forgets the objects the application released that no object it holds needs, once there
+  // are as many as there are other objects.
+  void Compact();
+  // The objects the objects in `keys` need, they included, transitively.
+  std::vector<GITSKey> Needed(std::vector<GITSKey> keys) const;
+
+  std::unordered_map<GITSKey, Object> m_Objects;
+  // The commands that give the platform and its devices and the extension functions: those
+  // that found platforms and devices, and the lookups of extension functions.
+  std::vector<StreamCommandPtr> m_Commands;
+  size_t m_Released{};
+};
+
+} // namespace gits::opencl

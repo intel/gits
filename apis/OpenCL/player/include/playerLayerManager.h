@@ -13,9 +13,11 @@
 
 namespace gits::opencl {
 
+class BlockingCallService;
 class Layer;
 class LogClErrorLayer;
 class PluginService;
+class SubcaptureLayer;
 class TraceLayerGroup;
 
 // Owns the layers of the player and the order in which the runners give them the commands.
@@ -26,7 +28,8 @@ public:
   PlayerLayerManager(const PlayerLayerManager&) = delete;
   PlayerLayerManager& operator=(const PlayerLayerManager&) = delete;
 
-  void LoadLayers();
+  // Throws for a subcapture the OpenCL commands of the stream cannot take part in.
+  void LoadLayers(BlockingCallService& blockingCallService);
   // Ends the layers, after it logged the commands that failed only in the replay. The lists
   // of layers are empty afterwards.
   void Shutdown();
@@ -37,12 +40,17 @@ public:
   const std::vector<Layer*>& GetPostLayers() const {
     return m_PostLayers;
   }
+  // Null unless the player writes a subcapture.
+  SubcaptureLayer* GetSubcaptureLayer() const {
+    return m_SubcaptureLayer;
+  }
 
 private:
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   LogClErrorLayer* m_LogClErrorLayer{}; // In m_LayersOwner.
+  SubcaptureLayer* m_SubcaptureLayer{}; // In m_LayersOwner.
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<PluginService> m_PluginService;
 };

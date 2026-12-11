@@ -278,6 +278,15 @@ Configuration:
                     Type: bool
                     Default: true
                     Description: When true (default), captures acceleration structure build inputs and rebuilds the AS on replay - portable across GPUs and drivers. When false, restores them via serialize/deserialize (not portable).
+              - Name: OpenCL
+                Type: Group
+                Description:
+                  OpenCL-specific subcapture settings. Only used by the OpenCL backend.
+                Options:
+                  - Name: launches
+                    Type: std::string
+                    Default: ""
+                    Description: Kernel launch range for subcapture of a stream with OpenCL only, e.g. '3' or '3-6'. Launch N is the N-th clEnqueueNDRangeKernel of the stream, across all queues and threads, as the OpenCL Dump plugin numbers them; clEnqueueTask is not a launch. A stream with OpenCL only has no frames, so Frames is not used for it. With Optimize off a single run records the subcapture; with Optimize on the first run analyzes the stream and the second records.
           - Name: logToConsole
             Type: bool
             Default: true

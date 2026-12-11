@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace gits::opencl {
 
@@ -75,15 +76,14 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
   }
   // The bus calls subscribers in the order they subscribed, and the plugins write what they
   // found when the player exits, so the calls the stream ends within finish before.
-  MessageBus::get().subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
-                              [this](Topic, const MessagePtr&) {
-                                if (!m_Shutdown) {
-                                  m_BlockingCallService.FinishAll();
-                                }
-                              });
-  m_LayerManager.LoadLayers();
-  MessageBus::get().subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
-                              [this](Topic, const MessagePtr&) { Shutdown(); });
+  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT}, [this](Topic, const MessagePtr&) {
+    if (!m_Shutdown) {
+      m_BlockingCallService.FinishAll();
+    }
+  });
+  m_LayerManager.LoadLayers(m_BlockingCallService);
+  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
+                      [this](Topic, const MessagePtr&) { Shutdown(); });
 }
 
 PlayerManager::~PlayerManager() {
@@ -97,6 +97,16 @@ void PlayerManager::Shutdown() {
   m_Shutdown = true;
   m_BlockingCallService.FinishAll();
   m_LayerManager.Shutdown();
+}
+
+PlayerManager::Subscriptions::~Subscriptions() {
+  for (const unsigned id : m_Ids) {
+    MessageBus::get().unsubscribe(id);
+  }
+}
+
+void PlayerManager::Subscriptions::Add(Topic topic, SubscriberCb callback) {
+  m_Ids.push_back(MessageBus::get().subscribe(topic, std::move(callback)));
 }
 
 } // namespace gits::opencl

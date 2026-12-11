@@ -22,8 +22,10 @@ ${AUTO_GENERATED_HEADER}
 
 namespace gits::opencl {
 
-stream::CommandRunner* OpenCLCommandFactory::CreateCommand(unsigned id) {
-  switch (static_cast<CommandId>(id)) {
+namespace {
+
+CommandRunnerBase* NewRunner(CommandId id) {
+  switch (id) {
   // Written by hand, see player/include/unsupportedCommandRunner.h,
   // player/include/blockingCallReturnedRunner.h and player/include/usmMemoryUpdateRunner.h.
   case CommandId::ID_META_UNSUPPORTED_COMMAND:
@@ -49,6 +51,16 @@ stream::CommandRunner* OpenCLCommandFactory::CreateCommand(unsigned id) {
   default:
     return nullptr;
   }
+}
+
+} // namespace
+
+stream::CommandRunner* OpenCLCommandFactory::CreateCommand(unsigned id) {
+  CommandRunnerBase* runner = NewRunner(static_cast<CommandId>(id));
+  if (runner != nullptr) {
+    runner->SetCommandId(static_cast<CommandId>(id));
+  }
+  return runner;
 }
 
 } // namespace gits::opencl

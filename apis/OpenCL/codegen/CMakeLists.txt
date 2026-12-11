@@ -25,6 +25,7 @@ set(SCRIPTS_SRC
   generator_layer_interface.py
   generator_player.py
   generator_recorder.py
+  generator_subcapture.py
   generator_trace.py
   generator_types.py
   gl_object_metadata.py
@@ -85,6 +86,9 @@ set(OPENCL_GENERATED_PLAYER_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/player/commandRunnersAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/player/openCLCommandFactoryAuto.cpp
 )
+set(OPENCL_GENERATED_SUBCAPTURE_FILES
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/subcapture/objectVisitorAuto.cpp
+)
 set(OPENCL_GENERATED_INTERCEPTOR_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def
@@ -98,7 +102,7 @@ add_custom_command(
   OUTPUT ${STAMP_FILE} ${OPENCL_GENERATED_TYPES_FILES} ${OPENCL_GENERATED_DISPATCH_FILES}
          ${OPENCL_GENERATED_LAYER_INTERFACE_FILES} ${OPENCL_GENERATED_RECORDER_FILES}
          ${OPENCL_GENERATED_TRACE_FILES} ${OPENCL_GENERATED_PLAYER_FILES}
-         ${OPENCL_GENERATED_INTERCEPTOR_FILES} ${OPENCL_GENERATED_LAYER_FILES}
+         ${OPENCL_GENERATED_SUBCAPTURE_FILES} ${OPENCL_GENERATED_INTERCEPTOR_FILES} ${OPENCL_GENERATED_LAYER_FILES}
   COMMAND ${CMAKE_COMMAND} -E echo "Running OpenCL code generation script..."
   COMMAND ${Python3_EXECUTABLE} ${OPENCL_SCRIPTS_DIR}/generator.py
           --xml ${CL_XML_PATH} ${SUPPLEMENTARY_XML_ARGS}

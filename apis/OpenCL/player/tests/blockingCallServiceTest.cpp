@@ -92,6 +92,23 @@ void TestCommandOfAnotherThreadBetween() {
                                                "finish 10", "returned 10"});
 }
 
+void TestPendingCalls() {
+  Replay replay;
+  replay.Call(1, 10);
+  replay.Other("command of thread 2");
+  replay.Call(1, 11);
+  replay.Other("command of thread 1");
+  replay.Call(2, 12);
+  const std::vector<BlockingCallService::Call> calls = replay.Service.PendingCalls();
+  Check("the pending calls are the deferred one, then those of each thread, the last first",
+        calls.size() == 3 && calls[0].ThreadId == 2 && calls[0].Key == 12 &&
+            calls[1].ThreadId == 1 && calls[1].Key == 11 && calls[2].Key == 10);
+  replay.Return(1, 11);
+  const std::vector<BlockingCallService::Call> left = replay.Service.PendingCalls();
+  Check("a call that returned is not pending",
+        left.size() == 2 && left[0].Key + left[1].Key == 10 + 12);
+}
+
 void TestReturnOfAnotherCall() {
   Replay replay;
   replay.Call(2, 5);
@@ -273,6 +290,7 @@ int main() {
   using namespace gits::opencl;
   TestCallFollowedByItsReturnBlocks();
   TestCommandOfAnotherThreadBetween();
+  TestPendingCalls();
   TestReturnOfAnotherCall();
   TestCallAfterCall();
   TestStreamEndsWithinCall();

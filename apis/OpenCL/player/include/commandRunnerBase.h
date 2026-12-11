@@ -10,6 +10,7 @@
 
 #include "argumentCoders.h"
 #include "blockingCallService.h"
+#include "commandIdsAuto.h"
 #include "commandRunner.h"
 
 #include <optional>
@@ -22,6 +23,12 @@ namespace gits::opencl {
 // reported from there. A runner therefore keeps what a decoder refused its command for
 // (see argumentCoders.h) and reports it when the command is run.
 class CommandRunnerBase : public stream::CommandRunner {
+public:
+  // The identifier of the command in the stream, which the factory gives the runner.
+  void SetCommandId(CommandId id) {
+    m_Id = id;
+  }
+
 protected:
   explicit CommandRunnerBase(const char* name) : m_Name(name) {}
 
@@ -29,8 +36,9 @@ protected:
   virtual void DecodeFrom(const char* data) = 0;
 
   // Launches the blocking call whose launch a runner before deferred (see
-  // BlockingCallService::LaunchDeferred), then throws if the command was not decoded. Run()
-  // calls it first.
+  // BlockingCallService::LaunchDeferred), then throws if the command was not decoded, then
+  // gives the bytes of the command to the subcapture, in the order of the stream. Run() calls
+  // it first.
   void CheckDecoded() const;
 
   // The call whose BlockingCallReturnedCommand the command is, if it is one.
@@ -46,6 +54,7 @@ private:
   void DecodeCommand() final;
 
   const char* m_Name;
+  CommandId m_Id{};
   std::string m_DecodeError;
 };
 

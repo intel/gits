@@ -9,6 +9,7 @@
 #include "commandRunnerBase.h"
 
 #include "playerManager.h"
+#include "subcaptureLayer.h"
 
 #include <exception>
 #include <stdexcept>
@@ -30,11 +31,17 @@ void CommandRunnerBase::DecodeCommand() {
 }
 
 void CommandRunnerBase::CheckDecoded() const {
-  PlayerManager::Get().GetBlockingCallService().LaunchDeferred(ReturnedCall());
+  auto& manager = PlayerManager::Get();
+  manager.GetBlockingCallService().LaunchDeferred(ReturnedCall());
   if (!m_DecodeError.empty()) {
     throw std::runtime_error(std::string("The stream is damaged or was recorded by another "
                                          "version of GITS. The command ") +
                              m_Name + " cannot be decoded: " + m_DecodeError);
+  }
+  // A runner of a deferred call holds no bytes; they were given where the stream holds them.
+  if (SubcaptureLayer* subcapture = manager.GetSubcaptureLayer();
+      subcapture != nullptr && m_Data != nullptr) {
+    subcapture->StreamCommand(m_Id, m_Data, m_DataSize);
   }
 }
 

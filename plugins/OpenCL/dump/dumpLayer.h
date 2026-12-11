@@ -10,6 +10,7 @@
 
 #include "bit_range.h"
 #include "commandsAuto.h"
+#include "launchNumbering.h"
 #include "layerAuto.h"
 #include "pluginDriver.h"
 
@@ -32,8 +33,8 @@ struct DumpConfig {
   // The file the entries are appended to, one line each.
   std::string Output;
   // The launches of kernels after which the memory objects of their arguments are read, by
-  // number (see BitRange): "-" for none, "+" for all. Launch N is the N-th call of
-  // clEnqueueNDRangeKernel, whatever it returned; only those that succeeded are read.
+  // number (see BitRange and launchNumbering.h): "-" for none, "+" for all. Only the launches
+  // that succeeded are read.
   std::string Kernels;
   // Whether what the application reads is recorded.
   bool Reads{false};
@@ -369,7 +370,7 @@ private:
   std::map<cl_kernel, std::vector<KernelArgument>> m_KernelSvmPointers;
   // The allocations of fine-grained shared virtual memory, the size by the start in the stream.
   std::map<uint64_t, uint64_t> m_FineGrainedSvm;
-  uint64_t m_Launches{0};
+  LaunchCounter m_Launches;
   std::atomic<bool> m_WarnedNonBlocking{false};
   std::atomic<bool> m_WarnedAllocationRead{false};
 
