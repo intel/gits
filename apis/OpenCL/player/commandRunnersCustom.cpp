@@ -48,8 +48,8 @@ template <typename CommandT>
 void KeepHostMemory(PlayerManager& manager, CommandT& command) {
   if (manager.ExecuteCommands() && command.m_Return.Value != nullptr &&
       (command.m_flags.Value & CL_MEM_USE_HOST_PTR) != 0) {
-    manager.GetHostMemoryService().KeepForBuffer(command.m_Return.Key,
-                                                 std::move(command.m_host_ptr.Data));
+    manager.GetHostMemoryService().KeepForMemObject(command.m_Return.Value,
+                                                    std::move(command.m_host_ptr.Data));
   }
 }
 
@@ -129,8 +129,8 @@ void PostEnqueue(PlayerManager& manager,
     }
     for (std::vector<uint8_t>* kept : {&memory.Filled, memory.Read}) {
       if (executed && kept != nullptr && !kept->empty()) {
-        manager.GetHostMemoryService().KeepUntilFinished(command.m_command_queue.Key,
-                                                         std::move(*kept));
+        manager.GetHostMemoryService().KeepUntilFinished(
+            command.m_command_queue.Key, command.m_command_queue.Value, std::move(*kept));
       }
     }
     return;
@@ -1172,6 +1172,7 @@ void clFinishRunner::Run() {
     if (command.m_Return.Value != CL_SUCCESS) {
       marker = nullptr;
     } else {
+      manager.GetHostMemoryService().FinishCalled(command.m_command_queue.Key, marker);
       command.m_Return.Value = g_DispatchTable.clFlush.load(std::memory_order_acquire)(queue);
     }
   }

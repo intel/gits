@@ -71,3 +71,17 @@ target_link_libraries(OpenCL_blocking_call_service_test PRIVATE
   log
 )
 set_target_properties(OpenCL_blocking_call_service_test PROPERTIES FOLDER OpenCL)
+
+# Checks when the player frees the memory of the commands of a queue, without an OpenCL driver.
+add_executable(OpenCL_host_memory_service_test
+  tests/hostMemoryServiceTest.cpp
+  hostMemoryService.cpp
+)
+target_include_directories(OpenCL_host_memory_service_test PRIVATE include)
+target_link_libraries(OpenCL_host_memory_service_test PRIVATE
+  OpenCL_layer_interface
+  OpenCL_dispatch
+  OpenCL_services
+  log
+)
+set_target_properties(OpenCL_host_memory_service_test PROPERTIES FOLDER OpenCL)

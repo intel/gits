@@ -566,14 +566,15 @@ backends. The factory creates a runner for each command of the stream from its i
   a buffer created with `CL_MEM_USE_HOST_PTR` uses its memory for as long as it exists. The
   runners of `clEnqueueReadBuffer`, `clEnqueueWriteBuffer`, `clCreateBuffer`, `clFinish` and
   `clWaitForEvents` are written by hand (`commandRunnersCustom.cpp`), and `HostMemoryService` keeps
-  that memory: the memory of a command queue until `clFinish` of the queue succeeded or the
-  application released its last reference to the queue, that of a buffer until the
-  application released its last reference to the buffer and its sub-buffers are gone. The
-  runners count the references as the recorder's wrappers do (`ReferenceCountService`). A
-  command that uses the memory may not have completed at the last reference, so the memory
-  of a released object is freed at the next point at which the application waited for
-  commands: a `clFinish`, a `clWaitForEvents` or a blocking command that succeeded, or a
-  query that found an event complete.
+  that memory until the driver is done with it: the memory of a command queue until a marker
+  the player enqueues to it completed, at a `clFinish` of the queue (see Blocking calls) or
+  after the application released its last reference to the queue; that of a buffer or an
+  image until the driver deletes the object (`clSetMemObjectDestructorCallback`). The runners
+  count the references as the recorder's wrappers do (`ReferenceCountService`). For the
+  marker, the player holds a reference to a queue it keeps memory for until then, and asks
+  whether the marker completed at the points at which the application waited for commands: a
+  `clFinish`, a `clWaitForEvents` or a blocking command that succeeded, or a query that found
+  an event complete.
   The memory a read fills is the player's own; the stream does not hold what the
   application read.
 - **Mapped buffers.** The driver of the replay maps a region at an address of its own. The

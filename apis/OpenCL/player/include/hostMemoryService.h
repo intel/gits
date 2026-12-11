@@ -47,40 +47,47 @@ void CopyToMappedRegion(const MappedRegion& region, const std::vector<uint8_t>& 
 
 // Host memory of the player that the driver reads or writes after the command it was given
 // to returned. A runner, and the command it holds, is destroyed once the stream reader ran
-// it, so the memory is kept here, by the key of the object it belongs to: that of the
-// non-blocking reads and writes of a command queue until clFinish of the queue succeeded or
-// the application released its last reference to the queue, and that of a buffer created
-// with CL_MEM_USE_HOST_PTR until the application released its last reference to the buffer
-// (see referenceCountService.h).
+// it, so the memory is kept here until the driver is done with it: that of the non-blocking
+// reads and writes of a command queue until the commands enqueued to it before a clFinish of
+// the queue or, once the application released its last reference to the queue (see
+// referenceCountService.h), before that release completed; that of a memory object created
+// with CL_MEM_USE_HOST_PTR until the driver deletes the object, after the commands that use
+// it.
 //
-// The application releasing its last reference does not mean that the commands that use the
-// memory completed. The memory of a released object is freed at the next point at which the
-// application waited for commands: a clFinish, a clWaitForEvents or a blocking command that
-// succeeded, or a query that found an event complete. Such a point waits for one queue or for
-// some events only; that the commands using the memory are among them is what the application
-// relied on when it recorded.
+// So that the commands of a queue can be waited for, the service holds a reference to a
+// queue it keeps memory for, and a marker enqueued to it at the call of a clFinish (see
+// clFinishRunner) or at the last release by the application. Whether a marker completed is
+// asked at the points at which the application waited for commands: a clFinish, a
+// clWaitForEvents or a blocking command that succeeded, or a query that found an event
+// complete. Only a marker that completed frees the memory: one that failed may have ended while
+// other commands still use it, so that memory is kept until the player exits.
 //
 // The runners run on one thread.
 class HostMemoryService {
 public:
-  // Keeps `memory` until the commands enqueued to the queue `queue` completed. Moving a
-  // vector keeps the address of its elements.
-  void KeepUntilFinished(GITSKey queue, std::vector<uint8_t> memory);
+  HostMemoryService() = default;
+  HostMemoryService(const HostMemoryService&) = delete;
+  HostMemoryService& operator=(const HostMemoryService&) = delete;
 
-  // clFinish of the queue `queue` succeeded; frees the memory kept for its commands and that
-  // of released objects.
-  void Finished(GITSKey queue);
+  // Keeps `memory` until the commands enqueued to `queue`, whose key is `key`, completed.
+  // Moving a vector keeps the address of its elements.
+  void KeepUntilFinished(GITSKey key, cl_command_queue queue, std::vector<uint8_t> memory);
 
-  // A clWaitForEvents or a blocking command succeeded, or a query found an event complete;
-  // frees the memory of released objects.
+  // clFinish of the queue `queue` was called, and `marker`, which the player enqueued to it
+  // then, completes after the commands of the queue so far; frees the memory kept for those
+  // commands once the marker completed.
+  void FinishCalled(GITSKey queue, cl_event marker);
+
+  // A clFinish, a clWaitForEvents or a blocking command succeeded, or a query found an event
+  // complete; frees the memory of the queues whose marker completed.
   void Waited();
 
-  // Keeps `memory`, which the buffer `buffer` uses, as long as the buffer exists.
-  void KeepForBuffer(GITSKey buffer, std::vector<uint8_t> memory);
+  // Keeps `memory`, which `memObject` uses, until the driver deletes the object
+  // (clSetMemObjectDestructorCallback); until the player exits if the driver refuses that.
+  void KeepForMemObject(cl_mem memObject, std::vector<uint8_t> memory);
 
-  // The application released its last reference to the object `key`; keeps the memory kept
-  // for it until the next point at which the application waited, and forgets where it was
-  // mapped.
+  // The application released its last reference to the object `key`: forgets where it was
+  // mapped and, for a queue, enqueues the marker after which its memory is freed.
   void Released(GITSKey key);
 
   // The driver mapped a region of the memory object `memObject` at `address`, where the map
@@ -95,11 +102,33 @@ public:
   // The region of `memObject` at `recorded` was unmapped.
   void Unmapped(GITSKey memObject, uint64_t recorded);
 
+  // The bytes kept until the player exits.
+  size_t BytesKeptUntilExit() const;
+
 private:
-  std::unordered_map<GITSKey, std::vector<std::vector<uint8_t>>> m_ByQueue;
-  std::unordered_map<GITSKey, std::vector<uint8_t>> m_ByBuffer;
+  // Frees the memory whose marker completed.
+  void FreeCompleted();
+
+  using Memory = std::vector<std::vector<uint8_t>>;
+  struct QueueMemory {
+    cl_command_queue Queue{}; // The reference the service holds.
+    Memory Kept;
+  };
+
+  // Keeps the memory of `kept` until `marker`, which the service holds a reference to,
+  // completed; until the player exits if `marker` is null. Releases the queue.
+  void KeepUntilMarked(std::unordered_map<GITSKey, QueueMemory>::iterator kept, cl_event marker);
+
+  // The memory of commands of a queue, which `Marker` completes after.
+  struct MarkedMemory {
+    cl_event Marker{};
+    Memory Kept;
+  };
+  std::unordered_map<GITSKey, QueueMemory> m_ByQueue;
+  std::vector<MarkedMemory> m_Marked;
+  Memory m_KeptUntilExit;
+  bool m_WarnedOfFailedMarker{false};
   std::map<std::pair<GITSKey, uint64_t>, std::vector<MappedRegion>> m_Mapped;
-  std::vector<std::vector<uint8_t>> m_Released;
 };
 
 } // namespace gits::opencl

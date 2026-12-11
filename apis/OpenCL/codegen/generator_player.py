@@ -61,8 +61,8 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
     'clEnqueueMapImage': 'The driver maps the region at an address of its own, which the '
                          'unmap of the region is given in place of the recorded one.',
     'clFinish': 'The runner enqueues a marker at the call and waits for it where the call '
-                'returned, after the commands of other threads meanwhile; the application '
-                'waited for commands then.',
+                'returned, after the commands of other threads meanwhile; the memory kept for '
+                'the commands before the marker is freed once it completed.',
     'clWaitForEvents': 'The application waited for commands, and the memory of released '
                        'objects is freed.',
     'clEnqueueMapBuffer': 'The driver maps the region at an address of its own, which the '
