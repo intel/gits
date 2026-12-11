@@ -184,7 +184,8 @@ cl_context ContextOf(cl_program program) {
 
 template <typename Object>
 bool Check(const char* command, const char* name, Object object, const void* pointer) {
-  if (pointer == nullptr || object == nullptr) {
+  if (pointer == nullptr || object == nullptr ||
+      SvmService::Get().Find(reinterpret_cast<uintptr_t>(pointer)) != nullptr) {
     return true;
   }
   const cl_context context = ContextOf(object);
@@ -213,7 +214,7 @@ bool Check(const char* command, const char* name, Object object, const void* poi
                   std::string(name) +
                       " points to memory that a device allocated through "
                       "cl_intel_unified_shared_memory (clDeviceMemAllocINTEL), which the host "
-                      "cannot read. The OpenCL recorder does not support device USM yet.",
+                      "cannot read, and which the OpenCL recorder did not see allocated.",
                   "goes to the driver without the trace and plugins seeing it");
   return false;
 }
@@ -284,7 +285,8 @@ bool SupportsSystemSvm(const char* command, cl_context context) {
   return *supported;
 }
 
-// Whether `pointer` is in, or at the end of, shared virtual memory that clSVMAlloc allocated.
+// Whether `pointer` is in, or at the end of, an allocation the recorder keeps (see
+// svmService.h).
 bool InSvmAllocation(const void* pointer) {
   const auto address = reinterpret_cast<uintptr_t>(pointer);
   auto& svm = SvmService::Get();
@@ -320,8 +322,9 @@ void CheckSystemSvm(const char* command, Object object, const void* pointer) {
   }
   RefuseForStream(command,
                   std::string(command) +
-                      " passes an address in no shared virtual memory that clSVMAlloc allocated "
-                      "to a device that supports fine-grained system shared virtual memory "
+                      " passes an address in no shared virtual memory that clSVMAlloc allocated, "
+                      "nor in unified shared memory, to a device that supports fine-grained "
+                      "system shared virtual memory "
                       "(CL_DEVICE_SVM_FINE_GRAIN_SYSTEM). The address may be in " +
                       std::string(SYSTEM_SVM_REASON),
                   "is given to the trace and plugins as usual");
@@ -362,15 +365,6 @@ void CheckSystemSvmPointer(const char* command, cl_command_queue object, const v
   CheckSystemSvm(command, object, pointer);
 }
 
-void RefuseUsmCommand(const char* command) {
-  RefuseForStream(command,
-                  std::string(command) +
-                      " is a command of cl_intel_unified_shared_memory, which a stream cannot "
-                      "hold yet: the player would not replay it. The OpenCL recorder does not "
-                      "support USM yet.",
-                  "is given to the trace and plugins by name only");
-}
-
 void CheckKernelExecInfo(cl_kernel kernel,
                          cl_kernel_exec_info name,
                          size_t size,
@@ -378,7 +372,7 @@ void CheckKernelExecInfo(cl_kernel kernel,
   if (value == nullptr || kernel == nullptr) {
     return;
   }
-  if (name == CL_KERNEL_EXEC_INFO_SVM_PTRS) {
+  if (name == CL_KERNEL_EXEC_INFO_SVM_PTRS || name == CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL) {
     const auto* pointers = static_cast<void* const*>(value);
     for (size_t i = 0; i < size / sizeof(void*); ++i) {
       CheckSystemSvm("clSetKernelExecInfo", kernel, pointers[i]);
@@ -398,6 +392,29 @@ void CheckKernelExecInfo(cl_kernel kernel,
                   "memory (CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM), which is " +
                       std::string(SYSTEM_SVM_REASON),
                   "is given to the trace and plugins as usual");
+}
+
+void LocateAddress(SvmOrHostPointerArgument& arg, const void* address, size_t bytesRead) {
+  arg.InHostMemory = address != nullptr && SvmService::Get().Find(arg.Value) == nullptr;
+  if (arg.InHostMemory && bytesRead != 0) {
+    const auto* bytes = static_cast<const uint8_t*>(address);
+    arg.Data.assign(bytes, bytes + bytesRead);
+  }
+}
+
+void RefuseUncountedHostBytes(const char* command,
+                              const char* name,
+                              const HostBytes& bytes,
+                              bool succeeded) {
+  if (!bytes.Failure || !succeeded) {
+    return;
+  }
+  RefuseForStream(command,
+                  std::string(command) +
+                      " succeeded, but the OpenCL recorder cannot count the "
+                      "bytes it read through " +
+                      name + ": " + *bytes.Failure + " The stream cannot hold the memory.",
+                  "is given to the trace and plugins without the memory");
 }
 
 } // namespace gits::opencl

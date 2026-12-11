@@ -51,7 +51,7 @@ from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
                               CUSTOM_RUNNER_COMMANDS, WAITING_QUERIES, generate_player_files,
                               runner_replay)
 from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
-                                PROGRAM_BINARY_QUERIES, REFUSED_USM_COMMANDS, SYSTEM_SVM_CHECKS,
+                                PROGRAM_BINARY_QUERIES, SYSTEM_SVM_CHECKS, USM_CAPTURE_POINTS,
                                 WAITING_COMMANDS,
                                 generate_recorder_files, generated_wrapper_commands,
                                 wrapper_capture)
@@ -190,8 +190,11 @@ class RealRegistryTest(unittest.TestCase):
         capture = self.capture['clEnqueueFillBuffer']
         self.assertTrue(capture.enabled)
         pattern = next(a for a in capture.arguments if a.name == 'pattern')
-        self.assertEqual((pattern.kind, pattern.type), (ArgumentKind.ARRAY, 'uint8_t'))
-        self.assertEqual(pattern.pointer.length_param, 'pattern_size')
+        self.assertEqual((pattern.kind, pattern.type),
+                         (ArgumentKind.CUSTOM, 'SvmOrHostPointerArgument'))
+        wrapper = wrapper_capture(self.registry.command('clEnqueueFillBuffer'), capture)
+        self.assertIn('LocateAddress(command.m_pattern, pattern, pattern_size);',
+                      wrapper.before_call)
         fill = runner_replay(self.registry.command('clEnqueueFillBuffer'), capture)
         self.assertEqual(fill.call_arguments[2], 'InputPointer(command.m_pattern)')
 
@@ -274,26 +277,51 @@ class RealRegistryTest(unittest.TestCase):
                 generate_recorder_files(self.commands, self.capture, Path(directory),
                                         CUSTOM_WRAPPER_COMMANDS | {'clSetKernelExecInfo'})
 
-    def test_usm_commands_are_refused_before_the_call(self):
+    def test_usm_commands_are_recorded(self):
         extensions = {command: extension.name for extension in self.registry.extensions
                       for command in extension.commands}
         usm = {name for name, extension in extensions.items()
                if extension == 'cl_intel_unified_shared_memory'}
-        self.assertEqual(usm - REFUSED_USM_COMMANDS, {'clGetMemAllocInfoINTEL'})
-        self.assertLessEqual(REFUSED_USM_COMMANDS, usm)
+        for name in usm:
+            self.assertTrue(self.capture[name].enabled, name)
+        kept = {'clDeviceMemAllocINTEL', 'clHostMemAllocINTEL', 'clSharedMemAllocINTEL',
+                'clMemFreeINTEL', 'clMemBlockingFreeINTEL', 'clEnqueueMemcpyINTEL'}
+        self.assertLessEqual(kept, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+        self.assertLessEqual(kept | {'clEnqueueMemFillINTEL'}, set(CUSTOM_RUNNER_COMMANDS))
+        for name in ('clSetKernelArgMemPointerINTEL', 'clEnqueueMemsetINTEL',
+                     'clEnqueueMemFillINTEL'):
+            self.assertIn(name, SYSTEM_SVM_CHECKS)
+
+    def test_usm_is_captured_before_the_key_of_the_command(self):
+        # What the host wrote is recorded before the command that reads it.
         with tempfile.TemporaryDirectory() as directory:
             generate_recorder_files(self.commands, self.capture, Path(directory))
             wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
-            for name in REFUSED_USM_COMMANDS:
+            for name, statement in USM_CAPTURE_POINTS.items():
+                self.assertTrue(self.capture[name].enabled, name)
                 body = wrappers[wrappers.index(f'Wrapper_{name}('):]
-                self.assertLess(body.index(f'    RefuseUsmCommand("{name}");\n'),
+                self.assertLess(body.index(f'    {statement}\n'),
                                 body.index('CreateCommandKey()'), name)
-            self.assertNotIn('RefuseUsmCommand("clGetMemAllocInfoINTEL")', wrappers)
-            with self.assertRaisesRegex(ValueError, 'Refused commands without a generated '
-                                                    'wrapper of a command that is not enabled: '
-                                                    'clFinish'):
+            with self.assertRaisesRegex(ValueError, 'Capture points of unified shared memory '
+                                                    'without a generated wrapper that records '
+                                                    'the command: clCreateBuffer'):
                 generate_recorder_files(self.commands, self.capture, Path(directory),
-                                        refused_commands=frozenset({'clFinish'}))
+                                        usm_capture_points={'clCreateBuffer': 'Capture();'})
+        custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
+        for function, statement in (('RecordCopy', 'CaptureUsmAt(src_ptr);'),
+                                    ('Wrapper_clEnqueueWriteImage', 'CaptureUsmAt(ptr);'),
+                                    ('Wrapper_clCreateBuffer(', 'CaptureUsmOfMemObject('),
+                                    ('Wrapper_clCreateBufferWithProperties(',
+                                     'CaptureUsmOfMemObject(')):
+            body = custom[custom.index(function):]
+            self.assertLess(body.index(statement), body.index('CreateCommandKey()'), function)
+
+    def test_every_recorded_kernel_run_is_a_capture_point(self):
+        for command in self.commands:
+            types = {param.type for param in command.params}
+            if (self.capture[command.name].enabled and 'cl_kernel' in types
+                    and command.name.startswith(('clEnqueue', 'clCommand'))):
+                self.assertIn(command.name, USM_CAPTURE_POINTS)
 
     def test_a_sub_buffer_holds_a_reference_to_its_buffer(self):
         command = self.registry.command('clCreateSubBuffer')
@@ -432,6 +460,14 @@ class RealRegistryTest(unittest.TestCase):
         for name in ('clEnqueueSVMFree', 'clEnqueueSVMMemcpy'):
             self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
 
+    def test_the_allocation_query_takes_any_address(self):
+        capture = self.capture['clGetMemAllocInfoINTEL']
+        ptr = next(a for a in capture.arguments if a.name == 'ptr')
+        self.assertEqual((ptr.kind, ptr.type), (ArgumentKind.CUSTOM, 'AddressArgument'))
+        self.assertNotIn('clGetMemAllocInfoINTEL', SYSTEM_SVM_CHECKS)
+        replay = runner_replay(self.registry.command('clGetMemAllocInfoINTEL'), capture)
+        self.assertEqual(replay.call_arguments[1], 'InputPointer(command.m_ptr)')
+
     def test_a_lookup_of_an_extension_function_is_recorded_and_repeated(self):
         runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
         for name in ('clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform'):
@@ -485,6 +521,13 @@ class RealRegistryTest(unittest.TestCase):
                                       custom_runners=CUSTOM_RUNNER_COMMANDS | {
                                           'clGetEventInfo': ''})
 
+    def test_a_query_of_the_end_of_a_command_waits_for_it_to_complete(self):
+        self.assertIn('clGetEventProfilingInfo', WAITING_COMMANDS)
+        replay = runner_replay(self.registry.command('clGetEventProfilingInfo'),
+                               self.capture['clGetEventProfilingInfo'])
+        self.assertEqual(replay.before_call[-1], WAITING_QUERIES['clGetEventProfilingInfo'])
+        self.assertIn('WaitForEventEnd(', replay.before_call[-1])
+
     def test_waiting_commands_take_their_key_when_they_returned(self):
         for name in WAITING_COMMANDS:
             capture = wrapper_capture(self.registry.command(name), self.capture[name], True)
@@ -516,21 +559,29 @@ class RealRegistryTest(unittest.TestCase):
                            if blocking_param(self.registry.command(name))}
         self.assertEqual(set(written_by_hand), {
             'clEnqueueMapBuffer', 'clEnqueueWriteImage', 'clEnqueueMapImage',
-            'clEnqueueSVMMemcpy', 'clEnqueueSVMMap'})
+            'clEnqueueSVMMemcpy', 'clEnqueueMemcpyINTEL', 'clEnqueueSVMMap'})
         def body_of(text, start):
             start = text.index(start)
             return text[start:text.index('\n}\n', start)]
 
+        # The copies, which take the same arguments, share the body of the wrapper and of the
+        # runner, in which the blocking parameter is `blocking`.
+        copies = {'clEnqueueSVMMemcpy', 'clEnqueueMemcpyINTEL'}
         # The command takes its key before the call; the marker of where the call returned
         # follows the Post of the layers.
         for name, param in (generated | written_by_hand).items():
             wrapper = body_of(wrappers if name in generated else custom, f'Wrapper_{name}(')
+            indent = '    '
+            if name in copies:
+                self.assertIn(f'return RecordCopy<{name}Command>(', wrapper)
+                wrapper, param = body_of(custom, 'cl_int RecordCopy('), 'blocking'
+                indent = '  '
             key = wrapper.index('const uint64_t key = manager.CreateCommandKey();\n')
             call = wrapper.index('realFunction(', wrapper.index('layer->Pre(command);'))
             post = wrapper.index('layer->Post(command);')
-            returned = wrapper.index(f'    if ({param} != CL_FALSE) {{\n'
-                                     f'      manager.RecordBlockingCallReturned(command);\n'
-                                     f'    }}\n')
+            returned = wrapper.index(f'{indent}if ({param} != CL_FALSE) {{\n'
+                                     f'{indent}  manager.RecordBlockingCallReturned(command);\n'
+                                     f'{indent}}}\n')
             self.assertLess(key, call, name)
             self.assertLess(post, returned, name)
         # The player enqueues the command without blocking and gives it to the Post of the
@@ -539,7 +590,12 @@ class RealRegistryTest(unittest.TestCase):
         for name, param in (generated | written_by_hand).items():
             self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
             runner = body_of(runners, f'void {name}Runner::Run() {{')
-            self.assertIn(f'const cl_bool blocking = command.m_{param}.Value;\n', runner, name)
+            if name in copies:
+                self.assertIn(f'RunCopy("{name}", command, command.m_{param}.Value,', runner)
+                runner = body_of(runners, 'void RunCopy(')
+            else:
+                self.assertIn(f'const cl_bool blocking = command.m_{param}.Value;\n', runner,
+                              name)
             self.assertIn('NonBlocking(blocking)', runner, name)
             self.assertIn('EventOf(command.m_event, blocking, own)', runner, name)
             self.assertIn('PostEnqueue(manager, command, blocking, ', runner, name)
@@ -630,9 +686,20 @@ class RealRegistryTest(unittest.TestCase):
                 self.assertTrue(capture.enabled, capture.unsupported)
                 arguments = {a.name: a for a in capture.arguments}
                 self.assertEqual(arguments['image_format'].type, 'ImageFormatArgument')
-                self.assertEqual(arguments['host_ptr'].type, 'ImageHostMemoryArgument')
-                self.assertEqual(arguments['host_ptr'].pointer.captured_with[:2],
-                                 ('flags', 'image_format'))
+                self.assertEqual(arguments['host_ptr'].type, 'SvmOrHostPointerArgument')
+                self.assertTrue(arguments['host_ptr'].pointer.bytes_read.startswith(
+                    'ImageHostMemoryBytes(flags, image_format, '))
+                # Without memory the size is not computed, and a size that cannot be computed
+                # copies nothing: the driver reports invalid dimensions. An image it created
+                # anyway is refused.
+                wrapper = wrapper_capture(self.registry.command(command), capture)
+                self.assertTrue(any(line.startswith(
+                    'const HostBytes host_ptr_bytes = host_ptr != nullptr ? CountHostBytes([&] '
+                    '{ return ImageHostMemoryBytes(') for line in wrapper.before_call), command)
+                self.assertIn('LocateAddress(command.m_host_ptr, host_ptr, host_ptr_bytes.Count);',
+                              wrapper.before_call)
+                self.assertEqual(wrapper.after_call[0], f'RefuseUncountedHostBytes("{command}", '
+                                 f'"host_ptr", host_ptr_bytes, command.m_Return.Value != nullptr);')
         description = next(a for a in self.capture['clCreateImage'].arguments
                            if a.name == 'image_desc')
         self.assertEqual(description.type, 'ImageDescArgument')
@@ -660,13 +727,23 @@ class RealRegistryTest(unittest.TestCase):
                         'clEnqueueReadBufferRect', 'clEnqueueWriteBufferRect'):
             with self.subTest(command=command):
                 self.assertTrue(self.capture[command].enabled, self.capture[command].unsupported)
-        for command in ('clEnqueueWriteImage', 'clEnqueueWriteBufferRect'):
+        # The memory of a read or a write is an allocation the recorder keeps or memory of the
+        # host; of the memory of the host, the wrapper copies what a write reads.
+        for command in ('clEnqueueReadImage', 'clEnqueueWriteImage', 'clEnqueueReadBufferRect',
+                        'clEnqueueWriteBufferRect'):
             ptr = next(a for a in self.capture[command].arguments if a.name == 'ptr')
-            self.assertEqual(ptr.type, 'HostRegionArgument')
-        # What a read fills and what a map returns are addresses of the application.
-        for command, name in (('clEnqueueReadImage', 'ptr'), ('clEnqueueReadBufferRect', 'ptr')):
-            ptr = next(a for a in self.capture[command].arguments if a.name == name)
-            self.assertEqual(ptr.kind, ArgumentKind.POINTER)
+            self.assertEqual(ptr.type, 'SvmOrHostPointerArgument', command)
+        wrapper = wrapper_capture(self.registry.command('clEnqueueReadBufferRect'),
+                                  self.capture['clEnqueueReadBufferRect'])
+        self.assertIn('LocateAddress(command.m_ptr, ptr, 0);', wrapper.before_call)
+        wrapper = wrapper_capture(self.registry.command('clEnqueueWriteBufferRect'),
+                                  self.capture['clEnqueueWriteBufferRect'])
+        self.assertIn('const HostBytes ptr_bytes = ptr != nullptr ? CountHostBytes([&] { return '
+                      'host_origin != nullptr && region != nullptr ? HostRectBytes(host_origin, '
+                      'region, host_row_pitch, host_slice_pitch) : 0; }) : HostBytes{};',
+                      wrapper.before_call)
+        self.assertIn('LocateAddress(command.m_ptr, ptr, ptr_bytes.Count);', wrapper.before_call)
+        # What a map returns is an address of the application.
         self.assertEqual(self.capture['clEnqueueMapImage'].return_value.kind,
                          ArgumentKind.POINTER)
         for command in ('clEnqueueReadImage', 'clEnqueueWriteImage', 'clEnqueueMapImage',

@@ -38,4 +38,12 @@ void EncoderLayer::Post(BlockingCallReturnedCommand& command) {
   m_Manager.RecordCommand(command, new BlockingCallReturnedCommandSerializer(command));
 }
 
+void EncoderLayer::Post(UsmMemoryUpdateCommand& command) {
+  m_Manager.RecordCommand(command, new UsmMemoryUpdateCommandSerializer(command));
+}
+
+void EncoderLayer::Post(UsmWriterEventCommand& command) {
+  m_Manager.RecordCommand(command, new UsmWriterEventCommandSerializer(command));
+}
+
 } // namespace gits::opencl

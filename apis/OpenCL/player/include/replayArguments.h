@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 // What the runners pass to the driver for the arguments of a command, and what they take
 // from what the driver wrote. An object of the stream has the handle of the object that
@@ -127,11 +128,22 @@ inline const void* InputPointer(KernelArgValueArgument& arg) {
   return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
 }
 
-// The address in the shared virtual memory of the replay at the offset of the recorded one in
-// the memory of the stream. An address in no memory clSVMAlloc allocated in the stream is
-// passed as recorded, with a warning: the driver refuses it as it did when it was recorded,
-// unless the address is in memory that GITS does not record.
+// The address in an allocation of the replay at the offset of the recorded one in the allocation
+// of the stream, shared virtual memory or unified shared memory (see svmService.h). An address
+// in no such allocation of the stream is passed as recorded, with a warning: the driver refuses
+// it as it did when it was recorded, unless the address is in memory that GITS does not record.
 void* SvmAddress(uint64_t recorded);
+
+// Translates the addresses in the `size` bytes at `data`, which `command` writes to `destination`
+// (see SvmService::TranslateAddresses), and logs how many words changed: a word is taken for an
+// address by its value alone. OpenCL.Player.TranslateStoredSvmAddresses turns it off.
+void TranslateAddresses(const char* command, uint8_t* data, size_t size, const void* destination);
+
+inline void TranslateAddresses(const char* command,
+                               std::vector<uint8_t>& data,
+                               const void* destination) {
+  TranslateAddresses(command, data.data(), data.size(), destination);
+}
 
 inline void* InputPointer(const SvmPointerArgument& arg) {
   return SvmAddress(arg.Value);
@@ -140,7 +152,13 @@ inline void* InputPointer(const SvmPointerArgument& arg) {
 // Each address as SvmAddress gives it.
 const void** InputPointer(SvmPointerArrayArgument& arg);
 
-// An address in shared virtual memory as SvmAddress gives it. One in the memory of the host is
+// The address at the same offset in the allocation of the replay, without a warning for an
+// address in no allocation of the stream: that is in no allocation of the replay either, and
+// the command gets memory of the player, which is in none, rather than the recorded address,
+// which may be in one.
+void* InputPointer(AddressArgument& arg);
+
+// An address in an allocation as SvmAddress gives it. One in the memory of the host is
 // the bytes the stream holds of it, as memory of the player.
 inline void* InputPointer(SvmOrHostPointerArgument& arg) {
   if (!arg.InHostMemory) {
@@ -413,6 +431,15 @@ void WaitForEventStatus(const HandleArgument<cl_event>& event,
                         cl_event_info name,
                         const InfoQueryArgument& recordedValue,
                         cl_int recordedResult);
+
+// Before a query of CL_PROFILING_COMMAND_END or CL_PROFILING_COMMAND_COMPLETE of `event` that
+// succeeded when it was recorded (`recordedResult`), waits until the event of the replay is
+// complete, as WaitForEventStatus does for CL_COMPLETE: the driver tells the end of a command
+// once the command completed, and the application relied on that. The query is a point at
+// which the application waited.
+void WaitForEventEnd(const HandleArgument<cl_event>& event,
+                     cl_profiling_info name,
+                     cl_int recordedResult);
 
 // Reports a build, compilation or link of `program` that returned `replayed` where the
 // recording has `recorded`, with the build log the driver has for each device of the program

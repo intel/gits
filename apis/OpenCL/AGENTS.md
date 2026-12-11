@@ -56,6 +56,13 @@ again. The layout of the commands in a stream may still change.
   (`QUEUE_WAITS`); the player waits there for a marker it enqueued at the call. A call of a
   command that is not enabled is recorded as an `UnsupportedCommand` with a warning once per
   name. Do not drop such a call from the stream, and do not record guessed arguments for it.
+- What the host wrote to host or shared memory of unified shared memory is recorded as a
+  `UsmMemoryUpdateCommand` before the key of the command that reads it (`USM_CAPTURE_POINTS`).
+  A command that reads such memory needs a capture point. The recorder does not change the
+  protection of memory the driver allocated, and does not wait for queues the application did
+  not wait for. An update the player waits for commands before names their events, which GITS
+  holds in both the recorder and the player (`UsmWriterEventCommand`); the application may
+  release its events and queues before the update, so never name those.
 - The wrapper of an enabled command copies what the command reads before it calls the driver
   and what the command wrote after the driver returned. It captures the output of a failed
   command only where the OpenCL specification defines it: the error code and the returned

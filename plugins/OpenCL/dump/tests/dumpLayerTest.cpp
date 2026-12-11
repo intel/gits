@@ -964,6 +964,32 @@ void TestHostMemoryRelease() {
   g_QueriesUntilComplete = 2;
   layer.Post(read);
   Check("a blocking read waits", Lines(fixture.path).size() == 6);
+  fixture.Launch(Kernel(0), 700);
+  launchEnd = g_LastMarker;
+  ReleaseObject(fixture, 0, 10);
+  g_Events[launchEnd] = CL_COMPLETE;
+  uint8_t usm[2] = {};
+  clEnqueueMemcpyINTELCommand copy(1, Queue(), CL_FALSE, &usm[0], &usm[1], 1, 0, nullptr);
+  copy.m_Return.Value = CL_SUCCESS;
+  layer.Post(copy);
+  Check("a copy of unified shared memory that does not block does not wait",
+        Lines(fixture.path).size() == 6);
+  copy.m_blocking.Value = CL_TRUE;
+  g_QueriesUntilComplete = 2;
+  layer.Post(copy);
+  Check("a blocking copy of unified shared memory waits", Lines(fixture.path).size() == 7);
+  fixture.Launch(Kernel(0), 800);
+  launchEnd = g_LastMarker;
+  ReleaseObject(fixture, 0, 10);
+  g_Events[launchEnd] = CL_COMPLETE;
+  clMemBlockingFreeINTELCommand blockingFree(1, nullptr, &usm[0]);
+  blockingFree.m_Return.Value = CL_INVALID_VALUE;
+  layer.Post(blockingFree);
+  Check("a blocking free that failed does not wait", Lines(fixture.path).size() == 7);
+  blockingFree.m_Return.Value = CL_SUCCESS;
+  g_QueriesUntilComplete = 2;
+  layer.Post(blockingFree);
+  Check("a blocking free waits", Lines(fixture.path).size() == 8);
   Check("nothing is left", fixture.layer->Drain(std::chrono::milliseconds(0)) == 0 &&
                                g_Events.empty() && g_Objects[Mem(0)].References == 1);
 }
@@ -1108,20 +1134,27 @@ void TestArgumentsOfKernels() {
   Check("shared virtual memory takes the place of an object argument",
         Lines(fixture.path).size() == 6);
   fixture.SetObject(Kernel(0), 1, Mem(1), 11);
+  clSetKernelArgMemPointerINTELCommand usm(1, Kernel(0), 1, nullptr);
+  usm.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(usm);
+  fixture.Launch(Kernel(0), 13);
+  Check("unified shared memory takes the place of an object argument",
+        Lines(fixture.path).size() == 7);
+  fixture.SetObject(Kernel(0), 1, Mem(1), 11);
 
   clCreateKernelCommand created(1, nullptr, "add");
   created.m_Return.Value = Kernel(1);
   fixture.layer->Post(created);
   fixture.Launch(Kernel(1), 10);
   Check("a new kernel at the address of an old one has no arguments",
-        Lines(fixture.path).size() == 6);
+        Lines(fixture.path).size() == 7);
 
   g_Objects.erase(Mem(0));
   fixture.Launch(Kernel(0), 11);
   const auto lines = Lines(fixture.path);
   Check("an object the driver cannot read is an entry with the error",
-        lines.size() == 8 && Has(lines[6], "Error: " + std::to_string(CL_INVALID_MEM_OBJECT)) &&
-            !Has(lines[6], "Hash"));
+        lines.size() == 9 && Has(lines[7], "Error: " + std::to_string(CL_INVALID_MEM_OBJECT)) &&
+            !Has(lines[7], "Hash"));
 }
 
 void TestImageArgument() {
@@ -1151,6 +1184,7 @@ void TestReads() {
     Fixture fixture("reads_recorder.yml", config, false);
     clEnqueueReadBufferCommand read(1, Queue(), Mem(0), CL_TRUE, 2, 4,
                                     const_cast<uint8_t*>(bytes.data()), 0, nullptr);
+    read.m_ptr.InHostMemory = true;
     read.m_Key = 40;
     read.m_buffer.Key = 12;
     read.m_Return.Value = CL_SUCCESS;
@@ -1164,19 +1198,29 @@ void TestReads() {
 
     clEnqueueReadBufferCommand nonBlocking(1, Queue(), Mem(0), CL_FALSE, 0, 4,
                                            const_cast<uint8_t*>(bytes.data()), 0, nullptr);
+    nonBlocking.m_ptr.InHostMemory = true;
     nonBlocking.m_Return.Value = CL_SUCCESS;
     fixture.layer->Post(nonBlocking);
     clEnqueueReadBufferCommand failed(1, Queue(), Mem(0), CL_TRUE, 0, 4,
                                       const_cast<uint8_t*>(bytes.data()), 0, nullptr);
+    failed.m_ptr.InHostMemory = true;
     failed.m_Return.Value = CL_INVALID_VALUE;
     fixture.layer->Post(failed);
     Check("a read that does not block or failed is not recorded", Lines(fixture.path).size() == 1);
+
+    clEnqueueReadBufferCommand intoAllocation(1, Queue(), Mem(0), CL_TRUE, 0, 4,
+                                              const_cast<uint8_t*>(bytes.data()), 0, nullptr);
+    intoAllocation.m_Return.Value = CL_SUCCESS;
+    fixture.layer->Post(intoAllocation);
+    Check("a read into an allocation the stream holds by address is not recorded",
+          Lines(fixture.path).size() == 1);
   }
 
   {
     Fixture fixture("reads_player.yml", config, true);
     clEnqueueReadBufferCommand read(1, Queue(), Mem(0), CL_TRUE, 0, 4, nullptr, 0, nullptr);
     read.m_ptr.Value = 0x1234;
+    read.m_ptr.InHostMemory = true;
     read.m_Key = 41;
     read.m_Return.Value = CL_SUCCESS;
     fixture.layer->Post(read);
@@ -1201,6 +1245,7 @@ void TestReads() {
     for (std::vector<uint8_t>* memory : {&first, &second}) {
       clEnqueueReadBufferRectCommand read(1, Queue(), Mem(0), CL_TRUE, bufferOrigin, hostOrigin,
                                           region, 0, 0, 4, 0, memory->data(), 0, nullptr);
+      read.m_ptr.InHostMemory = true;
       read.m_Return.Value = CL_SUCCESS;
       fixture.layer->Post(read);
     }

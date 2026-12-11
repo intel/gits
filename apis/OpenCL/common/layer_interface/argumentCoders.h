@@ -169,34 +169,6 @@ void Decode(const char* src, uint64_t& offset, ArrayArgument<T>& arg) {
   DecodeElements(src, offset, arg.Data, count);
 }
 
-// ImageHostMemoryArgument, HostRegionArgument: as the array of bytes each is. The overloads
-// are needed: the templates for any argument, which copy the bytes of the object, match them
-// exactly, and those for an array only through its base class.
-
-inline uint64_t GetSize(const ImageHostMemoryArgument& arg) {
-  return GetSize(static_cast<const ArrayArgument<uint8_t>&>(arg));
-}
-
-inline void Encode(char* dest, uint64_t& offset, const ImageHostMemoryArgument& arg) {
-  Encode(dest, offset, static_cast<const ArrayArgument<uint8_t>&>(arg));
-}
-
-inline void Decode(const char* src, uint64_t& offset, ImageHostMemoryArgument& arg) {
-  Decode(src, offset, static_cast<ArrayArgument<uint8_t>&>(arg));
-}
-
-inline uint64_t GetSize(const HostRegionArgument& arg) {
-  return GetSize(static_cast<const ArrayArgument<uint8_t>&>(arg));
-}
-
-inline void Encode(char* dest, uint64_t& offset, const HostRegionArgument& arg) {
-  Encode(dest, offset, static_cast<const ArrayArgument<uint8_t>&>(arg));
-}
-
-inline void Decode(const char* src, uint64_t& offset, HostRegionArgument& arg) {
-  Decode(src, offset, static_cast<ArrayArgument<uint8_t>&>(arg));
-}
-
 // HandleArrayArgument: the count, then the keys.
 
 template <typename T>

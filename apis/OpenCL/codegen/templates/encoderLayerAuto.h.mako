@@ -36,6 +36,8 @@ public:
 % endfor
   void Post(UnsupportedCommand& command) override;
   void Post(BlockingCallReturnedCommand& command) override;
+  void Post(UsmMemoryUpdateCommand& command) override;
+  void Post(UsmWriterEventCommand& command) override;
 
 private:
   CaptureManager& m_Manager;

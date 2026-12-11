@@ -27,9 +27,10 @@ ${AUTO_GENERATED_HEADER}
 // among the arguments their keys (see handleArgumentUpdaters.h), and passes the command to
 // the layers of the capture manager, the last of which writes it to the stream. Before it
 // copies memory of the host, it checks that the memory is not that of a device (see
-// hostMemoryCheck.h). The wrapper of any other command records a marker with the name of
-// the command (see unsupportedCommand.h), unless a stream cannot do without the command
-// (REFUSED_USM_COMMANDS in codegen/generator_recorder.py).
+// hostMemoryCheck.h). Before a command through which a device may read or write host or shared
+// memory of unified shared memory, it records what the host wrote to that memory (see
+// usmMemoryCapture.h). The wrapper of any other command records a marker with the name of the
+// command (see unsupportedCommand.h).
 //
 // The table at the end checks each wrapper against the declaration of its command in the
 // Khronos headers or in clSupplementaryAuto.h, all of which clTypes.h includes.
@@ -45,6 +46,7 @@ ${AUTO_GENERATED_HEADER}
 #include "includeDirectories.h"
 #include "programBinaryCapture.h"
 #include "unsupportedCommand.h"
+#include "usmMemoryCapture.h"
 
 #include <windows.h>
 
@@ -72,6 +74,9 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
 % if cmd.enabled:
 <% capture = captures[cmd.name] %>\
     CaptureManager& manager = CaptureManager::Get();
+% for line in capture.before_key:
+    ${line}
+% endfor
 % if capture.key_after_call:
     ${cmd.name}Command command(${capture.constructor_arguments});
 % else:
@@ -130,9 +135,6 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
     return command.m_Return.Value;
 % endif
 % else:
-% if cmd.name in refused:
-    RefuseUsmCommand("${cmd.name}");
-% endif
     const uint64_t key = CaptureManager::Get().CreateCommandKey();
 % if cmd.return_value.type == 'void':
     realFunction(${param_names(cmd)});

@@ -10,6 +10,7 @@
 
 #include "buildOptions.h"
 #include "clDispatchAuto.h"
+#include "configurator.h"
 #include "contextProperties.h"
 #include "log.h"
 #include "playerManager.h"
@@ -314,12 +315,40 @@ void* SvmAddress(uint64_t recorded) {
   const std::lock_guard lock(warnedMutex);
   if (warned.insert(recorded).second) {
     LOG_WARNING << "The address " << reinterpret_cast<void*>(recorded)
-                << " is in no shared virtual memory that clSVMAlloc allocated in the stream and "
-                   "is passed as recorded (logged once per address). GITS does not record "
-                   "fine-grained shared virtual memory or memory of the host that a device "
-                   "shares.";
+                << " is in no shared virtual memory that clSVMAlloc allocated in the stream, nor "
+                   "in unified shared memory that clDeviceMemAllocINTEL, clHostMemAllocINTEL or "
+                   "clSharedMemAllocINTEL allocated, and is passed as recorded (logged once per "
+                   "address). GITS does not record fine-grained shared virtual memory, or "
+                   "memory of the host that a device shares.";
   }
   return reinterpret_cast<void*>(recorded);
+}
+
+void TranslateAddresses(const char* command, uint8_t* data, size_t size, const void* destination) {
+  if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
+    static std::once_flag informed;
+    std::call_once(informed, [] {
+      LOG_INFO << "OpenCL.Player.TranslateStoredSvmAddresses is false: the player writes data "
+                  "to shared virtual memory and to unified shared memory as recorded, so "
+                  "kernels that follow addresses stored in it read memory at the addresses of "
+                  "the recording.";
+    });
+    return;
+  }
+  const size_t translated = SvmService::Get().TranslateAddresses(data, size, destination);
+  if (translated == 0) {
+    return;
+  }
+  static std::once_flag informed;
+  std::call_once(informed, [] {
+    LOG_INFO << "The player replaces each 8-byte word of data it writes to shared virtual "
+                "memory or unified shared memory that is an address in such memory of the "
+                "stream by the address in the replay, also a number that has the bytes of "
+                "such an address. The debug log counts the words of each command.";
+  });
+  LOG_DEBUG << command << ": " << translated << " words of the data written to " << destination
+            << " were taken for addresses in shared virtual or unified shared memory of the "
+               "stream.";
 }
 
 const void** InputPointer(SvmPointerArrayArgument& arg) {
@@ -332,6 +361,15 @@ const void** InputPointer(SvmPointerArrayArgument& arg) {
   }
   return const_cast<const void**>(arg.Replayed.empty() ? detail::EmptyArray<void*>()
                                                        : arg.Replayed.data());
+}
+
+void* InputPointer(AddressArgument& arg) {
+  static uint8_t notAllocated{};
+  void* replayed = arg.Value != 0 ? SvmService::Get().Find(arg.Value) : nullptr;
+  if (replayed == nullptr && arg.Value != 0) {
+    replayed = &notAllocated;
+  }
+  return replayed;
 }
 
 void ObjectReleased(GITSKey key) {
@@ -411,18 +449,16 @@ const char* InputPointer(BuildOptionsArgument& arg) {
   return arg.Replayed->c_str();
 }
 
-void WaitForEventStatus(const HandleArgument<cl_event>& event,
-                        cl_event_info name,
-                        const InfoQueryArgument& recordedValue,
-                        cl_int recordedResult) {
-  if (name != CL_EVENT_COMMAND_EXECUTION_STATUS || recordedResult != CL_SUCCESS ||
-      !recordedValue.HasValue || recordedValue.Data.size() < sizeof(cl_int)) {
-    return;
-  }
-  cl_int recorded = CL_COMPLETE;
-  std::memcpy(&recorded, recordedValue.Data.data(), sizeof(recorded));
-  // The status goes down from CL_QUEUED to CL_COMPLETE; an error is negative and ends an event.
-  const cl_int target = std::max<cl_int>(recorded, CL_COMPLETE);
+namespace {
+
+// Waits until `event` has the status `target`, or a later one, for at most EVENT_STATUS_TIMEOUT,
+// before the query `command`, which found `found` when the stream was recorded. Returns the
+// status of the replay, or nothing if the driver does not report it, in which case the query
+// fails in the same way, or if the event did not get there, which is reported as an error.
+std::optional<cl_int> WaitForStatus(const char* command,
+                                    const HandleArgument<cl_event>& event,
+                                    cl_int target,
+                                    const std::string& found) {
   const auto getEventInfo = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire);
   // A driver need not start a command that was enqueued without blocking before its queue is
   // flushed. A user event has no queue.
@@ -437,30 +473,72 @@ void WaitForEventStatus(const HandleArgument<cl_event>& event,
   for (;;) {
     if (getEventInfo(event.Value, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status,
                      nullptr) != CL_SUCCESS) {
-      // The query after the wait fails in the same way.
-      return;
+      return std::nullopt;
     }
     if (status <= target) {
-      break;
+      return status;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
-      LOG_ERROR << "clGetEventInfo: the event O" << event.Key << " has the status " << status
+      LOG_ERROR << command << ": the event O" << event.Key << " has the status " << status
                 << " after " << EVENT_STATUS_TIMEOUT.count()
-                << " seconds in the replay, but the application found the status " << recorded
+                << " seconds in the replay, but the application found " << found
                 << " when the stream was recorded. The commands after it may use results "
                    "that are not complete.";
-      return;
+      return std::nullopt;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  if ((status < 0 || recorded < 0) && status != recorded) {
-    LOG_ERROR << "clGetEventInfo: the event O" << event.Key << " ended with the status " << status
+}
+
+} // namespace
+
+void WaitForEventStatus(const HandleArgument<cl_event>& event,
+                        cl_event_info name,
+                        const InfoQueryArgument& recordedValue,
+                        cl_int recordedResult) {
+  if (name != CL_EVENT_COMMAND_EXECUTION_STATUS || recordedResult != CL_SUCCESS ||
+      !recordedValue.HasValue || recordedValue.Data.size() < sizeof(cl_int)) {
+    return;
+  }
+  cl_int recorded = CL_COMPLETE;
+  std::memcpy(&recorded, recordedValue.Data.data(), sizeof(recorded));
+  // The status goes down from CL_QUEUED to CL_COMPLETE; an error is negative and ends an event.
+  const auto status =
+      WaitForStatus("clGetEventInfo", event, std::max<cl_int>(recorded, CL_COMPLETE),
+                    "the status " + std::to_string(recorded));
+  if (!status) {
+    return;
+  }
+  if ((*status < 0 || recorded < 0) && *status != recorded) {
+    LOG_ERROR << "clGetEventInfo: the event O" << event.Key << " ended with the status " << *status
               << " in the replay, but the application found the status " << recorded
               << " when the stream was recorded.";
   }
-  if (status == CL_COMPLETE && recorded == CL_COMPLETE) {
+  if (*status == CL_COMPLETE && recorded == CL_COMPLETE) {
     PlayerManager::Get().GetHostMemoryService().Waited();
   }
+}
+
+void WaitForEventEnd(const HandleArgument<cl_event>& event,
+                     cl_profiling_info name,
+                     cl_int recordedResult) {
+  if ((name != CL_PROFILING_COMMAND_END && name != CL_PROFILING_COMMAND_COMPLETE) ||
+      recordedResult != CL_SUCCESS) {
+    return;
+  }
+  const auto status =
+      WaitForStatus("clGetEventProfilingInfo", event, CL_COMPLETE, "the end of its command");
+  if (!status) {
+    return;
+  }
+  if (*status != CL_COMPLETE) {
+    LOG_ERROR << "clGetEventProfilingInfo: the event O" << event.Key << " ended with the status "
+              << *status
+              << " in the replay, but the application found the end of its command when the "
+                 "stream was recorded.";
+    return;
+  }
+  PlayerManager::Get().GetHostMemoryService().Waited();
 }
 
 namespace {

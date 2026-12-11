@@ -284,14 +284,6 @@ inline void PrintArgument(FastOStream& stream, const BuildOptionsArgument& argum
   });
 }
 
-inline void PrintArgument(FastOStream& stream, const ImageHostMemoryArgument& argument) {
-  PrintArgument(stream, static_cast<const ArrayArgument<uint8_t>&>(argument));
-}
-
-inline void PrintArgument(FastOStream& stream, const HostRegionArgument& argument) {
-  PrintArgument(stream, static_cast<const ArrayArgument<uint8_t>&>(argument));
-}
-
 inline void PrintArgument(FastOStream& stream, const ImageFormatArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

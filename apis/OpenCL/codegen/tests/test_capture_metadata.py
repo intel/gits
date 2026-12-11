@@ -110,6 +110,9 @@ class PointerEntriesTest(MetadataTestCase):
                                                             argument='PropertiesArgument'))
         self.check('clEnqueueWriteBuffer', 'ptr', pointer(IN, LengthSourceKind.FIXED_COUNT,
                                                           count=3))
+        self.check('clEnqueueWriteBuffer', 'ptr',
+                   pointer(IN, LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument',
+                           bytes_read='size'))
 
     def test_unknown_command_or_parameter_is_rejected(self):
         with self.assertRaisesRegex(PointerMetadataError, 'clDoesNotExist is not a command'):
@@ -171,7 +174,13 @@ class PointerEntriesTest(MetadataTestCase):
                 pointer(IN, LengthSourceKind.CUSTOM, argument='TextArgument',
                         captured_with=('length',)),
                 pointer(IN, LengthSourceKind.CUSTOM, argument='TextArgument',
-                        consumes=('size',))):
+                        consumes=('size',)),
+                pointer(IN, LengthSourceKind.CUSTOM, argument='TextArgument',
+                        bytes_read='size'),
+                pointer(IN, LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument',
+                        captured_with=('size',), bytes_read='size'),
+                pointer(IN, LengthSourceKind.SIBLING_PARAM, length_param='size',
+                        bytes_read='size')):
             with self.assertRaises(PointerMetadataError, msg=metadata):
                 self.check('clEnqueueWriteBuffer', 'ptr', metadata)
 

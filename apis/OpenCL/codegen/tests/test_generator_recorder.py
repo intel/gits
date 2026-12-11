@@ -11,14 +11,22 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from registry_fixture import CUSTOM_WRAPPER_COMMANDS
-from test_generator_layer_interface import LayerInterfaceTestCase
+from registry_fixture import CUSTOM_WRAPPER_COMMANDS, capture_test_commands
+from test_generator_layer_interface import (
+    IN,
+    INFO_QUERIES,
+    POINTER_PARAMS,
+    ROLES,
+    LayerInterfaceTestCase,
+    pointer,
+)
 
 from generator_helpers import blocking_param
 from generator_recorder import generate_recorder_files, wrapper_capture
 from handle_metadata import HandleRole
 from info_query_metadata import InfoValue, InfoValueKind
 from intermediates import Parameter
+from pointer_metadata import LengthSourceKind
 
 
 class WrapperCaptureTest(LayerInterfaceTestCase):
@@ -43,6 +51,37 @@ class WrapperCaptureTest(LayerInterfaceTestCase):
             'CheckHostMemory("clEnqueueWriteBuffer", "ptr", command_queue, '
             '(buffer != nullptr) ? ptr : nullptr)',))
         self.assertEqual(self.wrapper('clGetContextInfo').host_memory_checks, ())
+
+    def svm_or_host_write(self, bytes_read: str | None):
+        metadata = pointer(IN, LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument',
+                           bytes_read=bytes_read)
+        capture = capture_test_commands(
+            self.registry, self.selection,
+            pointer_params={**POINTER_PARAMS, ('clEnqueueWriteBuffer', 'ptr'): metadata},
+            roles=ROLES, info_queries=INFO_QUERIES)
+        return self.registry.command('clEnqueueWriteBuffer'), capture['clEnqueueWriteBuffer']
+
+    def test_memory_that_may_be_an_allocation_is_located_before_the_call(self):
+        wrapper = wrapper_capture(*self.svm_or_host_write('size'))
+        self.assertIn('LocateAddress(command.m_ptr, ptr, size);', wrapper.before_call)
+        self.assertEqual(wrapper.host_memory_checks, (
+            'CheckHostMemory("clEnqueueWriteBuffer", "ptr", command_queue, ptr)',))
+        wrapper = wrapper_capture(*self.svm_or_host_write('0'))
+        self.assertIn('LocateAddress(command.m_ptr, ptr, 0);', wrapper.before_call)
+        self.assertEqual(wrapper.host_memory_checks, ())
+        # Bytes counted from other arguments, which may be invalid, only for an address, and
+        # without throwing; a call the driver took although they could not be counted is
+        # refused right after it.
+        wrapper = wrapper_capture(*self.svm_or_host_write('Bytes(size, 2)'))
+        located = wrapper.before_call.index('const HostBytes ptr_bytes = ptr != nullptr ? '
+                                            'CountHostBytes([&] { return Bytes(size, 2); }) : '
+                                            'HostBytes{};')
+        self.assertEqual(wrapper.before_call[located + 1],
+                         'LocateAddress(command.m_ptr, ptr, ptr_bytes.Count);')
+        self.assertEqual(wrapper.after_call[0], 'RefuseUncountedHostBytes("clEnqueueWriteBuffer", '
+                         '"ptr", ptr_bytes, command.m_Return.Value == CL_SUCCESS);')
+        with self.assertRaisesRegex(ValueError, 'clEnqueueWriteBuffer: .* \\(bytes_read\\)'):
+            wrapper_capture(*self.svm_or_host_write(None))
 
     def test_command_that_reads_memory_of_the_host_needs_an_object_with_a_context(self):
         command = self.registry.command('clEnqueueWriteBuffer')
@@ -193,7 +232,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
         generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
                                 cls.custom_wrappers, frozenset({'clUnloadCompiler'}),
-                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, frozenset())
+                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, {})
         cls.files = {path.name: path.read_text()
                      for path in Path(cls.directory.name).rglob('*Auto.*')}
         cls.enabled = [c.name for c in cls.commands if c.enabled]
@@ -330,16 +369,18 @@ num_events_in_wait_list, event_wait_list, event);
                           f'  m_Manager.RecordCommand(command, new {name}CommandSerializer('
                           f'command));\n'
                           f'}}\n', source)
-        # And the marker of a command that is not enabled, and that of where a blocking call
-        # returned.
-        for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand'):
+        # And the marker of a command that is not enabled, that of where a blocking call
+        # returned, what the host wrote to unified shared memory, and the events of the commands
+        # that may write it.
+        for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand',
+                       'UsmMemoryUpdateCommand', 'UsmWriterEventCommand'):
             self.assertIn(f'  void Post({marker}& command) override;\n', header)
             self.assertIn(f'void EncoderLayer::Post({marker}& command) {{\n'
                           f'  m_Manager.RecordCommand(command, '
                           f'new {marker}Serializer(command));\n'
                           f'}}\n', source)
-        self.assertEqual(header.count('void Post('), len(self.enabled) + 2)
-        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled) + 2)
+        self.assertEqual(header.count('void Post('), len(self.enabled) + 4)
+        self.assertEqual(source.count('void EncoderLayer::Post('), len(self.enabled) + 4)
 
     def test_hand_written_wrapper_that_records_needs_its_command_enabled(self):
         with tempfile.TemporaryDirectory() as directory:

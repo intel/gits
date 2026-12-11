@@ -21,6 +21,10 @@ enum class CommandId {
   ID_META_UNSUPPORTED_COMMAND = ${f'0x{id_meta_unsupported_command:X}'},
   // Where a blocking call of an enqueue returned (see commandsCustom.h).
   ID_META_BLOCKING_CALL_RETURNED = ${f'0x{id_meta_blocking_call_returned:X}'},
+  // What the host wrote to host or shared USM (see commandsCustom.h).
+  ID_META_USM_MEMORY_UPDATE = ${f'0x{id_meta_usm_memory_update:X}'},
+  // An event of a command that may write host or shared USM (see commandsCustom.h).
+  ID_META_USM_WRITER_EVENT = ${f'0x{id_meta_usm_writer_event:X}'},
 
   // ID_META_BEGIN + 0x500
   ID_CL_BEGIN = ${f'0x{id_cl_begin:X}'},

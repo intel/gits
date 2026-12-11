@@ -47,6 +47,8 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
                            'command returned.',
     'clEnqueueWriteBuffer': 'A non-blocking write reads the memory after the command '
                             'returned.',
+    'clEnqueueFillBuffer': 'The addresses a pattern holds are those of the replay in a buffer '
+                           'that uses shared virtual or unified shared memory.',
     'clEnqueueReadImage': 'The stream holds the address the application read to and not '
                           'what it read; a non-blocking read fills the memory after the '
                           'command returned, and the size of the memory is that of the region '
@@ -87,6 +89,21 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
                            'of the replay in the memory it fills.',
     'clEnqueueSVMMemcpy': 'A non-blocking copy reads or fills the memory of the host after the '
                           'command returned.',
+    'clDeviceMemAllocINTEL': 'The commands after it take addresses in the memory of the stream, '
+                             'in place of which they are given those in the memory the driver '
+                             'allocated.',
+    'clHostMemAllocINTEL': 'As clDeviceMemAllocINTEL, and the memory is zeroed, as the recorder '
+                           'zeroed it.',
+    'clSharedMemAllocINTEL': 'As clDeviceMemAllocINTEL, and the memory is zeroed, as the '
+                             'recorder zeroed it.',
+    'clMemFreeINTEL': 'The addresses in the memory are no longer given to the commands after '
+                      'it.',
+    'clMemBlockingFreeINTEL': 'The addresses in the memory are no longer given to the commands '
+                              'after it.',
+    'clEnqueueMemFillINTEL': 'The addresses in unified shared memory a pattern holds are those '
+                             'of the replay in the memory it fills.',
+    'clEnqueueMemcpyINTEL': 'A non-blocking copy reads or fills the memory of the host after '
+                            'the command returned.',
 }
 
 # Commands the player cannot give to a driver yet, with the reason for each. Their runners
@@ -110,10 +127,12 @@ COMMANDS_WITHOUT_CALLBACK: dict[str, str] = {
 # Queries of the status of commands, with the statement that waits before the query until the
 # replay reached the status the query found when it was recorded. The application relied on
 # that status, as it relies on a wait: it may write to the region of a non-blocking map once
-# the map completed.
+# the map completed. The driver tells the end of a command once the command completed.
 WAITING_QUERIES: dict[str, str] = {
     'clGetEventInfo': 'WaitForEventStatus(command.m_event, command.m_param_name.Value, '
                       'command.m_param_value, command.m_Return.Value);',
+    'clGetEventProfilingInfo': 'WaitForEventEnd(command.m_event, command.m_param_name.Value, '
+                               'command.m_Return.Value);',
 }
 
 # Commands that build a program, with the parameter that holds the program and the one that

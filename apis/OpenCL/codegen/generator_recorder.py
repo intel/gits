@@ -10,6 +10,7 @@
 # of applications to, one per intercepted command, and the layer that writes the commands
 # to the stream.
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,6 +64,20 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     # the recorder copies.
     'clCreateBuffer',
     'clCreateBufferWithProperties',
+    # The recorder keeps unified shared memory as it keeps shared virtual memory, and compares
+    # host and shared memory with what it last knew of it (see usmMemoryService.h). The blocking
+    # free takes its place in the stream where it returned: it waits for the commands that use
+    # the memory, which may wait for a command of another thread.
+    'clDeviceMemAllocINTEL',
+    'clHostMemAllocINTEL',
+    'clSharedMemAllocINTEL',
+    'clMemFreeINTEL',
+    'clMemBlockingFreeINTEL',
+    # As clEnqueueSVMMemcpy.
+    'clEnqueueMemcpyINTEL',
+    # The driver calls a callback of the recorder, which copies the unified shared memory a
+    # device wrote before it calls the application's callback (FollowsUsmEventCallbacks).
+    'clSetEventCallback',
 })
 
 # Those of them whose wrappers record the command with its arguments. The command class
@@ -71,7 +86,9 @@ CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
     'clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform',
     'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject', 'clEnqueueMapImage',
     'clEnqueueWriteImage', 'clSVMAlloc', 'clSVMFree', 'clEnqueueSVMFree', 'clEnqueueSVMMap',
-    'clEnqueueSVMUnmap', 'clEnqueueSVMMemcpy', 'clCreateBuffer', 'clCreateBufferWithProperties'})
+    'clEnqueueSVMUnmap', 'clEnqueueSVMMemcpy', 'clCreateBuffer', 'clCreateBufferWithProperties',
+    'clDeviceMemAllocINTEL', 'clHostMemAllocINTEL', 'clSharedMemAllocINTEL', 'clMemFreeINTEL',
+    'clMemBlockingFreeINTEL', 'clEnqueueMemcpyINTEL', 'clSetEventCallback'})
 
 # Commands that wait in the calling thread until the commands their queue got before the call
 # completed. Such a command takes its place at the call, where it divides the commands of its
@@ -85,14 +102,16 @@ QUEUE_WAITS: frozenset[str] = frozenset({'clFinish'})
 # event. The stream holds such a command where it returned, after what other threads did
 # while it waited: the player executes the stream in order and would otherwise wait for a
 # command it has not reached. The player also waits at a query of the status of an event
-# until the event has the status the query found (WAITING_QUERIES in generator_player.py).
+# until the event has the status the query found, and at one of the end of its command until
+# the command completed (WAITING_QUERIES in generator_player.py).
 #
 # A blocking call of an enqueue (see blocking_param) waits as well, but its command takes its
 # place at the call, in the order in which its queue got the commands. After the layers got
 # it, the wrapper records a BlockingCallReturnedCommand where the call returned, at which the
 # player waits for the command it enqueued without blocking (see commandsCustom.h). The
 # wrappers written by hand do the same, and so do those of QUEUE_WAITS.
-WAITING_COMMANDS: frozenset[str] = frozenset({'clWaitForEvents', 'clGetEventInfo'})
+WAITING_COMMANDS: frozenset[str] = frozenset({'clWaitForEvents', 'clGetEventInfo',
+                                              'clGetEventProfilingInfo'})
 
 # Commands that build a program again, which may change the binaries a query of it returns
 # (PROGRAM_BINARY_QUERIES), with the statement before the call, while which queries are not
@@ -117,14 +136,32 @@ PROGRAM_BINARY_QUERIES: dict[str, tuple[str, str]] = {
         'param_value_size, param_value);'),
 }
 
-# Commands that are not enabled for capture and that a stream recorded by name only would not
-# replay: the application relies on what they allocate or write. The wrapper refuses them
-# before the call (RefuseUsmCommand in hostMemoryCheck.h). Remove a command once it is enabled.
-REFUSED_USM_COMMANDS: frozenset[str] = frozenset({
-    'clHostMemAllocINTEL', 'clDeviceMemAllocINTEL', 'clSharedMemAllocINTEL', 'clMemFreeINTEL',
-    'clMemBlockingFreeINTEL', 'clSetKernelArgMemPointerINTEL', 'clEnqueueMemsetINTEL',
-    'clEnqueueMemFillINTEL', 'clEnqueueMemcpyINTEL', 'clEnqueueMigrateMemINTEL',
-    'clEnqueueMemAdviseINTEL'})
+# Commands through which a device may read or write host or shared memory of unified shared
+# memory, which the host writes without a command, or that may move it to a device, with the
+# statement that records what the host wrote to the memory the command reaches before the command
+# (see usmMemoryCapture.h). A driver may protect memory it moved, which the recorder then does not
+# read. It runs before the key of the command is reserved, so that the memory comes before the
+# command in the stream. The wrappers of copies and of buffers, written by hand, do the same.
+USM_CAPTURE_POINTS: dict[str, str] = {
+    'clEnqueueNDRangeKernel': 'CaptureUsmOfKernel(kernel);',
+    'clEnqueueTask': 'CaptureUsmOfKernel(kernel);',
+    'clEnqueueReadBuffer': 'CaptureUsmAt(ptr);',
+    'clEnqueueReadBufferRect': 'CaptureUsmAt(ptr);',
+    'clEnqueueWriteBuffer': 'CaptureUsmAt(ptr);',
+    'clEnqueueWriteBufferRect': 'CaptureUsmAt(ptr);',
+    'clEnqueueFillBuffer': 'CaptureUsmAt(pattern);',
+    'clEnqueueReadImage': 'CaptureUsmAt(ptr);',
+    'clEnqueueSVMMemFill': 'CaptureUsmAt(svm_ptr);',
+    'clEnqueueMemFillINTEL': 'CaptureUsmAt(dst_ptr);',
+    'clEnqueueMemsetINTEL': 'CaptureUsmAt(dst_ptr);',
+    'clEnqueueMigrateMemINTEL': 'CaptureUsmAt(ptr);',
+    'clEnqueueMemAdviseINTEL': 'CaptureUsmAt(ptr);',
+    'clCreateImage': 'CaptureUsmOfMemObject("clCreateImage", flags, host_ptr);',
+    'clCreateImageWithProperties':
+        'CaptureUsmOfMemObject("clCreateImageWithProperties", flags, host_ptr);',
+    'clCreateImage2D': 'CaptureUsmOfMemObject("clCreateImage2D", flags, host_ptr);',
+    'clCreateImage3D': 'CaptureUsmOfMemObject("clCreateImage3D", flags, host_ptr);',
+}
 
 # Commands that give a kernel or a queue an address that a device with fine-grained system
 # shared virtual memory may take for one in memory of the host, which a stream cannot hold, with
@@ -137,22 +174,27 @@ SYSTEM_SVM_CHECKS: dict[str, str] = {
         'CheckKernelExecInfo(kernel, param_name, param_value_size, param_value);',
     'clEnqueueSVMMemFill':
         'CheckSystemSvmPointer("clEnqueueSVMMemFill", command_queue, svm_ptr);',
+    'clSetKernelArgMemPointerINTEL':
+        'CheckSystemSvmPointer("clSetKernelArgMemPointerINTEL", kernel, arg_value);',
+    'clEnqueueMemsetINTEL':
+        'CheckSystemSvmPointer("clEnqueueMemsetINTEL", command_queue, dst_ptr);',
+    'clEnqueueMemFillINTEL':
+        'CheckSystemSvmPointer("clEnqueueMemFillINTEL", command_queue, dst_ptr);',
 }
 
 
-# Arguments that hold bytes the recorder copies from memory of the host, besides arrays of
-# untyped memory. Before the copy the wrapper checks that the memory is not that of a device
-# (CheckHostMemory, which asks the driver in the context of one of HOST_MEMORY_CONTEXT_TYPES),
-# and passes the command to the driver without capturing it if it is.
-HOST_MEMORY_ARGUMENTS: frozenset[str] = frozenset({'HostRegionArgument', 'ImageHostMemoryArgument'})
+# Before the recorder copies memory of the host that a command reads through an untyped
+# pointer (an array, or an SvmOrHostPointerArgument that reads bytes), the wrapper checks that
+# the memory is not that of a device (CheckHostMemory, which asks the driver in the context of
+# one of HOST_MEMORY_CONTEXT_TYPES), and passes the command to the driver without capturing it
+# if it is.
 HOST_MEMORY_CONTEXT_TYPES: tuple[str, ...] = ('cl_command_queue', 'cl_context', 'cl_kernel',
                                               'cl_program')
 
 
 def host_memory_checks(command: Command, capture: CommandCapture) -> list[str]:
     """Calls that check, before the recorder copies them, the memory of the host the enabled
-    `command` reads through untyped pointers (see HOST_MEMORY_ARGUMENTS); each is true if the
-    recorder can copy it.
+    `command` reads through untyped pointers; each is true if the recorder can copy it.
 
     Raises ValueError for a command that reads such memory and takes no object of
     HOST_MEMORY_CONTEXT_TYPES to ask the driver in the context of.
@@ -166,7 +208,7 @@ def host_memory_checks(command: Command, capture: CommandCapture) -> list[str]:
             continue
         if argument.kind == ArgumentKind.ARRAY:
             checked.append((argument.name, metadata.condition))
-        elif argument.kind == ArgumentKind.CUSTOM and metadata.argument in HOST_MEMORY_ARGUMENTS:
+        elif argument.kind == ArgumentKind.CUSTOM and metadata.bytes_read not in (None, '0'):
             checked.append((argument.name, None))
     if not checked:
         return []
@@ -178,6 +220,29 @@ def host_memory_checks(command: Command, capture: CommandCapture) -> list[str]:
     return [f'CheckHostMemory("{command.name}", "{name}", {owner}, '
             f'{name if condition is None else f"({condition}) ? {name} : nullptr"})'
             for name, condition in checked]
+
+
+def located_bytes(command: str, name: str, member: str, bytes_read: str,
+                  succeeded: str | None) -> tuple[list[str], list[str]]:
+    """Return the statements of the wrapper of `command` that copy the bytes of `name` it reads
+    (bytes_read) into `member` before the call, and those that run right after the call.
+
+    An expression that counts the bytes is evaluated only for an address, and its exception is
+    kept (CountHostBytes): the other arguments may be invalid, such as an image whose size does
+    not fit into memory, and the driver reports the error, not the recorder. Nothing is copied
+    then, and if the driver took the arguments (`succeeded`), a stream being recorded stops
+    (RefuseUncountedHostBytes). A name or a number is used as it is.
+    """
+    if re.fullmatch(r'\w+', bytes_read):
+        return [f'LocateAddress({member}, {name}, {bytes_read});'], []
+    if succeeded is None:
+        raise ValueError(f'{command}: the bytes {name} reads are counted, and the command does '
+                         f'not report whether it succeeded')
+    counted = f'{name}_bytes'
+    return ([f'const HostBytes {counted} = {name} != nullptr ? '
+             f'CountHostBytes([&] {{ return {bytes_read}; }}) : HostBytes{{}};',
+             f'LocateAddress({member}, {name}, {counted}.Count);'],
+            [f'RefuseUncountedHostBytes("{command}", "{name}", {counted}, {succeeded});'])
 
 
 def generated_wrapper_commands(
@@ -201,6 +266,8 @@ class WrapperCapture:
     # Calls that tell, before the command class copies what the command reads, whether it can
     # (host_memory_checks); if one is false, the command goes to the driver uncaptured.
     host_memory_checks: tuple[str, ...]
+    # Statements that run before the key of the command is reserved (USM_CAPTURE_POINTS).
+    before_key: tuple[str, ...]
     before_call: tuple[str, ...]  # Statements that run before the driver is called.
     call_arguments: str  # Arguments the driver is called with.
     # Condition under which the driver wrote what the command returns through pointers,
@@ -253,13 +320,16 @@ def _info_query_update(capture: CommandCapture, member: str) -> list[str]:
 
 def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = False,
                     binary_query: tuple[str, str] | None = None,
-                    system_svm_check: str | None = None) -> WrapperCapture:
+                    system_svm_check: str | None = None,
+                    usm_capture_point: str | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
     is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES,
-    `system_svm_check` its statement in SYSTEM_SVM_CHECKS."""
+    `system_svm_check` its statement in SYSTEM_SVM_CHECKS, `usm_capture_point` its statement
+    in USM_CAPTURE_POINTS."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     before, after, after_success, after_failure, after_layers = [], [], [], [], []
+    counted = []  # What runs first after the call (located_bytes).
     if system_svm_check is not None:
         before.append(system_svm_check)
     if command.name in BUILD_OPTION_COMMANDS:
@@ -283,6 +353,15 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
         if argument.kind == ArgumentKind.CUSTOM:
             if metadata.handles:
                 before.append(f'UpdateHandle(manager, {member});')
+            if metadata.argument == 'SvmOrHostPointerArgument':
+                if metadata.bytes_read is None:
+                    raise ValueError(f'{command.name}: a generated wrapper needs the bytes '
+                                     f'{name} reads (bytes_read)')
+                located, checked = located_bytes(command.name, name, member,
+                                                 metadata.bytes_read,
+                                                 success_condition(capture.return_value))
+                before.extend(located)
+                counted.extend(checked)
             continue
         if metadata is None or argument.kind == ArgumentKind.POINTER:
             continue
@@ -343,10 +422,11 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
     return WrapperCapture(
         constructor_arguments=', '.join(constructor),
         host_memory_checks=tuple(host_memory_checks(command, capture)),
+        before_key=() if usm_capture_point is None else (usm_capture_point,),
         before_call=tuple(before),
         call_arguments=', '.join(call_arguments[param.name] for param in command.params),
         succeeded=succeeded,
-        after_call=tuple(after),
+        after_call=tuple(counted + after),
         after_success=tuple(after_success),
         after_failure=tuple(after_failure),
         after_layers=tuple(after_layers),
@@ -362,7 +442,7 @@ def generate_recorder_files(
         waiting_commands: frozenset[str] = WAITING_COMMANDS,
         binary_queries: dict[str, tuple[str, str]] = PROGRAM_BINARY_QUERIES,
         system_svm_checks: dict[str, str] = SYSTEM_SVM_CHECKS,
-        refused_commands: frozenset[str] = REFUSED_USM_COMMANDS,
+        usm_capture_points: dict[str, str] = USM_CAPTURE_POINTS,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
@@ -371,9 +451,9 @@ def generate_recorder_files(
     `custom_wrappers_of_enabled` those of them whose wrappers need their command enabled.
     `waiting_commands` are the commands that take their place in the stream when they
     returned, `binary_queries` the queries of program binaries with their statements,
-    `system_svm_checks` the commands with their checks of system shared virtual memory; all
-    need a generated wrapper and their command enabled. `refused_commands` need a generated
-    wrapper and their command not enabled.
+    `system_svm_checks` the commands with their checks of system shared virtual memory,
+    `usm_capture_points` those with their capture of unified shared memory; all need a
+    generated wrapper and their command enabled.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -397,18 +477,18 @@ def generate_recorder_files(
     if not_recorded:
         raise ValueError(f'Checks of system shared virtual memory without a generated wrapper '
                          f'that records the command: {", ".join(not_recorded)}')
-    unrecorded = {command.name for command in wrappers if not command.enabled}
-    not_refused = sorted(refused_commands - unrecorded)
-    if not_refused:
-        raise ValueError(f'Refused commands without a generated wrapper of a command that is not '
-                         f'enabled: {", ".join(not_refused)}')
+    not_recorded = sorted(set(usm_capture_points) - recorded)
+    if not_recorded:
+        raise ValueError(f'Capture points of unified shared memory without a generated wrapper '
+                         f'that records the command: {", ".join(not_recorded)}')
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
-               commands=wrappers, refused=refused_commands,
+               commands=wrappers,
                captures={command.name: wrapper_capture(command, capture[command.name],
                                                        command.name in waiting_commands,
                                                        binary_queries.get(command.name),
-                                                       system_svm_checks.get(command.name))
+                                                       system_svm_checks.get(command.name),
+                                                       usm_capture_points.get(command.name))
                          for command in wrappers if command.enabled})
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):

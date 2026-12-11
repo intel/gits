@@ -259,9 +259,11 @@ public:
         for command in self.enabled:
             self.assertIn(f'  virtual void Pre({command}Command& command) {{', text)
             self.assertIn(f'  virtual void Post({command}Command& command) {{', text)
-        # And for the marker of a command that is not enabled, and that of where a blocking
-        # call returned.
-        for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand'):
+        # And for the marker of a command that is not enabled, that of where a blocking call
+        # returned, what the host wrote to unified shared memory, and the events of the commands
+        # that may write it.
+        for marker in ('UnsupportedCommand', 'BlockingCallReturnedCommand',
+                       'UsmMemoryUpdateCommand', 'UsmWriterEventCommand'):
             self.assertIn(f'  virtual void Pre({marker}& command) {{', text)
             self.assertIn(f'  virtual void Post({marker}& command) {{', text)
 

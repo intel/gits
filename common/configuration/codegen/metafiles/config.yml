@@ -1153,6 +1153,22 @@ Configuration:
               kernels that follow them read memory that is not allocated or holds other data.
               Set it to false only for data whose numbers have the bytes of such addresses,
               which the player otherwise changes.
+      - Name: Recorder
+        Type: Group
+        Options:
+          - Name: usmHostWritesOnly
+            Type: bool
+            Default: true
+            Description:
+              Record only the bytes the host wrote to host and shared memory of
+              cl_intel_unified_shared_memory. The recorder copies the memory a device may have
+              written once it learns that the commands ended, and compares what the host wrote
+              against the copies. The recording stops with an error if the copies would take
+              more than half the memory of the system, or if a device lets the host write the
+              memory while a kernel uses it. When false, each page the host wrote is recorded
+              whole, with what a device wrote to it, which the replay then writes over the
+              results of its own commands and can hide them; no copies are made and the
+              recording does not stop for these reasons.
   - Name: Vulkan
     Type: Group
     Options:
@@ -1575,7 +1591,21 @@ RemovedOptions:
     Reason: The OpenCL backend has no such option.
   - Path: OpenCL.Player.AubSignaturesCL
     Reason: The OpenCL backend has no such option.
-  - Path: OpenCL.Recorder
+  - Path: OpenCL.Recorder.Mode
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.OclSingleKernel
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.OclKernelsRange
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.DumpKernels
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.DumpImages
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.OmitReadOnlyObjects
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.BufferResetAfterCreate
+    Reason: The OpenCL backend has no such option.
+  - Path: OpenCL.Recorder.NullIndirectPointersInBuffer
     Reason: The OpenCL backend has no such option.
   - Path: Common.Player.LibOcloc
     Reason: ocloc support was removed.

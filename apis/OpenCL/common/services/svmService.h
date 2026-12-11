@@ -19,12 +19,13 @@
 
 namespace gits::opencl {
 
-// The shared virtual memory (SVM) that clSVMAlloc allocated and that was not freed since, by
-// the address clSVMAlloc returned when the stream was recorded, and the address it returned in
-// the replay. A command takes an address anywhere in such memory; the player passes the
-// address at the same offset in the memory of the replay. The recorder keeps the memory a
-// stream records at the addresses the application got, both recorded and replayed, which tells
-// an address in it from one in the memory of the host.
+// The shared virtual memory (SVM) that clSVMAlloc allocated and the unified shared memory that
+// clDeviceMemAllocINTEL, clHostMemAllocINTEL and clSharedMemAllocINTEL allocated, which were not
+// freed since, by the address the allocation returned when the stream was recorded, and the
+// address it returned in the replay. A command takes an address anywhere in such memory; the
+// player passes the address at the same offset in the memory of the replay. The recorder keeps
+// the memory a stream records at the addresses the application got, both recorded and replayed,
+// which tells an address in it from one in the memory of the host.
 //
 // An address is the start of one allocation only: a driver gives the address of freed memory
 // to a later allocation. A queued free (clEnqueueSVMFree without a callback) frees the memory
@@ -40,7 +41,8 @@ public:
   SvmService(const SvmService&) = delete;
   SvmService& operator=(const SvmService&) = delete;
 
-  // clSVMAlloc allocated `size` bytes at `recorded`, which are at `replayed` in the replay.
+  // clSVMAlloc or an allocation of unified shared memory allocated `size` bytes at `recorded`,
+  // which are at `replayed` in the replay.
   // An allocation of the bytes before is forgotten: the driver gave them out again, so it was
   // freed, also if the free that freed it has not been seen to complete.
   void Allocated(uint64_t recorded, uint64_t size, void* replayed);
@@ -76,6 +78,9 @@ public:
       delete queuedFree;
     }
   }
+
+  // Whether any memory is kept, which spares the callers of TranslateAddresses work without.
+  bool HasAllocations();
 
   // The address in the replay of the byte at `recorded`, or null if the address is in no
   // memory that was allocated and not freed since.

@@ -78,6 +78,12 @@ class PointerMetadata:
     consumes: tuple[str, ...] = ()
     # CUSTOM: the argument holds objects, which get their keys like any other.
     handles: bool = False
+    # CUSTOM SvmOrHostPointerArgument: C++ expression on the parameters of the command for
+    # how many bytes of the memory of the host the command reads, which a generated wrapper
+    # copies (LocateAddress); an expression is evaluated only for a pointer that is not null,
+    # and copies nothing if it throws (see located_bytes in generator_recorder.py); '0' for
+    # memory the command only writes.
+    bytes_read: str | None = None
 
 
 class PointerMetadataError(Exception):
@@ -111,12 +117,19 @@ _CONTEXT_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='ContextPropertiesAr
 # The properties of a memory object end with the name zero; some of their values are devices.
 _MEM_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='MemPropertiesArgument', handles=True)
 
-# An address in shared virtual memory that clSVMAlloc allocated, anywhere in it; the player
+# An address in an allocation the recorder keeps (see svmService.h), anywhere in it; the player
 # passes the address at the same offset in the memory of the replay.
 _SVM_POINTER = _in(LengthSourceKind.CUSTOM, argument='SvmPointerArgument')
 _SVM_POINTERS = _in(LengthSourceKind.CUSTOM, argument='SvmPointerArrayArgument',
                     captured_with=('num_svm_pointers',))
+# An address in an allocation the recorder keeps (see svmService.h), which the stream holds as
+# the address, or in the memory of the host, of which it holds the bytes the command reads.
 _SVM_OR_HOST_POINTER = _in(LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument')
+
+
+def _svm_or_host(bytes_read: str) -> PointerMetadata:
+    return _in(LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument',
+               bytes_read=bytes_read)
 
 # The options of a build or compilation, text that ends with a null character, with the files
 # in the directories they name with -I; the driver reads headers from those.
@@ -179,17 +192,18 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clEnqueueNDRangeKernel', 'global_work_offset'): _in_array('work_dim'),
     ('clEnqueueNDRangeKernel', 'global_work_size'): _in_array('work_dim'),
     ('clEnqueueNDRangeKernel', 'local_work_size'): _in_array('work_dim'),
-    ('clEnqueueWriteBuffer', 'ptr'): _in_array('size'),
+    # The memory a write reads and a read fills may be an allocation the recorder keeps, which
+    # the replay reads or fills in its own allocation.
+    ('clEnqueueWriteBuffer', 'ptr'): _svm_or_host('size'),
     # The memory of a region of an image or a rectangle of a buffer takes more than one count
-    # tells: the sizes of the region and the pitches do. A rectangle is copied by the argument
-    # from its own description; the wrapper of a command that writes an image asks the driver
-    # for the size of a pixel (see recorderWrappersCustom.cpp).
-    ('clEnqueueWriteImage', 'ptr'): _in(LengthSourceKind.CUSTOM, argument='HostRegionArgument'),
-    ('clEnqueueWriteBufferRect', 'ptr'): _in(
-        LengthSourceKind.CUSTOM, argument='HostRegionArgument',
-        captured_with=('host_origin', 'region', 'host_row_pitch', 'host_slice_pitch')),
-    ('clEnqueueReadImage', 'ptr'): _out(LengthSourceKind.OPAQUE),
-    ('clEnqueueReadBufferRect', 'ptr'): _out(LengthSourceKind.OPAQUE),
+    # tells: the sizes of the region and the pitches do. The wrapper of a command that writes
+    # an image asks the driver for the size of a pixel (see recorderWrappersCustom.cpp).
+    ('clEnqueueWriteImage', 'ptr'): _SVM_OR_HOST_POINTER,
+    ('clEnqueueWriteBufferRect', 'ptr'): _svm_or_host(
+        'host_origin != nullptr && region != nullptr ? '
+        'HostRectBytes(host_origin, region, host_row_pitch, host_slice_pitch) : 0'),
+    ('clEnqueueReadImage', 'ptr'): _svm_or_host('0'),
+    ('clEnqueueReadBufferRect', 'ptr'): _svm_or_host('0'),
     ('clEnqueueMapImage', RETURN): _out(LengthSourceKind.OPAQUE),
     # The pitches of the mapped region, which the driver chooses.
     ('clEnqueueMapImage', 'image_row_pitch'): _out(LengthSourceKind.SINGLE_ELEMENT),
@@ -207,9 +221,9 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clEnqueueWriteBufferRect', 'host_origin'): _in_fixed(3),
     ('clEnqueueWriteBufferRect', 'region'): _in_fixed(3),
     # The command copies the pattern before it returns.
-    ('clEnqueueFillBuffer', 'pattern'): _in_array('pattern_size'),
+    ('clEnqueueFillBuffer', 'pattern'): _svm_or_host('pattern_size'),
     # The command may fill the memory after it returned, so its content is not captured.
-    ('clEnqueueReadBuffer', 'ptr'): _out(LengthSourceKind.OPAQUE),
+    ('clEnqueueReadBuffer', 'ptr'): _svm_or_host('0'),
     # The address of the mapped region; the unmap that names it holds what the application
     # wrote there.
     ('clEnqueueMapBuffer', RETURN): _out(LengthSourceKind.OPAQUE),
@@ -267,8 +281,9 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clSVMAlloc', RETURN): _out(LengthSourceKind.OPAQUE),
     ('clSVMFree', 'svm_pointer'): _SVM_POINTER,
     ('clSetKernelArgSVMPointer', 'arg_value'): _SVM_POINTER,
-    # The value of CL_KERNEL_EXEC_INFO_SVM_PTRS is addresses in shared virtual memory; that of
-    # any other name is bytes.
+    # The value of CL_KERNEL_EXEC_INFO_SVM_PTRS is addresses in shared virtual memory, that of
+    # CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL addresses in unified shared memory; that of any other
+    # name is bytes.
     ('clSetKernelExecInfo', 'param_value'): _in(
         LengthSourceKind.CUSTOM, argument='KernelExecInfoArgument',
         captured_with=('param_name', 'param_value_size')),
@@ -286,30 +301,49 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     # what the command reads (see recorderWrappersCustom.cpp).
     ('clEnqueueSVMMemcpy', 'dst_ptr'): _SVM_OR_HOST_POINTER,
     ('clEnqueueSVMMemcpy', 'src_ptr'): _SVM_OR_HOST_POINTER,
+    # Unified shared memory (USM), which the recorder keeps as it keeps shared virtual memory,
+    # and addresses in it. The properties of an allocation are those of a memory object.
+    ('clDeviceMemAllocINTEL', 'properties'): _MEM_PROPERTIES,
+    ('clDeviceMemAllocINTEL', RETURN): _out(LengthSourceKind.OPAQUE),
+    ('clHostMemAllocINTEL', 'properties'): _MEM_PROPERTIES,
+    ('clHostMemAllocINTEL', RETURN): _out(LengthSourceKind.OPAQUE),
+    ('clSharedMemAllocINTEL', 'properties'): _MEM_PROPERTIES,
+    ('clSharedMemAllocINTEL', RETURN): _out(LengthSourceKind.OPAQUE),
+    ('clMemFreeINTEL', 'ptr'): _SVM_POINTER,
+    ('clMemBlockingFreeINTEL', 'ptr'): _SVM_POINTER,
+    # The query takes any address, of which it tells in which allocation it is; applications
+    # ask it whether memory of the host is USM.
+    ('clGetMemAllocInfoINTEL', 'ptr'): _in(LengthSourceKind.CUSTOM, argument='AddressArgument'),
+    ('clSetKernelArgMemPointerINTEL', 'arg_value'): _SVM_POINTER,
+    ('clEnqueueMemsetINTEL', 'dst_ptr'): _SVM_POINTER,
+    ('clEnqueueMemFillINTEL', 'dst_ptr'): _SVM_POINTER,
+    # The command copies the pattern before it returns.
+    ('clEnqueueMemFillINTEL', 'pattern'): _in_array('pattern_size'),
+    # As those of clEnqueueSVMMemcpy.
+    ('clEnqueueMemcpyINTEL', 'dst_ptr'): _SVM_OR_HOST_POINTER,
+    ('clEnqueueMemcpyINTEL', 'src_ptr'): _SVM_OR_HOST_POINTER,
+    ('clEnqueueMigrateMemINTEL', 'ptr'): _SVM_POINTER,
+    ('clEnqueueMemAdviseINTEL', 'ptr'): _SVM_POINTER,
     # The format of the pixels and the description of an image, and the memory the application
     # gives to an image created with CL_MEM_USE_HOST_PTR or CL_MEM_COPY_HOST_PTR, which takes
     # as many bytes as the two say.
     ('clCreateImage', 'image_format'): _IMAGE_FORMAT,
     ('clCreateImage', 'image_desc'): _IMAGE_DESC,
-    ('clCreateImage', 'host_ptr'): _in(
-        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
-        captured_with=('flags', 'image_format', 'image_desc')),
+    ('clCreateImage', 'host_ptr'): _svm_or_host(
+        'ImageHostMemoryBytes(flags, image_format, image_desc)'),
     ('clCreateImageWithProperties', 'properties'): _MEM_PROPERTIES,
     ('clCreateImageWithProperties', 'image_format'): _IMAGE_FORMAT,
     ('clCreateImageWithProperties', 'image_desc'): _IMAGE_DESC,
-    ('clCreateImageWithProperties', 'host_ptr'): _in(
-        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
-        captured_with=('flags', 'image_format', 'image_desc')),
+    ('clCreateImageWithProperties', 'host_ptr'): _svm_or_host(
+        'ImageHostMemoryBytes(flags, image_format, image_desc)'),
     ('clCreateImage2D', 'image_format'): _IMAGE_FORMAT,
-    ('clCreateImage2D', 'host_ptr'): _in(
-        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
-        captured_with=('flags', 'image_format', 'image_width', 'image_height',
-                       'image_row_pitch')),
+    ('clCreateImage2D', 'host_ptr'): _svm_or_host(
+        'ImageHostMemoryBytes(flags, image_format, image_width, image_height, '
+        'image_row_pitch)'),
     ('clCreateImage3D', 'image_format'): _IMAGE_FORMAT,
-    ('clCreateImage3D', 'host_ptr'): _in(
-        LengthSourceKind.CUSTOM, argument='ImageHostMemoryArgument',
-        captured_with=('flags', 'image_format', 'image_width', 'image_height', 'image_depth',
-                       'image_row_pitch', 'image_slice_pitch')),
+    ('clCreateImage3D', 'host_ptr'): _svm_or_host(
+        'ImageHostMemoryBytes(flags, image_format, image_width, image_height, image_depth, '
+        'image_row_pitch, image_slice_pitch)'),
     ('clGetSupportedImageFormats', 'image_formats'): _out_array('num_entries',
                                                                 'num_image_formats'),
     ('clGetSupportedImageFormats', 'num_image_formats'): _out(LengthSourceKind.SINGLE_ELEMENT),
@@ -432,7 +466,12 @@ def _check_entry(command: Command, param: Parameter, metadata: PointerMetadata) 
         if not set(metadata.consumes) <= set(metadata.captured_with):
             raise PointerMetadataError(f'{where}: a consumed parameter must be captured with '
                                        f'the pointer')
-    elif metadata.argument or metadata.captured_with or metadata.consumes or metadata.handles:
+        if metadata.bytes_read is not None and (metadata.argument != 'SvmOrHostPointerArgument'
+                                                or metadata.captured_with):
+            raise PointerMetadataError(f'{where}: only an SvmOrHostPointerArgument captured '
+                                       f'with nothing else tells the bytes it reads')
+    elif (metadata.argument or metadata.captured_with or metadata.consumes or metadata.handles
+          or metadata.bytes_read is not None):
         raise PointerMetadataError(f'{where}: only a custom pointer has an argument class')
 
 

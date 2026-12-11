@@ -46,6 +46,13 @@ public:
     PrintNumber(m_Stream, value);
   }
 
+  // For an argument `print` prints to the stream it is given.
+  template <typename Print>
+  void AddPrinted(Print print) {
+    Separate();
+    print(m_Stream);
+  }
+
   template <typename T>
   void Result(const T& value) {
     m_Stream << ") = ";

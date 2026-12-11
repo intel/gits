@@ -88,6 +88,18 @@ Use this method when the ICD loader does not support layers.
 Extension functions that GITS does not know are passed to the application unmodified; GITS
 does not see calls to them and names each one in a warning.
 
+!!! note "Host and shared memory of cl_intel_unified_shared_memory"
+    The application writes such memory without a command, so the recorder compares it with
+    what it last knew before each command that uses it. With
+    `OpenCL.Recorder.UsmHostWritesOnly` (the default) the stream holds only the bytes the host
+    wrote: the recorder copies the memory a device wrote once it learns that the commands
+    ended, so the replay keeps what its own device computes. The copies take memory: the
+    recording stops with an error if they would take more than half the memory of the system,
+    and on a device that lets the host write the memory while a kernel uses it. Record such
+    applications on a system with more memory. Set to `false`, the option records each page of
+    4096 bytes the host wrote whole, with what a device wrote to it; the replay then writes the
+    recorded values over the results of its own commands, which can hide them.
+
 # Replaying a stream
 
 `gitsPlayer` gives the commands of a stream to the OpenCL driver again and can write them to a

@@ -18,17 +18,22 @@ ${AUTO_GENERATED_HEADER}
 #include "blockingCallReturnedRunner.h"
 #include "commandRunnersAuto.h"
 #include "unsupportedCommandRunner.h"
+#include "usmMemoryUpdateRunner.h"
 
 namespace gits::opencl {
 
 stream::CommandRunner* OpenCLCommandFactory::CreateCommand(unsigned id) {
   switch (static_cast<CommandId>(id)) {
-  // Written by hand, see player/include/unsupportedCommandRunner.h and
-  // player/include/blockingCallReturnedRunner.h.
+  // Written by hand, see player/include/unsupportedCommandRunner.h,
+  // player/include/blockingCallReturnedRunner.h and player/include/usmMemoryUpdateRunner.h.
   case CommandId::ID_META_UNSUPPORTED_COMMAND:
     return new UnsupportedCommandRunner();
   case CommandId::ID_META_BLOCKING_CALL_RETURNED:
     return new BlockingCallReturnedRunner();
+  case CommandId::ID_META_USM_MEMORY_UPDATE:
+    return new UsmMemoryUpdateRunner();
+  case CommandId::ID_META_USM_WRITER_EVENT:
+    return new UsmWriterEventRunner();
 % for guard, group in group_by_platform_guard(commands):
 % if guard:
 #if ${guard}

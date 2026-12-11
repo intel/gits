@@ -61,8 +61,10 @@ public:
 
   // The layers a wrapper gives its command to before it calls the driver and after the
   // driver returned. The last one after the driver writes the command to the stream;
-  // before it comes the layer that traces the command, if the configuration asks for a
-  // trace (Common.Shared.Trace). Without a stream there is no last layer.
+  // before it come the layer that traces the command, if the configuration asks for a
+  // trace (Common.Shared.Trace), and the one that follows host and shared memory of unified
+  // shared memory (see usmMemoryCapture.h). Without a stream, neither the last layer nor the
+  // one that follows the memory is there.
   const std::vector<Layer*>& GetPreLayers() const {
     return m_PreLayers;
   }
@@ -98,6 +100,7 @@ private:
   stream::OrderingRecorder* m_Recorder{};
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<Layer> m_TraceLayer;
+  std::unique_ptr<Layer> m_UsmMemoryLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
   std::unique_ptr<PluginService> m_PluginService;
   std::vector<Layer*> m_PreLayers;

@@ -281,8 +281,8 @@ none.
   It refuses, with an exception, only what it could not hold: a content type it does not
   know, and a count whose size in bytes does not fit.
 - **Layers.** `layerAuto.h` declares `Layer`, with a `Pre` and a `Post` function for each enabled
-  command, for `UnsupportedCommand` and for `BlockingCallReturnedCommand`, called before and
-  after the driver.
+  command, for `UnsupportedCommand`, `BlockingCallReturnedCommand`, `UsmMemoryUpdateCommand`
+  and `UsmWriterEventCommand`, called before and after the driver.
 - **Test.** `OpenCL_command_coders_test` checks the layout: the bytes of each argument class
   against bytes written out in the test, and for every enabled command that decoding what was
   encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
@@ -304,11 +304,13 @@ it is by default. Otherwise it forwards the calls and records nothing.
   therefore has the commands of all threads in the order in which the application called
   them, each with the thread that made the call. A command that waits for others reserves
   its key when the driver returned instead, after the commands other threads made while it
-  waited: `clWaitForEvents` and `clGetEventInfo`. The player plays the stream in order and
-  would otherwise wait for a command it has not reached, such as the `clSetUserEventStatus`
-  of another thread. A blocking call of an enqueue (`blocking_read`, `blocking_write`,
-  `blocking_map` or `blocking_copy` other than `CL_FALSE`) keeps the key of its call, so that
-  its queue gets the commands in the order of the stream, and the recorder adds a
+  waited: `clWaitForEvents`, `clGetEventInfo` and `clGetEventProfilingInfo`. The player plays
+  the stream in order and would otherwise wait for a command it has not reached, such as the
+  `clSetUserEventStatus` of another thread. An allocation of unified shared memory reserves
+  its key when the driver returned as well, so that it follows the free of memory at the same
+  address that another thread made meanwhile. A blocking call of an enqueue (`blocking_read`,
+  `blocking_write`, `blocking_map` or `blocking_copy` other than `CL_FALSE`) keeps the key of
+  its call, so that its queue gets the commands in the order of the stream, and the recorder adds a
   `BlockingCallReturnedCommand` where the call returned, as DirectX 12 streams have a
   `WaitForFenceSignaledCommand` where a wait for a fence ended (see [Player](#player), Blocking
   calls). So does `clFinish`, which waits for the commands its queue got before the call and
@@ -376,13 +378,16 @@ it is by default. Otherwise it forwards the calls and records nothing.
   `clCreateImage3D` record the format (`ImageFormatArgument`), the description
   (`ImageDescArgument`, which holds the key of the buffer or image an image is made of) and,
   for an image created with `CL_MEM_USE_HOST_PTR` or `CL_MEM_COPY_HOST_PTR`, the memory the
-  image takes (`ImageHostMemoryArgument`). Its size comes from the description and from the
-  size of a pixel of the format (`common/layer_interface/imageSize.h`); for a format that
-  table lacks the recorder stops with an error, because it cannot copy the memory of the
-  image. Without host memory the format is not looked at, and the driver decides. The player
-  keeps the memory of an image created with `CL_MEM_USE_HOST_PTR` as long as the image
-  exists, as it does for a buffer. `clGetSupportedImageFormats` records the formats the
-  driver wrote.
+  image takes (`ImageHostMemoryBytes`). Its size comes from the description and from the
+  size of a pixel of the format (`common/layer_interface/imageSize.h`). Without host memory,
+  or with a null pointer, the size is not computed, and the driver decides about the format
+  and the dimensions. A size the recorder cannot compute, for a format that table lacks or for
+  dimensions that do not fit into memory, copies nothing: the driver reports its error, which
+  is recorded, and if it creates the image anyway, the recorder stops with an error, because
+  it cannot copy the memory of the image (`CountHostBytes`; the same holds for the rectangle
+  of `clEnqueueWriteBufferRect`). The player keeps the memory of an image created
+  with `CL_MEM_USE_HOST_PTR` as long as the image exists, as it does for a buffer.
+  `clGetSupportedImageFormats` records the formats the driver wrote.
   The memory a command reads or writes for a region of an image takes as many bytes as the
   region does, where the size of a pixel is what the driver reports for the image
   (`common/dispatch/imageQuery.h`): the wrapper of `clEnqueueWriteImage` asks for it and copies
@@ -391,25 +396,104 @@ it is by default. Otherwise it forwards the calls and records nothing.
   `clEnqueueMapImage` is mapped like a buffer: the wrapper remembers the region, whose size
   comes from the pitches the driver returned, and the unmap of a region mapped for writing
   records it.
+- **Host pointers into shared virtual memory.** The memory a read fills, the memory a write or
+  an image reads, and the pattern of `clEnqueueFillBuffer` may be shared virtual memory that
+  `clSVMAlloc` allocated, as may that of `clEnqueueSVMMemcpy` and `clCreateBuffer`. The stream
+  holds such an address as the address, and the bytes only of memory of the host
+  (`SvmOrHostPointerArgument`, `LocateAddress` in `recorder/include/hostMemoryCheck.h`). The
+  player passes the address at the same offset in its own allocation, so a read fills that
+  allocation and a write reads it. The `Dump` plugin does not record reads into shared virtual
+  memory yet.
 - **Device memory of unified shared memory.** Memory that a device allocated through
-  `cl_intel_unified_shared_memory` (`clDeviceMemAllocINTEL`) is not memory of the host, and the
-  recorder does not record it yet. Before a wrapper copies memory of the host a command reads,
-  such as that of `clEnqueueWriteBuffer`, a pattern of a fill or the memory of
-  `clCreateBuffer` with `CL_MEM_COPY_HOST_PTR`, it asks the driver of a device with the
-  extension for the type of the memory (`recorder/include/hostMemoryCheck.h`). When a stream
-  is recorded, device memory ends the application with an error that names the command and the
-  parameter, as any failure of a wrapper does, where reading it would crash the application;
-  the player reports such a stream as incomplete. Without a stream, for the trace or plugins
-  only, the command goes to the driver without being captured, with a warning once. The driver
-  of a platform without a device with the extension is not asked about the memory. The
-  allocations and commands of the extension themselves end a recording in the same way before
-  they reach the driver (`REFUSED_USM_COMMANDS` in `codegen/generator_recorder.py`), as a
-  stream would hold them by name only; the query `clGetMemAllocInfoINTEL`, which an application
-  may ask about any address, is still recorded by name only.
+  `cl_intel_unified_shared_memory` (`clDeviceMemAllocINTEL`) is reached by commands only, as
+  coarse-grained shared virtual memory is, and the recorder keeps it in the same way
+  (`SvmService`): the stream holds an address in it as the address, which the player passes at
+  the same offset in the allocation of the replay, and the commands of the extension that take
+  such addresses are recorded with them. `clMemBlockingFreeINTEL`, which waits for the commands
+  that use the memory, takes its place in the stream where it returned. Memory of the host a
+  command reads, such as that of `clEnqueueWriteBuffer`, a pattern of a fill or the memory of
+  `clCreateBuffer` with `CL_MEM_COPY_HOST_PTR`, may be device memory the recorder did not see
+  allocated. Before a wrapper copies it, it asks the driver of a device with the extension for
+  the type of the memory (`recorder/include/hostMemoryCheck.h`). When a stream is recorded,
+  such memory ends the application with an error that names the command and the parameter, as
+  any failure of a wrapper does, where reading it would crash the application; the player
+  reports such a stream as incomplete. Without a stream, for the trace or plugins only, the
+  command goes to the driver without being captured, with a warning once. The driver of a
+  platform without a device with the extension is not asked about the memory.
+- **Host and shared memory of unified shared memory.** The application writes memory of
+  `clHostMemAllocINTEL` and `clSharedMemAllocINTEL` without a command. Such memory is kept as
+  device memory is, and the recorder and the player both fill it with zeros when it is
+  allocated. While a stream is recorded, `UsmMemoryService` (`recorder/usmMemoryService.cpp`)
+  holds a hash of each page of 4096 bytes of the allocation. Before the key of a command that
+  reads such memory, the recorder compares the pages the command reaches and records those
+  that changed in a `UsmMemoryUpdateCommand`, which the player copies to its allocation
+  (`USM_CAPTURE_POINTS` in `codegen/generator_recorder.py`, `recorder/usmMemoryCapture.cpp`).
+  A kernel reaches the allocations of its arguments, those listed by
+  `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or `CL_KERNEL_EXEC_INFO_SVM_PTRS`, and every host or
+  shared allocation if indirect access to them is set. The memory of a read and a write, the
+  pattern of a fill, the source of a copy, and the memory of a buffer or image created with
+  `CL_MEM_COPY_HOST_PTR` are compared where the command reads them, as is memory that
+  `clEnqueueMigrateMemINTEL` or `clEnqueueMemAdviseINTEL` may move. The recorder changes no
+  protection of the memory of the driver. A driver may move a shared allocation to a device
+  when a command uses it, protect it from the host, and move it back when the host touches it,
+  in its handler of the fault. The recorder does not read memory the host cannot read, which
+  would move it: the host cannot have written it since. A vectored continue handler, which
+  runs after that of the driver and before the access that faulted, hashes the allocation
+  again, so what the device wrote is not recorded.
+  What a device wrote is not recorded: the player's device writes it again. The recorder holds
+  the event of each command that may write such memory, the application's or a marker it
+  enqueues (`clEnqueueMarkerWithWaitList`). A comparison skips the allocations that a running
+  command may write. The pages of an allocation are hashed again, without being recorded,
+  once its commands ended: at a wait, such as `clFinish`, `clWaitForEvents`, a blocking
+  command, `clMemBlockingFreeINTEL`, a query of the status of an event or of the end of its
+  command (`clGetEventProfilingInfo`), or when a comparison finds them ended. Memory of any
+  kind allocated where earlier memory was makes the next comparison of each allocation record
+  whole each aligned 8-byte word that holds an address of it, also if it did not change: the
+  player translated the word to the earlier memory, which had another address in the replay.
+  `OpenCL.Recorder.UsmHostWritesOnly`, on by default, also copies the pages that changed
+  there, and in the handler of the fault, and a comparison then records only the bytes that
+  differ from the copy, so the replay keeps what its device wrote next to them; bytes that
+  touch are merged. An 8-byte word, aligned in the allocation, that differs and held or holds
+  the address of memory the stream allocated is recorded whole, which the player translates
+  (`SvmService::TranslateAddresses`). The recorder reads the memory without its lock, as a
+  read may fault into the handler of a driver that waits for a thread that waits for the lock,
+  and reads it again if another thread hashed it meanwhile. The recorder gives the driver a
+  callback of its own for the application's callback of an event (`clSetEventCallback`),
+  which copies the memory before it calls the application's, so what the host writes in the
+  callback is told from what the device wrote on the same page. The
+  copies cost time at the sync points, about two to three times the hashing alone: measured
+  for an allocation a kernel wrote whole, 10-16 ms instead of 4-5 ms for 64 MB and 75-130 ms
+  instead of 30-35 ms for 512 MB of host memory on a UHD 770, and on a B580 165-215 ms instead
+  of 95-175 ms for 512 MB of shared memory at the fault after the driver moved it back. The
+  copies are kept in the memory of the process; the recording stops with an error, which
+  names the option and asks for a system with more memory, if they would take more than half
+  the physical memory, and if the handler of a fault cannot copy an allocation because another
+  thread keeps the recorder busy. With the option set to `false`, the recorder makes no
+  copies and follows no callback: a page the host wrote is recorded whole, with what a device
+  wrote to it, which the replay writes over the results of its own commands and can hide. If
+  the application set a callback of an event of such a queue, it may also have written the
+  memory when a command ended without waiting. Either way an update of memory such a
+  command wrote holds the events of the commands, which the player waits for before it copies
+  the update. Each such event is in the
+  stream as a `UsmWriterEventCommand` after its command, so that the player holds the same
+  event, the application's or a marker, with a reference of its own: the application may
+  release the event and the queue before the update, and the queue may get commands that wait
+  for later commands of the stream. A later `UsmWriterEventCommand` releases the event once no
+  update waits for it. A driver that refuses
+  the marker ends the recording with an error. The replay stops with an error where the driver
+  refuses the reference or the marker, where an update names an event the player does not hold,
+  and where the wait for one fails, rather than copy what the host wrote over memory the device
+  may still write. A device that reports concurrent access to such
+  memory ends the recording where such memory is allocated, because what the host writes while
+  a kernel writes the memory cannot be told from what the kernel wrote; with
+  `OpenCL.Recorder.UsmHostWritesOnly` set to `false` it gets a warning once instead, and such
+  writes are not recorded correctly. A buffer created with `CL_MEM_USE_HOST_PTR` in such memory ends
+  the recording, because its memory is written by commands and by the host without being
+  told apart.
 - **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
-  take and the counts of written elements. They need no OpenCL driver. Build the targets and
-  run the executables.
+  take, the counts of written elements, and the pages of unified shared memory the host wrote.
+  They need no OpenCL driver. Build the targets and run the executables.
 - **Commands that are not enabled.** Each call is recorded as an `UnsupportedCommand`
   (`common/layer_interface/commandsCustom.h`), which holds the name of the command. The
   recorder logs a warning once per name as well:
@@ -422,12 +506,19 @@ With `Common.Shared.Trace.Enabled`, the commands are written to a trace file, a 
 ```
 23 T4660 clCreateContext([0x1084, O1, 0x0], 1, [O3], 0x7ff640cf0f80, 0x0, [0]) = O4
 24 T4660 UnsupportedCommand("clCreateImage")
+28 T4660 UsmWriterEventCommand(0, O7, O0)
 31 T4660 BlockingCallReturnedCommand(27)
+32 T4660 UsmMemoryUpdateCommand(0x1f0a0000, [28], [+0x0 data[count=4096], +0x3000 data[count=8192]])
+33 T4660 UsmWriterEventCommand(28, O0, O0)
 ```
 
 A line has the key of the command, the thread that made the call, the name of the command, its
 arguments in the order of the members of the command class, and what it returned; the marker
-of where a blocking call returned has the key of the call. An object
+of where a blocking call returned has the key of the call, and an update of unified shared
+memory has the address of the allocation, the keys of the `UsmWriterEventCommand`s whose
+events the player waits for first, and the offset and size of each region. A
+`UsmWriterEventCommand` has the key of the one whose event it releases (0 when it holds an
+event), the queue, and the event of the application (`O0` for a marker). An object
 is printed as `O` and its key, as in the traces of Vulkan and DirectX (`O4`; `O0` for a null
 handle), an array in brackets, text in quotes, the value of a pointer in hexadecimal, and the
 contents of memory as the number of bytes only (`data[count=256]`). Numbers are printed as
@@ -440,8 +531,9 @@ by the same code in the recorder and in the player: `TraceLayer` is generated
 argument is printed from what the stream holds of it, so the trace of a recorded call and the
 trace of the same command played from the stream are the same line. The exception is the line
 before the driver of a command that takes its place in the stream where it returned
-(`WAITING_COMMANDS` in `codegen/generator_recorder.py`): the recorder writes it before the
-command has its key, with the key 0. The options under
+(`WAITING_COMMANDS` in `codegen/generator_recorder.py`, `clMemBlockingFreeINTEL` and the
+allocations of unified shared memory): the recorder writes it before the command has its key,
+with the key 0. The options under
 `Common.Shared.Trace` select the calls traced before the driver, after it or both, the way
 the files are flushed, and timestamps; `Common.Player.OutputTracePath` names the directory.
 Without it the files are written to the current directory, named after the stream by the
@@ -608,9 +700,13 @@ backends. The factory creates a runner for each command of the stream from its i
   event (`CL_EVENT_COMMAND_EXECUTION_STATUS`) until it is complete. Before such a query the
   player waits until the event of the replay has the status the query found when it was
   recorded (`WAITING_QUERIES` in `generator_player.py`), for at most a minute; an event that
-  ends otherwise, or does not get there in time, is reported as an error. The recorder
-  records the query where it returned, as it records `clWaitForEvents`, so that a command of
-  another thread that the query found completed is before it in the stream.
+  ends otherwise, or does not get there in time, is reported as an error. A query of the end
+  of a command (`CL_PROFILING_COMMAND_END` or `CL_PROFILING_COMMAND_COMPLETE` of
+  `clGetEventProfilingInfo`), which the driver answers once the command completed, waits in
+  the same way for the event to be complete where it succeeded when it was recorded. A query
+  that found a command complete, or its end, is a point at which the application waited. The
+  recorder records both where they returned, as it records `clWaitForEvents`, so that a
+  command of another thread that the query found completed is before it in the stream.
 - **Commands not replayed yet.** A command enabled for capture whose arguments the generated
   runners cannot pass is listed in `NOT_REPLAYED_COMMANDS` in `generator_player.py`, which is
   empty so far. With execution its runner throws an error that says so; without it the
@@ -712,15 +808,15 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   for nothing else, with no limit, and warns every five seconds while it waits. The reads after a
   launch that did not end, such as one that waits for a user event, are waited for where the
   application learns that commands ended: after `clFinish`, `clWaitForEvents`, a blocking enqueue,
-  and a query of the status or the profiling of an event. The plugin keeps the object until the
-  reads complete, because a driver has been seen to crash when such an object is destroyed while a
-  read of it waits; the player, which keeps the memory of the object until the driver deleted it,
-  does not wait. The plugin cannot wait in an event callback, which may free the memory too: the
-  recorder stops with an error when the application releases such an object before a launch ended
-  while an event callback may still run, sets a callback before the reads complete, or releases the
-  object in a callback that the driver runs while the plugin checks its reads. Leave such launches
-  out of `Kernels`. The reads that did not complete hold at most 1 GiB: an object that does
-  not fit is not read, and its entry says `Skipped: MemoryLimit`. The recorder signals the exit
+  `clMemBlockingFreeINTEL`, and a query of the status or the profiling of an event. The plugin keeps
+  the object until the reads complete, because a driver has been seen to crash when such an object
+  is destroyed while a read of it waits; the player, which keeps the memory of the object until the
+  driver deleted it, does not wait. The plugin cannot wait in an event callback, which may free the
+  memory too: the recorder stops with an error when the application releases such an object before a
+  launch ended while an event callback may still run, sets a callback before the reads complete, or
+  releases the object in a callback that the driver runs while the plugin checks its reads. Leave
+  such launches out of `Kernels`. The reads that did not complete hold at most 1 GiB: an object that
+  does not fit is not read, and its entry says `Skipped: MemoryLimit`. The recorder signals the exit
   only on Windows, so elsewhere the entries of the last launches may be missing. `OmitReadOnly`
   leaves out objects created with `CL_MEM_READ_ONLY`; `RawData` writes the bytes next to the file.
   Entries are matched by the keys of the commands and objects, which a recording and its replay
@@ -729,7 +825,8 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   
 
   Limits: a read that does not block is not recorded, because its memory is not filled when
-  the command returns; mapped regions are not recorded; memory the application never
+  the command returns; nor is a read into shared virtual memory; mapped regions are not
+  recorded; memory the application never
   initialised can differ between runs; results of floating-point kernels can differ between
   drivers, so compare on the driver that recorded.
 
@@ -770,16 +867,21 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   `CL_DEVICE_SVM_FINE_GRAIN_SYSTEM`: the recorder stops where the application sets
   `CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM` to `CL_TRUE`, and where it passes an address in
   no allocation of `clSVMAlloc` or of USM to `clSetKernelArgSVMPointer`,
-  `CL_KERNEL_EXEC_INFO_SVM_PTRS`, `clEnqueueSVMMemFill`, `clEnqueueSVMMap` or
-  `clEnqueueSVMUnmap`. A kernel on such a device that reaches memory of the host only through
+  `CL_KERNEL_EXEC_INFO_SVM_PTRS`, `clEnqueueSVMMemFill`, `clEnqueueSVMMap`,
+  `clEnqueueSVMUnmap`, `clSetKernelArgMemPointerINTEL`, `clEnqueueMemsetINTEL` or
+  `clEnqueueMemFillINTEL`. A kernel on such a device that reaches memory of the host only through
   addresses stored in memory is not detected.
+- Host and shared memory of unified shared memory on a device with concurrent access, and
+  buffers created with `CL_MEM_USE_HOST_PTR` in such memory (see Recording). With
+  `OpenCL.Recorder.UsmHostWritesOnly` the copies of such memory a device wrote must fit into
+  half the physical memory of the recording system.
 - Telling an address from a number in shared virtual memory. When the player writes data to
-  shared virtual memory, every 8-byte aligned word whose value is an address in, or just
-  after, an allocation of the stream that was not freed is replaced by the address in the replay,
-  whether the application stored an address or a number there
-  (`SvmService::TranslateAddresses`). The info log says so once, and the debug log counts
-  the words of each command. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false`
-  turns this off: the player writes the data as recorded, so addresses the application
-  stored in shared virtual memory stay those of the recording, and kernels that follow them
-  read memory that is not allocated or holds other data. That helps only a stream whose data
-  has numbers with the bytes of such addresses, which the player otherwise changes.
+  shared virtual memory or device memory of unified shared memory, every 8-byte aligned word
+  whose value is an address in, or just after, an allocation of the stream that was not freed
+  is replaced by the address in the replay, whether the application stored an address or a
+  number there (`SvmService::TranslateAddresses`). The info log says so once, and the debug log
+  counts the words of each command. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false` turns
+  this off: the player writes the data as recorded, so addresses the application stored in shared
+  virtual memory stay those of the recording, and kernels that follow them read memory that is not
+  allocated or holds other data. That helps only a stream whose data has numbers with the bytes of
+  such addresses, which the player otherwise changes.

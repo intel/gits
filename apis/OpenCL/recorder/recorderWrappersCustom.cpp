@@ -30,7 +30,8 @@
 // the lookup, so that the commands after it reach the function (see extensionFunctions.h).
 //
 // clEnqueueWriteImage: the memory the command reads takes as many bytes as the region of the
-// image says, whose pixels have the size the driver reports for the image.
+// image says, whose pixels have the size the driver reports for the image. It may also be an
+// allocation the recorder keeps, which the stream holds by address (LocateAddress).
 //
 // clEnqueueMapBuffer, clEnqueueMapImage and clEnqueueUnmapMemObject: what the application
 // writes to a mapped region reaches the driver through no command. The unmap of a region
@@ -39,8 +40,8 @@
 // back.
 //
 // After a blocking call of clEnqueueMapBuffer, clEnqueueWriteImage, clEnqueueMapImage,
-// clEnqueueSVMMemcpy or clEnqueueSVMMap, the wrapper records where the call returned, as the
-// generated wrappers of blocking calls do (see WAITING_COMMANDS in
+// clEnqueueSVMMemcpy, clEnqueueMemcpyINTEL or clEnqueueSVMMap, the wrapper records where the
+// call returned, as the generated wrappers of blocking calls do (see WAITING_COMMANDS in
 // codegen/generator_recorder.py).
 //
 // clSVMAlloc, clEnqueueSVMMap and clEnqueueSVMUnmap: the application reaches coarse-grained
@@ -54,9 +55,19 @@
 // another thread may get the address from clSVMAlloc. A free clEnqueueSVMFree queues forgets
 // it when the command completed. clEnqueueSVMMemcpy copies to and
 // from that memory and the memory of the host alike; the stream holds which of the two each
-// address is in, and of memory of the host the command reads, the bytes it reads. So does
-// clCreateBuffer, and clCreateBufferWithProperties, of the memory a buffer uses or is filled
-// from.
+// address is in, and of memory of the host the command reads, the bytes it reads
+// (LocateAddress). So does clCreateBuffer, and clCreateBufferWithProperties, of the memory a
+// buffer uses or is filled from, as the generated wrappers do of the memory of reads, writes
+// and images.
+//
+// clDeviceMemAllocINTEL, clHostMemAllocINTEL, clSharedMemAllocINTEL, clMemFreeINTEL and
+// clMemBlockingFreeINTEL keep unified shared memory (USM) as clSVMAlloc and clSVMFree keep shared
+// virtual memory. The host reaches device memory only through commands, such as
+// clEnqueueMemcpyINTEL, which copies as clEnqueueSVMMemcpy does. It writes host and shared
+// memory without a command, which the recorder zeroes when it is allocated, and of which it
+// records what the host wrote before each command that reaches the memory: so do the copies,
+// clEnqueueWriteImage and the buffers here (see usmMemoryCapture.h). A buffer may not use such
+// memory.
 
 #include "recorderWrappers.h"
 
@@ -71,11 +82,13 @@
 #include "kernelArgKindService.h"
 #include "log.h"
 #include "svmService.h"
+#include "usmMemoryCapture.h"
 
 #include <windows.h>
 
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -488,15 +501,15 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
                           input_slice_pitch, ptr, num_events_in_wait_list, event_wait_list, event);
     }
     CaptureManager& manager = CaptureManager::Get();
+    CaptureUsmAt(ptr);
     const uint64_t key = manager.CreateCommandKey();
     clEnqueueWriteImageCommand command(GetCurrentThreadId(), command_queue, image, blocking_write,
                                        origin, region, input_row_pitch, input_slice_pitch, ptr,
                                        num_events_in_wait_list, event_wait_list);
     command.m_Key = key;
-    if (ptr != nullptr) {
-      const size_t bytes = ImageRegionBytes(image, region, input_row_pitch, input_slice_pitch);
-      command.m_ptr.Capture(static_cast<const uint8_t*>(ptr), bytes);
-    }
+    LocateAddress(
+        command.m_ptr, ptr,
+        ptr != nullptr ? ImageRegionBytes(image, region, input_row_pitch, input_slice_pitch) : 0);
     UpdateHandle(manager, command.m_command_queue);
     UpdateHandle(manager, command.m_image);
     UpdateHandle(manager, command.m_event_wait_list);
@@ -648,7 +661,7 @@ void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
     command.m_Key = manager.CreateCommandKey();
     command.m_Return.Value = reinterpret_cast<uintptr_t>(allocated);
     if (allocated != nullptr) {
-      SvmService::Get().Allocated(command.m_Return.Value, size, allocated);
+      KeepSvmAllocation(allocated, size);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
@@ -737,23 +750,55 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
   });
 }
 
-// Gives the argument of an address where it is: in shared virtual memory the recorder knows, or
-// in the memory of the host, of which it gets the `bytesRead` bytes the command reads.
-void LocateAddress(SvmOrHostPointerArgument& arg, const void* address, size_t bytesRead) {
-  arg.InHostMemory = address != nullptr && SvmService::Get().Find(arg.Value) == nullptr;
-  if (arg.InHostMemory && bytesRead != 0) {
-    const auto* bytes = static_cast<const uint8_t*>(address);
-    arg.Data.assign(bytes, bytes + bytesRead);
-  }
-}
-
 // The bytes of its memory that a command creating a buffer reads.
 size_t BufferBytesRead(cl_mem_flags flags, size_t size) {
   return (flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0 ? size : 0;
 }
 
-// The memory of the host the command reads is read before the driver is called, as that of a
-// write to a buffer.
+// clEnqueueSVMMemcpy and clEnqueueMemcpyINTEL, `name`, which take the same arguments. The
+// memory of the host the command reads is read before the driver is called, as that of a write
+// to a buffer.
+template <typename CommandT, typename RealFunction>
+cl_int RecordCopy(const char* name,
+                  RealFunction realFunction,
+                  cl_command_queue command_queue,
+                  cl_bool blocking,
+                  void* dst_ptr,
+                  const void* src_ptr,
+                  size_t size,
+                  cl_uint num_events_in_wait_list,
+                  const cl_event* event_wait_list,
+                  cl_event* event) {
+  if (!CaptureActive() || !CheckHostMemory(name, "src_ptr", command_queue, src_ptr)) {
+    return realFunction(command_queue, blocking, dst_ptr, src_ptr, size, num_events_in_wait_list,
+                        event_wait_list, event);
+  }
+  CaptureManager& manager = CaptureManager::Get();
+  CaptureUsmAt(src_ptr);
+  CaptureUsmAt(dst_ptr);
+  const uint64_t key = manager.CreateCommandKey();
+  CommandT command(GetCurrentThreadId(), command_queue, blocking, dst_ptr, src_ptr, size,
+                   num_events_in_wait_list, event_wait_list);
+  command.m_Key = key;
+  LocateAddress(command.m_dst_ptr, dst_ptr, 0);
+  LocateAddress(command.m_src_ptr, src_ptr, size);
+  UpdateHandle(manager, command.m_command_queue);
+  UpdateHandle(manager, command.m_event_wait_list);
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  command.m_Return.Value = realFunction(command_queue, blocking, dst_ptr, src_ptr, size,
+                                        num_events_in_wait_list, event_wait_list, event);
+  CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  if (blocking != CL_FALSE) {
+    manager.RecordBlockingCallReturned(command);
+  }
+  return command.m_Return.Value;
+}
+
 cl_int CL_API_CALL Wrapper_clEnqueueSVMMemcpy(cl_command_queue command_queue,
                                               cl_bool blocking_copy,
                                               void* dst_ptr,
@@ -764,34 +809,27 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMMemcpy(cl_command_queue command_queue,
                                               cl_event* event) noexcept {
   return InvokeRecorderOrDie("clEnqueueSVMMemcpy", [&] {
     LogCommandName("clEnqueueSVMMemcpy");
-    const auto realFunction = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire);
-    if (!CaptureActive() ||
-        !CheckHostMemory("clEnqueueSVMMemcpy", "src_ptr", command_queue, src_ptr)) {
-      return realFunction(command_queue, blocking_copy, dst_ptr, src_ptr, size,
-                          num_events_in_wait_list, event_wait_list, event);
-    }
-    CaptureManager& manager = CaptureManager::Get();
-    const uint64_t key = manager.CreateCommandKey();
-    clEnqueueSVMMemcpyCommand command(GetCurrentThreadId(), command_queue, blocking_copy, dst_ptr,
-                                      src_ptr, size, num_events_in_wait_list, event_wait_list);
-    command.m_Key = key;
-    LocateAddress(command.m_dst_ptr, dst_ptr, 0);
-    LocateAddress(command.m_src_ptr, src_ptr, size);
-    UpdateHandle(manager, command.m_command_queue);
-    UpdateHandle(manager, command.m_event_wait_list);
-    for (Layer* layer : manager.GetPreLayers()) {
-      layer->Pre(command);
-    }
-    command.m_Return.Value = realFunction(command_queue, blocking_copy, dst_ptr, src_ptr, size,
-                                          num_events_in_wait_list, event_wait_list, event);
-    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
-    for (Layer* layer : manager.GetPostLayers()) {
-      layer->Post(command);
-    }
-    if (blocking_copy != CL_FALSE) {
-      manager.RecordBlockingCallReturned(command);
-    }
-    return command.m_Return.Value;
+    return RecordCopy<clEnqueueSVMMemcpyCommand>(
+        "clEnqueueSVMMemcpy", g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire),
+        command_queue, blocking_copy, dst_ptr, src_ptr, size, num_events_in_wait_list,
+        event_wait_list, event);
+  });
+}
+
+cl_int CL_API_CALL Wrapper_clEnqueueMemcpyINTEL(cl_command_queue command_queue,
+                                                cl_bool blocking,
+                                                void* dst_ptr,
+                                                const void* src_ptr,
+                                                size_t size,
+                                                cl_uint num_events_in_wait_list,
+                                                const cl_event* event_wait_list,
+                                                cl_event* event) noexcept {
+  return InvokeRecorderOrDie("clEnqueueMemcpyINTEL", [&] {
+    LogCommandName("clEnqueueMemcpyINTEL");
+    return RecordCopy<clEnqueueMemcpyINTELCommand>(
+        "clEnqueueMemcpyINTEL",
+        g_DispatchTable.clEnqueueMemcpyINTEL.load(std::memory_order_acquire), command_queue,
+        blocking, dst_ptr, src_ptr, size, num_events_in_wait_list, event_wait_list, event);
   });
 }
 
@@ -809,6 +847,7 @@ cl_mem CL_API_CALL Wrapper_clCreateBuffer(cl_context context,
       return realFunction(context, flags, size, host_ptr, errcode_ret);
     }
     CaptureManager& manager = CaptureManager::Get();
+    CaptureUsmOfMemObject("clCreateBuffer", flags, host_ptr);
     const uint64_t key = manager.CreateCommandKey();
     clCreateBufferCommand command(GetCurrentThreadId(), context, flags, size, host_ptr);
     command.m_Key = key;
@@ -843,6 +882,7 @@ cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
       return realFunction(context, properties, flags, size, host_ptr, errcode_ret);
     }
     CaptureManager& manager = CaptureManager::Get();
+    CaptureUsmOfMemObject("clCreateBufferWithProperties", flags, host_ptr);
     const uint64_t key = manager.CreateCommandKey();
     clCreateBufferWithPropertiesCommand command(GetCurrentThreadId(), context, properties, flags,
                                                 size, host_ptr);
@@ -941,6 +981,215 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMUnmap(cl_command_queue command_queue,
   });
 }
 
+// clDeviceMemAllocINTEL, clHostMemAllocINTEL and clSharedMemAllocINTEL, whose command `command`
+// of `context` and `device` (null for host memory) allocates `size` bytes of memory of the type
+// `type`; `allocate` calls the driver. The handles of the command have their keys.
+// The command takes its place in the stream where it returned, after the free of memory at the
+// same address that another thread made meanwhile; the layers before the call see no key.
+template <typename CommandT, typename Allocate>
+void* RecordUsmAlloc(CaptureManager& manager,
+                     CommandT& command,
+                     cl_context context,
+                     cl_device_id device,
+                     size_t size,
+                     cl_int* errcode_ret,
+                     cl_unified_shared_memory_type_intel type,
+                     Allocate allocate) {
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  void* allocated = allocate();
+  command.m_Key = manager.CreateCommandKey();
+  command.m_Return.Value = reinterpret_cast<uintptr_t>(allocated);
+  command.m_errcode_ret.Capture(errcode_ret, 1);
+  if (allocated != nullptr) {
+    KeepUsmAllocation(context, device, allocated, size, type);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  return allocated;
+}
+
+void* CL_API_CALL Wrapper_clDeviceMemAllocINTEL(cl_context context,
+                                                cl_device_id device,
+                                                const cl_mem_properties_intel* properties,
+                                                size_t size,
+                                                cl_uint alignment,
+                                                cl_int* errcode_ret) noexcept {
+  return InvokeRecorderOrDie("clDeviceMemAllocINTEL", [&] {
+    LogCommandName("clDeviceMemAllocINTEL");
+    const auto realFunction = g_DispatchTable.clDeviceMemAllocINTEL.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, device, properties, size, alignment, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    clDeviceMemAllocINTELCommand command(GetCurrentThreadId(), context, device, properties, size,
+                                         alignment);
+    UpdateHandle(manager, command.m_context);
+    UpdateHandle(manager, command.m_device);
+    UpdateHandle(manager, command.m_properties);
+    return RecordUsmAlloc(
+        manager, command, context, device, size, errcode_ret, CL_MEM_TYPE_DEVICE_INTEL,
+        [&] { return realFunction(context, device, properties, size, alignment, errcode_ret); });
+  });
+}
+
+void* CL_API_CALL Wrapper_clHostMemAllocINTEL(cl_context context,
+                                              const cl_mem_properties_intel* properties,
+                                              size_t size,
+                                              cl_uint alignment,
+                                              cl_int* errcode_ret) noexcept {
+  return InvokeRecorderOrDie("clHostMemAllocINTEL", [&] {
+    LogCommandName("clHostMemAllocINTEL");
+    const auto realFunction = g_DispatchTable.clHostMemAllocINTEL.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, properties, size, alignment, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    clHostMemAllocINTELCommand command(GetCurrentThreadId(), context, properties, size, alignment);
+    UpdateHandle(manager, command.m_context);
+    UpdateHandle(manager, command.m_properties);
+    return RecordUsmAlloc(
+        manager, command, context, nullptr, size, errcode_ret, CL_MEM_TYPE_HOST_INTEL,
+        [&] { return realFunction(context, properties, size, alignment, errcode_ret); });
+  });
+}
+
+void* CL_API_CALL Wrapper_clSharedMemAllocINTEL(cl_context context,
+                                                cl_device_id device,
+                                                const cl_mem_properties_intel* properties,
+                                                size_t size,
+                                                cl_uint alignment,
+                                                cl_int* errcode_ret) noexcept {
+  return InvokeRecorderOrDie("clSharedMemAllocINTEL", [&] {
+    LogCommandName("clSharedMemAllocINTEL");
+    const auto realFunction = g_DispatchTable.clSharedMemAllocINTEL.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, device, properties, size, alignment, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    clSharedMemAllocINTELCommand command(GetCurrentThreadId(), context, device, properties, size,
+                                         alignment);
+    UpdateHandle(manager, command.m_context);
+    UpdateHandle(manager, command.m_device);
+    UpdateHandle(manager, command.m_properties);
+    return RecordUsmAlloc(
+        manager, command, context, device, size, errcode_ret, CL_MEM_TYPE_SHARED_INTEL,
+        [&] { return realFunction(context, device, properties, size, alignment, errcode_ret); });
+  });
+}
+
+// clMemFreeINTEL, and clMemBlockingFreeINTEL if `blocking`. The blocking free waits for the
+// commands that use the memory, which may wait for a command another thread makes meanwhile, so
+// it takes its place in the stream where it returned, as the commands of WAITING_COMMANDS in
+// codegen/generator_recorder.py; the layers before the call see no key then.
+template <typename CommandT, typename RealFunction>
+cl_int RecordUsmFree(RealFunction realFunction, bool blocking, cl_context context, void* ptr) {
+  if (!CaptureActive()) {
+    return realFunction(context, ptr);
+  }
+  CaptureManager& manager = CaptureManager::Get();
+  CommandT command(GetCurrentThreadId(), context, ptr);
+  if (!blocking) {
+    command.m_Key = manager.CreateCommandKey();
+  }
+  UpdateHandle(manager, command.m_context);
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  auto& svm = SvmService::Get();
+  const uint64_t allocation = svm.AllocationAt(command.m_ptr.Value);
+  const uint64_t usmAllocation = UsmAllocationAt(ptr);
+  command.m_Return.Value = realFunction(context, ptr);
+  if (blocking) {
+    command.m_Key = manager.CreateCommandKey();
+  }
+  if (command.m_Return.Value == CL_SUCCESS) {
+    svm.Freed(command.m_ptr.Value, allocation);
+    ForgetUsmAllocation(ptr, usmAllocation);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  return command.m_Return.Value;
+}
+
+cl_int CL_API_CALL Wrapper_clMemFreeINTEL(cl_context context, void* ptr) noexcept {
+  return InvokeRecorderOrDie("clMemFreeINTEL", [&] {
+    LogCommandName("clMemFreeINTEL");
+    return RecordUsmFree<clMemFreeINTELCommand>(
+        g_DispatchTable.clMemFreeINTEL.load(std::memory_order_acquire), false, context, ptr);
+  });
+}
+
+cl_int CL_API_CALL Wrapper_clMemBlockingFreeINTEL(cl_context context, void* ptr) noexcept {
+  return InvokeRecorderOrDie("clMemBlockingFreeINTEL", [&] {
+    LogCommandName("clMemBlockingFreeINTEL");
+    return RecordUsmFree<clMemBlockingFreeINTELCommand>(
+        g_DispatchTable.clMemBlockingFreeINTEL.load(std::memory_order_acquire), true, context, ptr);
+  });
+}
+
+// The application's callback of an event, which the recorder's callback calls.
+struct EventCallback {
+  void(CL_CALLBACK* Notify)(cl_event, cl_int, void*){};
+  void* UserData{};
+};
+
+void CL_CALLBACK RecorderEventCallback(cl_event event, cl_int status, void* userData) {
+  const std::unique_ptr<EventCallback> callback(static_cast<EventCallback*>(userData));
+  if (status <= CL_COMPLETE) {
+    try {
+      UsmEventEnded();
+    } catch (const std::exception& exception) {
+      FatalRecorderError("clSetEventCallback", exception.what());
+    }
+  }
+  callback->Notify(event, status, callback->UserData);
+}
+
+// The command records the application's callback; the driver calls the recorder's, which
+// calls it after UsmEventEnded (see FollowsUsmEventCallbacks).
+cl_int CL_API_CALL Wrapper_clSetEventCallback(cl_event event,
+                                              cl_int command_exec_callback_type,
+                                              void(CL_CALLBACK* pfn_notify)(cl_event,
+                                                                            cl_int,
+                                                                            void*),
+                                              void* user_data) noexcept {
+  return InvokeRecorderOrDie("clSetEventCallback", [&] {
+    LogCommandName("clSetEventCallback");
+    const auto realFunction = g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(event, command_exec_callback_type, pfn_notify, user_data);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clSetEventCallbackCommand command(GetCurrentThreadId(), event, command_exec_callback_type,
+                                      pfn_notify, user_data);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_event);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    if (pfn_notify != nullptr && FollowsUsmEventCallbacks()) {
+      auto callback = std::make_unique<EventCallback>(EventCallback{pfn_notify, user_data});
+      command.m_Return.Value =
+          realFunction(event, command_exec_callback_type, &RecorderEventCallback, callback.get());
+      if (command.m_Return.Value == CL_SUCCESS) {
+        callback.release();
+      }
+    } else {
+      command.m_Return.Value =
+          realFunction(event, command_exec_callback_type, pfn_notify, user_data);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
 } // namespace
 
 void RefuseForStream(const std::string& command,
@@ -992,6 +1241,27 @@ void* GetCustomRecorderWrapper(const char* name) {
   }
   if (std::strcmp(name, "clEnqueueSVMUnmap") == 0) {
     return CheckedWrapper<decltype(&::clEnqueueSVMUnmap)>(&Wrapper_clEnqueueSVMUnmap);
+  }
+  if (std::strcmp(name, "clDeviceMemAllocINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clDeviceMemAllocINTEL)>(&Wrapper_clDeviceMemAllocINTEL);
+  }
+  if (std::strcmp(name, "clHostMemAllocINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clHostMemAllocINTEL)>(&Wrapper_clHostMemAllocINTEL);
+  }
+  if (std::strcmp(name, "clSharedMemAllocINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clSharedMemAllocINTEL)>(&Wrapper_clSharedMemAllocINTEL);
+  }
+  if (std::strcmp(name, "clMemFreeINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clMemFreeINTEL)>(&Wrapper_clMemFreeINTEL);
+  }
+  if (std::strcmp(name, "clMemBlockingFreeINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clMemBlockingFreeINTEL)>(&Wrapper_clMemBlockingFreeINTEL);
+  }
+  if (std::strcmp(name, "clEnqueueMemcpyINTEL") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueMemcpyINTEL)>(&Wrapper_clEnqueueMemcpyINTEL);
+  }
+  if (std::strcmp(name, "clSetEventCallback") == 0) {
+    return CheckedWrapper<decltype(&::clSetEventCallback)>(&Wrapper_clSetEventCallback);
   }
   if (std::strcmp(name, "clGetExtensionFunctionAddress") == 0) {
     return CheckedWrapper<decltype(&::clGetExtensionFunctionAddress)>(

@@ -127,4 +127,150 @@ public:
   }
 };
 
+// An event of a command that may write host or shared memory of cl_intel_unified_shared_memory,
+// which GITS holds in the recorder and in the player until no UsmMemoryUpdateCommand waits for it
+// any longer (see usmMemoryService.h). It follows the command in the stream and is named by its
+// own key: the player holds the event of the command that the application asked for, m_Event,
+// with a reference of its own, or else enqueues a marker to the queue of the command, m_Queue.
+// The application's releases of the event and of the queue thus do not end it. A later one with
+// m_Released releases the event that the command of that key holds.
+class UsmWriterEventCommand : public Command {
+public:
+  UsmWriterEventCommand() : Command(CommandId::ID_META_USM_WRITER_EVENT) {}
+  explicit UsmWriterEventCommand(uint32_t threadId)
+      : Command(CommandId::ID_META_USM_WRITER_EVENT, threadId) {}
+
+  const char* GetName() const override {
+    return "UsmWriterEventCommand";
+  }
+
+  // The key of the command whose event this one releases; 0 for one that holds an event.
+  uint64_t m_Released{};
+  HandleArgument<cl_command_queue> m_Queue;
+  // Key 0 where the application asked for no event, or for one the recorder does not know.
+  HandleArgument<cl_event> m_Event;
+};
+
+inline uint64_t GetSize(const UsmWriterEventCommand& command) {
+  return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_Released) +
+         GetSize(command.m_Queue) + GetSize(command.m_Event);
+}
+
+inline void Encode(const UsmWriterEventCommand& command, char* dest) {
+  uint64_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_Released);
+  Encode(dest, offset, command.m_Queue);
+  Encode(dest, offset, command.m_Event);
+}
+
+inline void Decode(const char* src, UsmWriterEventCommand& command) {
+  uint64_t offset = 0;
+  Decode(src, offset, command.m_Key);
+  Decode(src, offset, command.m_ThreadId);
+  Decode(src, offset, command.m_Released);
+  Decode(src, offset, command.m_Queue);
+  Decode(src, offset, command.m_Event);
+}
+
+class UsmWriterEventCommandSerializer : public stream::CommandSerializer {
+public:
+  explicit UsmWriterEventCommandSerializer(const UsmWriterEventCommand& command) {
+    m_DataSize = GetSize(command);
+    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
+    Encode(command, m_Data.get());
+  }
+
+  unsigned Id() const override {
+    return static_cast<unsigned>(CommandId::ID_META_USM_WRITER_EVENT);
+  }
+};
+
+// What the host wrote to an allocation of host or shared memory of
+// cl_intel_unified_shared_memory, which it writes without a command, since the memory was last
+// known: the pages that changed, before the command after which a device may read or write the
+// memory. A device may have written the memory too, if the application learnt that its commands
+// ended in a way the recorder does not follow; m_WriterEvents then holds the keys of the
+// UsmWriterEventCommands of those commands, whose events the player waits for before it writes
+// the pages (see usmMemoryService.h).
+class UsmMemoryUpdateCommand : public Command {
+public:
+  UsmMemoryUpdateCommand() : Command(CommandId::ID_META_USM_MEMORY_UPDATE) {}
+  explicit UsmMemoryUpdateCommand(uint32_t threadId)
+      : Command(CommandId::ID_META_USM_MEMORY_UPDATE, threadId) {}
+
+  const char* GetName() const override {
+    return "UsmMemoryUpdateCommand";
+  }
+
+  // Bytes at an offset from the start of the allocation.
+  struct Region {
+    uint64_t Offset{};
+    ArrayArgument<uint8_t> Data;
+  };
+
+  // The address of the allocation when the stream was recorded, which the player knows
+  // the allocation of the replay by.
+  uint64_t m_Address{};
+  // In the stream as their count followed by the keys.
+  std::vector<uint64_t> m_WriterEvents;
+  std::vector<Region> m_Regions;
+};
+
+inline uint64_t GetSize(const UsmMemoryUpdateCommand& command) {
+  uint64_t size = GetSize(command.m_Key) + GetSize(command.m_ThreadId) +
+                  GetSize(command.m_Address) + sizeof(uint64_t) +
+                  command.m_WriterEvents.size() * sizeof(uint64_t) + sizeof(uint64_t);
+  for (const auto& region : command.m_Regions) {
+    size += GetSize(region.Offset) + GetSize(region.Data);
+  }
+  return size;
+}
+
+inline void Encode(const UsmMemoryUpdateCommand& command, char* dest) {
+  uint64_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_Address);
+  Encode(dest, offset, static_cast<uint64_t>(command.m_WriterEvents.size()));
+  EncodeElements(dest, offset, command.m_WriterEvents);
+  Encode(dest, offset, static_cast<uint64_t>(command.m_Regions.size()));
+  for (const auto& region : command.m_Regions) {
+    Encode(dest, offset, region.Offset);
+    Encode(dest, offset, region.Data);
+  }
+}
+
+inline void Decode(const char* src, UsmMemoryUpdateCommand& command) {
+  uint64_t offset = 0;
+  Decode(src, offset, command.m_Key);
+  Decode(src, offset, command.m_ThreadId);
+  Decode(src, offset, command.m_Address);
+  uint64_t count{};
+  Decode(src, offset, count);
+  DecodeElements(src, offset, command.m_WriterEvents,
+                 ElementBytes(count, sizeof(uint64_t)) / sizeof(uint64_t));
+  Decode(src, offset, count);
+  using Region = UsmMemoryUpdateCommand::Region;
+  command.m_Regions.assign(ElementBytes(count, sizeof(Region)) / sizeof(Region), {});
+  for (auto& region : command.m_Regions) {
+    Decode(src, offset, region.Offset);
+    Decode(src, offset, region.Data);
+  }
+}
+
+class UsmMemoryUpdateCommandSerializer : public stream::CommandSerializer {
+public:
+  explicit UsmMemoryUpdateCommandSerializer(const UsmMemoryUpdateCommand& command) {
+    m_DataSize = GetSize(command);
+    m_Data.reset(new char[static_cast<size_t>(m_DataSize)]);
+    Encode(command, m_Data.get());
+  }
+
+  unsigned Id() const override {
+    return static_cast<unsigned>(CommandId::ID_META_USM_MEMORY_UPDATE);
+  }
+};
+
 } // namespace gits::opencl

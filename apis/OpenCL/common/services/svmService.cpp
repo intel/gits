@@ -86,6 +86,11 @@ void CL_CALLBACK SvmService::ForgetQueuedFree(cl_event, cl_int status, void* que
   }
 }
 
+bool SvmService::HasAllocations() {
+  const std::lock_guard lock(m_Mutex);
+  return !m_Allocations.empty();
+}
+
 void* SvmService::Find(uint64_t recorded) {
   const std::lock_guard lock(m_Mutex);
   return FindLocked(recorded);

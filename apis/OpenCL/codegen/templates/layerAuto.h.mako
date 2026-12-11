@@ -56,6 +56,18 @@ public:
   virtual void Post(BlockingCallReturnedCommand& command) {
     static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
   }
+  virtual void Pre(UsmMemoryUpdateCommand& command) {
+    static_cast<LayerBase&>(*this).Pre(static_cast<Command&>(command));
+  }
+  virtual void Post(UsmMemoryUpdateCommand& command) {
+    static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
+  }
+  virtual void Pre(UsmWriterEventCommand& command) {
+    static_cast<LayerBase&>(*this).Pre(static_cast<Command&>(command));
+  }
+  virtual void Post(UsmWriterEventCommand& command) {
+    static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
+  }
 };
 
 } // namespace gits::opencl

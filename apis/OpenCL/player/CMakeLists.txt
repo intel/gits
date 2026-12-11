@@ -29,6 +29,7 @@ add_library(OpenCL_player STATIC
   include/queryText.h
   include/replayArguments.h
   include/unsupportedCommandRunner.h
+  include/usmMemoryUpdateRunner.h
   blockingCallReturnedRunner.cpp
   blockingCallService.cpp
   commandRunnerBase.cpp
@@ -40,6 +41,7 @@ add_library(OpenCL_player STATIC
   playerManager.cpp
   replayArguments.cpp
   unsupportedCommandRunner.cpp
+  usmMemoryUpdateRunner.cpp
 )
 
 add_dependencies(OpenCL_player OpenCL_codegen)

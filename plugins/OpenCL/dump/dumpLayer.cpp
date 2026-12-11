@@ -211,14 +211,23 @@ void DumpLayer::Post(clSetKernelArgCommand& command) {
 
 void DumpLayer::Post(clSetKernelArgSVMPointerCommand& command) {
   Poll();
-  if (command.m_Return.Value != CL_SUCCESS) {
-    return;
+  if (command.m_Return.Value == CL_SUCCESS) {
+    ForgetArgument(command.m_kernel.Value, command.m_arg_index.Value);
   }
+}
+
+void DumpLayer::Post(clSetKernelArgMemPointerINTELCommand& command) {
+  Poll();
+  if (command.m_Return.Value == CL_SUCCESS) {
+    ForgetArgument(command.m_kernel.Value, command.m_arg_index.Value);
+  }
+}
+
+void DumpLayer::ForgetArgument(cl_kernel kernel, cl_uint index) {
   const std::lock_guard lock(m_Mutex);
-  // Shared virtual memory takes the place of an object.
-  const auto found = m_KernelArguments.find(command.m_kernel.Value);
+  const auto found = m_KernelArguments.find(kernel);
   if (found != m_KernelArguments.end()) {
-    found->second.erase(command.m_arg_index.Value);
+    found->second.erase(index);
   }
 }
 
@@ -975,6 +984,14 @@ void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
   Synchronized(command.m_blocking_map.Value == CL_TRUE);
 }
 
+void DumpLayer::Post(clEnqueueMemcpyINTELCommand& command) {
+  Synchronized(command.m_blocking.Value == CL_TRUE);
+}
+
+void DumpLayer::Post(clMemBlockingFreeINTELCommand& command) {
+  Synchronized(command.m_Return.Value == CL_SUCCESS);
+}
+
 void DumpLayer::Pre(clReleaseCommandQueueCommand& command) {
   if (!m_HasPending.load(std::memory_order_acquire)) {
     return;
@@ -1122,7 +1139,8 @@ const void* DumpLayer::FilledReadMemory(const ReadCommand& command) {
   if (!m_Config.Reads || command.m_Return.Value != CL_SUCCESS) {
     return nullptr;
   }
-  if (!IsBlockingRead(command.m_blocking_read.Value)) {
+  if (!IsBlockingRead(command.m_blocking_read.Value) ||
+      !ReadsIntoHostMemory(command.m_ptr.InHostMemory)) {
     return nullptr;
   }
   return ReadMemory(command, m_IsPlayer);
@@ -1135,6 +1153,16 @@ bool DumpLayer::IsBlockingRead(cl_bool blocking) {
   if (!m_WarnedNonBlocking.exchange(true)) {
     LOG_WARNING << "Dump - reads that do not block are not recorded: the memory is not "
                    "filled when the command returns.";
+  }
+  return false;
+}
+
+bool DumpLayer::ReadsIntoHostMemory(bool inHostMemory) {
+  if (inHostMemory) {
+    return true;
+  }
+  if (!m_WarnedAllocationRead.exchange(true)) {
+    LOG_WARNING << "Dump - reads into shared virtual memory are not recorded yet.";
   }
   return false;
 }

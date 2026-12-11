@@ -26,8 +26,9 @@ struct StatisticsConfig {
 // Counts the commands by name, those that are not enabled for capture included, and writes the
 // counts when the player or the recorded application exits. Needs no stream to count: the
 // commands it sees are the commands the layers are given, from any thread of the application.
-// The marker of where a blocking call returned is not a call of the application and is not
-// counted.
+// The marker of where a blocking call returned, what the host wrote to unified shared memory and
+// the events GITS holds of the commands that may write it are not calls of the application and
+// are not counted.
 class StatisticsLayer : public Layer {
 public:
   StatisticsLayer(const StatisticsConfig& cfg, gits::MessageBus& msgBus);
@@ -37,6 +38,8 @@ public:
 
   void Post(Command& command) override;
   void Post(BlockingCallReturnedCommand&) override {}
+  void Post(UsmMemoryUpdateCommand&) override {}
+  void Post(UsmWriterEventCommand&) override {}
 
 private:
   void WriteResults();

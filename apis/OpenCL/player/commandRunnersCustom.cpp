@@ -12,14 +12,13 @@
 // application called blocking to the driver (see Deferred) and to the Post of the layers
 // where the call returned (see blockingCallService.h), make the function a lookup of an
 // extension function returned the one the commands after it are given to, or keep the shared
-// virtual memory the driver allocated (see svmService.h). Of what the stream holds an unmap or
-// a copy writes to shared virtual memory, the addresses in such memory are those of the
-// replay.
+// virtual memory and the unified shared memory the driver allocated (see svmService.h). Of what
+// the stream holds an unmap, a fill, a copy or a write to a buffer that uses such memory writes to
+// it, the addresses in such memory are those of the replay.
 
 #include "commandRunnersAuto.h"
 
 #include "clDispatchAuto.h"
-#include "configurator.h"
 #include "extensionFunctions.h"
 #include "imageQuery.h"
 #include "layerAuto.h"
@@ -29,6 +28,7 @@
 #include "svmService.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -62,6 +62,21 @@ cl_bool NonBlocking(cl_bool recorded) {
     return CL_FALSE;
   }
   return PlayerManager::Get().GetBlockingCallService().LaunchingBlocking() ? CL_TRUE : CL_FALSE;
+}
+
+// Zeroes the pages of the `size` bytes at `memory` that are not zero, as the recorder takes the
+// pages of a new allocation of host, shared or fine-grained memory for zero pages (see
+// usmMemoryService.h). Memory the driver zeroed is only read, so it is not written again.
+void ZeroPages(void* memory, size_t size) {
+  constexpr size_t PAGE_SIZE = 4096;
+  static const uint8_t zeros[PAGE_SIZE]{};
+  auto* bytes = static_cast<uint8_t*>(memory);
+  for (size_t offset = 0; offset < size; offset += PAGE_SIZE) {
+    const size_t pageBytes = std::min(PAGE_SIZE, size - offset);
+    if (std::memcmp(bytes + offset, zeros, pageBytes) != 0) {
+      std::memset(bytes + offset, 0, pageBytes);
+    }
+  }
 }
 
 // The runner of a command whose launch was deferred: it holds the command it is given.
@@ -220,6 +235,16 @@ void WarnUnknownSvmFree(const char* command) {
   WarnOnce(message.c_str());
 }
 
+// As WarnUnknownSvmFree, for `command`, which frees unified shared memory.
+void WarnUnknownUsmFree(const char* command) {
+  const std::string message = std::string(command) +
+                              " is given an address in no unified shared memory that "
+                              "clDeviceMemAllocINTEL, clHostMemAllocINTEL or "
+                              "clSharedMemAllocINTEL allocated in the stream; the replay does "
+                              "not free it.";
+  WarnOnce(message.c_str());
+}
+
 // The shared virtual memory that clEnqueueSVMFree, given a callback, left to the application
 // to free, by the address of the stream, with the event of the command in the replay. The
 // application freed it in the callback, after the commands before the free completed; the
@@ -261,33 +286,19 @@ CallbackFrees& GetCallbackFrees() {
   return frees;
 }
 
-// Translates the addresses in `data`, which `command` writes to `destination` (see
-// SvmService::TranslateAddresses), and logs how many words changed: a word is taken for an
-// address by its value alone. OpenCL.Player.TranslateStoredSvmAddresses turns it off.
-void TranslateAddresses(const char* command, std::vector<uint8_t>& data, const void* destination) {
-  if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
-    static std::once_flag informed;
-    std::call_once(informed, [] {
-      LOG_INFO << "OpenCL.Player.TranslateStoredSvmAddresses is false: the player writes data "
-                  "to shared virtual memory as recorded, so kernels that follow addresses "
-                  "stored in it read memory at the addresses of the recording.";
-    });
-    return;
+// The memory of the replay that `buffer` uses, if the buffer was created with
+// CL_MEM_USE_HOST_PTR; null otherwise, and if no shared virtual or unified shared memory is kept,
+// which is the only memory whose addresses the data written to a buffer gets.
+uint8_t* BufferStorage(cl_mem buffer) {
+  if (buffer == nullptr || !SvmService::Get().HasAllocations()) {
+    return nullptr;
   }
-  const size_t translated =
-      SvmService::Get().TranslateAddresses(data.data(), data.size(), destination);
-  if (translated == 0) {
-    return;
+  void* storage = nullptr;
+  if (g_DispatchTable.clGetMemObjectInfo.load(std::memory_order_acquire)(
+          buffer, CL_MEM_HOST_PTR, sizeof(storage), &storage, nullptr) != CL_SUCCESS) {
+    return nullptr;
   }
-  static std::once_flag informed;
-  std::call_once(informed, [] {
-    LOG_INFO << "The player replaces each 8-byte word of data it writes to shared virtual "
-                "memory that is an address in shared virtual memory of the stream by the "
-                "address in the replay, also a number that has the bytes of such an address. "
-                "The debug log counts the words of each command.";
-  });
-  LOG_DEBUG << command << ": " << translated << " words of the data written to " << destination
-            << " were taken for addresses in shared virtual memory of the stream.";
+  return static_cast<uint8_t*>(storage);
 }
 
 } // namespace
@@ -449,10 +460,12 @@ void clEnqueueReadBufferRunner::Run() {
   cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     void* ptr = nullptr;
-    if (command.m_ptr.Value != 0) {
+    if (command.m_ptr.InHostMemory) {
       memory.Filled.resize(std::max<size_t>(command.m_size.Value, 1));
       memory.Exposed = memory.Filled.size();
       ptr = memory.Filled.data();
+    } else {
+      ptr = SvmAddress(command.m_ptr.Value);
     }
     command.m_Return.Value = g_DispatchTable.clEnqueueReadBuffer.load(std::memory_order_acquire)(
         command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
@@ -485,6 +498,11 @@ void clEnqueueWriteBufferRunner::Run() {
   const cl_bool blocking = command.m_blocking_write.Value;
   cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
+    if (uint8_t* storage =
+            command.m_ptr.InHostMemory ? BufferStorage(command.m_buffer.Value) : nullptr) {
+      TranslateAddresses("clEnqueueWriteBuffer", command.m_ptr.Data,
+                         storage + command.m_offset.Value);
+    }
     command.m_Return.Value = g_DispatchTable.clEnqueueWriteBuffer.load(std::memory_order_acquire)(
         command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
         command.m_offset.Value, command.m_size.Value, InputPointer(command.m_ptr),
@@ -498,6 +516,41 @@ void clEnqueueWriteBufferRunner::Run() {
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               {.Read = &command.m_ptr.Data});
+}
+
+// The offset of the pattern in the buffer is a multiple of its size, so each word of the pattern
+// is aligned in the buffer as it is in the pattern.
+void clEnqueueFillBufferRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_buffer);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    if (uint8_t* storage =
+            command.m_pattern.InHostMemory ? BufferStorage(command.m_buffer.Value) : nullptr) {
+      TranslateAddresses("clEnqueueFillBuffer", command.m_pattern.Data,
+                         storage + command.m_offset.Value);
+    }
+    command.m_Return.Value = g_DispatchTable.clEnqueueFillBuffer.load(std::memory_order_acquire)(
+        command.m_command_queue.Value, command.m_buffer.Value, InputPointer(command.m_pattern),
+        command.m_pattern_size.Value, command.m_offset.Value, command.m_size.Value,
+        command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
+        OutputHandles(command.m_event, 1));
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueFillBuffer", command.m_event);
+    } else {
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
 }
 
 namespace {
@@ -536,6 +589,19 @@ size_t PitchOf(const ArrayArgument<uint64_t>& pitch) {
   return pitch.HasValue && !pitch.Data.empty() ? static_cast<size_t>(pitch.Data[0]) : 0;
 }
 
+// The offset of the byte at `origin` of a rectangle whose rows and slices lie `rowPitch` and
+// `slicePitch` bytes apart, which are those of a region of `region` bytes for zero.
+struct RectLayout {
+  size_t RowPitch{};
+  size_t SlicePitch{};
+  RectLayout(const size_t (&region)[3], size_t rowPitch, size_t slicePitch)
+      : RowPitch(rowPitch != 0 ? rowPitch : region[0]),
+        SlicePitch(slicePitch != 0 ? slicePitch : region[1] * RowPitch) {}
+  size_t Offset(const size_t (&origin)[3], size_t row, size_t slice) const {
+    return origin[0] + (origin[1] + row) * RowPitch + (origin[2] + slice) * SlicePitch;
+  }
+};
+
 } // namespace
 
 void clEnqueueReadImageRunner::Run() {
@@ -557,11 +623,13 @@ void clEnqueueReadImageRunner::Run() {
   cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
     void* ptr = nullptr;
-    if (command.m_ptr.Value != 0) {
+    if (command.m_ptr.InHostMemory) {
       memory.Filled = MemoryOfImageRead(command.m_image.Value, command.m_region,
                                         command.m_row_pitch.Value, command.m_slice_pitch.Value);
       memory.Exposed = memory.Filled.size();
       ptr = memory.Filled.data();
+    } else {
+      ptr = SvmAddress(command.m_ptr.Value);
     }
     size_t origin[3]{};
     size_t region[3]{};
@@ -642,7 +710,7 @@ void clEnqueueReadBufferRectRunner::Run() {
                            Coordinates(command.m_host_origin, hostOrigin) &&
                            Coordinates(command.m_region, region);
     void* ptr = nullptr;
-    if (command.m_ptr.Value != 0) {
+    if (command.m_ptr.InHostMemory) {
       const size_t bytes = described
                                ? HostRectBytes(hostOrigin, region, command.m_host_row_pitch.Value,
                                                command.m_host_slice_pitch.Value)
@@ -650,6 +718,8 @@ void clEnqueueReadBufferRectRunner::Run() {
       memory.Filled.resize(std::max<size_t>(bytes, 1));
       memory.Exposed = memory.Filled.size();
       ptr = memory.Filled.data();
+    } else {
+      ptr = SvmAddress(command.m_ptr.Value);
     }
     command.m_Return.Value =
         g_DispatchTable.clEnqueueReadBufferRect.load(std::memory_order_acquire)(
@@ -690,9 +760,29 @@ void clEnqueueWriteBufferRectRunner::Run() {
     size_t bufferOrigin[3]{};
     size_t hostOrigin[3]{};
     size_t region[3]{};
-    Coordinates(command.m_buffer_origin, bufferOrigin);
-    Coordinates(command.m_host_origin, hostOrigin);
-    Coordinates(command.m_region, region);
+    const bool bufferDescribed = Coordinates(command.m_buffer_origin, bufferOrigin);
+    const bool hostDescribed = Coordinates(command.m_host_origin, hostOrigin);
+    const bool regionDescribed = Coordinates(command.m_region, region);
+    uint8_t* storage =
+        bufferDescribed && hostDescribed && regionDescribed && command.m_ptr.InHostMemory
+            ? BufferStorage(command.m_buffer.Value)
+            : nullptr;
+    if (storage != nullptr) {
+      const RectLayout buffer(region, command.m_buffer_row_pitch.Value,
+                              command.m_buffer_slice_pitch.Value);
+      const RectLayout host(region, command.m_host_row_pitch.Value,
+                            command.m_host_slice_pitch.Value);
+      auto& data = command.m_ptr.Data;
+      for (size_t slice = 0; slice < region[2]; ++slice) {
+        for (size_t row = 0; row < region[1]; ++row) {
+          const size_t offset = host.Offset(hostOrigin, row, slice);
+          if (offset + region[0] <= data.size()) {
+            TranslateAddresses("clEnqueueWriteBufferRect", data.data() + offset, region[0],
+                               storage + buffer.Offset(bufferOrigin, row, slice));
+          }
+        }
+      }
+    }
     command.m_Return.Value =
         g_DispatchTable.clEnqueueWriteBufferRect.load(std::memory_order_acquire)(
             command.m_command_queue.Value, command.m_buffer.Value, NonBlocking(blocking),
@@ -921,6 +1011,128 @@ void clSVMFreeRunner::Run() {
   }
 }
 
+namespace {
+
+// clDeviceMemAllocINTEL, clHostMemAllocINTEL and clSharedMemAllocINTEL, `name`, as
+// clSVMAllocRunner; `allocate` calls the driver. Host and shared memory, which the recorder takes
+// for zero pages, is zeroed if `zero` (ZeroPages).
+template <typename CommandT, typename Allocate>
+void RunUsmAlloc(const char* name, CommandT& command, bool zero, Allocate allocate) {
+  auto& manager = PlayerManager::Get();
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    void* allocated = allocate();
+    if (command.m_Return.Value == 0) {
+      if (allocated != nullptr) {
+        g_DispatchTable.clMemFreeINTEL.load(std::memory_order_acquire)(command.m_context.Value,
+                                                                       allocated);
+      }
+    } else if (allocated != nullptr) {
+      if (zero) {
+        ZeroPages(allocated, static_cast<size_t>(command.m_size.Value));
+      }
+      SvmService::Get().Allocated(command.m_Return.Value, command.m_size.Value, allocated);
+    } else {
+      LOG_WARNING << name << " allocated no memory in the replay, but " << command.m_size.Value
+                  << " bytes when it was recorded. The commands that use the memory fail.";
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+} // namespace
+
+void clDeviceMemAllocINTELRunner::Run() {
+  CheckDecoded();
+  if (PlayerManager::Get().ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+    UpdateHandle(command.m_device);
+    UpdateHandle(command.m_properties);
+  }
+  RunUsmAlloc("clDeviceMemAllocINTEL", command, false, [&] {
+    return g_DispatchTable.clDeviceMemAllocINTEL.load(std::memory_order_acquire)(
+        command.m_context.Value, command.m_device.Value, InputPointer(command.m_properties),
+        command.m_size.Value, command.m_alignment.Value, OutputPointer(command.m_errcode_ret, 1));
+  });
+}
+
+void clHostMemAllocINTELRunner::Run() {
+  CheckDecoded();
+  if (PlayerManager::Get().ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+    UpdateHandle(command.m_properties);
+  }
+  RunUsmAlloc("clHostMemAllocINTEL", command, true, [&] {
+    return g_DispatchTable.clHostMemAllocINTEL.load(std::memory_order_acquire)(
+        command.m_context.Value, InputPointer(command.m_properties), command.m_size.Value,
+        command.m_alignment.Value, OutputPointer(command.m_errcode_ret, 1));
+  });
+}
+
+void clSharedMemAllocINTELRunner::Run() {
+  CheckDecoded();
+  if (PlayerManager::Get().ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+    UpdateHandle(command.m_device);
+    UpdateHandle(command.m_properties);
+  }
+  RunUsmAlloc("clSharedMemAllocINTEL", command, true, [&] {
+    return g_DispatchTable.clSharedMemAllocINTEL.load(std::memory_order_acquire)(
+        command.m_context.Value, command.m_device.Value, InputPointer(command.m_properties),
+        command.m_size.Value, command.m_alignment.Value, OutputPointer(command.m_errcode_ret, 1));
+  });
+}
+
+namespace {
+
+// clMemFreeINTEL and clMemBlockingFreeINTEL, `name`, as clSVMFreeRunner. The memory of the
+// stream is forgotten if the application freed it when the stream was recorded.
+template <typename CommandT, typename RealFunction>
+void RunUsmFree(const char* name, CommandT& command, RealFunction realFunction) {
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    const uint64_t recorded = command.m_ptr.Value;
+    void* replayed = SvmService::Get().Find(recorded);
+    if (recorded != 0 && replayed == nullptr) {
+      WarnUnknownUsmFree(name);
+    } else {
+      const bool freed = command.m_Return.Value == CL_SUCCESS;
+      GetCallbackFrees().WaitBeforeFree(recorded);
+      command.m_Return.Value = realFunction(command.m_context.Value, replayed);
+      if (freed) {
+        SvmService::Get().Freed(recorded);
+      }
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+} // namespace
+
+void clMemFreeINTELRunner::Run() {
+  CheckDecoded();
+  RunUsmFree("clMemFreeINTEL", command,
+             g_DispatchTable.clMemFreeINTEL.load(std::memory_order_acquire));
+}
+
+void clMemBlockingFreeINTELRunner::Run() {
+  CheckDecoded();
+  RunUsmFree("clMemBlockingFreeINTEL", command,
+             g_DispatchTable.clMemBlockingFreeINTEL.load(std::memory_order_acquire));
+}
+
 // The unmap of the region finds the region the driver mapped by the address of the stream.
 void clEnqueueSVMMapRunner::Run() {
   CheckDecoded();
@@ -1065,10 +1277,17 @@ void clEnqueueSVMFreeRunner::Run() {
   }
 }
 
-// The destination is aligned to the size of the pattern, so each word of the pattern is
-// aligned at the destination as it is in the pattern.
-void clEnqueueSVMMemFillRunner::Run() {
-  CheckDecoded();
+namespace {
+
+// clEnqueueSVMMemFill and clEnqueueMemFillINTEL, `name`, which take the same arguments and fill
+// the memory at `destination`, an argument of `command`. The destination is aligned to the size
+// of the pattern, so each word of the pattern is aligned at the destination as it is in the
+// pattern.
+template <typename CommandT, typename RealFunction>
+void RunFill(const char* name,
+             CommandT& command,
+             const SvmPointerArgument& destination,
+             RealFunction realFunction) {
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -1078,14 +1297,14 @@ void clEnqueueSVMMemFillRunner::Run() {
     layer->Pre(command);
   }
   if (manager.ExecuteCommands()) {
-    void* destination = InputPointer(command.m_svm_ptr);
-    TranslateAddresses("clEnqueueSVMMemFill", command.m_pattern.Data, destination);
-    command.m_Return.Value = g_DispatchTable.clEnqueueSVMMemFill.load(std::memory_order_acquire)(
-        command.m_command_queue.Value, destination, InputPointer(command.m_pattern),
+    void* filled = InputPointer(destination);
+    TranslateAddresses(name, command.m_pattern.Data, filled);
+    command.m_Return.Value = realFunction(
+        command.m_command_queue.Value, filled, InputPointer(command.m_pattern),
         command.m_pattern_size.Value, command.m_size.Value, command.m_num_events_in_wait_list.Value,
         InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
     if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueSVMMemFill", command.m_event);
+      UpdateCreatedHandles(name, command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
@@ -1093,6 +1312,20 @@ void clEnqueueSVMMemFillRunner::Run() {
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
   }
+}
+
+} // namespace
+
+void clEnqueueSVMMemFillRunner::Run() {
+  CheckDecoded();
+  RunFill("clEnqueueSVMMemFill", command, command.m_svm_ptr,
+          g_DispatchTable.clEnqueueSVMMemFill.load(std::memory_order_acquire));
+}
+
+void clEnqueueMemFillINTELRunner::Run() {
+  CheckDecoded();
+  RunFill("clEnqueueMemFillINTEL", command, command.m_dst_ptr,
+          g_DispatchTable.clEnqueueMemFillINTEL.load(std::memory_order_acquire));
 }
 
 namespace {
@@ -1112,11 +1345,11 @@ void* CopyDestination(const SvmOrHostPointerArgument& arg,
   return room.data();
 }
 
-} // namespace
-
-// The layers see the memory of the host a blocking copy that succeeded filled.
-void clEnqueueSVMMemcpyRunner::Run() {
-  CheckDecoded();
+// clEnqueueSVMMemcpy and clEnqueueMemcpyINTEL, `name`, which take the same arguments and
+// which the application called with `blocking`. The layers see the memory of the host a
+// blocking copy that succeeded filled.
+template <typename CommandT, typename RealFunction>
+void RunCopy(const char* name, CommandT& command, cl_bool blocking, RealFunction realFunction) {
   auto& manager = PlayerManager::Get();
   if (manager.ExecuteCommands()) {
     UpdateHandle(command.m_command_queue);
@@ -1125,7 +1358,6 @@ void clEnqueueSVMMemcpyRunner::Run() {
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
-  const cl_bool blocking = command.m_blocking_copy.Value;
   EnqueuedMemory memory{.Read = &command.m_src_ptr.Data};
   cl_event own = nullptr;
   if (manager.ExecuteCommands()) {
@@ -1135,20 +1367,40 @@ void clEnqueueSVMMemcpyRunner::Run() {
     }
     auto& source = command.m_src_ptr;
     if (source.InHostMemory) {
-      TranslateAddresses("clEnqueueSVMMemcpy", source.Data, dst);
+      TranslateAddresses(name, source.Data, dst);
     }
-    command.m_Return.Value = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire)(
+    command.m_Return.Value = realFunction(
         command.m_command_queue.Value, NonBlocking(blocking), dst, InputPointer(source),
         command.m_size.Value, command.m_num_events_in_wait_list.Value,
         InputPointer(command.m_event_wait_list), EventOf(command.m_event, blocking, own));
     if (command.m_Return.Value == CL_SUCCESS) {
-      UpdateCreatedHandles("clEnqueueSVMMemcpy", command.m_event);
+      UpdateCreatedHandles(name, command.m_event);
     } else {
       DiscardOutput(command.m_event);
     }
   }
   PostEnqueue(manager, command, blocking, command.m_Return.Value == CL_SUCCESS, own,
               std::move(memory));
+}
+
+} // namespace
+
+void clEnqueueSVMMemcpyRunner::Run() {
+  CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking_copy.Value)) {
+    return;
+  }
+  RunCopy("clEnqueueSVMMemcpy", command, command.m_blocking_copy.Value,
+          g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire));
+}
+
+void clEnqueueMemcpyINTELRunner::Run() {
+  CheckDecoded();
+  if (Deferred(*this, command, command.m_blocking.Value)) {
+    return;
+  }
+  RunCopy("clEnqueueMemcpyINTEL", command, command.m_blocking.Value,
+          g_DispatchTable.clEnqueueMemcpyINTEL.load(std::memory_order_acquire));
 }
 
 // clFinish waits for the commands its queue got before the call, and not for those other

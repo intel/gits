@@ -438,11 +438,6 @@ void TestImageSize(CoderTest& test) {
              HostRectBytes(origin, rect, 0, 0) == 1 * 8 + 1 * 4 + 2 + (1 * 8 + 1 * 4 + 4));
   const size_t none[3] = {4, 0, 2};
   test.Check(name, "an empty rectangle takes nothing", HostRectBytes(origin, none, 0, 0) == 0);
-  const std::vector<uint8_t> hostMemory(100, 3);
-  test.Check(name, "the memory of a rectangle is copied from its start",
-             HostRegionArgument(hostMemory.data(), origin, rect, 10, 30).Data.size() == 86);
-  test.Check(name, "the memory of an image region is left to the wrapper",
-             !HostRegionArgument(hostMemory.data()).HasValue);
 
   const cl_image_format rgba8 = {CL_RGBA, CL_UNORM_INT8};
   cl_image_desc desc{};
@@ -473,28 +468,22 @@ void TestImageSize(CoderTest& test) {
   desc.image_row_pitch = 0;
   desc.image_slice_pitch = 0;
   desc.image_array_size = 0;
-  const std::vector<uint8_t> memory(80, 7);
-  test.Check(name, "memory is copied when the image is created with a copy of it",
-             ImageHostMemoryArgument(memory.data(), CL_MEM_COPY_HOST_PTR, &rgba8, &desc).Data ==
-                 memory);
-  test.Check(
-      name, "memory is copied when the image uses it",
-      ImageHostMemoryArgument(memory.data(), CL_MEM_USE_HOST_PTR, &rgba8, &desc).Data.size() == 80);
-  test.Check(name, "memory the command does not read is not copied",
-             !ImageHostMemoryArgument(memory.data(), 0, &rgba8, &desc).HasValue);
-  test.Check(name, "no pointer, no memory",
-             !ImageHostMemoryArgument(nullptr, CL_MEM_COPY_HOST_PTR, &rgba8, &desc).HasValue);
+  test.Check(name, "an image created with a copy of the memory reads the image",
+             ImageHostMemoryBytes(CL_MEM_COPY_HOST_PTR, &rgba8, &desc) == 80);
+  test.Check(name, "an image that uses the memory reads the image",
+             ImageHostMemoryBytes(CL_MEM_USE_HOST_PTR, &rgba8, &desc) == 80);
+  test.Check(name, "an image without either flag reads nothing",
+             ImageHostMemoryBytes(0, &rgba8, &desc) == 0);
   const cl_image_format unknown = {CL_RGBA, CL_UNORM_SHORT_565};
-  test.Check(name, "a format that has no size is left to the driver without host memory",
-             !ImageHostMemoryArgument(memory.data(), 0, &unknown, &desc).HasValue &&
-                 !ImageHostMemoryArgument(nullptr, CL_MEM_USE_HOST_PTR, &unknown, &desc).HasValue);
-  test.Check(
-      name, "clCreateImage2D takes the sizes as they are",
-      ImageHostMemoryArgument(memory.data(), CL_MEM_COPY_HOST_PTR, &rgba8, 5, 4, 0).Data.size() ==
-          80);
+  test.Check(name, "a format that has no size is left to the driver when nothing is read",
+             ImageHostMemoryBytes(0, &unknown, &desc) == 0);
+  test.Check(name, "no format or description, no memory",
+             ImageHostMemoryBytes(CL_MEM_COPY_HOST_PTR, nullptr, &desc) == 0 &&
+                 ImageHostMemoryBytes(CL_MEM_COPY_HOST_PTR, &rgba8, nullptr) == 0);
+  test.Check(name, "clCreateImage2D takes the sizes as they are",
+             ImageHostMemoryBytes(CL_MEM_COPY_HOST_PTR, &rgba8, 5, 4, 0) == 80);
   test.Check(name, "clCreateImage3D takes the sizes as they are",
-             ImageHostMemoryArgument(memory.data(), CL_MEM_COPY_HOST_PTR, &rgba8, 5, 2, 2, 0, 0)
-                     .Data.size() == 80);
+             ImageHostMemoryBytes(CL_MEM_COPY_HOST_PTR, &rgba8, 5, 2, 2, 0, 0) == 80);
 }
 
 void TestMappedPointer(CoderTest& test) {
@@ -562,6 +551,10 @@ void TestKernelExecInfo(CoderTest& test) {
   test.Check(name, "the addresses of CL_KERNEL_EXEC_INFO_SVM_PTRS and no bytes",
              EncodeArgument(pointers) == Bytes(PRESENT, PRESENT, uint64_t{2}, uint64_t{0x2000},
                                                uint64_t{0x2040}, uint64_t{0}));
+  const KernelExecInfoArgument usm(addresses, CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL,
+                                   sizeof(addresses));
+  test.Check(name, "the addresses of CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and no bytes",
+             EncodeArgument(usm) == EncodeArgument(pointers));
   const KernelExecInfoArgument partial(addresses, CL_KERNEL_EXEC_INFO_SVM_PTRS, 9);
   test.Check(name, "a size that is no whole number of addresses is bytes",
              !partial.Pointers.HasValue && partial.Data.size() == 9);
@@ -752,6 +745,71 @@ void TestBlockingCallReturnedCommand(CoderTest& test) {
              decoded.m_Key == 9 && decoded.m_ThreadId == 7 && decoded.m_CallKey == 5);
 }
 
+void TestUsmMemoryUpdateCommand(CoderTest& test) {
+  const char* name = "USM memory update";
+  UsmMemoryUpdateCommand command(7);
+  command.m_Key = 9;
+  command.m_Address = 0x1000;
+  command.m_WriterEvents = {4};
+  auto& region = command.m_Regions.emplace_back();
+  region.Offset = 0x2000;
+  region.Data.HasValue = true;
+  region.Data.Data = {1, 2};
+  const UsmMemoryUpdateCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread, address, writer events and regions",
+             bytes == Bytes(uint64_t{9}, uint32_t{7}, uint64_t{0x1000}, uint64_t{1}, uint64_t{4},
+                            uint64_t{1}, uint64_t{0x2000}, uint8_t{1}, uint64_t{2}, uint8_t{1},
+                            uint8_t{2}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x100003 &&
+                 command.GetId() == CommandId::ID_META_USM_MEMORY_UPDATE);
+
+  UsmMemoryUpdateCommand decoded;
+  Decode(bytes.data(), decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 9 && decoded.m_ThreadId == 7 && decoded.m_Address == 0x1000 &&
+                 decoded.m_WriterEvents == std::vector<uint64_t>{4} &&
+                 decoded.m_Regions.size() == 1 && decoded.m_Regions[0].Offset == 0x2000 &&
+                 decoded.m_Regions[0].Data.Data == std::vector<uint8_t>{1, 2});
+
+  const uint64_t tooMany = std::numeric_limits<uint64_t>::max();
+  auto refused = [](const std::vector<char>& encoded) {
+    try {
+      UsmMemoryUpdateCommand command;
+      Decode(encoded.data(), command);
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+    return false;
+  };
+  test.Check(name, "more writer events than fit into memory are refused",
+             refused(Bytes(uint64_t{9}, uint32_t{7}, uint64_t{0x1000}, tooMany)));
+  test.Check(name, "more regions than fit into memory are refused",
+             refused(Bytes(uint64_t{9}, uint32_t{7}, uint64_t{0x1000}, uint64_t{0}, tooMany)));
+}
+
+void TestUsmWriterEventCommand(CoderTest& test) {
+  const char* name = "USM writer event";
+  UsmWriterEventCommand command(7);
+  command.m_Key = 9;
+  command.m_Released = 3;
+  command.m_Queue.Key = 4;
+  command.m_Event.Key = 5;
+  const UsmWriterEventCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread, released command, queue and event",
+             bytes == Bytes(uint64_t{9}, uint32_t{7}, uint64_t{3}, uint64_t{4}, uint64_t{5}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x100004 && command.GetId() == CommandId::ID_META_USM_WRITER_EVENT);
+
+  UsmWriterEventCommand decoded;
+  Decode(bytes.data(), decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 9 && decoded.m_ThreadId == 7 && decoded.m_Released == 3 &&
+                 decoded.m_Queue.Key == 4 && decoded.m_Event.Key == 5);
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -784,6 +842,8 @@ int main(int argc, char** argv) {
   TestKernelArgValue(test);
   TestUnsupportedCommand(test);
   TestBlockingCallReturnedCommand(test);
+  TestUsmMemoryUpdateCommand(test);
+  TestUsmWriterEventCommand(test);
 
   unsigned commands = 0;
   for (unsigned pass = 0; pass < passes; ++pass) {

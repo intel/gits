@@ -21,6 +21,8 @@ from command_ids import (
     ID_META_BEGIN,
     ID_META_BLOCKING_CALL_RETURNED,
     ID_META_UNSUPPORTED_COMMAND,
+    ID_META_USM_MEMORY_UPDATE,
+    ID_META_USM_WRITER_EVENT,
     command_id_name,
 )
 from command_support import ArgumentKind, CapturedArgument, CommandCapture
@@ -153,6 +155,8 @@ def generate_layer_interface_files(commands: list[Command], capture: dict[str, C
                id_meta_begin=ID_META_BEGIN,
                id_meta_unsupported_command=ID_META_UNSUPPORTED_COMMAND,
                id_meta_blocking_call_returned=ID_META_BLOCKING_CALL_RETURNED,
+               id_meta_usm_memory_update=ID_META_USM_MEMORY_UPDATE,
+               id_meta_usm_writer_event=ID_META_USM_WRITER_EVENT,
                id_cl_begin=ID_CL_BEGIN,
                id_cl_supplementary_begin=ID_CL_SUPPLEMENTARY_BEGIN)
     enabled = enabled_commands(commands)

@@ -208,6 +208,10 @@ void clEnqueueSVMFreeRunner::Run() {
     return new UnsupportedCommandRunner();
   case CommandId::ID_META_BLOCKING_CALL_RETURNED:
     return new BlockingCallReturnedRunner();
+  case CommandId::ID_META_USM_MEMORY_UPDATE:
+    return new UsmMemoryUpdateRunner();
+  case CommandId::ID_META_USM_WRITER_EVENT:
+    return new UsmWriterEventRunner();
 """, factory)
         self.assertIn("""\
   case CommandId::ID_CLRELEASECONTEXT:
@@ -217,7 +221,7 @@ void clEnqueueSVMFreeRunner::Run() {
   default:
     return nullptr;
 """, factory)
-        self.assertEqual(factory.count('  case CommandId::'), len(self.enabled) + 2)
+        self.assertEqual(factory.count('  case CommandId::'), len(self.enabled) + 4)
 
 
 class CommandListsTest(LayerInterfaceTestCase):

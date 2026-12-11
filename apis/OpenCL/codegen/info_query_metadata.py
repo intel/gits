@@ -165,6 +165,12 @@ INFO_QUERIES: dict[str, dict[str, InfoValue]] = {
         'CL_EVENT_CONTEXT': _handles('cl_context'),
     },
     'clGetEventProfilingInfo': {},
+    # The query of unified shared memory, which tells of an address in which allocation it is.
+    'clGetMemAllocInfoINTEL': {
+        'CL_MEM_ALLOC_BASE_PTR_INTEL': _POINTERS,
+        'CL_MEM_ALLOC_SIZE_INTEL': _SIZES,
+        'CL_MEM_ALLOC_DEVICE_INTEL': _handles('cl_device_id'),
+    },
 }
 
 # The parameters every query command has.

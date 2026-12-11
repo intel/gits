@@ -16,6 +16,7 @@
 #include "pluginService.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
+#include "usmMemoryCapture.h"
 
 namespace gits::opencl {
 
@@ -52,10 +53,15 @@ CaptureManager::CaptureManager() {
   // The manager is never destroyed, so the trace files are flushed when the process exits.
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
                               [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
-  // The layer that writes the stream is there only when a stream is recorded.
+  // The layer that writes the stream is there only when a stream is recorded, and so is the
+  // one that follows host and shared memory of unified shared memory for it.
   if (RecordingEnabled()) {
     m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
+    m_UsmMemoryLayer = CreateUsmMemoryLayer();
     m_EncoderLayer = std::make_unique<EncoderLayer>(*this);
+  }
+  if (m_UsmMemoryLayer) {
+    m_PostLayers.push_back(m_UsmMemoryLayer.get());
   }
   if (m_EncoderLayer) {
     m_PostLayers.push_back(m_EncoderLayer.get());

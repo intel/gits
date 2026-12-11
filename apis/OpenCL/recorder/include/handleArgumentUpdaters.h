@@ -17,6 +17,7 @@
 #include "programBinaryService.h"
 #include "recorderWrappers.h"
 #include "referenceCountService.h"
+#include "usmMemoryService.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -191,6 +192,7 @@ inline bool ReleaseHandle(const HandleArgument<cl_kernel>& arg) {
     return false;
   }
   KernelArgKindService::Get().RemoveKernel(arg.Key);
+  UsmMemoryService::Get().RemoveKernel(arg.Key);
   return true;
 }
 

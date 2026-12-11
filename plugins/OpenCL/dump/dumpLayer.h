@@ -93,6 +93,8 @@ public:
   void Post(clEnqueueMapImageCommand& command) override;
   void Post(clEnqueueSVMMemcpyCommand& command) override;
   void Post(clEnqueueSVMMapCommand& command) override;
+  void Post(clEnqueueMemcpyINTELCommand& command) override;
+  void Post(clMemBlockingFreeINTELCommand& command) override;
 
   void Post(Command& command) override;
 
@@ -101,6 +103,7 @@ public:
   void Post(clCloneKernelCommand& command) override;
   void Post(clSetKernelArgCommand& command) override;
   void Post(clSetKernelArgSVMPointerCommand& command) override;
+  void Post(clSetKernelArgMemPointerINTELCommand& command) override;
   void Post(clEnqueueNDRangeKernelCommand& command) override;
   void Post(clEnqueueReadBufferCommand& command) override;
   void Post(clEnqueueReadImageCommand& command) override;
@@ -180,6 +183,9 @@ private:
   };
 
   void Launched(const clEnqueueNDRangeKernelCommand& command);
+  // The argument at `index` is no object, such as an address in shared virtual memory or in
+  // unified shared memory.
+  void ForgetArgument(cl_kernel kernel, cl_uint index);
   // Allocates the bytes of a read of the object, or sets why it is not read.
   void PrepareRead(cl_mem object, ObjectContents& contents);
   // Enqueues the prepared read, which does not block and waits for `after`.
@@ -238,6 +244,9 @@ private:
                   uint64_t offset);
   // Whether a read blocks, so that its memory is filled; warns once of those that do not.
   bool IsBlockingRead(cl_bool blocking);
+  // Whether a read fills memory of the host rather than shared virtual memory, which the stream
+  // holds by address; warns once of those that do not.
+  bool ReadsIntoHostMemory(bool inHostMemory);
   // The memory a read of the command filled and the layer records, or null if there is none.
   template <typename ReadCommand>
   const void* FilledReadMemory(const ReadCommand& command);
@@ -260,6 +269,7 @@ private:
   std::map<cl_kernel, std::map<cl_uint, KernelArgument>> m_KernelArguments;
   uint64_t m_Launches{0};
   std::atomic<bool> m_WarnedNonBlocking{false};
+  std::atomic<bool> m_WarnedAllocationRead{false};
 
   // Held while the queues are flushed and while a queue is noted as released, so that no queue
   // is flushed after its release. Taken before m_PendingMutex when both are.

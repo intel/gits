@@ -283,13 +283,20 @@ struct MappedPointerArgument {
   explicit MappedPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
 };
 
-// An address in shared virtual memory (SVM), which clSVMAlloc allocated, as the application
-// passed it. The player passes the address at the same offset in the memory clSVMAlloc
-// allocated in the replay (see svmService.h).
+// An address in an allocation the recorder keeps, shared virtual memory (SVM) that clSVMAlloc
+// allocated or device memory of unified shared memory, as the application passed it. The player
+// passes the address at the same offset in the allocation of the replay (see svmService.h).
 struct SvmPointerArgument {
   uint64_t Value{};
   SvmPointerArgument() {}
   explicit SvmPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+};
+
+// An address that may be in no allocation the recorder keeps, such as one the application asks
+// the driver about; the stream holds it as SvmPointerArgument does. The player passes an address
+// in an allocation as SvmPointerArgument, and memory of its own for any other.
+struct AddressArgument : SvmPointerArgument {
+  using SvmPointerArgument::SvmPointerArgument;
 };
 
 // Addresses in shared virtual memory, each as SvmPointerArgument holds one.
@@ -312,10 +319,11 @@ struct SvmPointerArrayArgument {
   }
 };
 
-// An address a command copies to or from: in shared virtual memory, which clSVMAlloc
-// allocated, or in the memory of the host. Of memory of the host the command reads, the
-// recorder copies the bytes it reads to Data. The stream holds the address, whether it is in
-// the memory of the host, and the bytes.
+// An address a command copies to or from: in an allocation the recorder keeps (see
+// svmService.h), or in the memory of the host. Of memory of the host the command reads, the
+// recorder copies the bytes it reads to Data; the player passes those as memory of its own,
+// and an address in an allocation at the same offset in the allocation of the replay. The
+// stream holds the address, whether it is in the memory of the host, and the bytes.
 struct SvmOrHostPointerArgument {
   uint64_t Value{};
   bool InHostMemory{false};
@@ -325,8 +333,9 @@ struct SvmOrHostPointerArgument {
 };
 
 // The value clSetKernelExecInfo sets. That of CL_KERNEL_EXEC_INFO_SVM_PTRS is addresses in
-// shared virtual memory, which Pointers holds; Data holds the bytes of any other value, and of
-// one whose size is no whole number of addresses.
+// shared virtual memory, and that of CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL addresses in unified
+// shared memory, which Pointers holds; Data holds the bytes of any other value, and of one whose
+// size is no whole number of addresses.
 struct KernelExecInfoArgument {
   bool HasValue{false};
   SvmPointerArrayArgument Pointers{};
@@ -339,7 +348,8 @@ struct KernelExecInfoArgument {
       return;
     }
     HasValue = true;
-    if (name == CL_KERNEL_EXEC_INFO_SVM_PTRS && size % sizeof(void*) == 0) {
+    if ((name == CL_KERNEL_EXEC_INFO_SVM_PTRS || name == CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL) &&
+        size % sizeof(void*) == 0) {
       Pointers = SvmPointerArrayArgument(static_cast<const void* const*>(v), size / sizeof(void*));
     } else {
       const auto* bytes = static_cast<const uint8_t*>(v);
@@ -425,96 +435,52 @@ struct ImageDescArgument {
   }
 };
 
-// The memory the application gives a command that creates an image: what the driver reads
-// from it when the image is created with CL_MEM_COPY_HOST_PTR, and what the image uses for
-// as long as it exists with CL_MEM_USE_HOST_PTR. The recorder copies the bytes the image
-// takes, which its format and description tell. Without one of those flags the command does
-// not read the memory, and the argument holds none; the format is then not looked at, so
-// that the driver decides about a format the size table lacks.
-struct ImageHostMemoryArgument : ArrayArgument<uint8_t> {
-  ImageHostMemoryArgument() {}
-
-  ImageHostMemoryArgument(const void* v,
-                          cl_mem_flags flags,
-                          const cl_image_format* format,
-                          const cl_image_desc* desc) {
-    if (format && desc) {
-      CaptureHostMemory(v, flags, *format, *desc);
-    }
+// The bytes of the memory the application gives a command that creates an image: what the
+// driver reads from it when the image is created with CL_MEM_COPY_HOST_PTR, and what the image
+// uses for as long as it exists with CL_MEM_USE_HOST_PTR, which its format and description
+// tell. Without one of those flags the command does not read the memory: zero, and the format
+// is then not looked at, so that the driver decides about a format the size table lacks.
+inline size_t ImageHostMemoryBytes(cl_mem_flags flags,
+                                   const cl_image_format* format,
+                                   const cl_image_desc* desc) {
+  if ((flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) == 0 || format == nullptr ||
+      desc == nullptr) {
+    return 0;
   }
+  return ImageHostMemorySize(*format, *desc);
+}
 
-  // clCreateImage2D.
-  ImageHostMemoryArgument(const void* v,
-                          cl_mem_flags flags,
-                          const cl_image_format* format,
-                          size_t width,
-                          size_t height,
-                          size_t rowPitch) {
-    cl_image_desc desc{};
-    desc.image_type = CL_MEM_OBJECT_IMAGE2D;
-    desc.image_width = width;
-    desc.image_height = height;
-    desc.image_row_pitch = rowPitch;
-    if (format) {
-      CaptureHostMemory(v, flags, *format, desc);
-    }
-  }
+// clCreateImage2D.
+inline size_t ImageHostMemoryBytes(cl_mem_flags flags,
+                                   const cl_image_format* format,
+                                   size_t width,
+                                   size_t height,
+                                   size_t rowPitch) {
+  cl_image_desc desc{};
+  desc.image_type = CL_MEM_OBJECT_IMAGE2D;
+  desc.image_width = width;
+  desc.image_height = height;
+  desc.image_row_pitch = rowPitch;
+  return ImageHostMemoryBytes(flags, format, &desc);
+}
 
-  // clCreateImage3D.
-  ImageHostMemoryArgument(const void* v,
-                          cl_mem_flags flags,
-                          const cl_image_format* format,
-                          size_t width,
-                          size_t height,
-                          size_t depth,
-                          size_t rowPitch,
-                          size_t slicePitch) {
-    cl_image_desc desc{};
-    desc.image_type = CL_MEM_OBJECT_IMAGE3D;
-    desc.image_width = width;
-    desc.image_height = height;
-    desc.image_depth = depth;
-    desc.image_row_pitch = rowPitch;
-    desc.image_slice_pitch = slicePitch;
-    if (format) {
-      CaptureHostMemory(v, flags, *format, desc);
-    }
-  }
-
-private:
-  void CaptureHostMemory(const void* v,
-                         cl_mem_flags flags,
-                         const cl_image_format& format,
-                         const cl_image_desc& desc) {
-    if (v != nullptr && (flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0) {
-      ArrayArgument<uint8_t>::Capture(static_cast<const uint8_t*>(v),
-                                      ImageHostMemorySize(format, desc));
-    }
-  }
-};
-
-// The memory a command that writes a region of an image or a rectangle of a buffer reads: the
-// bytes from the first one of the memory to the end of the region. A wrapper that knows how
-// many they are copies them with Capture.
-struct HostRegionArgument : ArrayArgument<uint8_t> {
-  HostRegionArgument() {}
-
-  // The wrapper tells how many bytes are there.
-  explicit HostRegionArgument(const void*) {}
-
-  // A rectangle of a buffer, which the arguments of the command describe.
-  HostRegionArgument(const void* v,
-                     const size_t* origin,
-                     const size_t* region,
-                     size_t rowPitch,
-                     size_t slicePitch) {
-    if (v && origin && region) {
-      Capture(static_cast<const uint8_t*>(v), HostRectBytes(origin, region, rowPitch, slicePitch));
-    }
-  }
-
-  using ArrayArgument<uint8_t>::Capture;
-};
+// clCreateImage3D.
+inline size_t ImageHostMemoryBytes(cl_mem_flags flags,
+                                   const cl_image_format* format,
+                                   size_t width,
+                                   size_t height,
+                                   size_t depth,
+                                   size_t rowPitch,
+                                   size_t slicePitch) {
+  cl_image_desc desc{};
+  desc.image_type = CL_MEM_OBJECT_IMAGE3D;
+  desc.image_width = width;
+  desc.image_height = height;
+  desc.image_depth = depth;
+  desc.image_row_pitch = rowPitch;
+  desc.image_slice_pitch = slicePitch;
+  return ImageHostMemoryBytes(flags, format, &desc);
+}
 
 // The value of an information query: what the command wrote to param_value. Most values
 // are plain data. The others mean something in the process that recorded them only, and the

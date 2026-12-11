@@ -1,0 +1,598 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#include "usmMemoryCapture.h"
+
+#include "captureManager.h"
+#include "clDispatchAuto.h"
+#include "commandsAuto.h"
+#include "commandsCustom.h"
+#include "configurator.h"
+#include "extensionFunctions.h"
+#include "handleMapService.h"
+#include "recorderWrappers.h"
+#include "svmService.h"
+#include "usmMemoryService.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gits::opencl {
+
+namespace {
+
+uint64_t AddressOf(const void* pointer) {
+  return reinterpret_cast<uintptr_t>(pointer);
+}
+
+template <typename CommandT>
+void GiveToLayers(CommandT& command) {
+  CaptureManager& manager = CaptureManager::Get();
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+// Gives the layers a UsmWriterEventCommand for each held event UsmMemoryService recorded, and
+// for each release if `releases`, at its key. A record of an event of the application is taken
+// before the command that returned the event returned, while the event has its key.
+void RecordWriterEvents(bool releases) {
+  for (const auto& record : UsmMemoryService::Get().TakeEventRecords(releases)) {
+    UsmWriterEventCommand command(GetCurrentThreadId());
+    command.m_Key = record.Key;
+    command.m_Released = record.Released;
+    command.m_Queue.Key = record.QueueKey;
+    if (record.Event != nullptr) {
+      command.m_Event.Key = HandleMapService::Get().TryGetKey(record.Event);
+    }
+    GiveToLayers(command);
+  }
+}
+
+bool HostWritesOnly() {
+  return Configurator::Get().opencl.recorder.usmHostWritesOnly;
+}
+
+// Gives the layers a UsmMemoryUpdateCommand for each of `updates`, at the key it took, and the
+// UsmWriterEventCommands that came with them. A stream being recorded stops before updates
+// that may hold what a device wrote (UsmMemoryService::Failure).
+void Record(std::vector<UsmMemoryService::Update> updates) {
+  if (const auto failure = UsmMemoryService::Get().Failure()) {
+    throw std::runtime_error(*failure + " The recording stops here.");
+  }
+  for (auto& update : updates) {
+    UsmMemoryUpdateCommand command(GetCurrentThreadId());
+    command.m_Key = update.Key;
+    command.m_Address = update.Address;
+    command.m_WriterEvents = std::move(update.Events);
+    if (!command.m_WriterEvents.empty() && !HostWritesOnly()) {
+      WarnOnce("The application learnt from a callback of an event that a command which may "
+               "write host or shared memory of cl_intel_unified_shared_memory ended, which the "
+               "OpenCL recorder does not follow with OpenCL.Recorder.UsmHostWritesOnly set to "
+               "false. What the host wrote to the memory since is recorded with what the "
+               "device wrote to it, and the player waits for such commands before it writes "
+               "the memory.");
+    }
+    for (auto& region : update.Regions) {
+      auto& recorded = command.m_Regions.emplace_back();
+      recorded.Offset = region.Offset;
+      recorded.Data.HasValue = true;
+      recorded.Data.Data = std::move(region.Data);
+    }
+    GiveToLayers(command);
+  }
+  RecordWriterEvents(true);
+}
+
+bool Tracking() {
+  return RecordingEnabled() && UsmMemoryService::Get().HasAllocations();
+}
+
+// Whether `device` lets the host use memory of the capabilities `name` while a kernel uses it.
+// The capabilities of a device do not change, so the driver is asked once for each.
+bool AccessesConcurrently(cl_device_id device, cl_device_info name) {
+  struct Known {
+    cl_device_id Device{};
+    cl_device_info Name{};
+    bool Concurrent{};
+  };
+  static std::mutex mutex;
+  static std::vector<Known> known;
+  {
+    const std::lock_guard lock(mutex);
+    for (const Known& each : known) {
+      if (each.Device == device && each.Name == name) {
+        return each.Concurrent;
+      }
+    }
+  }
+  cl_device_unified_shared_memory_capabilities_intel capabilities = 0;
+  if (g_DispatchTable.clGetDeviceInfo.load(std::memory_order_acquire)(
+          device, name, sizeof(capabilities), &capabilities, nullptr) != CL_SUCCESS) {
+    return false;
+  }
+  const bool concurrent = (capabilities & CL_UNIFIED_SHARED_MEMORY_CONCURRENT_ACCESS_INTEL) != 0;
+  const std::lock_guard lock(mutex);
+  known.push_back({device, name, concurrent});
+  return concurrent;
+}
+
+// The devices of each context the application allocated host or shared USM in, which do not
+// change; a context is forgotten at each of its releases, as the last one may destroy it.
+std::mutex g_ContextDevicesMutex;
+std::vector<std::pair<cl_context, std::vector<cl_device_id>>> g_ContextDevices;
+
+void ForgetContextDevices(cl_context context) {
+  const std::lock_guard lock(g_ContextDevicesMutex);
+  std::erase_if(g_ContextDevices, [&](const auto& known) { return known.first == context; });
+}
+
+std::vector<cl_device_id> ContextDevices(cl_context context) {
+  {
+    const std::lock_guard lock(g_ContextDevicesMutex);
+    for (const auto& [known, devices] : g_ContextDevices) {
+      if (known == context) {
+        return devices;
+      }
+    }
+  }
+  const auto getContextInfo = g_DispatchTable.clGetContextInfo.load(std::memory_order_acquire);
+  size_t size = 0;
+  if (getContextInfo(context, CL_CONTEXT_DEVICES, 0, nullptr, &size) != CL_SUCCESS) {
+    return {};
+  }
+  std::vector<cl_device_id> devices(size / sizeof(cl_device_id));
+  if (getContextInfo(context, CL_CONTEXT_DEVICES, size, devices.data(), nullptr) != CL_SUCCESS) {
+    return {};
+  }
+  ForgetContextDevices(context);
+  const std::lock_guard lock(g_ContextDevicesMutex);
+  g_ContextDevices.emplace_back(context, devices);
+  return devices;
+}
+
+void WarnOfConcurrentAccess(cl_context context,
+                            cl_device_id device,
+                            cl_unified_shared_memory_type_intel type) {
+  static std::atomic<bool> warned{false};
+  if (warned.load(std::memory_order_acquire)) {
+    return;
+  }
+  const std::vector<cl_device_id> devices =
+      device != nullptr ? std::vector<cl_device_id>{device} : ContextDevices(context);
+  const cl_device_info name = type == CL_MEM_TYPE_HOST_INTEL
+                                  ? CL_DEVICE_HOST_MEM_CAPABILITIES_INTEL
+                                  : CL_DEVICE_SINGLE_DEVICE_SHARED_MEM_CAPABILITIES_INTEL;
+  for (const cl_device_id each : devices) {
+    if (AccessesConcurrently(each, name)) {
+      if (HostWritesOnly()) {
+        RefuseForStream(
+            type == CL_MEM_TYPE_HOST_INTEL ? "clHostMemAllocINTEL" : "clSharedMemAllocINTEL",
+            "A device lets the host write host or shared memory of "
+            "cl_intel_unified_shared_memory while a kernel uses it "
+            "(CL_UNIFIED_SHARED_MEMORY_CONCURRENT_ACCESS_INTEL), so the OpenCL recorder cannot "
+            "tell what the host wrote to it from what the device wrote "
+            "(OpenCL.Recorder.UsmHostWritesOnly). Set to false, the option records each page "
+            "the host wrote whole, with what a device wrote to it, which can hide the results "
+            "of the replay, and not what the host writes while kernels run.",
+            "is given to the trace and plugins as usual");
+      }
+      warned.store(true, std::memory_order_release);
+      WarnOnce("A device lets the host use host or shared memory of "
+               "cl_intel_unified_shared_memory while a kernel uses it "
+               "(CL_UNIFIED_SHARED_MEMORY_CONCURRENT_ACCESS_INTEL). The OpenCL recorder takes "
+               "what the host wrote before the commands that use the memory; what it writes "
+               "while they run is not in the stream.");
+      return;
+    }
+  }
+}
+
+// The event the command of `command` returned, or null if the application asked for none.
+template <typename CommandT>
+cl_event EventOf(const CommandT& command) {
+  return command.m_event.HasValue && !command.m_event.Value.empty() ? command.m_event.Value[0]
+                                                                    : nullptr;
+}
+
+void RefuseWithoutMarker(const char* command) {
+  RefuseForStream(command,
+                  std::string("The OpenCL driver refused the marker the recorder enqueues after ") +
+                      command +
+                      " to tell when the command, which may use host or shared memory of "
+                      "cl_intel_unified_shared_memory, ended. Record the stream on a system "
+                      "with more resources.",
+                  "is given to the trace and plugins as usual");
+}
+
+// Follows what kernels reach, the commands that may write host and shared memory or read it
+// after they returned, and the points at which the application waited for commands (see
+// usmMemoryService.h).
+class UsmMemoryLayer : public Layer {
+public:
+  UsmMemoryLayer() : Layer("UsmMemoryLayer") {}
+
+  void Post(clSetKernelArgMemPointerINTELCommand& command) override {
+    SetPointerArg(command);
+  }
+  void Post(clSetKernelArgSVMPointerCommand& command) override {
+    SetPointerArg(command);
+  }
+  void Post(clSetKernelArgCommand& command) override {
+    if (command.m_Return.Value == CL_SUCCESS) {
+      m_Usm.ClearKernelArg(command.m_kernel.Key, command.m_arg_index.Value);
+    }
+  }
+  void Post(clSetKernelExecInfoCommand& command) override {
+    if (command.m_Return.Value != CL_SUCCESS) {
+      return;
+    }
+    const auto& value = command.m_param_value;
+    const cl_kernel_exec_info name = command.m_param_name.Value;
+    if (name == CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL || name == CL_KERNEL_EXEC_INFO_SVM_PTRS) {
+      m_Usm.SetKernelPointers(command.m_kernel.Key, name, value.Pointers.Value);
+    } else if ((name == CL_KERNEL_EXEC_INFO_INDIRECT_HOST_ACCESS_INTEL ||
+                name == CL_KERNEL_EXEC_INFO_INDIRECT_SHARED_ACCESS_INTEL) &&
+               value.Data.size() == sizeof(cl_bool)) {
+      cl_bool enabled = CL_FALSE;
+      std::memcpy(&enabled, value.Data.data(), sizeof(enabled));
+      m_Usm.SetIndirectAccess(command.m_kernel.Key,
+                              name == CL_KERNEL_EXEC_INFO_INDIRECT_SHARED_ACCESS_INTEL,
+                              enabled != CL_FALSE);
+    }
+  }
+  void Post(clCloneKernelCommand& command) override {
+    if (command.m_Return.Key != 0) {
+      m_Usm.CloneKernel(command.m_source_kernel.Key, command.m_Return.Key);
+    }
+  }
+
+  void Post(clEnqueueNDRangeKernelCommand& command) override {
+    WrittenByKernel("clEnqueueNDRangeKernel", command);
+  }
+  void Post(clEnqueueTaskCommand& command) override {
+    WrittenByKernel("clEnqueueTask", command);
+  }
+  void Post(clEnqueueReadBufferCommand& command) override {
+    WrittenAt("clEnqueueReadBuffer", command, command.m_ptr.Value, command.m_blocking_read.Value);
+  }
+  void Post(clEnqueueReadBufferRectCommand& command) override {
+    WrittenAt("clEnqueueReadBufferRect", command, command.m_ptr.Value,
+              command.m_blocking_read.Value);
+  }
+  void Post(clEnqueueReadImageCommand& command) override {
+    WrittenAt("clEnqueueReadImage", command, command.m_ptr.Value, command.m_blocking_read.Value);
+  }
+  void Post(clEnqueueSVMMemcpyCommand& command) override {
+    ReadFrom("clEnqueueSVMMemcpy", command, command.m_src_ptr.Value, command.m_blocking_copy.Value);
+    WrittenAt("clEnqueueSVMMemcpy", command, command.m_dst_ptr.Value,
+              command.m_blocking_copy.Value);
+  }
+  void Post(clEnqueueMemcpyINTELCommand& command) override {
+    ReadFrom("clEnqueueMemcpyINTEL", command, command.m_src_ptr.Value, command.m_blocking.Value);
+    WrittenAt("clEnqueueMemcpyINTEL", command, command.m_dst_ptr.Value, command.m_blocking.Value);
+  }
+  void Post(clEnqueueSVMMemFillCommand& command) override {
+    WrittenAt("clEnqueueSVMMemFill", command, command.m_svm_ptr.Value, CL_FALSE);
+  }
+  void Post(clEnqueueMemFillINTELCommand& command) override {
+    WrittenAt("clEnqueueMemFillINTEL", command, command.m_dst_ptr.Value, CL_FALSE);
+  }
+  void Post(clEnqueueMemsetINTELCommand& command) override {
+    WrittenAt("clEnqueueMemsetINTEL", command, command.m_dst_ptr.Value, CL_FALSE);
+  }
+
+  void Post(clEnqueueWriteBufferCommand& command) override {
+    ReadFrom("clEnqueueWriteBuffer", command, command.m_ptr.Value, command.m_blocking_write.Value);
+    WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS &&
+                         command.m_blocking_write.Value != CL_FALSE);
+  }
+  void Post(clEnqueueWriteBufferRectCommand& command) override {
+    ReadFrom("clEnqueueWriteBufferRect", command, command.m_ptr.Value,
+             command.m_blocking_write.Value);
+    WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS &&
+                         command.m_blocking_write.Value != CL_FALSE);
+  }
+  void Post(clEnqueueWriteImageCommand& command) override {
+    ReadFrom("clEnqueueWriteImage", command, command.m_ptr.Value, command.m_blocking_write.Value);
+    WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS &&
+                         command.m_blocking_write.Value != CL_FALSE);
+  }
+  void Post(clEnqueueMapBufferCommand& command) override {
+    WaitedInBlockingCall(command.m_Return.Value != 0 && command.m_blocking_map.Value != CL_FALSE);
+  }
+  void Post(clEnqueueMapImageCommand& command) override {
+    WaitedInBlockingCall(command.m_Return.Value != 0 && command.m_blocking_map.Value != CL_FALSE);
+  }
+  void Post(clEnqueueSVMMapCommand& command) override {
+    WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS &&
+                         command.m_blocking_map.Value != CL_FALSE);
+  }
+  void Post(clFinishCommand& command) override {
+    WaitedInBlockingCall(command.m_Return.Value == CL_SUCCESS);
+  }
+  void Post(BlockingCallReturnedCommand&) override {
+    RecordWriterEvents(true);
+  }
+  void Post(clWaitForEventsCommand& command) override {
+    WaitedIf(command.m_Return.Value == CL_SUCCESS);
+  }
+  void Post(clGetEventInfoCommand& command) override {
+    WaitedIf(command.m_Return.Value == CL_SUCCESS &&
+             command.m_param_name.Value == CL_EVENT_COMMAND_EXECUTION_STATUS &&
+             StatusTellsEnd(command.m_param_value));
+  }
+  // The driver has the end of a command once it completed.
+  void Post(clGetEventProfilingInfoCommand& command) override {
+    WaitedIf(command.m_Return.Value == CL_SUCCESS &&
+             (command.m_param_name.Value == CL_PROFILING_COMMAND_END ||
+              command.m_param_name.Value == CL_PROFILING_COMMAND_COMPLETE));
+  }
+  void Post(clMemBlockingFreeINTELCommand& command) override {
+    WaitedIf(command.m_Return.Value == CL_SUCCESS);
+  }
+  void Post(clMemFreeINTELCommand&) override {
+    RecordWriterEvents(true);
+  }
+  void Post(clSetEventCallbackCommand& command) override {
+    if (command.m_Return.Value == CL_SUCCESS) {
+      m_Usm.CallbackSet(command.m_event.Value);
+    }
+  }
+  void Post(clReleaseContextCommand& command) override {
+    if (command.m_Return.Value == CL_SUCCESS) {
+      ForgetContextDevices(command.m_context.Value);
+    }
+  }
+
+private:
+  template <typename CommandT>
+  void SetPointerArg(const CommandT& command) {
+    if (command.m_Return.Value == CL_SUCCESS) {
+      m_Usm.SetKernelArg(command.m_kernel.Key, command.m_arg_index.Value,
+                         command.m_arg_value.Value);
+    }
+  }
+
+  template <typename CommandT>
+  void WrittenByKernel(const char* name, const CommandT& command) {
+    if (command.m_Return.Value != CL_SUCCESS || !m_Usm.HasAllocations()) {
+      return;
+    }
+    if (!m_Usm.WrittenByKernel(command.m_kernel.Key, command.m_command_queue.Value,
+                               command.m_command_queue.Key, EventOf(command), false)) {
+      RefuseWithoutMarker(name);
+    }
+    RecordWriterEvents(true);
+  }
+
+  template <typename CommandT>
+  void WrittenAt(const char* name, const CommandT& command, uint64_t address, cl_bool blocking) {
+    if (command.m_Return.Value != CL_SUCCESS || !m_Usm.HasAllocations()) {
+      return;
+    }
+    if (!m_Usm.WrittenAt(address, command.m_command_queue.Value, command.m_command_queue.Key,
+                         EventOf(command), blocking != CL_FALSE)) {
+      RefuseWithoutMarker(name);
+    }
+    RecordWriterEvents(blocking == CL_FALSE);
+    WaitedInBlockingCall(blocking != CL_FALSE);
+  }
+
+  // A command that does not block may read its source after it returned (see
+  // UsmMemoryService::ReadByCommandAt).
+  template <typename CommandT>
+  void ReadFrom(const char* name, const CommandT& command, uint64_t address, cl_bool blocking) {
+    if (blocking != CL_FALSE || command.m_Return.Value != CL_SUCCESS || !m_Usm.HasAllocations()) {
+      return;
+    }
+    if (!m_Usm.ReadByCommandAt(address, command.m_command_queue.Value, command.m_command_queue.Key,
+                               EventOf(command))) {
+      RefuseWithoutMarker(name);
+    }
+    RecordWriterEvents(true);
+  }
+
+  void WaitedIf(bool waited) {
+    if (waited && m_Usm.HasAllocations()) {
+      m_Usm.Waited();
+      RecordWriterEvents(true);
+    }
+  }
+
+  // The releases are recorded after the marker of where the call returned.
+  void WaitedInBlockingCall(bool waited) {
+    if (waited && m_Usm.HasAllocations()) {
+      m_Usm.Waited();
+    }
+  }
+
+  UsmMemoryService& m_Usm = UsmMemoryService::Get();
+};
+
+UsmDriver RealDriver() {
+  UsmDriver driver;
+  driver.CreateCommandKey = [] { return CaptureManager::Get().CreateCommandKey(); };
+  driver.Ended = [](cl_event event) {
+    cl_int status = CL_COMPLETE;
+    const cl_int result = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire)(
+        event, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr);
+    return result == CL_SUCCESS && status <= CL_COMPLETE;
+  };
+  driver.QueueOf = [](cl_event event) {
+    cl_command_queue queue = nullptr;
+    g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire)(event, CL_EVENT_COMMAND_QUEUE,
+                                                                   sizeof(queue), &queue, nullptr);
+    return queue;
+  };
+  driver.EnqueueMarker = [](cl_command_queue queue) {
+    cl_event marker = nullptr;
+    const cl_int result = g_DispatchTable.clEnqueueMarkerWithWaitList.load(
+        std::memory_order_acquire)(queue, 0, nullptr, &marker);
+    return result == CL_SUCCESS ? marker : nullptr;
+  };
+  driver.RetainEvent = [](cl_event event) {
+    g_DispatchTable.clRetainEvent.load(std::memory_order_acquire)(event);
+  };
+  driver.ReleaseEvent = [](cl_event event) {
+    g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire)(event);
+  };
+  driver.Readable = [](uint64_t address, size_t size) {
+    constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                               PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    const auto* begin = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(address));
+    const uint8_t* end = begin + size;
+    for (const uint8_t* at = begin; at < end;) {
+      MEMORY_BASIC_INFORMATION info{};
+      if (VirtualQuery(at, &info, sizeof(info)) == 0 || info.State != MEM_COMMIT ||
+          (info.Protect & readable) == 0 || (info.Protect & PAGE_GUARD) != 0) {
+        return false;
+      }
+      at = static_cast<const uint8_t*>(info.BaseAddress) + info.RegionSize;
+    }
+    return true;
+  };
+  driver.IsAddress = [](uint64_t value) {
+    return SvmService::Get().FindIncludingEnd(value) != nullptr;
+  };
+  return driver;
+}
+
+// Runs after the handler of the driver made memory readable that the host touched (see
+// UsmMemoryService), before the access that faulted.
+LONG CALLBACK UsmAccessContinued(EXCEPTION_POINTERS* exception) {
+  const EXCEPTION_RECORD* record = exception->ExceptionRecord;
+  if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
+    UsmMemoryService::Get().Faulted(record->ExceptionInformation[1]);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The handler runs first among those of the continue phase, which another one that ends the
+// phase would otherwise hide. The recorder changes no protection of memory: the faults are
+// those of the driver.
+void WatchUsmAccesses() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    if (AddVectoredContinueHandler(1, UsmAccessContinued) == nullptr) {
+      RefuseForStream("clSharedMemAllocINTEL",
+                      "The OpenCL recorder could not register a handler of the faults of "
+                      "accesses to shared memory of cl_intel_unified_shared_memory, through "
+                      "which it learns that the driver moved the memory back to the host.",
+                      "is given to the trace and plugins as usual");
+    }
+  });
+}
+
+} // namespace
+
+void CaptureUsmOfKernel(cl_kernel kernel) {
+  if (!Tracking()) {
+    return;
+  }
+  const GITSKey key = HandleMapService::Get().TryGetKey(kernel);
+  if (key != 0) {
+    Record(UsmMemoryService::Get().CaptureKernel(key));
+  }
+}
+
+void CaptureUsmAt(const void* address) {
+  if (address != nullptr && Tracking()) {
+    Record(UsmMemoryService::Get().CaptureAt(AddressOf(address)));
+  }
+}
+
+void CaptureUsmOfMemObject(const char* command, cl_mem_flags flags, const void* hostPtr) {
+  if (hostPtr == nullptr || (flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) == 0 ||
+      !Tracking() || !UsmMemoryService::Get().Contains(AddressOf(hostPtr))) {
+    return;
+  }
+  if ((flags & CL_MEM_USE_HOST_PTR) != 0) {
+    RefuseForStream(command,
+                    std::string(command) +
+                        " creates a memory object that uses host or shared memory of "
+                        "cl_intel_unified_shared_memory (CL_MEM_USE_HOST_PTR). The host writes "
+                        "the memory without a command, and kernels write it through the "
+                        "object, so a stream cannot hold what either wrote. The OpenCL recorder "
+                        "does not support memory objects that use host or shared USM.",
+                    "is given to the trace and plugins as usual");
+    return;
+  }
+  CaptureUsmAt(hostPtr);
+}
+
+void KeepUsmAllocation(cl_context context,
+                       cl_device_id device,
+                       void* allocated,
+                       size_t size,
+                       cl_unified_shared_memory_type_intel type) {
+  SvmService::Get().Allocated(AddressOf(allocated), size, allocated);
+  if (!RecordingEnabled()) {
+    return;
+  }
+  if (type == CL_MEM_TYPE_DEVICE_INTEL) {
+    UsmMemoryService::Get().Placed(AddressOf(allocated), size);
+    return;
+  }
+  if (type == CL_MEM_TYPE_SHARED_INTEL) {
+    WatchUsmAccesses();
+  }
+  UsmMemoryService::Get().Allocated(AddressOf(allocated), size, type == CL_MEM_TYPE_SHARED_INTEL);
+  WarnOfConcurrentAccess(context, device, type);
+}
+
+void KeepSvmAllocation(void* allocated, size_t size) {
+  SvmService::Get().Allocated(AddressOf(allocated), size, allocated);
+  if (RecordingEnabled()) {
+    UsmMemoryService::Get().Placed(AddressOf(allocated), size);
+  }
+}
+
+uint64_t UsmAllocationAt(const void* address) {
+  return UsmMemoryService::Get().AllocationAt(AddressOf(address));
+}
+
+void ForgetUsmAllocation(const void* address, uint64_t id) {
+  UsmMemoryService::Get().Freed(AddressOf(address), id);
+}
+
+bool FollowsUsmEventCallbacks() {
+  return RecordingEnabled() && HostWritesOnly();
+}
+
+void UsmEventEnded() {
+  auto& usm = UsmMemoryService::Get();
+  if (usm.HasAllocations()) {
+    usm.Waited();
+  }
+}
+
+std::unique_ptr<Layer> CreateUsmMemoryLayer() {
+  auto& usm = UsmMemoryService::Get();
+  usm.SetDriver(RealDriver());
+  // Copies take at most half the physical memory of the system.
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof(memory);
+  const size_t limit =
+      GlobalMemoryStatusEx(&memory) != 0 ? static_cast<size_t>(memory.ullTotalPhys / 2) : SIZE_MAX;
+  usm.SetHostWritesOnly(HostWritesOnly(), limit);
+  return std::make_unique<UsmMemoryLayer>();
+}
+
+} // namespace gits::opencl
