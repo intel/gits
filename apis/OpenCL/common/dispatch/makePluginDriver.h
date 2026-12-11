@@ -67,11 +67,17 @@ inline PluginDriverFunctions MakePluginDriverFunctions() {
   functions.clEnqueueReadImage = g_DispatchTable.clEnqueueReadImage.load(std::memory_order_acquire);
   functions.clGetCommandQueueInfo =
       g_DispatchTable.clGetCommandQueueInfo.load(std::memory_order_acquire);
+  functions.clRetainCommandQueue =
+      g_DispatchTable.clRetainCommandQueue.load(std::memory_order_acquire);
+  functions.clReleaseCommandQueue =
+      g_DispatchTable.clReleaseCommandQueue.load(std::memory_order_acquire);
   functions.clEnqueueMarkerWithWaitList =
       g_DispatchTable.clEnqueueMarkerWithWaitList.load(std::memory_order_acquire);
   functions.clEnqueueBarrierWithWaitList =
       g_DispatchTable.clEnqueueBarrierWithWaitList.load(std::memory_order_acquire);
   functions.clGetEventInfo = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire);
+  functions.clGetEventProfilingInfo =
+      g_DispatchTable.clGetEventProfilingInfo.load(std::memory_order_acquire);
   functions.clRetainEvent = g_DispatchTable.clRetainEvent.load(std::memory_order_acquire);
   functions.clReleaseEvent = g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire);
   functions.clFlush = g_DispatchTable.clFlush.load(std::memory_order_acquire);

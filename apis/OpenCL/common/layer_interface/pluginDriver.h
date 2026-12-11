@@ -25,9 +25,12 @@ struct PluginDriverFunctions {
   decltype(&::clEnqueueReadBuffer) clEnqueueReadBuffer{};
   decltype(&::clEnqueueReadImage) clEnqueueReadImage{};
   decltype(&::clGetCommandQueueInfo) clGetCommandQueueInfo{};
+  decltype(&::clRetainCommandQueue) clRetainCommandQueue{};
+  decltype(&::clReleaseCommandQueue) clReleaseCommandQueue{};
   decltype(&::clEnqueueMarkerWithWaitList) clEnqueueMarkerWithWaitList{};
   decltype(&::clEnqueueBarrierWithWaitList) clEnqueueBarrierWithWaitList{};
   decltype(&::clGetEventInfo) clGetEventInfo{};
+  decltype(&::clGetEventProfilingInfo) clGetEventProfilingInfo{};
   decltype(&::clRetainEvent) clRetainEvent{};
   decltype(&::clReleaseEvent) clReleaseEvent{};
   decltype(&::clFlush) clFlush{};

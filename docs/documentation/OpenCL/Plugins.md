@@ -107,3 +107,5 @@ LaunchOverride - launch 4 (command 28, kernel triple): global work size 256 -> 1
 ```
 
 The stream is not changed, and a subcapture of the replay holds the recorded launches. The `Dump` plugin still reads the arguments of a skipped launch where it selects it.
+
+
