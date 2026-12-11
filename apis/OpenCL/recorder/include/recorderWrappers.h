@@ -13,6 +13,7 @@
 #pragma once
 
 #include <exception>
+#include <string>
 #include <utility>
 
 namespace gits::opencl {
@@ -39,6 +40,13 @@ void LogCommandName(const char* name);
 
 // Logs that the wrapper of `command` failed because of `details` and ends the process.
 [[noreturn]] void FatalWrapperError(const char* command, const char* details) noexcept;
+
+// Refuses `command` for `reason`, which says why a stream cannot hold it. When a stream is
+// recorded, throws, which stops the recording before the command (see CallOrDie).
+// Otherwise no stream is degraded: logs once that `command` `withoutStream`, and returns.
+void RefuseForStream(const std::string& command,
+                     const std::string& reason,
+                     const char* withoutStream);
 
 // Runs `callable`, the body of the wrapper of `command`, and returns its result. A wrapper
 // is called through a C function pointer, which no C++ exception may leave.

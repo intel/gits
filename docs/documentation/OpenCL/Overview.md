@@ -120,6 +120,13 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   is built before the commands after the build use it.
 - `Common.Player.Execute` set to `false` makes the player read the stream without calling a
   driver, which shows what a stream holds on a system without an OpenCL driver.
+- Shared virtual memory is allocated at other addresses in the replay. Before the player
+  writes data of the stream to such memory, it replaces each 8-byte aligned word that is an
+  address in shared virtual memory of the stream by the address in the replay, so that
+  kernels that follow addresses stored in memory find their data. A number with the bytes of
+  such an address is replaced too. `OpenCL.Player.TranslateStoredSvmAddresses` set to
+  `false` writes the data as recorded: use it only for data whose numbers look like such
+  addresses, because kernels that follow stored addresses then read wrong memory.
 - `Common.Shared.Trace.Enabled` switches the trace on. The file,
   `<stream directory name>_tracefile.txt`, is written to the current directory or to the one
   that `Common.Player.OutputTracePath` names. A replay traces what the driver returned, so the

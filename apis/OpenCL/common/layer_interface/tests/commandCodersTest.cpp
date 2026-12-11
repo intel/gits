@@ -408,6 +408,71 @@ void TestMappedPointer(CoderTest& test) {
   test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
 }
 
+void TestSvmPointer(CoderTest& test) {
+  const char* name = "SVM pointer";
+  const SvmPointerArgument arg(reinterpret_cast<const void*>(uintptr_t{0x2040}));
+  test.Check(name, "the address", EncodeArgument(arg) == Bytes(uint64_t{0x2040}));
+  test.Check(name, "null is the address 0",
+             EncodeArgument(SvmPointerArgument(nullptr)) == Bytes(uint64_t{0}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<SvmPointerArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+}
+
+void TestSvmPointerArray(CoderTest& test) {
+  const char* name = "SVM pointer array";
+  test.Check(name, "null is one byte",
+             EncodeArgument(SvmPointerArrayArgument(nullptr, 2)) == Bytes(ABSENT));
+  const void* addresses[] = {reinterpret_cast<const void*>(uintptr_t{0x2000}), nullptr};
+  const SvmPointerArrayArgument arg(addresses, 2);
+  test.Check(name, "the count and the addresses",
+             EncodeArgument(arg) == Bytes(PRESENT, uint64_t{2}, uint64_t{0x2000}, uint64_t{0}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<SvmPointerArrayArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+}
+
+void TestSvmOrHostPointer(CoderTest& test) {
+  const char* name = "SVM or host pointer";
+  SvmOrHostPointerArgument arg(reinterpret_cast<const void*>(uintptr_t{0x3000}));
+  test.Check(name, "in shared virtual memory: the address, one byte and no bytes",
+             EncodeArgument(arg) == Bytes(uint64_t{0x3000}, ABSENT, uint64_t{0}));
+  arg.InHostMemory = true;
+  arg.Data = {5, 6};
+  test.Check(name, "in the memory of the host: the address, the count and the bytes",
+             EncodeArgument(arg) ==
+                 Bytes(uint64_t{0x3000}, PRESENT, uint64_t{2}, uint8_t{5}, uint8_t{6}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<SvmOrHostPointerArgument>(EncodeArgument(arg), consumedAll);
+  test.Check(name, "decoded as encoded", consumedAll && Equal(arg, decoded));
+}
+
+void TestKernelExecInfo(CoderTest& test) {
+  const char* name = "kernel exec info";
+  test.Check(name, "null is one byte",
+             EncodeArgument(KernelExecInfoArgument(nullptr, CL_KERNEL_EXEC_INFO_SVM_PTRS, 8)) ==
+                 Bytes(ABSENT));
+  const void* addresses[] = {reinterpret_cast<const void*>(uintptr_t{0x2000}),
+                             reinterpret_cast<const void*>(uintptr_t{0x2040})};
+  const KernelExecInfoArgument pointers(addresses, CL_KERNEL_EXEC_INFO_SVM_PTRS, sizeof(addresses));
+  test.Check(name, "the addresses of CL_KERNEL_EXEC_INFO_SVM_PTRS and no bytes",
+             EncodeArgument(pointers) == Bytes(PRESENT, PRESENT, uint64_t{2}, uint64_t{0x2000},
+                                               uint64_t{0x2040}, uint64_t{0}));
+  const KernelExecInfoArgument partial(addresses, CL_KERNEL_EXEC_INFO_SVM_PTRS, 9);
+  test.Check(name, "a size that is no whole number of addresses is bytes",
+             !partial.Pointers.HasValue && partial.Data.size() == 9);
+  const cl_bool enabled = CL_TRUE;
+  const KernelExecInfoArgument flag(&enabled, CL_KERNEL_EXEC_INFO_SVM_FINE_GRAIN_SYSTEM,
+                                    sizeof(enabled));
+  test.Check(name, "any other value is its bytes",
+             EncodeArgument(flag) == Bytes(PRESENT, ABSENT, uint64_t{4}, enabled));
+  for (const KernelExecInfoArgument* arg : {&pointers, &flag}) {
+    bool consumedAll = false;
+    const auto decoded = DecodeArgument<KernelExecInfoArgument>(EncodeArgument(*arg), consumedAll);
+    test.Check(name, "decoded as encoded", consumedAll && Equal(*arg, decoded));
+  }
+}
+
 void TestInfoQuery(CoderTest& test) {
   const char* name = "information query";
   using Content = InfoQueryArgument::Content;
@@ -587,6 +652,10 @@ int main(int argc, char** argv) {
   TestImageDesc(test);
   TestImageSize(test);
   TestMappedPointer(test);
+  TestSvmPointer(test);
+  TestSvmPointerArray(test);
+  TestSvmOrHostPointer(test);
+  TestKernelExecInfo(test);
   TestInfoQuery(test);
   TestKernelArgValue(test);
   TestUnsupportedCommand(test);

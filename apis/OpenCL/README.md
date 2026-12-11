@@ -643,3 +643,17 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   ends.
 - Registration of the layer when GITS is installed.
 - Platforms other than Windows x64.
+- Fine-grained shared virtual memory (`clSVMAlloc` with `CL_MEM_SVM_FINE_GRAIN_BUFFER`): the
+  application writes to it without a command, so a stream cannot hold what it wrote. When a
+  stream is recorded, the recorder stops at such a `clSVMAlloc` with an error; without a
+  stream the command is captured for the trace and plugins, with a warning once.
+- Telling an address from a number in shared virtual memory. When the player writes data to
+  shared virtual memory, every 8-byte aligned word whose value is an address in, or just
+  after, an allocation of the stream that was not freed is replaced by the address in the replay,
+  whether the application stored an address or a number there
+  (`SvmService::TranslateAddresses`). The info log says so once, and the debug log counts
+  the words of each command. `OpenCL.Player.TranslateStoredSvmAddresses` set to `false`
+  turns this off: the player writes the data as recorded, so addresses the application
+  stored in shared virtual memory stay those of the recording, and kernels that follow them
+  read memory that is not allocated or holds other data. That helps only a stream whose data
+  has numbers with the bytes of such addresses, which the player otherwise changes.

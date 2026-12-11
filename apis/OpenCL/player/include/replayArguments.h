@@ -121,6 +121,39 @@ inline const void* InputPointer(KernelArgValueArgument& arg) {
   return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
 }
 
+// The address in the shared virtual memory of the replay at the offset of the recorded one in
+// the memory of the stream. An address in no memory clSVMAlloc allocated in the stream is
+// passed as recorded, with a warning: the driver refuses it as it did when it was recorded,
+// unless the address is in memory that GITS does not record.
+void* SvmAddress(uint64_t recorded);
+
+inline void* InputPointer(const SvmPointerArgument& arg) {
+  return SvmAddress(arg.Value);
+}
+
+// Each address as SvmAddress gives it.
+const void** InputPointer(SvmPointerArrayArgument& arg);
+
+// An address in shared virtual memory as SvmAddress gives it. One in the memory of the host is
+// the bytes the stream holds of it, as memory of the player.
+inline void* InputPointer(SvmOrHostPointerArgument& arg) {
+  if (!arg.InHostMemory) {
+    return SvmAddress(arg.Value);
+  }
+  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+}
+
+// The addresses as SvmAddress gives them, or the bytes.
+inline const void* InputPointer(KernelExecInfoArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  if (arg.Pointers.HasValue) {
+    return InputPointer(arg.Pointers);
+  }
+  return arg.Data.empty() ? detail::EmptyArray<uint8_t>() : arg.Data.data();
+}
+
 // The arrays of an array of arrays and their lengths. The stream holds each array without
 // a terminator, so the command gets the length of each.
 template <typename T>

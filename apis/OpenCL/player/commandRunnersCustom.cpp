@@ -8,22 +8,28 @@
 
 // The runners codegen/generator_player.py lists in CUSTOM_RUNNER_COMMANDS. They do what the
 // generated runners do (see commandRunnersAuto.cpp) and keep the memory the driver uses
-// after the command returned (see hostMemoryService.h), or make the function a lookup of an
-// extension function returned the one the commands after it are given to.
+// after the command returned (see hostMemoryService.h), make the function a lookup of an
+// extension function returned the one the commands after it are given to, or keep the shared
+// virtual memory the driver allocated (see svmService.h). Of what the stream holds an unmap or
+// a copy writes to shared virtual memory, the addresses in such memory are those of the
+// replay.
 
 #include "commandRunnersAuto.h"
 
 #include "clDispatchAuto.h"
+#include "configurator.h"
 #include "extensionFunctions.h"
 #include "imageQuery.h"
 #include "layerAuto.h"
 #include "log.h"
 #include "playerManager.h"
 #include "replayArguments.h"
+#include "svmService.h"
 
 #include <algorithm>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -61,7 +67,8 @@ void KeepUntilFinished(PlayerManager& manager,
                        const CommandT& command,
                        cl_bool blocking,
                        std::vector<uint8_t>& memory) {
-  if (manager.ExecuteCommands() && command.m_Return.Value == CL_SUCCESS && blocking == CL_FALSE) {
+  if (manager.ExecuteCommands() && command.m_Return.Value == CL_SUCCESS && blocking == CL_FALSE &&
+      !memory.empty()) {
     manager.GetHostMemoryService().KeepUntilFinished(command.m_command_queue.Key,
                                                      std::move(memory));
   }
@@ -76,7 +83,7 @@ void WaitedIfBlocking(PlayerManager& manager, const CommandT& command, cl_bool b
 }
 
 // Logs `message` followed by `name`, once per distinct text.
-void WarnOnce(const char* message, const char* name) {
+void WarnOnce(const char* message, const char* name = "") {
   static std::mutex warningMutex;
   static std::unordered_set<std::string> alreadyWarned;
   std::string text = std::string(message) + name;
@@ -122,6 +129,87 @@ void UseLookedUpFunction(const char* name,
              name);
     break;
   }
+}
+
+// Warns, once per command, that `command`, which frees shared virtual memory, is given an
+// address that the replay does not free.
+void WarnUnknownSvmFree(const char* command) {
+  const std::string message =
+      std::string(command) +
+      " is given an address in no shared virtual memory that clSVMAlloc allocated in the "
+      "stream, such as fine-grained memory or memory allocated before the recording started; "
+      "the replay does not free it.";
+  WarnOnce(message.c_str());
+}
+
+// The shared virtual memory that clEnqueueSVMFree, given a callback, left to the application
+// to free, by the address of the stream, with the event of the command in the replay. The
+// application freed it in the callback, after the commands before the free completed; the
+// commands of the callback are in the stream, but the callback of the replay does nothing. So
+// that the clSVMFree of the stream does not free memory those commands still use, it waits
+// for the event.
+class CallbackFrees {
+public:
+  void Queued(uint64_t recorded, cl_event event) {
+    g_DispatchTable.clRetainEvent.load(std::memory_order_acquire)(event);
+    std::lock_guard lock(m_Mutex);
+    if (const cl_event earlier = std::exchange(m_Events[recorded], event)) {
+      g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire)(earlier);
+    }
+  }
+
+  void WaitBeforeFree(uint64_t recorded) {
+    cl_event event = nullptr;
+    {
+      std::lock_guard lock(m_Mutex);
+      const auto it = m_Events.find(recorded);
+      if (it == m_Events.end()) {
+        return;
+      }
+      event = it->second;
+      m_Events.erase(it);
+    }
+    g_DispatchTable.clWaitForEvents.load(std::memory_order_acquire)(1, &event);
+    g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire)(event);
+  }
+
+private:
+  std::mutex m_Mutex;
+  std::unordered_map<uint64_t, cl_event> m_Events;
+};
+
+CallbackFrees& GetCallbackFrees() {
+  static CallbackFrees frees;
+  return frees;
+}
+
+// Translates the addresses in `data`, which `command` writes to `destination` (see
+// SvmService::TranslateAddresses), and logs how many words changed: a word is taken for an
+// address by its value alone. OpenCL.Player.TranslateStoredSvmAddresses turns it off.
+void TranslateAddresses(const char* command, std::vector<uint8_t>& data, const void* destination) {
+  if (!Configurator::Get().opencl.player.translateStoredSvmAddresses) {
+    static std::once_flag informed;
+    std::call_once(informed, [] {
+      LOG_INFO << "OpenCL.Player.TranslateStoredSvmAddresses is false: the player writes data "
+                  "to shared virtual memory as recorded, so kernels that follow addresses "
+                  "stored in it read memory at the addresses of the recording.";
+    });
+    return;
+  }
+  const size_t translated =
+      SvmService::Get().TranslateAddresses(data.data(), data.size(), destination);
+  if (translated == 0) {
+    return;
+  }
+  static std::once_flag informed;
+  std::call_once(informed, [] {
+    LOG_INFO << "The player replaces each 8-byte word of data it writes to shared virtual "
+                "memory that is an address in shared virtual memory of the stream by the "
+                "address in the replay, also a number that has the bytes of such an address. "
+                "The debug log counts the words of each command.";
+  });
+  LOG_DEBUG << command << ": " << translated << " words of the data written to " << destination
+            << " were taken for addresses in shared virtual memory of the stream.";
 }
 
 } // namespace
@@ -660,6 +748,9 @@ void clEnqueueUnmapMemObjectRunner::Run() {
                                                    : "")
                   << ".";
     } else if (command.m_mapped_ptr.HasData) {
+      if (!region->IsImage) {
+        TranslateAddresses("clEnqueueUnmapMemObject", command.m_mapped_ptr.Data, mapped);
+      }
       CopyToMappedRegion(*region, command.m_mapped_ptr.Data);
     }
     command.m_Return.Value =
@@ -677,6 +768,297 @@ void clEnqueueUnmapMemObjectRunner::Run() {
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
   }
+}
+
+// The command keeps the address of the stream, which the commands after it name. Memory the
+// application did not get when it was recorded is freed again.
+void clSVMAllocRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    void* allocated = g_DispatchTable.clSVMAlloc.load(std::memory_order_acquire)(
+        command.m_context.Value, command.m_flags.Value, command.m_size.Value,
+        command.m_alignment.Value);
+    if (command.m_Return.Value == 0) {
+      if (allocated != nullptr) {
+        g_DispatchTable.clSVMFree.load(std::memory_order_acquire)(command.m_context.Value,
+                                                                  allocated);
+      }
+    } else if (allocated != nullptr) {
+      SvmService::Get().Allocated(command.m_Return.Value, command.m_size.Value, allocated);
+    } else {
+      LOG_WARNING << "clSVMAlloc allocated no memory in the replay, but " << command.m_size.Value
+                  << " bytes when it was recorded. The commands that use the memory fail.";
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+void clSVMFreeRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_context);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    const uint64_t recorded = command.m_svm_pointer.Value;
+    void* replayed = SvmService::Get().Find(recorded);
+    if (recorded != 0 && replayed == nullptr) {
+      WarnUnknownSvmFree("clSVMFree");
+    } else {
+      GetCallbackFrees().WaitBeforeFree(recorded);
+      g_DispatchTable.clSVMFree.load(std::memory_order_acquire)(command.m_context.Value, replayed);
+      SvmService::Get().Freed(recorded);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+// The unmap of the region finds the region the driver mapped by the address of the stream.
+void clEnqueueSVMMapRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    void* address = InputPointer(command.m_svm_ptr);
+    command.m_Return.Value = g_DispatchTable.clEnqueueSVMMap.load(std::memory_order_acquire)(
+        command.m_command_queue.Value, command.m_blocking_map.Value, command.m_flags.Value, address,
+        command.m_size.Value, command.m_num_events_in_wait_list.Value,
+        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueSVMMap", command.m_event);
+      manager.GetHostMemoryService().Mapped(SVM_REGIONS, command.m_svm_ptr.Value,
+                                            MappedRegion{address});
+      if (command.m_blocking_map.Value == CL_TRUE) {
+        manager.GetHostMemoryService().Waited();
+      }
+    } else {
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+void clEnqueueSVMUnmapRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    auto& hostMemory = manager.GetHostMemoryService();
+    const MappedRegion* region = hostMemory.FindMapped(SVM_REGIONS, command.m_svm_ptr.Value);
+    void* address = nullptr;
+    if (region != nullptr) {
+      address = region->Address;
+      if (command.m_svm_ptr.HasData) {
+        TranslateAddresses("clEnqueueSVMUnmap", command.m_svm_ptr.Data, address);
+        CopyToMappedRegion(*region, command.m_svm_ptr.Data);
+      }
+    } else {
+      address = SvmAddress(command.m_svm_ptr.Value);
+      if (command.m_svm_ptr.HasData) {
+        LOG_WARNING << "clEnqueueSVMUnmap: the shared virtual memory at "
+                    << reinterpret_cast<void*>(command.m_svm_ptr.Value)
+                    << " is not mapped in the replay; the data written to it is lost.";
+      }
+    }
+    command.m_Return.Value = g_DispatchTable.clEnqueueSVMUnmap.load(std::memory_order_acquire)(
+        command.m_command_queue.Value, address, command.m_num_events_in_wait_list.Value,
+        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueSVMUnmap", command.m_event);
+      hostMemory.Unmapped(SVM_REGIONS, command.m_svm_ptr.Value);
+    } else {
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+// Given a callback, the application frees the memory in it, by commands the stream holds; the
+// driver gets a callback that does nothing then (see CallbackFrees). An address of memory the
+// replay did not allocate is left out, so that the driver is not asked to free it; if no
+// address is left, a marker with the wait list of the command takes its place, for its event.
+// Without a callback, the driver frees the memory when the command completed, and the
+// addresses of the stream are those of the memory until then (see SvmService).
+void clEnqueueSVMFreeRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    auto& svm = SvmService::Get();
+    std::vector<void*> known;
+    SvmService::Allocations allocations;
+    for (const uint64_t recorded : command.m_svm_pointers.Value) {
+      void* replayed = svm.Find(recorded);
+      if (recorded == 0 || replayed != nullptr) {
+        known.push_back(replayed);
+        allocations.emplace_back(recorded, svm.AllocationAt(recorded));
+      } else {
+        WarnUnknownSvmFree("clEnqueueSVMFree");
+      }
+    }
+    cl_event* event = OutputHandles(command.m_event, 1);
+    cl_event completion = nullptr;
+    if (known.empty() && !command.m_svm_pointers.Value.empty()) {
+      command.m_Return.Value =
+          g_DispatchTable.clEnqueueMarkerWithWaitList.load(std::memory_order_acquire)(
+              command.m_command_queue.Value, command.m_num_events_in_wait_list.Value,
+              InputPointer(command.m_event_wait_list), event);
+    } else {
+      command.m_Return.Value = g_DispatchTable.clEnqueueSVMFree.load(std::memory_order_acquire)(
+          command.m_command_queue.Value, static_cast<cl_uint>(known.size()),
+          known.empty() ? nullptr : known.data(), ReplayCallback(command.m_pfn_free_func), nullptr,
+          command.m_num_events_in_wait_list.Value, InputPointer(command.m_event_wait_list),
+          event != nullptr ? event : &completion);
+    }
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueSVMFree", command.m_event);
+      const cl_event done = event != nullptr ? *event : completion;
+      if (command.m_pfn_free_func.Value == 0) {
+        svm.FreedWhenComplete(g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire),
+                              done, std::move(allocations));
+      } else if (done != nullptr) {
+        for (const auto& [recorded, id] : allocations) {
+          if (recorded != 0) {
+            GetCallbackFrees().Queued(recorded, done);
+          }
+        }
+      }
+    } else {
+      DiscardOutput(command.m_event);
+    }
+    if (completion != nullptr) {
+      g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire)(completion);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+// The destination is aligned to the size of the pattern, so each word of the pattern is
+// aligned at the destination as it is in the pattern.
+void clEnqueueSVMMemFillRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  if (manager.ExecuteCommands()) {
+    void* destination = InputPointer(command.m_svm_ptr);
+    TranslateAddresses("clEnqueueSVMMemFill", command.m_pattern.Data, destination);
+    command.m_Return.Value = g_DispatchTable.clEnqueueSVMMemFill.load(std::memory_order_acquire)(
+        command.m_command_queue.Value, destination, InputPointer(command.m_pattern),
+        command.m_pattern_size.Value, command.m_size.Value, command.m_num_events_in_wait_list.Value,
+        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueSVMMemFill", command.m_event);
+    } else {
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
+namespace {
+
+// The address the driver gets for the destination of a copy. An address in the memory of the
+// host is `room`, memory of the player.
+void* CopyDestination(const SvmOrHostPointerArgument& arg,
+                      std::vector<uint8_t>& room,
+                      size_t size) {
+  if (!arg.InHostMemory) {
+    return SvmAddress(arg.Value);
+  }
+  if (arg.Value == 0) {
+    return nullptr;
+  }
+  room.resize(std::max<size_t>(size, 1));
+  return room.data();
+}
+
+} // namespace
+
+// The layers may look at the memory of the host a blocking copy that succeeded filled until the
+// runner returns.
+void clEnqueueSVMMemcpyRunner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+  if (manager.ExecuteCommands()) {
+    UpdateHandle(command.m_command_queue);
+    UpdateHandle(command.m_event_wait_list);
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  std::vector<uint8_t> destination;
+  if (manager.ExecuteCommands()) {
+    void* dst = CopyDestination(command.m_dst_ptr, destination, command.m_size.Value);
+    auto& source = command.m_src_ptr;
+    if (source.InHostMemory) {
+      TranslateAddresses("clEnqueueSVMMemcpy", source.Data, dst);
+    }
+    command.m_Return.Value = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire)(
+        command.m_command_queue.Value, command.m_blocking_copy.Value, dst, InputPointer(source),
+        command.m_size.Value, command.m_num_events_in_wait_list.Value,
+        InputPointer(command.m_event_wait_list), OutputHandles(command.m_event, 1));
+    if (command.m_Return.Value == CL_SUCCESS) {
+      UpdateCreatedHandles("clEnqueueSVMMemcpy", command.m_event);
+      if (command.m_blocking_copy.Value == CL_TRUE && !destination.empty()) {
+        command.m_HostMemory = destination.data();
+        command.m_HostMemorySize = command.m_size.Value;
+      }
+    } else {
+      DiscardOutput(command.m_event);
+    }
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  KeepUntilFinished(manager, command, command.m_blocking_copy.Value, destination);
+  KeepUntilFinished(manager, command, command.m_blocking_copy.Value, command.m_src_ptr.Data);
+  WaitedIfBlocking(manager, command, command.m_blocking_copy.Value);
 }
 
 void clFinishRunner::Run() {

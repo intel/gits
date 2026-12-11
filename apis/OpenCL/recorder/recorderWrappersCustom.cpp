@@ -37,6 +37,21 @@
 // mapped for writing holds the region as the application left it, which the player copies to
 // the region it mapped before it unmaps it; a region mapped for reading only is not written
 // back.
+//
+// clSVMAlloc, clEnqueueSVMMap and clEnqueueSVMUnmap: the application reaches coarse-grained
+// shared virtual memory through maps, recorded as those of memory objects. It writes to
+// fine-grained shared virtual memory without a command, which a stream cannot hold, so a
+// recording stops at such an allocation with an error (see RefuseForStream).
+//
+// clSVMAlloc, clSVMFree and clEnqueueSVMFree also keep the coarse-grained shared virtual memory
+// that was allocated and not freed since (see svmService.h). A free forgets only the
+// allocation that was at the address when it was called: once the driver freed the memory,
+// another thread may get the address from clSVMAlloc. A free clEnqueueSVMFree queues forgets
+// it when the command completed. clEnqueueSVMMemcpy copies to and
+// from that memory and the memory of the host alike; the stream holds which of the two each
+// address is in, and of memory of the host the command reads, the bytes it reads. So does
+// clCreateBuffer, and clCreateBufferWithProperties, of the memory a buffer uses or is filled
+// from.
 
 #include "recorderWrappers.h"
 
@@ -49,6 +64,7 @@
 #include "imageQuery.h"
 #include "kernelArgKindService.h"
 #include "log.h"
+#include "svmService.h"
 
 #include <windows.h>
 
@@ -56,6 +72,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -328,8 +345,9 @@ cl_int CL_API_CALL Wrapper_clSetKernelArg(cl_kernel kernel,
 }
 
 // The regions the application mapped and has not unmapped, by memory object and the address
-// the map returned. A driver may map several regions of an object at one address; the unmap
-// of that address unmaps the most recent of them.
+// the map returned; a region of shared virtual memory, which no memory object holds, by its
+// address and a null object. A driver may map several regions of an object at one address;
+// the unmap of that address unmaps the most recent of them.
 class MappedRegions {
 public:
   struct Region {
@@ -372,6 +390,33 @@ private:
 MappedRegions& GetMappedRegions() {
   static MappedRegions regions;
   return regions;
+}
+
+// What the application wrote to the region of `memObject` mapped at `address`, if it mapped
+// the region for writing; a region of shared virtual memory has a null `memObject`. Read
+// before the driver is called: once the unmap is enqueued, the driver may take the region
+// back at any time.
+void CaptureWrittenRegion(cl_mem memObject, void* address, MappedPointerArgument& arg) {
+  const std::optional<MappedRegions::Region> region = GetMappedRegions().Find(memObject, address);
+  if (region && region->Written) {
+    const auto* bytes = static_cast<const uint8_t*>(address);
+    arg.HasData = true;
+    arg.Data.assign(bytes, bytes + region->Size);
+  }
+}
+
+// The event an enqueue returns through `event`: a new object if the driver accepted the
+// command, otherwise only whether the application passed a pointer for it.
+void CaptureEvent(CaptureManager& manager,
+                  HandleArrayArgument<cl_event>& arg,
+                  cl_event* event,
+                  bool accepted) {
+  if (accepted) {
+    arg.Capture(event, 1);
+    UpdateOutputHandle(manager, arg);
+  } else {
+    arg.Capture(event, 0);
+  }
 }
 
 void* CL_API_CALL Wrapper_clEnqueueMapBuffer(cl_command_queue command_queue,
@@ -591,7 +636,335 @@ cl_int CL_API_CALL Wrapper_clEnqueueUnmapMemObject(cl_command_queue command_queu
   });
 }
 
+void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
+                                     cl_svm_mem_flags flags,
+                                     size_t size,
+                                     cl_uint alignment) noexcept {
+  return CallOrDie("clSVMAlloc", [&] {
+    LogCommandName("clSVMAlloc");
+    const auto realFunction = g_DispatchTable.clSVMAlloc.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, flags, size, alignment);
+    }
+    if ((flags & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0) {
+      RefuseForStream(
+          "clSVMAlloc",
+          "clSVMAlloc asks for fine-grained shared virtual memory (CL_MEM_SVM_FINE_GRAIN_BUFFER), "
+          "which the application writes to without a command, so a stream cannot hold what it "
+          "wrote. The OpenCL recorder does not support fine-grained shared virtual memory.",
+          "is given to the trace and plugins as usual");
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    clSVMAllocCommand command(GetCurrentThreadId(), context, flags, size, alignment);
+    UpdateHandle(manager, command.m_context);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    void* allocated = realFunction(context, flags, size, alignment);
+    // The allocation takes its place in the stream where it returned, after the free of memory
+    // at the same address that another thread made meanwhile; the layers before the call see no
+    // key.
+    command.m_Key = manager.CreateCommandKey();
+    command.m_Return.Value = reinterpret_cast<uintptr_t>(allocated);
+    if (allocated != nullptr) {
+      SvmService::Get().Allocated(command.m_Return.Value, size, allocated);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return allocated;
+  });
+}
+
+void CL_API_CALL Wrapper_clSVMFree(cl_context context, void* svm_pointer) noexcept {
+  return CallOrDie("clSVMFree", [&] {
+    LogCommandName("clSVMFree");
+    const auto realFunction = g_DispatchTable.clSVMFree.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, svm_pointer);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clSVMFreeCommand command(GetCurrentThreadId(), context, svm_pointer);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_context);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    auto& svm = SvmService::Get();
+    const uint64_t allocation = svm.AllocationAt(command.m_svm_pointer.Value);
+    realFunction(context, svm_pointer);
+    svm.Freed(command.m_svm_pointer.Value, allocation);
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+  });
+}
+
+// Given a callback, the application frees the memory in it.
+cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
+    cl_command_queue command_queue,
+    cl_uint num_svm_pointers,
+    void* svm_pointers[],
+    void(CL_CALLBACK* pfn_free_func)(cl_command_queue, cl_uint, void*[], void*),
+    void* user_data,
+    cl_uint num_events_in_wait_list,
+    const cl_event* event_wait_list,
+    cl_event* event) noexcept {
+  return CallOrDie("clEnqueueSVMFree", [&] {
+    LogCommandName("clEnqueueSVMFree");
+    const auto realFunction = g_DispatchTable.clEnqueueSVMFree.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(command_queue, num_svm_pointers, svm_pointers, pfn_free_func, user_data,
+                          num_events_in_wait_list, event_wait_list, event);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueSVMFreeCommand command(GetCurrentThreadId(), command_queue, num_svm_pointers,
+                                    svm_pointers, pfn_free_func, user_data, num_events_in_wait_list,
+                                    event_wait_list);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_event_wait_list);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    auto& svm = SvmService::Get();
+    SvmService::Allocations allocations;
+    for (const uint64_t address : command.m_svm_pointers.Value) {
+      allocations.emplace_back(address, svm.AllocationAt(address));
+    }
+    // Without a callback the driver frees the memory when the command completed, which its
+    // event tells; the recorder makes one where the application asks for none.
+    cl_event completion = nullptr;
+    cl_event* completionEvent = event != nullptr || pfn_free_func != nullptr ? event : &completion;
+    command.m_Return.Value =
+        realFunction(command_queue, num_svm_pointers, svm_pointers, pfn_free_func, user_data,
+                     num_events_in_wait_list, event_wait_list, completionEvent);
+    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
+    if (command.m_Return.Value == CL_SUCCESS && pfn_free_func == nullptr) {
+      svm.FreedWhenComplete(g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire),
+                            *completionEvent, std::move(allocations));
+    }
+    if (completion != nullptr) {
+      g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire)(completion);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
+// Gives the argument of an address where it is: in shared virtual memory the recorder knows, or
+// in the memory of the host, of which it gets the `bytesRead` bytes the command reads.
+void LocateAddress(SvmOrHostPointerArgument& arg, const void* address, size_t bytesRead) {
+  arg.InHostMemory = address != nullptr && SvmService::Get().Find(arg.Value) == nullptr;
+  if (arg.InHostMemory && bytesRead != 0) {
+    const auto* bytes = static_cast<const uint8_t*>(address);
+    arg.Data.assign(bytes, bytes + bytesRead);
+  }
+}
+
+// The bytes of its memory that a command creating a buffer reads.
+size_t BufferBytesRead(cl_mem_flags flags, size_t size) {
+  return (flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0 ? size : 0;
+}
+
+// The memory of the host the command reads is read before the driver is called, as that of a
+// write to a buffer.
+cl_int CL_API_CALL Wrapper_clEnqueueSVMMemcpy(cl_command_queue command_queue,
+                                              cl_bool blocking_copy,
+                                              void* dst_ptr,
+                                              const void* src_ptr,
+                                              size_t size,
+                                              cl_uint num_events_in_wait_list,
+                                              const cl_event* event_wait_list,
+                                              cl_event* event) noexcept {
+  return CallOrDie("clEnqueueSVMMemcpy", [&] {
+    LogCommandName("clEnqueueSVMMemcpy");
+    const auto realFunction = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(command_queue, blocking_copy, dst_ptr, src_ptr, size,
+                          num_events_in_wait_list, event_wait_list, event);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueSVMMemcpyCommand command(GetCurrentThreadId(), command_queue, blocking_copy, dst_ptr,
+                                      src_ptr, size, num_events_in_wait_list, event_wait_list);
+    command.m_Key = key;
+    LocateAddress(command.m_dst_ptr, dst_ptr, 0);
+    LocateAddress(command.m_src_ptr, src_ptr, size);
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_event_wait_list);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(command_queue, blocking_copy, dst_ptr, src_ptr, size,
+                                          num_events_in_wait_list, event_wait_list, event);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      command.m_event.Capture(event, 1);
+      UpdateOutputHandle(manager, command.m_event);
+    } else {
+      command.m_event.Capture(event, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
+cl_mem CL_API_CALL Wrapper_clCreateBuffer(cl_context context,
+                                          cl_mem_flags flags,
+                                          size_t size,
+                                          void* host_ptr,
+                                          cl_int* errcode_ret) noexcept {
+  return CallOrDie("clCreateBuffer", [&] {
+    LogCommandName("clCreateBuffer");
+    const auto realFunction = g_DispatchTable.clCreateBuffer.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, flags, size, host_ptr, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clCreateBufferCommand command(GetCurrentThreadId(), context, flags, size, host_ptr);
+    command.m_Key = key;
+    LocateAddress(command.m_host_ptr, host_ptr, BufferBytesRead(flags, size));
+    UpdateHandle(manager, command.m_context);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(context, flags, size, host_ptr, errcode_ret);
+    command.m_errcode_ret.Capture(errcode_ret, 1);
+    UpdateOutputHandle(manager, command.m_Return);
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
+cl_mem CL_API_CALL Wrapper_clCreateBufferWithProperties(cl_context context,
+                                                        const cl_mem_properties* properties,
+                                                        cl_mem_flags flags,
+                                                        size_t size,
+                                                        void* host_ptr,
+                                                        cl_int* errcode_ret) noexcept {
+  return CallOrDie("clCreateBufferWithProperties", [&] {
+    LogCommandName("clCreateBufferWithProperties");
+    const auto realFunction =
+        g_DispatchTable.clCreateBufferWithProperties.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(context, properties, flags, size, host_ptr, errcode_ret);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clCreateBufferWithPropertiesCommand command(GetCurrentThreadId(), context, properties, flags,
+                                                size, host_ptr);
+    command.m_Key = key;
+    LocateAddress(command.m_host_ptr, host_ptr, BufferBytesRead(flags, size));
+    UpdateHandle(manager, command.m_context);
+    UpdateHandle(manager, command.m_properties);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(context, properties, flags, size, host_ptr, errcode_ret);
+    command.m_errcode_ret.Capture(errcode_ret, 1);
+    UpdateOutputHandle(manager, command.m_Return);
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
+cl_int CL_API_CALL Wrapper_clEnqueueSVMMap(cl_command_queue command_queue,
+                                           cl_bool blocking_map,
+                                           cl_map_flags flags,
+                                           void* svm_ptr,
+                                           size_t size,
+                                           cl_uint num_events_in_wait_list,
+                                           const cl_event* event_wait_list,
+                                           cl_event* event) noexcept {
+  return CallOrDie("clEnqueueSVMMap", [&] {
+    LogCommandName("clEnqueueSVMMap");
+    const auto realFunction = g_DispatchTable.clEnqueueSVMMap.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(command_queue, blocking_map, flags, svm_ptr, size,
+                          num_events_in_wait_list, event_wait_list, event);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueSVMMapCommand command(GetCurrentThreadId(), command_queue, blocking_map, flags,
+                                   svm_ptr, size, num_events_in_wait_list, event_wait_list);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_event_wait_list);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(command_queue, blocking_map, flags, svm_ptr, size,
+                                          num_events_in_wait_list, event_wait_list, event);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      command.m_event.Capture(event, 1);
+      UpdateOutputHandle(manager, command.m_event);
+      GetMappedRegions().Mapped(nullptr, svm_ptr, size, flags);
+    } else {
+      command.m_event.Capture(event, 0);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
+cl_int CL_API_CALL Wrapper_clEnqueueSVMUnmap(cl_command_queue command_queue,
+                                             void* svm_ptr,
+                                             cl_uint num_events_in_wait_list,
+                                             const cl_event* event_wait_list,
+                                             cl_event* event) noexcept {
+  return CallOrDie("clEnqueueSVMUnmap", [&] {
+    LogCommandName("clEnqueueSVMUnmap");
+    const auto realFunction = g_DispatchTable.clEnqueueSVMUnmap.load(std::memory_order_acquire);
+    if (!CaptureActive()) {
+      return realFunction(command_queue, svm_ptr, num_events_in_wait_list, event_wait_list, event);
+    }
+    CaptureManager& manager = CaptureManager::Get();
+    const uint64_t key = manager.CreateCommandKey();
+    clEnqueueSVMUnmapCommand command(GetCurrentThreadId(), command_queue, svm_ptr,
+                                     num_events_in_wait_list, event_wait_list);
+    command.m_Key = key;
+    UpdateHandle(manager, command.m_command_queue);
+    UpdateHandle(manager, command.m_event_wait_list);
+    CaptureWrittenRegion(nullptr, svm_ptr, command.m_svm_ptr);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value =
+        realFunction(command_queue, svm_ptr, num_events_in_wait_list, event_wait_list, event);
+    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
+    if (command.m_Return.Value == CL_SUCCESS) {
+      GetMappedRegions().Unmapped(nullptr, svm_ptr);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+  });
+}
+
 } // namespace
+
+void RefuseForStream(const std::string& command,
+                     const std::string& reason,
+                     const char* withoutStream) {
+  if (RecordingEnabled()) {
+    throw std::runtime_error(reason + " The recording stops here, before " + command + ".");
+  }
+  WarnOnce((reason + " No stream is recorded, so " + command + " " + withoutStream + ".").c_str());
+}
 
 void* GetCustomRecorderWrapper(const char* name) {
   if (std::strcmp(name, "clSetKernelArg") == 0) {
@@ -608,6 +981,31 @@ void* GetCustomRecorderWrapper(const char* name) {
   }
   if (std::strcmp(name, "clEnqueueUnmapMemObject") == 0) {
     return CheckedWrapper<decltype(&::clEnqueueUnmapMemObject)>(&Wrapper_clEnqueueUnmapMemObject);
+  }
+  if (std::strcmp(name, "clSVMAlloc") == 0) {
+    return CheckedWrapper<decltype(&::clSVMAlloc)>(&Wrapper_clSVMAlloc);
+  }
+  if (std::strcmp(name, "clSVMFree") == 0) {
+    return CheckedWrapper<decltype(&::clSVMFree)>(&Wrapper_clSVMFree);
+  }
+  if (std::strcmp(name, "clEnqueueSVMFree") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueSVMFree)>(&Wrapper_clEnqueueSVMFree);
+  }
+  if (std::strcmp(name, "clEnqueueSVMMemcpy") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueSVMMemcpy)>(&Wrapper_clEnqueueSVMMemcpy);
+  }
+  if (std::strcmp(name, "clEnqueueSVMMap") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueSVMMap)>(&Wrapper_clEnqueueSVMMap);
+  }
+  if (std::strcmp(name, "clCreateBuffer") == 0) {
+    return CheckedWrapper<decltype(&::clCreateBuffer)>(&Wrapper_clCreateBuffer);
+  }
+  if (std::strcmp(name, "clCreateBufferWithProperties") == 0) {
+    return CheckedWrapper<decltype(&::clCreateBufferWithProperties)>(
+        &Wrapper_clCreateBufferWithProperties);
+  }
+  if (std::strcmp(name, "clEnqueueSVMUnmap") == 0) {
+    return CheckedWrapper<decltype(&::clEnqueueSVMUnmap)>(&Wrapper_clEnqueueSVMUnmap);
   }
   if (std::strcmp(name, "clGetExtensionFunctionAddress") == 0) {
     return CheckedWrapper<decltype(&::clGetExtensionFunctionAddress)>(

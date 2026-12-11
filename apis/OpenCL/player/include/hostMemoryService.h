@@ -36,6 +36,10 @@ struct MappedRegion {
   size_t SlicePitch{};
 };
 
+// The key under which the regions of shared virtual memory the replay mapped are kept: no
+// memory object holds them, and no object has the key 0.
+inline constexpr GITSKey SVM_REGIONS = 0;
+
 // Copies `data`, what the stream holds of a region, to the region the replay mapped. The
 // rows of an image are copied one by one, and nothing is written beyond the last row of the
 // mapped region or read beyond the end of `data`.

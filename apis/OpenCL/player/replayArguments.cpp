@@ -10,8 +10,11 @@
 
 #include "log.h"
 #include "playerManager.h"
+#include "svmService.h"
 
 #include <algorithm>
+#include <mutex>
+#include <unordered_set>
 
 namespace gits::opencl {
 
@@ -50,6 +53,38 @@ void UpdateHandle(KernelArgValueArgument& arg) {
   }
   const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&handle);
   arg.Data.assign(bytes, bytes + sizeof(handle));
+}
+
+void* SvmAddress(uint64_t recorded) {
+  if (recorded == 0) {
+    return nullptr;
+  }
+  if (void* replayed = SvmService::Get().FindIncludingEnd(recorded)) {
+    return replayed;
+  }
+  static std::mutex warnedMutex;
+  static std::unordered_set<uint64_t> warned;
+  const std::lock_guard lock(warnedMutex);
+  if (warned.insert(recorded).second) {
+    LOG_WARNING << "The address " << reinterpret_cast<void*>(recorded)
+                << " is in no shared virtual memory that clSVMAlloc allocated in the stream and "
+                   "is passed as recorded (logged once per address). GITS does not record "
+                   "fine-grained shared virtual memory or memory of the host that a device "
+                   "shares.";
+  }
+  return reinterpret_cast<void*>(recorded);
+}
+
+const void** InputPointer(SvmPointerArrayArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Replayed.clear();
+  for (const uint64_t recorded : arg.Value) {
+    arg.Replayed.push_back(SvmAddress(recorded));
+  }
+  return const_cast<const void**>(arg.Replayed.empty() ? detail::EmptyArray<void*>()
+                                                       : arg.Replayed.data());
 }
 
 void ObjectReleased(GITSKey key) {

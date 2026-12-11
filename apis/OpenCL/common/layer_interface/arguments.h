@@ -239,16 +239,82 @@ struct MemPropertiesArgument {
   }
 };
 
-// The address of a region a map returned, and what the application wrote to the region
-// before it unmapped it: the region as it was then if it was mapped for writing, nothing if
-// it was mapped for reading only or the address is not that of a mapped region. The
-// recorder fills Data; the stream holds the address, whether there is data, and the data.
+// The address of a region a map returned, or of shared virtual memory the application mapped,
+// and what the application wrote to the region before it unmapped it: the region as it was
+// then if it was mapped for writing, nothing if it was mapped for reading only or the address
+// is not that of a mapped region. The recorder fills Data; the stream holds the address,
+// whether there is data, and the data.
 struct MappedPointerArgument {
   uint64_t Value{};
   std::vector<uint8_t> Data;
   bool HasData{false};
   MappedPointerArgument() {}
   explicit MappedPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+};
+
+// An address in shared virtual memory (SVM), which clSVMAlloc allocated, as the application
+// passed it. The player passes the address at the same offset in the memory clSVMAlloc
+// allocated in the replay (see svmService.h).
+struct SvmPointerArgument {
+  uint64_t Value{};
+  SvmPointerArgument() {}
+  explicit SvmPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+};
+
+// Addresses in shared virtual memory, each as SvmPointerArgument holds one.
+struct SvmPointerArrayArgument {
+  std::vector<uint64_t> Value{};
+  bool HasValue{false};
+  // The addresses in the memory of the replay, which the player builds to pass them to a
+  // command.
+  std::vector<void*> Replayed{};
+
+  SvmPointerArrayArgument() {}
+
+  SvmPointerArrayArgument(const void* const* v, size_t count) {
+    if (v) {
+      HasValue = true;
+      for (size_t i = 0; i < count; ++i) {
+        Value.push_back(reinterpret_cast<uintptr_t>(v[i]));
+      }
+    }
+  }
+};
+
+// An address a command copies to or from: in shared virtual memory, which clSVMAlloc
+// allocated, or in the memory of the host. Of memory of the host the command reads, the
+// recorder copies the bytes it reads to Data. The stream holds the address, whether it is in
+// the memory of the host, and the bytes.
+struct SvmOrHostPointerArgument {
+  uint64_t Value{};
+  bool InHostMemory{false};
+  std::vector<uint8_t> Data;
+  SvmOrHostPointerArgument() {}
+  explicit SvmOrHostPointerArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+};
+
+// The value clSetKernelExecInfo sets. That of CL_KERNEL_EXEC_INFO_SVM_PTRS is addresses in
+// shared virtual memory, which Pointers holds; Data holds the bytes of any other value, and of
+// one whose size is no whole number of addresses.
+struct KernelExecInfoArgument {
+  bool HasValue{false};
+  SvmPointerArrayArgument Pointers{};
+  std::vector<uint8_t> Data{};
+
+  KernelExecInfoArgument() {}
+
+  KernelExecInfoArgument(const void* v, cl_kernel_exec_info name, size_t size) {
+    if (!v) {
+      return;
+    }
+    HasValue = true;
+    if (name == CL_KERNEL_EXEC_INFO_SVM_PTRS && size % sizeof(void*) == 0) {
+      Pointers = SvmPointerArrayArgument(static_cast<const void* const*>(v), size / sizeof(void*));
+    } else {
+      const auto* bytes = static_cast<const uint8_t*>(v);
+      Data.assign(bytes, bytes + size);
+    }
+  }
 };
 
 // What clCreateSubBuffer creates a sub-buffer of: the region of the buffer for

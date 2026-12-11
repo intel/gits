@@ -93,6 +93,22 @@ inline bool Equal(const MappedPointerArgument& a, const MappedPointerArgument& b
   return a.Value == b.Value && a.HasData == b.HasData && a.Data == b.Data;
 }
 
+inline bool Equal(const SvmPointerArgument& a, const SvmPointerArgument& b) {
+  return a.Value == b.Value;
+}
+
+inline bool Equal(const SvmPointerArrayArgument& a, const SvmPointerArrayArgument& b) {
+  return a.HasValue == b.HasValue && a.Value == b.Value;
+}
+
+inline bool Equal(const SvmOrHostPointerArgument& a, const SvmOrHostPointerArgument& b) {
+  return a.Value == b.Value && a.InHostMemory == b.InHostMemory && a.Data == b.Data;
+}
+
+inline bool Equal(const KernelExecInfoArgument& a, const KernelExecInfoArgument& b) {
+  return a.HasValue == b.HasValue && Equal(a.Pointers, b.Pointers) && a.Data == b.Data;
+}
+
 inline bool Equal(const BufferRegionArgument& a, const BufferRegionArgument& b) {
   return a.HasValue == b.HasValue && a.Value.origin == b.Value.origin &&
          a.Value.size == b.Value.size;
@@ -316,6 +332,44 @@ public:
       arg.Data.resize(Count());
       for (uint8_t& byte : arg.Data) {
         byte = Number<uint8_t>();
+      }
+    }
+  }
+
+  void Fill(SvmPointerArgument& arg) {
+    arg.Value = Next();
+  }
+
+  void Fill(SvmPointerArrayArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      arg.Value.resize(Count());
+      for (uint64_t& address : arg.Value) {
+        address = Next();
+      }
+    }
+  }
+
+  void Fill(SvmOrHostPointerArgument& arg) {
+    arg.Value = Next();
+    if (Present()) {
+      arg.InHostMemory = true;
+      arg.Data.resize(Count());
+      for (uint8_t& byte : arg.Data) {
+        byte = Number<uint8_t>();
+      }
+    }
+  }
+
+  void Fill(KernelExecInfoArgument& arg) {
+    if (Present()) {
+      arg.HasValue = true;
+      Fill(arg.Pointers);
+      if (!arg.Pointers.HasValue) {
+        arg.Data.resize(Count());
+        for (uint8_t& byte : arg.Data) {
+          byte = Number<uint8_t>();
+        }
       }
     }
   }

@@ -68,6 +68,19 @@ CUSTOM_RUNNER_COMMANDS: dict[str, str] = {
     'clGetExtensionFunctionAddressForPlatform': 'The function the driver returns becomes the '
                                                 'one the commands after the lookup are given '
                                                 'to.',
+    'clSVMAlloc': 'The commands after it take addresses in the memory of the stream, in place '
+                  'of which they are given those in the memory the driver allocated.',
+    'clSVMFree': 'The addresses in the memory are no longer given to the commands after it.',
+    'clEnqueueSVMMap': 'The unmap of the region copies what the application wrote to it only '
+                       'if the driver mapped it.',
+    'clEnqueueSVMUnmap': 'What the application wrote to the region is copied to it before the '
+                         'driver takes it back.',
+    'clEnqueueSVMFree': 'Without a callback the addresses in the memory are no longer given to '
+                        'the commands after it once it completed.',
+    'clEnqueueSVMMemFill': 'The addresses in shared virtual memory a pattern holds are those '
+                           'of the replay in the memory it fills.',
+    'clEnqueueSVMMemcpy': 'A non-blocking copy reads or fills the memory of the host after the '
+                          'command returned.',
 }
 
 # Commands the player cannot give to a driver yet, with the reason for each. Their runners

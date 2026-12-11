@@ -42,6 +42,22 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     # The size of the memory is that of a region of the image, which takes the size of a pixel
     # of the format of the image that the wrapper asks the driver for.
     'clEnqueueWriteImage',
+    # The application writes to fine-grained shared virtual memory without a map, which no
+    # command shows; a recording stops at such an allocation with an error.
+    # The recorder keeps the shared virtual memory the application allocated and has not
+    # freed, which tells an address in it from one in the memory of the host.
+    'clSVMAlloc',
+    'clSVMFree',
+    'clEnqueueSVMFree',
+    # As the maps of memory objects.
+    'clEnqueueSVMMap',
+    'clEnqueueSVMUnmap',
+    # Of an address in the memory of the host, the recorder copies what the command reads.
+    'clEnqueueSVMMemcpy',
+    # As the copy: a buffer may use shared virtual memory, or memory of the host whose bytes
+    # the recorder copies.
+    'clCreateBuffer',
+    'clCreateBufferWithProperties',
 })
 
 # Those of them whose wrappers record the command with its arguments. The command class
@@ -49,7 +65,8 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
 CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS: frozenset[str] = frozenset({
     'clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform',
     'clSetKernelArg', 'clEnqueueMapBuffer', 'clEnqueueUnmapMemObject', 'clEnqueueMapImage',
-    'clEnqueueWriteImage'})
+    'clEnqueueWriteImage', 'clSVMAlloc', 'clSVMFree', 'clEnqueueSVMFree', 'clEnqueueSVMMap',
+    'clEnqueueSVMUnmap', 'clEnqueueSVMMemcpy', 'clCreateBuffer', 'clCreateBufferWithProperties'})
 
 # Commands that wait in the calling thread for commands to complete, which may take a
 # command another thread makes meanwhile, such as the one that sets the status of a user

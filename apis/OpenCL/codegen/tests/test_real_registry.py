@@ -224,6 +224,87 @@ class RealRegistryTest(unittest.TestCase):
         mapped = next(argument for argument in unmap.arguments if argument.name == 'mapped_ptr')
         self.assertEqual((mapped.kind, mapped.type), (ArgumentKind.CUSTOM, 'MappedPointerArgument'))
 
+    def test_coarse_grained_svm_is_recorded_with_its_addresses(self):
+        alloc = self.capture['clSVMAlloc']
+        self.assertTrue(alloc.enabled)
+        self.assertEqual(alloc.return_value.kind, ArgumentKind.POINTER)
+        for name, param in (('clSVMFree', 'svm_pointer'), ('clSetKernelArgSVMPointer', 'arg_value'),
+                            ('clEnqueueSVMMap', 'svm_ptr')):
+            capture = self.capture[name]
+            self.assertTrue(capture.enabled, name)
+            pointer = next(a for a in capture.arguments if a.name == param)
+            self.assertEqual((pointer.kind, pointer.type),
+                             (ArgumentKind.CUSTOM, 'SvmPointerArgument'), name)
+        unmap = self.capture['clEnqueueSVMUnmap']
+        mapped = next(a for a in unmap.arguments if a.name == 'svm_ptr')
+        self.assertEqual((mapped.kind, mapped.type), (ArgumentKind.CUSTOM, 'MappedPointerArgument'))
+        # The address the driver allocated, or mapped, is kept for the commands after it.
+        for name in ('clSVMAlloc', 'clEnqueueSVMMap', 'clEnqueueSVMUnmap'):
+            self.assertIn(name, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+        for name in ('clSVMAlloc', 'clSVMFree', 'clEnqueueSVMMap', 'clEnqueueSVMUnmap'):
+            self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
+        replay = runner_replay(self.registry.command('clSetKernelArgSVMPointer'),
+                               self.capture['clSetKernelArgSVMPointer'])
+        self.assertEqual(replay.call_arguments[2], 'InputPointer(command.m_arg_value)')
+
+    def test_kernel_exec_info_is_recorded_with_its_value(self):
+        capture = self.capture['clSetKernelExecInfo']
+        self.assertTrue(capture.enabled)
+        value = next(a for a in capture.arguments if a.name == 'param_value')
+        self.assertEqual((value.kind, value.type), (ArgumentKind.CUSTOM, 'KernelExecInfoArgument'))
+        # The addresses of the value are those of the replay, which the generated runner passes.
+        self.assertNotIn('clSetKernelExecInfo', CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+        self.assertNotIn('clSetKernelExecInfo', CUSTOM_RUNNER_COMMANDS)
+        replay = runner_replay(self.registry.command('clSetKernelExecInfo'), capture)
+        self.assertEqual(replay.call_arguments[3], 'InputPointer(command.m_param_value)')
+
+    def test_a_buffer_may_use_svm_or_memory_of_the_host(self):
+        for name in ('clCreateBuffer', 'clCreateBufferWithProperties'):
+            capture = self.capture[name]
+            self.assertTrue(capture.enabled, name)
+            memory = next(a for a in capture.arguments if a.name == 'host_ptr')
+            self.assertEqual((memory.kind, memory.type),
+                             (ArgumentKind.CUSTOM, 'SvmOrHostPointerArgument'), name)
+            # The recorder tells the two apart; the player keeps the memory of the host.
+            self.assertIn(name, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+            self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
+
+    def test_svm_is_filled_copied_migrated_and_freed_by_enqueued_commands(self):
+        def argument(name, param):
+            capture = self.capture[name]
+            self.assertTrue(capture.enabled, name)
+            found = next(a for a in capture.arguments if a.name == param)
+            return found.kind, found.type
+
+        self.assertEqual(argument('clEnqueueSVMMemFill', 'svm_ptr'),
+                         (ArgumentKind.CUSTOM, 'SvmPointerArgument'))
+        self.assertEqual(argument('clEnqueueSVMMemFill', 'pattern'),
+                         (ArgumentKind.ARRAY, 'uint8_t'))
+        for name in ('clEnqueueSVMMigrateMem', 'clEnqueueSVMFree'):
+            self.assertEqual(argument(name, 'svm_pointers'),
+                             (ArgumentKind.CUSTOM, 'SvmPointerArrayArgument'), name)
+        self.assertEqual(argument('clEnqueueSVMMigrateMem', 'sizes'),
+                         (ArgumentKind.ARRAY, 'uint64_t'))
+        for param in ('dst_ptr', 'src_ptr'):
+            self.assertEqual(argument('clEnqueueSVMMemcpy', param),
+                             (ArgumentKind.CUSTOM, 'SvmOrHostPointerArgument'))
+        # A fill and a migration are recorded by generated wrappers. A migration is replayed by
+        # a generated runner; a fill by a hand-written one, which relocates the addresses its
+        # pattern holds.
+        for name in ('clEnqueueSVMMemFill', 'clEnqueueSVMMigrateMem'):
+            self.assertNotIn(name, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+        self.assertNotIn('clEnqueueSVMMigrateMem', CUSTOM_RUNNER_COMMANDS)
+        self.assertIn('clEnqueueSVMMemFill', CUSTOM_RUNNER_COMMANDS)
+        replay = runner_replay(self.registry.command('clEnqueueSVMMigrateMem'),
+                               self.capture['clEnqueueSVMMigrateMem'])
+        self.assertEqual(replay.call_arguments[2:4], ('InputPointer(command.m_svm_pointers)',
+                                                      'InputPointer(command.m_sizes)'))
+        # The recorder keeps the memory not freed yet, which tells the memory of the host apart.
+        for name in ('clSVMFree', 'clEnqueueSVMFree', 'clEnqueueSVMMemcpy'):
+            self.assertIn(name, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS)
+        for name in ('clEnqueueSVMFree', 'clEnqueueSVMMemcpy'):
+            self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
+
     def test_a_lookup_of_an_extension_function_is_recorded_and_repeated(self):
         runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
         for name in ('clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform'):
@@ -428,7 +509,7 @@ class RealRegistryTest(unittest.TestCase):
         def lacks(name):
             return [reason for reason, _ in self.capture[name].unsupported]
 
-        self.assertEqual(lacks('clSVMAlloc'), [Unsupported.RETURN])
+        self.assertIn(Unsupported.RETURN, lacks('clSVMAllocWithPropertiesKHR'))
         self.assertIn(Unsupported.POINTER, lacks('clEnqueueNativeKernel'))
         # The value of a query whose handle and pointer values are not described.
         for command in self.commands:

@@ -213,6 +213,42 @@ inline void PrintArgument(FastOStream& stream, const MappedPointerArgument& argu
   }
 }
 
+inline void PrintArgument(FastOStream& stream, const SvmPointerArgument& argument) {
+  PrintPointer(stream, argument.Value);
+}
+
+inline void PrintArgument(FastOStream& stream, const SvmPointerArrayArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintList(stream, argument.Value.size(),
+            [&](size_t index) { PrintPointer(stream, argument.Value[index]); });
+}
+
+// An address in the memory of the host that the command reads is followed by the number of
+// bytes the stream holds of it.
+inline void PrintArgument(FastOStream& stream, const SvmOrHostPointerArgument& argument) {
+  PrintPointer(stream, argument.Value);
+  if (argument.InHostMemory && argument.Value != 0) {
+    stream << " host";
+    if (!argument.Data.empty()) {
+      stream << " ";
+      PrintByteCount(stream, argument.Data.size());
+    }
+  }
+}
+
+inline void PrintArgument(FastOStream& stream, const KernelExecInfoArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+  } else if (argument.Pointers.HasValue) {
+    PrintArgument(stream, argument.Pointers);
+  } else {
+    PrintByteCount(stream, argument.Data.size());
+  }
+}
+
 inline void PrintArgument(FastOStream& stream, const ImageHostMemoryArgument& argument) {
   PrintArgument(stream, static_cast<const ArrayArgument<uint8_t>&>(argument));
 }

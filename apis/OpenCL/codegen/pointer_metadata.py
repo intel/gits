@@ -111,6 +111,13 @@ _CONTEXT_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='ContextPropertiesAr
 # The properties of a memory object end with the name zero; some of their values are devices.
 _MEM_PROPERTIES = _in(LengthSourceKind.CUSTOM, argument='MemPropertiesArgument', handles=True)
 
+# An address in shared virtual memory that clSVMAlloc allocated, anywhere in it; the player
+# passes the address at the same offset in the memory of the replay.
+_SVM_POINTER = _in(LengthSourceKind.CUSTOM, argument='SvmPointerArgument')
+_SVM_POINTERS = _in(LengthSourceKind.CUSTOM, argument='SvmPointerArrayArgument',
+                    captured_with=('num_svm_pointers',))
+_SVM_OR_HOST_POINTER = _in(LengthSourceKind.CUSTOM, argument='SvmOrHostPointerArgument')
+
 _IMAGE_FORMAT = _in(LengthSourceKind.CUSTOM, argument='ImageFormatArgument')
 # An image can be made of a buffer or of another image, which the description names.
 _IMAGE_DESC = _in(LengthSourceKind.CUSTOM, argument='ImageDescArgument', handles=True)
@@ -127,9 +134,10 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateContextFromType', 'properties'): _CONTEXT_PROPERTIES,
     ('clCreateCommandQueueWithProperties', 'properties'):
         _in(LengthSourceKind.ZERO_TERMINATED_LIST),
-    # Without one of these flags the command does not read the memory.
-    ('clCreateBuffer', 'host_ptr'): _in_array(
-        'size', condition='(flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0'),
+    # The memory is shared virtual memory or memory of the host, which the recorder tells apart
+    # as those of a copy; it reads the memory of the host with CL_MEM_USE_HOST_PTR or
+    # CL_MEM_COPY_HOST_PTR only (see recorderWrappersCustom.cpp).
+    ('clCreateBuffer', 'host_ptr'): _SVM_OR_HOST_POINTER,
     # A cl_buffer_region, the only kind of description of a sub-buffer there is.
     ('clCreateSubBuffer', 'buffer_create_info'): _in(
         LengthSourceKind.CUSTOM, argument='BufferRegionArgument',
@@ -207,8 +215,7 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clCreateSamplerWithProperties', 'sampler_properties'):
         _in(LengthSourceKind.ZERO_TERMINATED_LIST),
     ('clCreateBufferWithProperties', 'properties'): _MEM_PROPERTIES,
-    ('clCreateBufferWithProperties', 'host_ptr'): _in_array(
-        'size', condition='(flags & (CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0'),
+    ('clCreateBufferWithProperties', 'host_ptr'): _SVM_OR_HOST_POINTER,
     # An intermediate language module has the length the application gave.
     ('clCreateProgramWithIL', 'il'): _in_array('length'),
     ('clCreateProgramWithBuiltInKernels', 'device_list'): _in_array('num_devices'),
@@ -246,6 +253,31 @@ POINTER_PARAMS: dict[tuple[str, str], PointerMetadata] = {
     ('clGetDeviceAndHostTimer', 'device_timestamp'): _out(LengthSourceKind.SINGLE_ELEMENT),
     ('clGetDeviceAndHostTimer', 'host_timestamp'): _out(LengthSourceKind.SINGLE_ELEMENT),
     ('clGetHostTimer', 'host_timestamp'): _out(LengthSourceKind.SINGLE_ELEMENT),
+    # Shared virtual memory: the address of the memory clSVMAlloc allocated, and addresses in
+    # it. The application reaches the memory of a coarse-grained allocation only through a
+    # map; the unmap holds what it wrote, as the unmap of a memory object does.
+    ('clSVMAlloc', RETURN): _out(LengthSourceKind.OPAQUE),
+    ('clSVMFree', 'svm_pointer'): _SVM_POINTER,
+    ('clSetKernelArgSVMPointer', 'arg_value'): _SVM_POINTER,
+    # The value of CL_KERNEL_EXEC_INFO_SVM_PTRS is addresses in shared virtual memory; that of
+    # any other name is bytes.
+    ('clSetKernelExecInfo', 'param_value'): _in(
+        LengthSourceKind.CUSTOM, argument='KernelExecInfoArgument',
+        captured_with=('param_name', 'param_value_size')),
+    ('clEnqueueSVMMap', 'svm_ptr'): _SVM_POINTER,
+    ('clEnqueueSVMUnmap', 'svm_ptr'): _in(
+        LengthSourceKind.CUSTOM, argument='MappedPointerArgument'),
+    ('clEnqueueSVMMemFill', 'svm_ptr'): _SVM_POINTER,
+    # The command copies the pattern before it returns.
+    ('clEnqueueSVMMemFill', 'pattern'): _in_array('pattern_size'),
+    ('clEnqueueSVMMigrateMem', 'svm_pointers'): _SVM_POINTERS,
+    ('clEnqueueSVMMigrateMem', 'sizes'): _in_array('num_svm_pointers'),
+    ('clEnqueueSVMFree', 'svm_pointers'): _SVM_POINTERS,
+    # Either address is in shared virtual memory or in the memory of the host, which the
+    # recorder tells apart by the allocations it saw; of the memory of the host it copies
+    # what the command reads (see recorderWrappersCustom.cpp).
+    ('clEnqueueSVMMemcpy', 'dst_ptr'): _SVM_OR_HOST_POINTER,
+    ('clEnqueueSVMMemcpy', 'src_ptr'): _SVM_OR_HOST_POINTER,
     # The format of the pixels and the description of an image, and the memory the application
     # gives to an image created with CL_MEM_USE_HOST_PTR or CL_MEM_COPY_HOST_PTR, which takes
     # as many bytes as the two say.

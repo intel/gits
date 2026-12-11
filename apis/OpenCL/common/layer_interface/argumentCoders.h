@@ -395,6 +395,98 @@ inline void Decode(const char* src, uint64_t& offset, MappedPointerArgument& arg
   }
 }
 
+// SvmPointerArgument: the address.
+
+inline uint64_t GetSize(const SvmPointerArgument& arg) {
+  return sizeof(arg.Value);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const SvmPointerArgument& arg) {
+  Encode(dest, offset, arg.Value);
+}
+
+inline void Decode(const char* src, uint64_t& offset, SvmPointerArgument& arg) {
+  Decode(src, offset, arg.Value);
+}
+
+// SvmPointerArrayArgument: whether there is an array, then the count and that many addresses.
+
+inline uint64_t GetSize(const SvmPointerArrayArgument& arg) {
+  return sizeof(uint8_t) +
+         (arg.HasValue ? sizeof(uint64_t) + arg.Value.size() * sizeof(uint64_t) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const SvmPointerArrayArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (arg.HasValue) {
+    Encode(dest, offset, static_cast<uint64_t>(arg.Value.size()));
+    EncodeElements(dest, offset, arg.Value);
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, SvmPointerArrayArgument& arg) {
+  arg.Value.clear();
+  arg.Replayed.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (arg.HasValue) {
+    uint64_t count{};
+    Decode(src, offset, count);
+    DecodeElements(src, offset, arg.Value, count);
+  }
+}
+
+// SvmOrHostPointerArgument: the address, whether it is in the memory of the host, then the
+// count and that many bytes.
+
+inline uint64_t GetSize(const SvmOrHostPointerArgument& arg) {
+  return sizeof(uint64_t) + sizeof(uint8_t) + sizeof(uint64_t) + arg.Data.size();
+}
+
+inline void Encode(char* dest, uint64_t& offset, const SvmOrHostPointerArgument& arg) {
+  Encode(dest, offset, arg.Value);
+  EncodeHasValue(dest, offset, arg.InHostMemory);
+  Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
+  EncodeElements(dest, offset, arg.Data);
+}
+
+inline void Decode(const char* src, uint64_t& offset, SvmOrHostPointerArgument& arg) {
+  arg.Data.clear();
+  Decode(src, offset, arg.Value);
+  arg.InHostMemory = DecodeHasValue(src, offset);
+  uint64_t count{};
+  Decode(src, offset, count);
+  DecodeElements(src, offset, arg.Data, count);
+}
+
+// KernelExecInfoArgument: whether there is a value, then Pointers as SvmPointerArrayArgument
+// and the count and that many bytes of Data.
+
+inline uint64_t GetSize(const KernelExecInfoArgument& arg) {
+  return sizeof(uint8_t) +
+         (arg.HasValue ? GetSize(arg.Pointers) + sizeof(uint64_t) + arg.Data.size() : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const KernelExecInfoArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (arg.HasValue) {
+    Encode(dest, offset, arg.Pointers);
+    Encode(dest, offset, static_cast<uint64_t>(arg.Data.size()));
+    EncodeElements(dest, offset, arg.Data);
+  }
+}
+
+inline void Decode(const char* src, uint64_t& offset, KernelExecInfoArgument& arg) {
+  arg.Pointers = {};
+  arg.Data.clear();
+  arg.HasValue = DecodeHasValue(src, offset);
+  if (arg.HasValue) {
+    Decode(src, offset, arg.Pointers);
+    uint64_t count{};
+    Decode(src, offset, count);
+    DecodeElements(src, offset, arg.Data, count);
+  }
+}
+
 // ImageFormatArgument: the channel order, then the data type, 32 bits each.
 
 inline uint64_t GetSize(const ImageFormatArgument& arg) {

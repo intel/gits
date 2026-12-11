@@ -1142,6 +1142,17 @@ Configuration:
                 Type: uint32_t
                 Default: 0
                 Description: Index of the device to use
+          - Name: translateStoredSvmAddresses
+            Type: bool
+            Default: true
+            Description:
+              Replace each 8-byte aligned word of the data the player writes to shared virtual
+              memory whose value is an address in shared virtual memory of the stream by the
+              address in the replay. When false, the data is written as recorded, so addresses
+              the application stored in shared virtual memory stay those of the recording and
+              kernels that follow them read memory that is not allocated or holds other data.
+              Set it to false only for data whose numbers have the bytes of such addresses,
+              which the player otherwise changes.
   - Name: Vulkan
     Type: Group
     Options:
