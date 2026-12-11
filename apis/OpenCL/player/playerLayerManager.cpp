@@ -13,11 +13,13 @@
 #include "layerAuto.h"
 #include "logClErrorLayer.h"
 #include "makePluginDriver.h"
+#include "memoryZeroingLayer.h"
 #include "pluginService.h"
 #include "programSubstitutionLayer.h"
 #include "replayArguments.h"
 #include "subcaptureLayer.h"
 #include "subcaptureSession.h"
+#include "svmService.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 
@@ -42,6 +44,12 @@ void PlayerLayerManager::LoadLayers(BlockingCallService& blockingCallService) {
     auto logClErrorLayer = std::make_unique<LogClErrorLayer>();
     m_LogClErrorLayer = logClErrorLayer.get();
     AddLayer(std::move(logClErrorLayer), true, true);
+    if (cfg.opencl.player.zeroMemoryAfterCreation) {
+      AddLayer(std::make_unique<MemoryZeroingLayer>(
+                   "OpenCL.Player.ZeroMemoryAfterCreation",
+                   [](uint64_t recorded) { return SvmService::Get().Find(recorded); }),
+               false, true);
+    }
   }
 
   const auto& subcapture = cfg.common.player.subcapture;

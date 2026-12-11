@@ -59,7 +59,8 @@ target_include_directories(OpenCL_player
 
 target_link_libraries(OpenCL_player
   PUBLIC OpenCL_layer_interface
-  PRIVATE OpenCL_dispatch OpenCL_services OpenCL_subcapture OpenCL_trace common configuration log
+  PRIVATE OpenCL_dispatch OpenCL_memory_zeroing OpenCL_services OpenCL_subcapture OpenCL_trace
+          common configuration log
 )
 
 set_target_properties(OpenCL_player PROPERTIES FOLDER OpenCL)

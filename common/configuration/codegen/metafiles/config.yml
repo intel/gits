@@ -1180,9 +1180,29 @@ Configuration:
               kernels that follow them read memory that is not allocated or holds other data.
               Set it to false only for data whose numbers have the bytes of such addresses,
               which the player otherwise changes.
+          - Name: zeroMemoryAfterCreation
+            Type: bool
+            Default: false
+            Description:
+              Zero the memory of each buffer and image created without data, coarse-grained
+              shared virtual memory and device memory of cl_intel_unified_shared_memory once it
+              is created, so that kernels read zeros from memory nothing wrote. This changes the
+              replay. Enable it, together with OpenCL.Recorder.ZeroMemoryAfterCreation in the
+              recording, to compare dumps of a replay with those of the recording or of another
+              replay. A fill that fails is logged as an error.
       - Name: Recorder
         Type: Group
         Options:
+          - Name: zeroMemoryAfterCreation
+            Type: bool
+            Default: false
+            Description:
+              Zero the memory of each buffer and image created without data, coarse-grained
+              shared virtual memory and device memory of cl_intel_unified_shared_memory once it
+              is created, before the application gets it, so that kernels read zeros from memory
+              nothing wrote. This changes what the application runs, and the stream does not
+              hold the zeroing, so enable OpenCL.Player.ZeroMemoryAfterCreation in the replays to
+              be compared with the recording. A fill that fails is logged as an error.
           - Name: usmHostWritesOnly
             Type: bool
             Default: true
@@ -1612,7 +1632,7 @@ RemovedOptions:
   - Path: OpenCL.Player.DumpLayoutOnly
     Reason: The OpenCL backend has no such option.
   - Path: OpenCL.Player.InjectBufferResetAfterCreate
-    Reason: The OpenCL backend has no such option.
+    Reason: Use OpenCL.Player.ZeroMemoryAfterCreation.
   - Path: OpenCL.Player.DisableNullIndirectPointersInBuffer
     Reason: The OpenCL backend has no such option.
   - Path: OpenCL.Player.NoOpenCL
@@ -1632,7 +1652,7 @@ RemovedOptions:
   - Path: OpenCL.Recorder.OmitReadOnlyObjects
     Reason: The OpenCL backend has no such option.
   - Path: OpenCL.Recorder.BufferResetAfterCreate
-    Reason: The OpenCL backend has no such option.
+    Reason: Use OpenCL.Recorder.ZeroMemoryAfterCreation.
   - Path: OpenCL.Recorder.NullIndirectPointersInBuffer
     Reason: The OpenCL backend has no such option.
   - Path: Common.Player.LibOcloc

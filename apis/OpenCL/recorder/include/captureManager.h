@@ -100,6 +100,7 @@ private:
   stream::OrderingRecorder* m_Recorder{};
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<Layer> m_TraceLayer;
+  std::unique_ptr<Layer> m_MemoryZeroingLayer;
   std::unique_ptr<Layer> m_UsmMemoryLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
   std::unique_ptr<PluginService> m_PluginService;

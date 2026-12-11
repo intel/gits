@@ -49,6 +49,7 @@ target_include_directories(OpenCL_recorder PUBLIC include)
 target_link_libraries(OpenCL_recorder PRIVATE
   OpenCL_dispatch
   OpenCL_layer_interface
+  OpenCL_memory_zeroing
   OpenCL_services
   OpenCL_trace
   OpenCL_types

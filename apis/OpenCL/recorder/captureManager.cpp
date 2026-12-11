@@ -12,6 +12,7 @@
 #include "configurator.h"
 #include "encoderLayerAuto.h"
 #include "makePluginDriver.h"
+#include "memoryZeroingLayer.h"
 #include "messageBus.h"
 #include "pluginService.h"
 #include "traceLayerAuto.h"
@@ -59,6 +60,13 @@ CaptureManager::CaptureManager() {
     m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
     m_UsmMemoryLayer = CreateUsmMemoryLayer();
     m_EncoderLayer = std::make_unique<EncoderLayer>(*this);
+  }
+  // Before the other layers, which thus see the memory zeroed.
+  if (Configurator::Get().opencl.recorder.zeroMemoryAfterCreation) {
+    m_MemoryZeroingLayer = std::make_unique<MemoryZeroingLayer>(
+        "OpenCL.Recorder.ZeroMemoryAfterCreation",
+        [](uint64_t address) { return reinterpret_cast<void*>(static_cast<uintptr_t>(address)); });
+    m_PostLayers.push_back(m_MemoryZeroingLayer.get());
   }
   if (m_UsmMemoryLayer) {
     m_PostLayers.push_back(m_UsmMemoryLayer.get());

@@ -567,7 +567,12 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
   allocation that are not zero, so both start from the same contents; memory the driver zeroed
   is only read. Coarse-grained SVM and device USM are not filled. A capture point reads every
   page of the allocations it reaches, which commits them, so a recording needs the memory of
-  those allocations.
+  those allocations. `OpenCL.Recorder.ZeroMemoryAfterCreation` and
+  `OpenCL.Player.ZeroMemoryAfterCreation`, off by default, fill buffers, images, coarse-grained
+  SVM and device USM created without data with zeros on a queue of their own right after their
+  creation (`layers/memoryZeroing`). The fill is not in the stream and changes what the
+  application or the replay runs; enabling both makes dumps of a recording and its replay
+  comparable when the application reads memory it did not write.
 - **Capture points.** While a stream is recorded, the recorder holds a hash of each page of 4096
   bytes of each host, shared and fine-grained allocation. Before the key of a command that reads
   such memory, it compares the pages the command reaches and records those that changed
