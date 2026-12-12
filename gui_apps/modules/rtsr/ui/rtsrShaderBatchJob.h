@@ -87,7 +87,6 @@ public:
     size_t AlreadyApplied{};
     size_t Refused{};
     size_t Gone{};
-    size_t LeftOut{};
     size_t NotReached{};
     // The pipelines that bind it there and take none, and the bindings of it
     // at another stage, which are another shader.

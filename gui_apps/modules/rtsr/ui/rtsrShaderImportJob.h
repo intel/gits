@@ -48,8 +48,7 @@ public:
     // pipeline the manifest describes. What can be applied is applied.
     Manifest,
     // Every pipeline of the run that binds the shader at a stage the manifest
-    // binds it at, whether the manifest lists the pipeline or not. Every one
-    // is meant: see BatchScope::Run for what that changes.
+    // binds it at, whether the manifest lists the pipeline or not.
     Run
   };
 
@@ -105,13 +104,11 @@ public:
     bool Cancelled{false};
     // The pipelines Apply meant to replace, by what became of them: replaced;
     // already running exactly these shaders; refused by the application; gone
-    // or changed before their turn; left out because of the Vulkan replacement
-    // limit; not reached because Apply stopped.
+    // or changed before their turn; not reached because Apply stopped.
     size_t Replaced{};
     size_t AlreadyApplied{};
     size_t Refused{};
     size_t Gone{};
-    size_t LeftOut{};
     size_t NotReached{};
     // Under the scope of the manifest: bindings it lists that this run does
     // not have.

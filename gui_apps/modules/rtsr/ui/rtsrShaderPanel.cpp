@@ -200,17 +200,12 @@ std::string CountsText(const char* introduction,
 // The pipelines of an apply to many as a summary counts them: those that were
 // replaced and those that ran the edit already, then what left a pipeline as
 // it was, as far as it happened.
-std::string OutcomeSummary(size_t replaced,
-                           size_t alreadyApplied,
-                           size_t refused,
-                           size_t gone,
-                           size_t leftOut,
-                           size_t notReached) {
+std::string OutcomeSummary(
+    size_t replaced, size_t alreadyApplied, size_t refused, size_t gone, size_t notReached) {
   char counts[160];
   std::snprintf(counts, sizeof(counts), LB::IMPORT_APPLY_SUMMARY, replaced, alreadyApplied);
   return counts + CountsText(LB::IMPORT_NOT_REPLACED, {{LB::IMPORT_COUNT_REFUSED, refused},
                                                        {LB::IMPORT_COUNT_GONE, gone},
-                                                       {LB::IMPORT_COUNT_LEFT_OUT, leftOut},
                                                        {LB::IMPORT_COUNT_NOT_REACHED, notReached}});
 }
 
@@ -1235,7 +1230,7 @@ void RtsrShaderPanel::TakeImportResults() {
   }
 
   const bool applied = apply->Replaced + apply->AlreadyApplied != 0;
-  const size_t notReplaced = apply->Refused + apply->Gone + apply->LeftOut + apply->NotReached;
+  const size_t notReplaced = apply->Refused + apply->Gone + apply->NotReached;
   std::string summary;
   if (!applied) {
     summary = LB::IMPORT_NOT_APPLIED;
@@ -1252,7 +1247,7 @@ void RtsrShaderPanel::TakeImportResults() {
                        0;
   if (counted) {
     summary += " " + OutcomeSummary(apply->Replaced, apply->AlreadyApplied, apply->Refused,
-                                    apply->Gone, apply->LeftOut, apply->NotReached);
+                                    apply->Gone, apply->NotReached);
   }
 
   // The status bar has the pipelines, and the reason when nothing was applied.
@@ -1510,8 +1505,7 @@ void RtsrShaderPanel::TakeBatchResults() {
 
   if (applied.has_value()) {
     std::string& summary = m_Batch.Summary;
-    const size_t notReplaced =
-        applied->Refused + applied->Gone + applied->LeftOut + applied->NotReached;
+    const size_t notReplaced = applied->Refused + applied->Gone + applied->NotReached;
     if (applied->Replaced + applied->AlreadyApplied == 0) {
       summary = LB::BATCH_NOT_APPLIED;
     } else if (applied->Cancelled) {
@@ -1525,7 +1519,7 @@ void RtsrShaderPanel::TakeBatchResults() {
     // Nothing to count when the run was not one to apply to.
     if (applied->Replaced + applied->AlreadyApplied + notReplaced + applied->NotReplaceable != 0) {
       summary += " " + OutcomeSummary(applied->Replaced, applied->AlreadyApplied, applied->Refused,
-                                      applied->Gone, applied->LeftOut, applied->NotReached);
+                                      applied->Gone, applied->NotReached);
       summary += CountText(LB::BATCH_COUNT_NOT_REPLACEABLE, applied->NotReplaceable);
     }
     if (!applied->Error.empty()) {
@@ -1678,23 +1672,6 @@ void RtsrShaderPanel::RenderBatchConfirmation() {
   if (preview.OtherStages != 0) {
     ImGui::Text(LB::BATCH_CONFIRM_OTHER_STAGES, preview.OtherStages);
   }
-
-  // Of the Vulkan limit the module can only give its own count. It names it
-  // as that, and never says that everything fits.
-  const std::string estimate = EstimateText(preview);
-  if (!estimate.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, preview.CannotFit
-                                             ? ImGuiHelper::Colors::FAILURE
-                                             : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-    ImGui::TextUnformatted(estimate.c_str());
-    ImGui::PopStyleColor();
-  }
-  const std::string warning = MayNotFitText(preview);
-  if (!warning.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGuiHelper::Colors::CRITICAL);
-    ImGui::TextUnformatted(warning.c_str());
-    ImGui::PopStyleColor();
-  }
   if (!m_Confirmation->Diagnostic.empty()) {
     ImGui::TextUnformatted(LB::BATCH_CONFIRM_TOOLCHAIN);
     ImGui::TextUnformatted(m_Confirmation->Diagnostic.c_str());
@@ -1708,7 +1685,7 @@ void RtsrShaderPanel::RenderBatchConfirmation() {
   ImGui::PopTextWrapPos();
 
   bool close = false;
-  ImGui::BeginDisabled(!live || preview.ToReplace == 0 || preview.CannotFit);
+  ImGui::BeginDisabled(!live || preview.ToReplace == 0);
   if (ImGui::Button(LB::BATCH_CONFIRM_APPLY)) {
     if (import) {
       StartImportApply(RtsrShaderImportJob::Scope::Run);

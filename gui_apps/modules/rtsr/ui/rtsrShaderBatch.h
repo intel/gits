@@ -106,43 +106,11 @@ struct BatchPreview {
   // Pipelines that bind a shader of the batch and take no replacement.
   size_t NotReplaceable{};
   size_t OtherStages{};
-
-  // The rest is about the limit of the Vulkan plugin, and is left as it is
-  // for another API. The plugin keeps a limited number of replacements of a
-  // device, those it has put aside and not let go of yet among them, and tells
-  // the module neither. So all of it is the module's own count.
-  bool Limited{false};
-  // Pipelines of the run that run a replacement now.
-  size_t Active{};
-  // The pipelines to send that run none, and those that run one, which the
-  // application has to put aside for the new one.
-  size_t Added{};
-  size_t Rebuilt{};
-  // Replacements that were put aside earlier in the run.
-  size_t Superseded{};
-  // The application is certain to refuse a part of the batch: it would have
-  // to keep more replaced pipelines than the limit allows.
-  bool CannotFit{false};
-  // It may refuse a part, should it still keep every replacement that was
-  // put aside.
-  bool MayNotFit{false};
 };
 
 BatchPreview PreviewBatch(const std::vector<BatchShader>& shaders,
                           const BatchTargets& targets,
-                          const RtsrReplacementService::ReplacedStageMap& replaced,
-                          size_t superseded,
-                          rtsr::RTSR_API api);
-
-// What the module can say of the limit before the batch: the replaced
-// pipelines the run would have against what the application keeps, as the
-// module's count. It does not say that the batch fits, which the module
-// cannot know. Empty without a limit.
-std::string EstimateText(const BatchPreview& preview);
-// The estimate when the batch is certain not to fit, and why it may not fit
-// when it is not certain. Empty when it is not so.
-std::string CannotFitText(const BatchPreview& preview);
-std::string MayNotFitText(const BatchPreview& preview);
+                          const RtsrReplacementService::ReplacedStageMap& replaced);
 
 // How a pipeline of a batch ended.
 enum class PipelineOutcome {
@@ -153,8 +121,6 @@ enum class PipelineOutcome {
   Refused,
   // It went away or changed before its turn.
   Gone,
-  // Not sent, because the Vulkan plugin would refuse it.
-  LeftOut,
   // The batch stopped before its turn.
   NotReached
 };
@@ -167,21 +133,6 @@ struct PipelineResult {
   std::string Diagnostic;
 };
 
-// Which pipelines a batch is about. It decides what the batch does at the
-// limit of the Vulkan plugin and after a pipeline the application refuses.
-enum class BatchScope {
-  // The bindings an export lists. What can be applied is applied: a pipeline
-  // the limit has no room for is left out, and the batch goes on after a
-  // refusal.
-  Listed,
-  // Every pipeline of the run that binds the shader. Every one is meant, not
-  // some of them: nothing is sent when the limit has no room for all, and on
-  // Vulkan the batch stops at the first refusal, which is most likely the
-  // limit. Without a limit a refusal is about that pipeline alone, and the
-  // batch goes on.
-  Run
-};
-
 struct BatchOutcome {
   // By id, which is the order they were replaced in.
   std::vector<PipelineResult> Pipelines;
@@ -189,7 +140,6 @@ struct BatchOutcome {
   size_t AlreadyApplied{};
   size_t Refused{};
   size_t Gone{};
-  size_t LeftOut{};
   size_t NotReached{};
   bool Cancelled{false};
   // Why the batch stopped before every pipeline had its turn. Empty when it
@@ -209,14 +159,13 @@ struct BatchControl {
 };
 
 // Replaces the targets in the order they are given in, one request for each
-// with every stage of it to replace, and waits for each. It replaces in the
+// with every stage of it to replace, and waits for each. A pipeline the
+// application refuses is counted, and the batch goes on. It replaces in the
 // run the generation names and stops when that run has ended. The outcome is
 // filled as it goes, so that what was done is known also when this ends with
 // an exception. For a worker, never the UI thread.
 void ReplaceTargets(RtsrReplacementService& replacements,
                     uint64_t generation,
-                    rtsr::RTSR_API api,
-                    BatchScope scope,
                     const std::vector<BatchShader>& shaders,
                     const std::vector<BatchTarget>& targets,
                     const BatchControl& control,
@@ -267,14 +216,11 @@ struct RestoreSummary {
 // A replacement is one pipeline for all stages. So a pipeline whose only
 // replacement is that stage is reset, which builds nothing, and one that has
 // another stage replaced as well is built again with what remains, which the
-// Vulkan plugin can refuse for its limit like any replacement. The resets come
-// first: they need no room, and each can free a place. On Vulkan the restore
-// stops at the first pipeline that is refused to be built again; without a
-// limit it goes on. The summary is filled as it goes, like the outcome of
+// application can refuse like any replacement; the restore goes on after a
+// refusal. The summary is filled as it goes, like the outcome of
 // ReplaceTargets. For a worker, never the UI thread.
 void RestoreShader(RtsrReplacementService& replacements,
                    uint64_t generation,
-                   rtsr::RTSR_API api,
                    rtsr::RTSR_HASH shaderHash,
                    const std::string& bindingEntrypoint,
                    rtsr::RTSR_SHADER_STAGE stage,

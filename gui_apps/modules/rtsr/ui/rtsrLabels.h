@@ -434,7 +434,6 @@ struct RtsrLabels {
   static constexpr const char* IMPORT_NOT_REPLACED = "Not replaced:";
   static constexpr const char* IMPORT_COUNT_REFUSED = "%zu refused by the application";
   static constexpr const char* IMPORT_COUNT_GONE = "%zu gone or changed";
-  static constexpr const char* IMPORT_COUNT_LEFT_OUT = "%zu left out at the Vulkan limit";
   static constexpr const char* IMPORT_COUNT_NOT_REACHED = "%zu not reached";
   static constexpr const char* IMPORT_COUNT_UNMATCHED =
       "%zu bindings of the export are not in this run.";

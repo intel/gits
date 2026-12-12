@@ -31,10 +31,4 @@ constexpr const char* MODULE_NAME_HINT = "Real-time shader replacement module";
 // The stable identity used for harvested and replacement shader blobs.
 uint64_t ComputeBytecodeHash(const void* bytecode, size_t size);
 
-// How many replacement pipelines the Vulkan plugin keeps for one device: those
-// in use, and those replaced or restored since that a command buffer may still
-// refer to. It refuses a replacement beyond that, and says why only in the
-// player's log, so the module stops short of the limit by itself.
-constexpr size_t MAX_RETAINED_VULKAN_REPLACEMENTS_PER_DEVICE = 64;
-
 } // namespace gits::rtsr

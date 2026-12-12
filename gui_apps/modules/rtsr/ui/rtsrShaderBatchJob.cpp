@@ -270,8 +270,7 @@ void RtsrShaderBatchJob::RunPrepare(const Request& request, uint64_t generation)
         edit->Shaders.push_back(
             {request.ShaderHash, request.BindingEntrypoint, {{request.Stage, std::move(stage)}}});
         result.Preview = PreviewBatch(edit->Shaders, FindTargets(edit->Shaders, run),
-                                      m_Replacements.ReplacedStages(),
-                                      m_Replacements.SupersededReplacements(), run.Session.UsedApi);
+                                      m_Replacements.ReplacedStages());
         prepared = edit;
       }
     }
@@ -317,9 +316,8 @@ void RtsrShaderBatchJob::RunApply(const Prepared& prepared, uint64_t generation)
     } else {
       targets = FindTargets(prepared.Shaders, run);
       found = true;
-      ReplaceTargets(m_Replacements, generation, run.Session.UsedApi, BatchScope::Run,
-                     prepared.Shaders, targets.Targets, BatchControl{m_Cancel, m_Done, m_Total},
-                     outcome);
+      ReplaceTargets(m_Replacements, generation, prepared.Shaders, targets.Targets,
+                     BatchControl{m_Cancel, m_Done, m_Total}, outcome);
     }
   } catch (const std::exception& error) {
     result.Error = error.what();
@@ -339,7 +337,6 @@ void RtsrShaderBatchJob::RunApply(const Prepared& prepared, uint64_t generation)
     result.AlreadyApplied = outcome.AlreadyApplied;
     result.Refused = outcome.Refused;
     result.Gone = outcome.Gone;
-    result.LeftOut = outcome.LeftOut;
     result.NotReached = outcome.NotReached;
     result.OtherStages = targets.OtherStages;
     std::set<rtsr::RTSR_ID> notReplaceable;
@@ -401,8 +398,8 @@ void RtsrShaderBatchJob::RunRestore(rtsr::RTSR_HASH shaderHash,
       result.Error = RUN_ENDED;
     } else {
       found = true;
-      RestoreShader(m_Replacements, generation, run.Session.UsedApi, shaderHash, bindingEntrypoint,
-                    stage, run, BatchControl{m_Cancel, m_Done, m_Total}, summary);
+      RestoreShader(m_Replacements, generation, shaderHash, bindingEntrypoint, stage, run,
+                    BatchControl{m_Cancel, m_Done, m_Total}, summary);
     }
   } catch (const std::exception& error) {
     result.Error = error.what();

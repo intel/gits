@@ -9,7 +9,6 @@
 #include "pipelineTracker.h"
 
 #include "log.h"
-#include "rtsr/shared/rtsrCommon.h"
 #include "vulkanStateDocument.h"
 
 #include <algorithm>
@@ -380,20 +379,6 @@ void PipelineTracker::CollectRetiredLocked(GITSKey deviceKey) {
   }
 }
 
-size_t PipelineTracker::ReplacementCountLocked(GITSKey deviceKey) const {
-  size_t count = 0;
-  const auto retired = m_Retired.find(deviceKey);
-  if (retired != m_Retired.end()) {
-    count = retired->second.Pipelines.size();
-  }
-  for (const auto& entry : m_Pipelines) {
-    if (entry.second->Device->Key == deviceKey && entry.second->Replacement) {
-      ++count;
-    }
-  }
-  return count;
-}
-
 void PipelineTracker::OnDestroy(GITSKey deviceKey, GITSKey key, VkPipeline pipeline) {
   bool removed = false;
   {
@@ -586,10 +571,7 @@ VkPipeline PipelineTracker::OnBind(GITSKey key, VkPipeline pipeline, GITSKey com
   if (buffer == m_CommandBuffers.end() || buffer->second.DeviceKey != found->second->Device->Key) {
     replacement->UntrackedUse = true;
   } else {
-    auto& references = buffer->second.Replacements;
-    if (std::find(references.begin(), references.end(), replacement) == references.end()) {
-      references.push_back(replacement);
-    }
+    buffer->second.Replacements.insert(replacement);
   }
   return replacement->Handle;
 }
@@ -628,12 +610,6 @@ bool PipelineTracker::InstallReplacement(GITSKey key,
   if (found == m_Pipelines.end() || found->second->StateHash != stateHash ||
       found->second->Incarnation != incarnation || !found->second->ReplacementEligible ||
       found->second->Device->Retiring.load()) {
-    return false;
-  }
-  CollectRetiredLocked(found->second->Device->Key);
-  if (ReplacementCountLocked(found->second->Device->Key) >=
-      rtsr::MAX_RETAINED_VULKAN_REPLACEMENTS_PER_DEVICE) {
-    LOG_WARNING << "Rtsr - the safe Vulkan replacement retention limit was reached";
     return false;
   }
   auto installed = std::make_shared<ReplacementPipeline>();

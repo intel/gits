@@ -464,8 +464,7 @@ std::optional<BatchPreview> RtsrShaderImportJob::Preview() {
     return std::nullopt;
   }
   return PreviewBatch(checked->Batch, FindTargets(checked->Batch, run),
-                      m_Replacements.ReplacedStages(), m_Replacements.SupersededReplacements(),
-                      run.Session.UsedApi);
+                      m_Replacements.ReplacedStages());
 }
 
 rtsr::SessionStore::SessionSnapshot RtsrShaderImportJob::Bindings() const {
@@ -666,9 +665,8 @@ void RtsrShaderImportJob::RunApply(const Checked& checked, Scope scope, uint64_t
         result.OtherStages = found.OtherStages;
       }
       details.Matched = true;
-      ReplaceTargets(m_Replacements, generation, run.Session.UsedApi,
-                     scope == Scope::Manifest ? BatchScope::Listed : BatchScope::Run, checked.Batch,
-                     targets, BatchControl{m_Cancel, m_Done, m_Total}, details.Outcome);
+      ReplaceTargets(m_Replacements, generation, checked.Batch, targets,
+                     BatchControl{m_Cancel, m_Done, m_Total}, details.Outcome);
     }
   } catch (const std::exception& error) {
     result.Error = error.what();
@@ -688,7 +686,6 @@ void RtsrShaderImportJob::RunApply(const Checked& checked, Scope scope, uint64_t
     result.AlreadyApplied = outcome.AlreadyApplied;
     result.Refused = outcome.Refused;
     result.Gone = outcome.Gone;
-    result.LeftOut = outcome.LeftOut;
     result.NotReached = outcome.NotReached;
     for (const PipelineResult& pipeline : outcome.Pipelines) {
       if (pipeline.Outcome != PipelineOutcome::Replaced) {

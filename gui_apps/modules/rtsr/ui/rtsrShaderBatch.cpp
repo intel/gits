@@ -7,8 +7,6 @@
 // ===================== end_copyright_notice ==============================
 
 #include "rtsr/ui/rtsrShaderBatch.h"
-#include "rtsr/shared/rtsrCommon.h"
-#include "rtsr/ui/rtsrLabels.h"
 #include "rtsr/ui/rtsrText.h"
 
 #include <algorithm>
@@ -21,8 +19,6 @@ namespace {
 
 using ReplacedStageMap = RtsrReplacementService::ReplacedStageMap;
 using OperationState = RtsrReplacementService::OperationState;
-
-constexpr size_t LIMIT = rtsr::MAX_RETAINED_VULKAN_REPLACEMENTS_PER_DEVICE;
 
 // Whether the pipeline runs exactly what the batch has for it, at every stage
 // of it to replace. The replacement service sends nothing for such a pipeline.
@@ -44,8 +40,6 @@ bool RunsBatch(const ReplacedStageMap& replaced,
 void CountTargets(const std::vector<BatchShader>& shaders,
                   const std::vector<BatchTarget>& targets,
                   const ReplacedStageMap& replaced,
-                  size_t superseded,
-                  rtsr::RTSR_API api,
                   BatchPreview& preview) {
   for (const BatchTarget& target : targets) {
     if (RunsBatch(replaced, target, shaders)) {
@@ -55,10 +49,8 @@ void CountTargets(const std::vector<BatchShader>& shaders,
     ++preview.ToReplace;
     const auto pipeline = replaced.find(target.Pipeline);
     if (pipeline == replaced.end()) {
-      ++preview.Added;
       continue;
     }
-    ++preview.Rebuilt;
     const bool overwritten =
         std::any_of(target.Stages.begin(), target.Stages.end(), [&](const TargetStage& stage) {
           const auto current = pipeline->second.find(stage.Stage);
@@ -68,21 +60,6 @@ void CountTargets(const std::vector<BatchShader>& shaders,
     if (overwritten) {
       ++preview.Overwritten;
     }
-  }
-
-  preview.Active = replaced.size();
-  preview.Superseded = superseded;
-  preview.Limited = IsVulkan(api);
-  if (preview.Limited) {
-    // The least the plugin has to keep is every pipeline that runs a
-    // replacement afterwards. At its limit it takes no replacement at all,
-    // also for a pipeline that runs one. The most it can have to keep adds
-    // every replacement that was or will be put aside.
-    preview.CannotFit =
-        preview.Active + preview.Added > LIMIT || (preview.Active >= LIMIT && preview.Rebuilt != 0);
-    preview.MayNotFit =
-        !preview.CannotFit &&
-        preview.Active + preview.Added + preview.Rebuilt + preview.Superseded > LIMIT;
   }
 }
 
@@ -150,11 +127,9 @@ BatchTargets FindTargets(const std::vector<BatchShader>& shaders,
 
 BatchPreview PreviewBatch(const std::vector<BatchShader>& shaders,
                           const BatchTargets& targets,
-                          const RtsrReplacementService::ReplacedStageMap& replaced,
-                          size_t superseded,
-                          rtsr::RTSR_API api) {
+                          const RtsrReplacementService::ReplacedStageMap& replaced) {
   BatchPreview preview;
-  CountTargets(shaders, targets.Targets, replaced, superseded, api, preview);
+  CountTargets(shaders, targets.Targets, replaced, preview);
   std::set<rtsr::RTSR_ID> notReplaceable;
   for (const SkippedBinding& binding : targets.NotReplaceable) {
     notReplaceable.insert(binding.Pipeline);
@@ -164,65 +139,14 @@ BatchPreview PreviewBatch(const std::vector<BatchShader>& shaders,
   return preview;
 }
 
-std::string EstimateText(const BatchPreview& preview) {
-  if (!preview.Limited) {
-    return {};
-  }
-  if (preview.Active >= LIMIT && preview.Rebuilt != 0 && preview.Active + preview.Added <= LIMIT) {
-    return "By the module's count the run has " + std::to_string(preview.Active) +
-           " replaced pipelines, which is all the application keeps of a Vulkan device. It takes "
-           "no replacement then, also for a pipeline that already runs one.";
-  }
-  return "By the module's count the run would have " +
-         std::to_string(preview.Active + preview.Added) +
-         " replaced pipelines, and the application keeps at most " + std::to_string(LIMIT) +
-         " of a Vulkan device.";
-}
-
-std::string CannotFitText(const BatchPreview& preview) {
-  return preview.CannotFit ? EstimateText(preview) : std::string();
-}
-
-std::string MayNotFitText(const BatchPreview& preview) {
-  if (!preview.MayNotFit) {
-    return {};
-  }
-  return "The application may still refuse some of them. It keeps at most " +
-         std::to_string(LIMIT) +
-         " replaced pipelines of a Vulkan device, and counts every replacement it has put "
-         "aside until nothing uses it any more. With those of this run its count can reach " +
-         std::to_string(preview.Active + preview.Added + preview.Rebuilt + preview.Superseded) +
-         ".";
-}
-
 void ReplaceTargets(RtsrReplacementService& replacements,
                     uint64_t generation,
-                    rtsr::RTSR_API api,
-                    BatchScope scope,
                     const std::vector<BatchShader>& shaders,
                     const std::vector<BatchTarget>& targets,
                     const BatchControl& control,
                     BatchOutcome& outcome) {
   outcome.Pipelines.reserve(targets.size());
   control.Total = targets.size();
-  const bool vulkan = IsVulkan(api);
-
-  // Every pipeline is meant, so none is sent when the application is certain
-  // to refuse some of them. The count is taken again here: pipelines can have
-  // been replaced since the batch was looked at.
-  if (vulkan && scope == BatchScope::Run) {
-    BatchPreview preview;
-    CountTargets(shaders, targets, replacements.ReplacedStages(),
-                 replacements.SupersededReplacements(), api, preview);
-    if (preview.CannotFit) {
-      outcome.Error = CannotFitText(preview);
-      for (const BatchTarget& target : targets) {
-        outcome.Pipelines.push_back({target.Pipeline, target.Stages, PipelineOutcome::LeftOut, {}});
-      }
-      outcome.LeftOut = targets.size();
-      return;
-    }
-  }
 
   bool stopped = false;
   for (const BatchTarget& target : targets) {
@@ -235,23 +159,6 @@ void ReplaceTargets(RtsrReplacementService& replacements,
     if (stopped) {
       ++outcome.NotReached;
       continue;
-    }
-
-    // The plugin refuses a replacement beyond its limit, after building it,
-    // and at the limit also one for a pipeline that already runs a
-    // replacement. It counts for each device, and with what it still keeps of
-    // earlier replacements. The module counts the replaced pipelines of the
-    // run, whose devices it is not told. With one device that is the lower
-    // bound of the plugin's count. With several it is not: a pipeline can be
-    // left out while its device has room.
-    if (vulkan && scope == BatchScope::Listed) {
-      const ReplacedStageMap replaced = replacements.ReplacedStages();
-      if (replaced.size() >= LIMIT && !RunsBatch(replaced, target, shaders)) {
-        pipeline.Outcome = PipelineOutcome::LeftOut;
-        ++outcome.LeftOut;
-        ++control.Done;
-        continue;
-      }
     }
 
     // One request for the pipeline, with every stage of it to replace.
@@ -279,15 +186,6 @@ void ReplaceTargets(RtsrReplacementService& replacements,
       pipeline.Outcome = finished->Refused ? PipelineOutcome::Refused : PipelineOutcome::Gone;
       pipeline.Diagnostic = finished->Diagnostic;
       ++(finished->Refused ? outcome.Refused : outcome.Gone);
-      if (finished->Refused && vulkan && scope == BatchScope::Run) {
-        outcome.Error =
-            "The application refused a pipeline. On Vulkan that is most likely its limit: it "
-            "keeps at most " +
-            std::to_string(LIMIT) +
-            " replaced pipelines of a device, and counts every replacement it has put aside "
-            "until nothing uses it any more. The player's log says why.";
-        stopped = true;
-      }
     } else if (finished->Unchanged) {
       pipeline.Outcome = PipelineOutcome::AlreadyApplied;
       ++outcome.AlreadyApplied;
@@ -305,7 +203,6 @@ void ReplaceTargets(RtsrReplacementService& replacements,
 
 void RestoreShader(RtsrReplacementService& replacements,
                    uint64_t generation,
-                   rtsr::RTSR_API api,
                    rtsr::RTSR_HASH shaderHash,
                    const std::string& bindingEntrypoint,
                    rtsr::RTSR_SHADER_STAGE stage,
@@ -337,30 +234,12 @@ void RestoreShader(RtsrReplacementService& replacements,
 
   summary.Pipelines.reserve(resets.size() + rebuilds.size());
   control.Total = resets.size() + rebuilds.size();
-  const bool vulkan = IsVulkan(api);
-  // The rest of the reason the restore stops for, when the application has no
-  // room to build a pipeline again.
-  const std::string limit =
-      ", which restoring one stage takes while another stage of the pipeline keeps its "
-      "replacement. On Vulkan it keeps at most " +
-      std::to_string(LIMIT) +
-      " replaced pipelines of a device, and counts every replacement it has put aside until "
-      "nothing uses it any more. The restore can be repeated, and " +
-      RtsrLabels::RESTORE_PIPELINE + " resets such a pipeline with all its stages.";
 
   bool stopped = false;
-  const auto restore = [&](const rtsr::PipelineRecord& target, bool rebuild) {
+  const auto restore = [&](const rtsr::PipelineRecord& target) {
     PipelineRestore& pipeline = summary.Pipelines.emplace_back(PipelineRestore{target.Id});
     if (!stopped && control.Cancel) {
       summary.Cancelled = true;
-      stopped = true;
-    }
-    // At its limit the plugin takes no replacement, and what it keeps is at
-    // least what the module counts. So a pipeline that has to be built again
-    // is not sent there: the plugin would refuse it after the driver built it.
-    if (!stopped && rebuild && vulkan && replacements.ReplacedStages().size() >= LIMIT) {
-      summary.Error =
-          "By the module's count the application has no room to build a pipeline again" + limit;
       stopped = true;
     }
     if (stopped) {
@@ -386,10 +265,6 @@ void RestoreShader(RtsrReplacementService& replacements,
       pipeline.Outcome = finished->Refused ? RestoreOutcome::Refused : RestoreOutcome::Gone;
       pipeline.Diagnostic = finished->Diagnostic;
       ++(finished->Refused ? summary.Refused : summary.Gone);
-      if (finished->Refused && finished->Rebuilt && vulkan) {
-        summary.Error = "The application refused to build a pipeline again" + limit;
-        stopped = true;
-      }
     } else if (finished->Unchanged) {
       pipeline.Outcome = RestoreOutcome::AlreadyRestored;
       ++summary.AlreadyRestored;
@@ -408,10 +283,10 @@ void RestoreShader(RtsrReplacementService& replacements,
   };
 
   for (const rtsr::PipelineRecord* target : resets) {
-    restore(*target, false);
+    restore(*target);
   }
   for (const rtsr::PipelineRecord* target : rebuilds) {
-    restore(*target, true);
+    restore(*target);
   }
 }
 
@@ -452,7 +327,6 @@ void AppendOutcome(std::string& text, const BatchOutcome& outcome) {
   AppendCount(text, "Pipelines that ran these shaders already", outcome.AlreadyApplied);
   AppendCount(text, "Pipelines the application could not rebuild", outcome.Refused);
   AppendCount(text, "Pipelines that went away or changed before their turn", outcome.Gone);
-  AppendCount(text, "Pipelines left out at the Vulkan replacement limit", outcome.LeftOut);
   AppendCount(text, "Pipelines not reached", outcome.NotReached);
 }
 
@@ -472,9 +346,6 @@ std::string OutcomeText(const PipelineResult& pipeline) {
            pipeline.Diagnostic;
   case PipelineOutcome::Gone:
     return pipeline.Diagnostic;
-  case PipelineOutcome::LeftOut:
-    return "Left out: the application keeps at most " + std::to_string(LIMIT) +
-           " replaced pipelines of a Vulkan device.";
   case PipelineOutcome::NotReached:
     return "Not reached: Apply stopped before its turn.";
   case PipelineOutcome::Replaced:

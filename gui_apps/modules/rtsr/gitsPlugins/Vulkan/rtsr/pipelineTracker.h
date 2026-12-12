@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace gits::vulkan {
@@ -67,7 +68,7 @@ private:
   struct CommandBuffer {
     GITSKey DeviceKey{};
     VkCommandPool Pool{VK_NULL_HANDLE};
-    std::vector<std::shared_ptr<ReplacementPipeline>> Replacements;
+    std::unordered_set<std::shared_ptr<ReplacementPipeline>> Replacements;
   };
 
   struct TrackedPipeline {
@@ -131,7 +132,6 @@ private:
                std::vector<rtsr::RTSR_COMMUNICATION_SHADER_STAGE_INFO> stages);
   void DestroyReplacement(TrackedPipeline& pipeline);
   void CollectRetiredLocked(GITSKey deviceKey);
-  size_t ReplacementCountLocked(GITSKey deviceKey) const;
   ReplacementInputs SnapshotForReplacement(GITSKey key) const;
   bool InstallReplacement(GITSKey key,
                           rtsr::RTSR_HASH stateHash,
