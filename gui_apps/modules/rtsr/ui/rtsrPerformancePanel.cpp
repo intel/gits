@@ -314,12 +314,18 @@ void RtsrPerformancePanel::DrawToolbar() {
                                         : LB::COLLECT_DISABLED;
   if (ImGui::Button(label)) {
     m_Notice.clear();
+    // The client is not asked while it replaces a shader, which takes long
+    // when many pipelines are replaced. Read before the request as well as
+    // after it: a replacement can end, or the next of many begin, while the
+    // request is refused for it.
+    const bool replacing = m_Module.Replacements().HasPendingOperations();
     // The button reports what the client answered, not what was asked for, so a
     // plugin without timing support cannot leave it looking enabled.
     if (m_Module.EnablePerformanceMeasurements(!wasCollecting)) {
       m_Collecting = !wasCollecting;
     } else {
-      m_Notice = LB::COLLECT_REFUSED;
+      m_Notice = replacing || m_Module.Replacements().HasPendingOperations() ? LB::COLLECT_BUSY
+                                                                             : LB::COLLECT_REFUSED;
     }
   }
   ImGui::EndDisabled();

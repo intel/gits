@@ -13,6 +13,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <ctime>
 #include <sstream>
 #include <system_error>
 
@@ -163,6 +164,20 @@ std::optional<rtsr::RTSR_HASH> HashFromText(std::string_view text) {
   return NumberFromText<rtsr::RTSR_HASH>(text, 16);
 }
 
+bool CanBeginHash(std::string_view text) {
+  return text.size() >= 8 && text.size() <= 16 &&
+         std::all_of(text.begin(), text.end(),
+                     [](unsigned char c) { return std::isxdigit(c) != 0; });
+}
+
+bool HashBeginsWith(rtsr::RTSR_HASH hash, std::string_view text) {
+  const std::string written = HashText(hash);
+  return text.size() <= written.size() && std::equal(text.begin(), text.end(), written.begin(),
+                                                     [](unsigned char a, unsigned char b) {
+                                                       return std::toupper(a) == std::toupper(b);
+                                                     });
+}
+
 std::optional<size_t> ShaderModelFromText(std::string_view text) {
   const size_t dot = text.find('.');
   if (dot == std::string_view::npos) {
@@ -184,6 +199,18 @@ std::optional<size_t> ShaderModelFromText(std::string_view text) {
 std::string ToLower(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return text;
+}
+
+std::string TimeText(std::time_t time, const char* format, bool utc) {
+  std::tm parts{};
+  if (utc) {
+    gmtime_s(&parts, &time);
+  } else {
+    localtime_s(&parts, &time);
+  }
+  char text[32]{};
+  std::strftime(text, sizeof(text), format, &parts);
   return text;
 }
 

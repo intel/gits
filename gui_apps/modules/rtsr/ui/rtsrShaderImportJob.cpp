@@ -18,23 +18,13 @@
 #include <set>
 #include <string_view>
 #include <system_error>
-#include <tuple>
 #include <utility>
 
 namespace gits::gui {
 
 namespace {
 
-constexpr const char* RUN_ENDED = "The run ended before every pipeline had its turn.";
-
-// What an edited shader was built into for one stage.
-struct BuiltStage {
-  std::shared_ptr<const std::vector<uint8_t>> Bytecode;
-  // Its hash, by which the replacement service names what a stage runs.
-  rtsr::RTSR_HASH Hash{};
-  // The entry point of that bytecode, which the rebuilt pipeline names.
-  std::string EntrypointName;
-};
+using Scope = RtsrShaderImportJob::Scope;
 
 // What the check made of one row of the manifest.
 struct CheckedShader {
@@ -52,59 +42,25 @@ struct CheckedShader {
   std::string File;
   // Why it is a problem. For a ready shader, what else the toolchain said.
   std::string Diagnostic;
-  // Ready only: the edited text, and its bytecode for each stage the manifest
-  // binds the shader at.
+  // Ready only: the edited text.
   std::shared_ptr<const std::string> Text;
-  std::map<rtsr::RTSR_SHADER_STAGE, BuiltStage> Built;
 };
 
-// How Apply ended for a pipeline it meant to replace.
-enum class PipelineOutcome {
-  Replaced,
-  // It ran exactly these shaders already.
-  AlreadyApplied,
-  // The application was asked and could not rebuild it.
-  Refused,
-  // It went away or changed before its turn.
-  Gone,
-  // Not sent, because the Vulkan plugin would refuse it.
-  LeftOut,
-  // Apply stopped before its turn.
-  NotReached
-};
-
-// A stage to replace, and the row of the manifest whose shader replaces it.
-struct TargetStage {
-  rtsr::RTSR_SHADER_STAGE Stage{rtsr::RTSR_SHADER_STAGE_UNKNOWN};
-  size_t Shader{};
-};
-
-struct PipelineResult {
-  rtsr::RTSR_ID Pipeline{};
-  std::vector<TargetStage> Stages;
-  PipelineOutcome Outcome{PipelineOutcome::NotReached};
-  // What the replacement service said of a pipeline it did not replace.
-  std::string Diagnostic;
-};
-
-// A binding of a ready shader that is not one of the run.
-struct UnmatchedBinding {
-  size_t Shader{};
-  ImportedBinding Binding;
-  BindingMatch Match{BindingMatch::NotInRun};
-};
-
-// What Apply did, for the report.
+// What Apply did, for the report. A shader is named by its row of the
+// manifest.
 struct ApplyDetails {
   rtsr::SessionInfo Run;
-  // Set once the manifest's bindings were matched to the run. Until then
+  // Set once the pipelines to replace were found in the run. Until then
   // nothing was attempted.
   bool Matched{false};
-  // By id, which is the order they were replaced in.
-  std::vector<PipelineResult> Pipelines;
-  std::vector<UnmatchedBinding> Unmatched;
-  // Pipelines of the run that bind a ready shader where the manifest does not
-  // list it. They are counted, and left alone.
+  BatchOutcome Outcome;
+  // Bindings of a ready shader that Apply had to leave out before it started.
+  // Under the scope of the manifest, those it lists that are not of the run.
+  // Under the scope of the run, those of a pipeline that takes no replacement.
+  std::vector<SkippedBinding> Skipped;
+  // Under the scope of the manifest: pipelines of the run that bind a ready
+  // shader where the manifest does not list it. They are counted, and left
+  // alone.
   size_t OtherPipelines{};
 };
 
@@ -122,10 +78,6 @@ const char* FormText(ShaderForm form) {
   return "";
 }
 
-bool IsVulkan(rtsr::RTSR_API api) {
-  return api >= rtsr::RTSR_API_VULKAN_1_0 && api <= rtsr::RTSR_API_VULKAN_1_3;
-}
-
 void AppendLine(std::string& text, const std::string& line) {
   if (line.empty()) {
     return;
@@ -137,15 +89,16 @@ void AppendLine(std::string& text, const std::string& line) {
 }
 
 // Builds an edited shader once for every stage the manifest binds it at,
-// which is a single stage for nearly every shader. All it is built from is the
-// folder's: the text, and as the original the bytecode file, which the check
-// has found to be the shader the manifest describes.
+// which is a single stage for nearly every shader, into batch. All it is built
+// from is the folder's: the text, and as the original the bytecode file, which
+// the check has found to be the shader the manifest describes.
 void Build(const ImportManifest& manifest,
            const ImportedShader& shader,
            const ShaderEdit& edit,
            const std::string& bytecode,
            const std::filesystem::path& playerPath,
-           CheckedShader& checked) {
+           CheckedShader& checked,
+           BatchShader& batch) {
   const rtsr::SessionStore::ShaderBlob original{
       shader.BytecodeType, shader.BindingEntrypoint, shader.D3DShaderVersion,
       std::vector<uint8_t>(bytecode.begin(), bytecode.end())};
@@ -154,7 +107,7 @@ void Build(const ImportManifest& manifest,
   checked.File = edit.File;
 
   for (const ImportedBinding& binding : shader.BoundAt) {
-    if (checked.Built.find(binding.Stage) != checked.Built.end()) {
+    if (batch.Built.find(binding.Stage) != batch.Built.end()) {
       continue;
     }
 
@@ -172,7 +125,7 @@ void Build(const ImportManifest& manifest,
       checked.State = CheckedShader::Kind::Problem;
       checked.Diagnostic =
           built.Diagnostic.empty() ? "The shader could not be built." : std::move(built.Diagnostic);
-      checked.Built.clear();
+      batch.Built.clear();
       return;
     }
     // Two stages usually get the same remarks.
@@ -183,21 +136,37 @@ void Build(const ImportManifest& manifest,
     stage.Bytecode = std::make_shared<const std::vector<uint8_t>>(std::move(built.Bytecode));
     stage.Hash = rtsr::ComputeBytecodeHash(stage.Bytecode->data(), stage.Bytecode->size());
     stage.EntrypointName = std::move(built.EntrypointName);
-    checked.Built.emplace(binding.Stage, std::move(stage));
+    batch.Built.emplace(binding.Stage, std::move(stage));
   }
   checked.State = CheckedShader::Kind::Ready;
   checked.Text = edit.Text;
 }
 
-// The pipelines to replace, by id, each with the stages to replace and the
-// shaders that replace them. A binding of a ready shader that is not one of
-// the run is noted in details instead.
-std::map<rtsr::RTSR_ID, std::vector<TargetStage>> MatchRun(
-    const ImportManifest& manifest,
-    const std::vector<CheckedShader>& shaders,
-    const rtsr::SessionStore::SessionSnapshot& run,
-    ApplyDetails& details) {
-  std::map<rtsr::RTSR_ID, std::vector<TargetStage>> targets;
+const char* MatchText(BindingMatch match) {
+  switch (match) {
+  case BindingMatch::NotInRun:
+    return "The run has no pipeline of this id.";
+  case BindingMatch::OtherPipeline:
+    return "The run's pipeline of this id is another one: its type, its state or its shader at "
+           "this stage is not what the manifest lists.";
+  case BindingMatch::NotReplaceable:
+    return "The pipeline takes no replacement.";
+  case BindingMatch::Target:
+    break;
+  }
+  return "";
+}
+
+// The pipelines to replace under the scope of the manifest, by id: those of
+// the run that are what the manifest describes, each with the stages to
+// replace and the shaders that replace them. A binding of a ready shader that
+// is not one of the run is noted in details instead, and so is how many other
+// pipelines of the run bind such a shader.
+std::vector<BatchTarget> MatchRun(const ImportManifest& manifest,
+                                  const std::vector<CheckedShader>& shaders,
+                                  const rtsr::SessionStore::SessionSnapshot& run,
+                                  ApplyDetails& details) {
+  std::map<rtsr::RTSR_ID, std::vector<TargetStage>> stages;
   // The ready shaders by what a pipeline binds: a hash and an entry point.
   std::map<std::pair<rtsr::RTSR_HASH, std::string_view>, size_t> ready;
   for (size_t row = 0; row < manifest.Shaders.size(); ++row) {
@@ -210,17 +179,30 @@ std::map<rtsr::RTSR_ID, std::vector<TargetStage>> MatchRun(
       const BindingMatch match = MatchBinding(manifest, shader, binding, run);
       if (match == BindingMatch::Target) {
         // A stage binds one shader, so no second row can claim it.
-        targets[binding.Pipeline].push_back({binding.Stage, row});
+        stages[binding.Pipeline].push_back({binding.Stage, row});
       } else {
-        details.Unmatched.push_back({row, binding, match});
+        details.Skipped.push_back({binding.Pipeline, binding.Stage, row, MatchText(match)});
       }
     }
   }
   // The pipelines are in the order of their ids. The stages of each get the
-  // order of the stages, whatever shader each belongs to.
-  for (auto& target : targets) {
-    std::sort(target.second.begin(), target.second.end(),
+  // order of the stages, whatever shader each belongs to. Each pipeline has to
+  // be the one the manifest describes when its turn comes, and the run's
+  // pipeline that matched it, not one that is created since and takes its id.
+  std::vector<BatchTarget> targets;
+  targets.reserve(stages.size());
+  for (auto& [pipelineId, replaced] : stages) {
+    const auto matched = std::lower_bound(
+        run.Pipelines.begin(), run.Pipelines.end(), pipelineId,
+        [](const rtsr::PipelineRecord& record, rtsr::RTSR_ID id) { return record.Id < id; });
+    if (matched == run.Pipelines.end() || matched->Id != pipelineId) {
+      continue;
+    }
+    std::sort(replaced.begin(), replaced.end(),
               [](const TargetStage& a, const TargetStage& b) { return a.Stage < b.Stage; });
+    const ImportedPipeline& exported = manifest.Pipelines.at(pipelineId);
+    targets.push_back(
+        {pipelineId, matched->Incarnation, exported.Type, exported.StateHash, std::move(replaced)});
   }
 
   // An edited shader replaces the original only where the manifest lists it.
@@ -245,34 +227,7 @@ std::map<rtsr::RTSR_ID, std::vector<TargetStage>> MatchRun(
 }
 
 std::string ShaderName(const ImportedShader& shader) {
-  return "`" + HashText(shader.Hash) + "` (`" + shader.BindingEntrypoint + "`)";
-}
-
-// What follows the colon of a list item in the report: a reason of one line on
-// that line, a longer one as a block below it, which is the shape of what a
-// compiler says.
-std::string Explained(std::string_view reason) {
-  while (!reason.empty() && (reason.back() == '\n' || reason.back() == '\r')) {
-    reason.remove_suffix(1);
-  }
-  if (reason.find('\n') == std::string_view::npos) {
-    return " " + std::string(reason) + "\n";
-  }
-
-  std::string block = "\n\n  ```\n";
-  for (size_t begin = 0; begin <= reason.size();) {
-    const size_t end = std::min(reason.find('\n', begin), reason.size());
-    std::string_view line = reason.substr(begin, end - begin);
-    if (!line.empty() && line.back() == '\r') {
-      line.remove_suffix(1);
-    }
-    block += "  ";
-    block += line;
-    block += '\n';
-    begin = end + 1;
-  }
-  block += "  ```\n";
-  return block;
+  return gui::ShaderName(shader.Hash, shader.BindingEntrypoint);
 }
 
 // The bindings of a shader as the report lists them: by stage, then by
@@ -297,10 +252,6 @@ std::string BindingsText(const std::vector<ImportedBinding>& bindings) {
     }
   }
   return text;
-}
-
-void AppendCount(std::string& text, const char* what, size_t count) {
-  text += std::string("- ") + what + ": " + std::to_string(count) + "\n";
 }
 
 // The report of a check: where the folder is and what it was exported from,
@@ -357,45 +308,10 @@ std::string CheckReport(const std::filesystem::path& folder,
   return text;
 }
 
-const char* MatchText(BindingMatch match) {
-  switch (match) {
-  case BindingMatch::NotInRun:
-    return "The run has no pipeline of this id.";
-  case BindingMatch::OtherPipeline:
-    return "The run's pipeline of this id is another one: its type, its state or its shader at "
-           "this stage is not what the manifest lists.";
-  case BindingMatch::NotReplaceable:
-    return "The pipeline takes no replacement.";
-  case BindingMatch::Target:
-    break;
-  }
-  return "";
-}
-
-std::string OutcomeText(const PipelineResult& pipeline) {
-  switch (pipeline.Outcome) {
-  case PipelineOutcome::Refused:
-    return "The application could not rebuild the pipeline with it, and says why in the "
-           "player's log. " +
-           pipeline.Diagnostic;
-  case PipelineOutcome::Gone:
-    return pipeline.Diagnostic;
-  case PipelineOutcome::LeftOut:
-    return "Left out: the application keeps at most " +
-           std::to_string(rtsr::MAX_RETAINED_VULKAN_REPLACEMENTS_PER_DEVICE) +
-           " replaced pipelines of a Vulkan device.";
-  case PipelineOutcome::NotReached:
-    return "Not reached: Apply stopped before its turn.";
-  case PipelineOutcome::Replaced:
-  case PipelineOutcome::AlreadyApplied:
-    break;
-  }
-  return {};
-}
-
-// What Apply adds to the report of the check: the run, the counts, and every
-// binding that was not applied with the reason.
-std::string ApplyReport(const ImportManifest& manifest,
+// What Apply adds to the report of the check: the run and the scope, the
+// counts, and every binding that was not applied with the reason. shaders are
+// the rows of the manifest as a batch takes them.
+std::string ApplyReport(const std::vector<BatchShader>& shaders,
                         const ApplyDetails& details,
                         const RtsrShaderImportJob::ApplyResult& result) {
   std::string text = "\n## Apply\n\n";
@@ -403,50 +319,30 @@ std::string ApplyReport(const ImportManifest& manifest,
     return text + "Nothing was applied. " + result.Error + "\n";
   }
 
+  const bool listed = result.ApplyScope == Scope::Manifest;
   text += "- Run: " + details.Run.ApplicationName + ", " + ApiText(details.Run.UsedApi) + "\n";
-  AppendCount(text, "Pipelines replaced", result.Replaced);
-  AppendCount(text, "Pipelines that ran these shaders already", result.AlreadyApplied);
-  AppendCount(text, "Pipelines the application could not rebuild", result.Refused);
-  AppendCount(text, "Pipelines that went away or changed before their turn", result.Gone);
-  AppendCount(text, "Pipelines left out at the Vulkan replacement limit", result.LeftOut);
-  AppendCount(text, "Pipelines not reached", result.NotReached);
-  AppendCount(text, "Bindings of the manifest that this run does not have", result.Unmatched);
-  AppendCount(text,
-              "Other pipelines of this run that bind an edited shader, left alone because the "
-              "manifest does not list them for it",
-              details.OtherPipelines);
-  if (result.Cancelled) {
-    text += "- Stopped: cancelled.\n";
-  } else if (!result.Error.empty()) {
-    text += "- Stopped: " + result.Error + "\n";
+  text += std::string("- Scope: ") +
+          (listed ? "the bindings the manifest lists"
+                  : "every pipeline of the run that binds an edited shader") +
+          "\n";
+  AppendOutcome(text, details.Outcome);
+  if (listed) {
+    AppendCount(text, "Bindings of the manifest that this run does not have", result.Unmatched);
+    AppendCount(text,
+                "Other pipelines of this run that bind an edited shader, left alone because the "
+                "manifest does not list them for it",
+                details.OtherPipelines);
+  } else {
+    AppendCount(text, "Pipelines that bind an edited shader and take no replacement",
+                result.NotReplaceable);
+    AppendCount(text,
+                "Bindings of an edited shader at a stage the manifest does not bind it at, left "
+                "alone",
+                result.OtherStages);
   }
-
+  AppendStopped(text, result.Cancelled, result.Error);
   // One line for every binding that was not applied, by pipeline and stage.
-  std::vector<std::tuple<rtsr::RTSR_ID, rtsr::RTSR_SHADER_STAGE, std::string>> notApplied;
-  for (const UnmatchedBinding& unmatched : details.Unmatched) {
-    notApplied.emplace_back(unmatched.Binding.Pipeline, unmatched.Binding.Stage,
-                            ShaderName(manifest.Shaders[unmatched.Shader]) + ":" +
-                                Explained(MatchText(unmatched.Match)));
-  }
-  for (const PipelineResult& pipeline : details.Pipelines) {
-    if (pipeline.Outcome == PipelineOutcome::Replaced ||
-        pipeline.Outcome == PipelineOutcome::AlreadyApplied) {
-      continue;
-    }
-    const std::string reason = Explained(OutcomeText(pipeline));
-    for (const TargetStage& stage : pipeline.Stages) {
-      notApplied.emplace_back(pipeline.Pipeline, stage.Stage,
-                              ShaderName(manifest.Shaders[stage.Shader]) + ":" + reason);
-    }
-  }
-  std::sort(notApplied.begin(), notApplied.end());
-
-  if (!notApplied.empty()) {
-    text += "\n### Not applied\n\n";
-    for (const auto& [pipeline, stage, reason] : notApplied) {
-      text += "- Pipeline " + std::to_string(pipeline) + ", " + StageText(stage) + ", " + reason;
-    }
-  }
+  AppendNotApplied(text, NotAppliedBindings(shaders, details.Outcome, details.Skipped));
   return text;
 }
 
@@ -457,6 +353,10 @@ struct RtsrShaderImportJob::Checked {
   ImportManifest Manifest;
   // Parallel to Manifest.Shaders.
   std::vector<CheckedShader> Shaders;
+  // The rows as a batch takes them, parallel as well. A ready shader has its
+  // bytecode for each stage the manifest binds it at; any other has none, and
+  // replaces nothing.
+  std::vector<BatchShader> Batch;
   // The report of the check, which Apply adds its part to.
   std::string Report;
 };
@@ -509,7 +409,7 @@ void RtsrShaderImportJob::Check(std::filesystem::path folder, std::filesystem::p
   }
 }
 
-void RtsrShaderImportJob::Apply() {
+void RtsrShaderImportJob::Apply(Scope scope) {
   if (m_Running.exchange(true)) {
     return;
   }
@@ -528,11 +428,36 @@ void RtsrShaderImportJob::Apply() {
   // Read here and not on the worker: a run that begins before the worker does
   // has another generation, and nothing is replaced in it.
   const uint64_t generation = m_Replacements.Generation();
-  if (!Launch([this, checked, generation] { RunApply(*checked, generation); })) {
+  if (!Launch([this, checked, scope, generation] { RunApply(*checked, scope, generation); })) {
     std::lock_guard<std::mutex> lock(m_Mutex);
-    m_ApplyResult = ApplyResult{.Error = "Apply could not be started."};
+    m_ApplyResult = ApplyResult{.ApplyScope = scope, .Error = "Apply could not be started."};
     m_Running = false;
   }
+}
+
+std::optional<BatchPreview> RtsrShaderImportJob::Preview() {
+  std::shared_ptr<const Checked> checked;
+  {
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    checked = m_Checked;
+  }
+  if (m_Running || checked == nullptr) {
+    return std::nullopt;
+  }
+  const rtsr::SessionStore::SessionSnapshot run = Bindings();
+  if (!run.SessionOpen || run.Session.UsedApi != checked->Manifest.Api) {
+    return std::nullopt;
+  }
+  return PreviewBatch(checked->Batch, FindTargets(checked->Batch, run),
+                      m_Replacements.ReplacedStages(), m_Replacements.SupersededReplacements(),
+                      run.Session.UsedApi);
+}
+
+rtsr::SessionStore::SessionSnapshot RtsrShaderImportJob::Bindings() const {
+  rtsr::SessionStore::SnapshotFilter filter;
+  // The bindings are all that is matched, so no shader is copied.
+  filter.Stages.emplace();
+  return m_Store.Snapshot(filter);
 }
 
 void RtsrShaderImportJob::Cancel() {
@@ -607,6 +532,10 @@ std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFo
   checked->Manifest = std::move(read.Manifest);
   const ImportManifest& manifest = checked->Manifest;
   checked->Shaders.resize(manifest.Shaders.size());
+  checked->Batch.reserve(manifest.Shaders.size());
+  for (const ImportedShader& shader : manifest.Shaders) {
+    checked->Batch.push_back({shader.Hash, shader.BindingEntrypoint, {}});
+  }
   result.Shaders = manifest.Shaders.size();
   m_Total = manifest.Shaders.size();
 
@@ -666,7 +595,7 @@ std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFo
         ++result.Problems;
         break;
       case ShaderEdit::Kind::Edited:
-        Build(manifest, shader, edit, bytecode.Content, playerPath, entry);
+        Build(manifest, shader, edit, bytecode.Content, playerPath, entry, checked->Batch[row]);
         ++(entry.State == CheckedShader::Kind::Ready ? result.Ready : result.Problems);
         break;
       }
@@ -681,15 +610,14 @@ std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFo
   return checked;
 }
 
-void RtsrShaderImportJob::RunApply(const Checked& checked, uint64_t generation) {
+void RtsrShaderImportJob::RunApply(const Checked& checked, Scope scope, uint64_t generation) {
   const ImportManifest& manifest = checked.Manifest;
   ApplyResult result;
+  result.ApplyScope = scope;
   ApplyDetails details;
+  const BatchOutcome& outcome = details.Outcome;
   try {
-    rtsr::SessionStore::SnapshotFilter filter;
-    // The bindings are all that is matched, so no shader is copied.
-    filter.Stages.emplace();
-    const rtsr::SessionStore::SessionSnapshot run = m_Store.Snapshot(filter);
+    const rtsr::SessionStore::SessionSnapshot run = Bindings();
     details.Run = run.Session;
 
     if (!run.SessionOpen) {
@@ -697,93 +625,34 @@ void RtsrShaderImportJob::RunApply(const Checked& checked, uint64_t generation) 
     } else if (m_Replacements.Generation() != generation) {
       // The run Apply was called in has ended, and another one may be live by
       // now. None of its pipelines is matched. A run that ends later is
-      // noticed below, where a replacement is refused for a generation that is
-      // no longer the current one.
+      // noticed while the pipelines are replaced, where a replacement is
+      // refused for a generation that is no longer the current one.
       result.Error = RUN_ENDED;
     } else if (run.Session.UsedApi != manifest.Api) {
       result.Error = std::string("The folder was exported from a ") + ApiText(manifest.Api) +
                      " run, and this run is " + ApiText(run.Session.UsedApi) + ".";
     } else {
-      const auto targets = MatchRun(manifest, checked.Shaders, run, details);
-      details.Matched = true;
-      result.Unmatched = details.Unmatched.size();
-      m_Total = targets.size();
-
-      const bool vulkan = IsVulkan(run.Session.UsedApi);
-      bool stopped = false;
-      for (const auto& [pipelineId, stages] : targets) {
-        PipelineResult& pipeline =
-            details.Pipelines.emplace_back(PipelineResult{pipelineId, stages});
-        if (!stopped && m_Cancel) {
-          result.Cancelled = true;
-          stopped = true;
+      // The pipelines to replace: those the manifest lists, as it describes
+      // them, or those the run has, as the run describes them.
+      std::vector<BatchTarget> targets;
+      if (scope == Scope::Manifest) {
+        targets = MatchRun(manifest, checked.Shaders, run, details);
+        result.Unmatched = details.Skipped.size();
+      } else {
+        BatchTargets found = FindTargets(checked.Batch, run);
+        targets = std::move(found.Targets);
+        details.Skipped = std::move(found.NotReplaceable);
+        std::set<rtsr::RTSR_ID> notReplaceable;
+        for (const SkippedBinding& binding : details.Skipped) {
+          notReplaceable.insert(binding.Pipeline);
         }
-        if (stopped) {
-          ++result.NotReached;
-          continue;
-        }
-
-        // The plugin refuses a replacement beyond its limit, after building
-        // it. It counts for each device, and with what it still keeps of
-        // earlier replacements. The module counts the replaced pipelines of
-        // the run, whose devices it is not told. With one device that is the
-        // lower bound of the plugin's count. With several it is not: a
-        // pipeline can be left out while its device has room.
-        if (vulkan) {
-          const std::set<rtsr::RTSR_ID> replaced = m_Replacements.ReplacedPipelines();
-          if (replaced.size() >= rtsr::MAX_RETAINED_VULKAN_REPLACEMENTS_PER_DEVICE &&
-              replaced.find(pipelineId) == replaced.end()) {
-            pipeline.Outcome = PipelineOutcome::LeftOut;
-            ++result.LeftOut;
-            ++m_Done;
-            continue;
-          }
-        }
-
-        // One request for the pipeline, with every stage of it to replace.
-        const ImportedPipeline& exported = manifest.Pipelines.at(pipelineId);
-        RtsrReplacementService::ReplaceRequest request;
-        request.Generation = generation;
-        request.PipelineId = pipelineId;
-        request.Type = exported.Type;
-        request.StateHash = exported.StateHash;
-        for (const TargetStage& stage : stages) {
-          const ImportedShader& shader = manifest.Shaders[stage.Shader];
-          const BuiltStage& built = checked.Shaders[stage.Shader].Built.at(stage.Stage);
-          request.Stages.push_back({stage.Stage, shader.Hash, shader.BindingEntrypoint,
-                                    built.Bytecode, built.EntrypointName});
-        }
-        const auto finished = m_Replacements.Await(m_Replacements.Replace(std::move(request)));
-
-        // An operation that was dropped, or failed while the run went away,
-        // says nothing of the pipeline.
-        const bool runEnded = m_Replacements.Generation() != generation;
-        const bool succeeded = finished.has_value() &&
-                               finished->State == RtsrReplacementService::OperationState::Succeeded;
-        if (!succeeded && (runEnded || !finished.has_value())) {
-          ++result.NotReached;
-        } else if (!succeeded) {
-          pipeline.Outcome = finished->Refused ? PipelineOutcome::Refused : PipelineOutcome::Gone;
-          pipeline.Diagnostic = finished->Diagnostic;
-          ++(finished->Refused ? result.Refused : result.Gone);
-        } else if (finished->Unchanged) {
-          pipeline.Outcome = PipelineOutcome::AlreadyApplied;
-          ++result.AlreadyApplied;
-        } else {
-          pipeline.Outcome = PipelineOutcome::Replaced;
-          ++result.Replaced;
-          for (const TargetStage& stage : stages) {
-            const CheckedShader& shader = checked.Shaders[stage.Shader];
-            result.Applied.push_back({pipelineId, stage.Stage, shader.Form, shader.Text,
-                                      shader.Built.at(stage.Stage).Hash});
-          }
-        }
-        if (runEnded || !finished.has_value()) {
-          result.Error = RUN_ENDED;
-          stopped = true;
-        }
-        ++m_Done;
+        result.NotReplaceable = notReplaceable.size();
+        result.OtherStages = found.OtherStages;
       }
+      details.Matched = true;
+      ReplaceTargets(m_Replacements, generation, run.Session.UsedApi,
+                     scope == Scope::Manifest ? BatchScope::Listed : BatchScope::Run, checked.Batch,
+                     targets, BatchControl{m_Cancel, m_Done, m_Total}, details.Outcome);
     }
   } catch (const std::exception& error) {
     result.Error = error.what();
@@ -793,8 +662,29 @@ void RtsrShaderImportJob::RunApply(const Checked& checked, uint64_t generation) 
 
   // What was replaced stays replaced and is reported, whatever happens to the
   // report.
+  result.Ended = std::time(nullptr);
   try {
-    result.Report = checked.Report + ApplyReport(manifest, details, result);
+    result.Cancelled = outcome.Cancelled;
+    if (result.Error.empty()) {
+      result.Error = outcome.Error;
+    }
+    result.Replaced = outcome.Replaced;
+    result.AlreadyApplied = outcome.AlreadyApplied;
+    result.Refused = outcome.Refused;
+    result.Gone = outcome.Gone;
+    result.LeftOut = outcome.LeftOut;
+    result.NotReached = outcome.NotReached;
+    for (const PipelineResult& pipeline : outcome.Pipelines) {
+      if (pipeline.Outcome != PipelineOutcome::Replaced) {
+        continue;
+      }
+      for (const TargetStage& stage : pipeline.Stages) {
+        const CheckedShader& shader = checked.Shaders[stage.Shader];
+        result.Applied.push_back({pipeline.Pipeline, stage.Stage, shader.Form, shader.Text,
+                                  checked.Batch[stage.Shader].Built.at(stage.Stage).Hash});
+      }
+    }
+    result.Report = checked.Report + ApplyReport(checked.Batch, details, result);
     result.ReportWritten = WriteFile(checked.Folder / REPORT_FILE, result.Report);
   } catch (...) {
     result.ReportWritten = false;

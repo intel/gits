@@ -37,8 +37,14 @@ struct RtsrLabels {
   static constexpr const char* SESSION_API = "API";
   static constexpr const char* SESSION_CONTENTS = "Harvested";
 
-  static constexpr const char* FILTER_HINT = "Filter by name or id";
+  static constexpr const char* FILTER_HINT = "Filter by name, id or shader hash";
+  static constexpr const char* FILTER_TOOLTIP =
+      "Lists the pipelines whose name or id contains the text, and the pipelines that bind a\n"
+      "shader whose bytecode hash begins with it, from eight digits on.";
   static constexpr const char* UNNAMED_PIPELINE = "(unnamed)";
+  // Marks a pipeline of the list that runs a replacement.
+  static constexpr const char* PIPELINE_REPLACED = ICON_MDI_PENCIL;
+  static constexpr const char* PIPELINE_REPLACED_HINT = "This pipeline runs a replacement.";
   static constexpr const char* NO_SELECTION = "Select a pipeline to see its shaders.";
 
   static constexpr const char* COLUMN_ID = "Id";
@@ -149,6 +155,86 @@ struct RtsrLabels {
   static constexpr const char* OPERATION_CANCELLED = "The operation was cancelled.";
   static constexpr const char* REPLACEMENT_ACTIVE = "A replacement is active for this pipeline.";
 
+  // A shader in every pipeline that uses it, under the buttons of a stage.
+  // How many pipelines bind the shader at the stage; the second takes their
+  // number.
+  static constexpr const char* SHADER_USED_BY_ONE = "Used by this pipeline only.";
+  static constexpr const char* SHADER_USED_BY = "Used by %zu pipelines.";
+  static constexpr const char* LIST_PIPELINES = "List them";
+  static constexpr const char* LIST_PIPELINES_HINT =
+      "Filter the pipeline list by the bytecode hash of this shader";
+  static constexpr const char* APPLY_TO_ALL = "Apply to all pipelines...";
+  static constexpr const char* APPLY_TO_ALL_HINT =
+      "Build this draft once and replace the shader in every pipeline of the run that binds it\n"
+      "at this stage. The counts are shown before anything is replaced. Pipelines created\n"
+      "afterwards are not replaced: apply again to reach them.";
+  static constexpr const char* RESTORE_SHADER = "Restore this shader in all pipelines";
+  static constexpr const char* RESTORE_SHADER_HINT =
+      "Give this shader back to every pipeline that runs a replacement of it at this stage,\n"
+      "whatever made the replacement. The other stages of those pipelines keep theirs.";
+  static constexpr const char* BATCH_BUSY_NOTE =
+      "Many pipelines are being replaced or restored. A replacement made here waits for its "
+      "turn.";
+  static constexpr const char* BATCH_BUILDING = "Building the shader for all its pipelines...";
+  static constexpr const char* BATCH_RESTORE_PROGRESS = "Restoring %zu of %zu pipelines";
+
+  // The confirmation before a shader is replaced in every pipeline that uses
+  // it. The counts each take a number, and all but the first are shown when
+  // it is not zero.
+  static constexpr const char* BATCH_CONFIRM_TITLE = "Apply to all pipelines";
+  static constexpr const char* BATCH_CONFIRM_REPLACE = "Pipelines to replace: %zu";
+  static constexpr const char* BATCH_CONFIRM_OVERWRITE =
+      "Of them, running another replacement there, which is overwritten: %zu";
+  static constexpr const char* BATCH_CONFIRM_ALREADY = "Pipelines that run this already: %zu";
+  static constexpr const char* BATCH_CONFIRM_NOT_REPLACEABLE =
+      "Pipelines that take no replacement: %zu";
+  static constexpr const char* BATCH_CONFIRM_OTHER_STAGES =
+      "Bindings at another stage, left alone: %zu";
+  static constexpr const char* BATCH_CONFIRM_NOTHING = "No pipeline is left to replace.";
+  static constexpr const char* BATCH_CONFIRM_TOOLCHAIN = "The toolchain also said:";
+  static constexpr const char* BATCH_CONFIRM_APPLY = ICON_MDI_CHECK " Apply";
+  // What the confirmation of an import is about. The folder follows it, and
+  // then the number of its shaders that are ready to apply.
+  static constexpr const char* BATCH_CONFIRM_IMPORT = "The edited shaders of";
+
+  // What came of an edit that was to be applied to all its pipelines. The
+  // shader follows each.
+  static constexpr const char* BATCH_APPLIED = "Applied to all pipelines:";
+  static constexpr const char* BATCH_APPLY_STOPPED = "Apply to all pipelines stopped:";
+  static constexpr const char* BATCH_APPLY_CANCELLED = "Apply to all pipelines cancelled:";
+  static constexpr const char* BATCH_NOT_APPLIED = "Nothing was applied:";
+  // Follows the shader when the edit did not build.
+  static constexpr const char* BATCH_NOT_BUILT =
+      "The edit could not be built. The editor of the stage says why.";
+  // Follows the counts when a part of the pipelines runs the edit and a part
+  // does not.
+  static constexpr const char* BATCH_OFFER_RESTORE =
+      "Restore this shader in all pipelines gives the shader back where it was replaced.";
+  // What came of a shader that was to be restored in all its pipelines. The
+  // shader follows each.
+  static constexpr const char* BATCH_RESTORED = "Shader restored in all pipelines:";
+  static constexpr const char* BATCH_RESTORE_STOPPED = "Restore in all pipelines stopped:";
+  static constexpr const char* BATCH_RESTORE_CANCELLED = "Restore in all pipelines cancelled:";
+  static constexpr const char* BATCH_NOT_RESTORED = "Nothing was restored:";
+  // Takes the numbers of pipelines that were reset and that were built again.
+  static constexpr const char* BATCH_RESTORE_SUMMARY =
+      "%zu pipelines reset, %zu built again with the replacements of their other stages.";
+  // Introduces the counts of the pipelines that still run the replacement.
+  static constexpr const char* BATCH_NOT_RESTORED_COUNTS = "Not restored:";
+  static constexpr const char* BATCH_COUNT_NOT_REPLACEABLE = "%zu take no replacement.";
+  // Takes the time of day a step ended, and the seconds it took.
+  static constexpr const char* BATCH_ENDED = "Ended at %s, after %.1f s.";
+  // Takes the number of replacements, for an application that keeps them.
+  static constexpr const char* BATCH_SUPERSEDED =
+      "The application keeps the replacements it has put aside until the run ends: at least "
+      "%zu so far.";
+  static constexpr const char* BATCH_DETAILS_HINT =
+      "Show the report: what was and was not done in each pipeline, and why";
+  static constexpr const char* BATCH_REPORT_TITLE = "Shader replacement report";
+  // The notice of a draft that holds text applied from another pipeline. The
+  // id of that pipeline follows it.
+  static constexpr const char* BATCH_DRAFT_NOTICE = "Applied to all pipelines from pipeline";
+
   // Plots.
   static constexpr const char* MOUSE_NAVIGATION = "Mouse navigation";
   static constexpr const char* MOUSE_NAVIGATION_HINT =
@@ -164,6 +250,9 @@ struct RtsrLabels {
   static constexpr const char* COLLECT_REFUSED =
       "The client did not accept the request. Pipeline timing is not implemented in the plugin "
       "yet.";
+  static constexpr const char* COLLECT_BUSY =
+      "The client is busy replacing a shader, and is not asked meanwhile. Try again when the "
+      "replacement is done.";
   static constexpr const char* RESET_VIEW = ICON_MDI_REFRESH " Reset view";
   static constexpr const char* RESET_VIEW_HINT =
       "Drop the selection and return both plots to automatic scaling";
@@ -300,9 +389,21 @@ struct RtsrLabels {
   static constexpr const char* IMPORT_APPLY = ICON_MDI_CHECK " Apply";
   static constexpr const char* IMPORT_APPLY_HINT =
       "Replace the edited shaders in the pipelines of this run that the export lists for them";
+  static constexpr const char* IMPORT_APPLY_RUN_HINT =
+      "Replace the edited shaders in every pipeline of this run that uses them. The counts are "
+      "shown before anything is replaced.";
   static constexpr const char* IMPORT_APPLY_NO_RUN = "Applying needs a live run.";
   static constexpr const char* IMPORT_APPLY_NOTHING =
       "The folder has no edited shader that is ready to apply.";
+  static constexpr const char* IMPORT_APPLY_BUSY =
+      "An edit of the editor is being applied to all its pipelines, or a shader restored in "
+      "them.";
+  static constexpr const char* IMPORT_SCOPE_RUN =
+      "Apply to every pipeline that uses an edited shader";
+  static constexpr const char* IMPORT_SCOPE_RUN_HINT =
+      "Unticked, Apply replaces an edited shader in the pipelines the export lists for it.\n"
+      "Ticked, in every pipeline of this run that binds it at such a stage, whether the export\n"
+      "lists that pipeline or not.";
   static constexpr const char* IMPORT_CHECK_AGAIN = ICON_MDI_REFRESH " Check again";
   static constexpr const char* IMPORT_CHECK_AGAIN_HINT =
       "Read the folder again, after its files were edited";
@@ -319,6 +420,8 @@ struct RtsrLabels {
   static constexpr const char* IMPORT_APPLY_STOPPED = "Import stopped.";
   static constexpr const char* IMPORT_APPLY_CANCELLED = "Import cancelled.";
   static constexpr const char* IMPORT_NOT_APPLIED = "Nothing was applied.";
+  // The counts from here to the one of the pipelines not reached also follow
+  // an edit of the editor that was applied to all its pipelines.
   static constexpr const char* IMPORT_APPLY_SUMMARY =
       "%zu pipelines replaced, %zu already applied.";
   // Introduces the counts below it, of which only those above zero are shown.
@@ -329,6 +432,8 @@ struct RtsrLabels {
   static constexpr const char* IMPORT_COUNT_NOT_REACHED = "%zu not reached";
   static constexpr const char* IMPORT_COUNT_UNMATCHED =
       "%zu bindings of the export are not in this run.";
+  // Takes the time of day an Apply to every pipeline ended.
+  static constexpr const char* IMPORT_ENDED = "Ended at %s.";
   // The notice of a draft that holds imported text. The folder follows it.
   static constexpr const char* IMPORT_DRAFT_NOTICE = "Imported from";
 };

@@ -138,6 +138,7 @@ void RtsrPanel::OnDeactivate() {
   m_ShaderPanel.ClearSession();
   m_ShaderPanel.CancelExport();
   m_ShaderPanel.DiscardImport();
+  m_ShaderPanel.DiscardBatch();
   m_PerformancePanel.ClearSession();
   m_SessionAction.reset();
 }

@@ -11,6 +11,8 @@
 #include "rtsr/ui/rtsrEvents.h"
 #include "rtsr/ui/rtsrModule.h"
 #include "rtsr/ui/rtsrRunContext.h"
+#include "rtsr/ui/rtsrShaderBatch.h"
+#include "rtsr/ui/rtsrShaderBatchJob.h"
 #include "rtsr/ui/rtsrShaderExportJob.h"
 #include "rtsr/ui/rtsrShaderImportJob.h"
 #include "rtsr/ui/rtsrShaderSourceCache.h"
@@ -25,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -39,8 +42,10 @@ namespace gits::gui {
 // disassembly of its bytecode unless another view is chosen. Reconstructed
 // source and the disassembly of DXIL and SPIR-V are editable while their client
 // session is live. A shader that carries the source it was compiled from shows
-// that as well, for reading. The shaders of a run are exported to a folder from
-// here, and the ones edited in such a folder are imported into a live run.
+// that as well, for reading. An edit can be applied to every pipeline that uses
+// the shader, and the shader restored in all of them. The shaders of a run are
+// exported to a folder from here, and the ones edited in such a folder are
+// imported into a live run.
 class RtsrShaderPanel {
 public:
   explicit RtsrShaderPanel(RtsrModule& module);
@@ -74,6 +79,11 @@ public:
   // stays applied. Called when the module is disabled.
   void DiscardImport();
 
+  // Stops an edit being applied to every pipeline, or a shader being restored
+  // in all of them, and forgets what it had to say. What it replaced or
+  // restored stays so. Called when the module is disabled.
+  void DiscardBatch();
+
 private:
   // Ended keeps the finished run's rows, and the store behind them, so it can
   // still be browsed once the process being measured has exited.
@@ -91,6 +101,16 @@ private:
     rtsr::RTSR_PIPELINE_TYPE Type{rtsr::RTSR_PIPELINE_TYPE_UNKNOWN};
     size_t StageCount{};
     std::string Name;
+  };
+
+  // A shader as a pipeline binds it: the bytecode, the entry point and the
+  // stage.
+  struct ShaderUse {
+    rtsr::RTSR_HASH Hash{};
+    std::string EntrypointName;
+    rtsr::RTSR_SHADER_STAGE Stage{rtsr::RTSR_SHADER_STAGE_UNKNOWN};
+
+    auto operator<=>(const ShaderUse&) const = default;
   };
 
   // One view of one stage of a pipeline. Each view that can be edited has a
@@ -183,21 +203,57 @@ private:
     std::string Report;
   };
 
-  // The text an import applied to a view of a stage, kept until that view is
-  // shown and its draft takes the text over. A draft cannot be made before
-  // that: it starts from the view's text of the original shader, which is
-  // only prepared when the view is looked at.
+  // The text an import, or an edit applied to every pipeline, gave a view of a
+  // stage, kept until that view is shown and its draft takes the text over. A
+  // draft cannot be made before that: it starts from the view's text of the
+  // original shader, which is only prepared when the view is looked at.
   struct ImportedText {
     std::shared_ptr<const std::string> Text;
-    // Names the folder the text came from.
+    // Names the folder or the pipeline the text came from.
     std::shared_ptr<const std::string> Notice;
-    // False once something else was applied to the stage, or the pipeline was
+    // False once something else was applied to the stage, or the stage was
     // restored: the text is then an edit that is not applied.
     bool Applied{true};
   };
 
+  // What is shown of an edit of the editor that is applied to every pipeline
+  // that uses its shader, and of a shader that is restored in all of them.
+  struct BatchState {
+    // The stage of the shader, and how the summary names the shader.
+    rtsr::RTSR_SHADER_STAGE Stage{rtsr::RTSR_SHADER_STAGE_UNKNOWN};
+    std::string Subject;
+    // For an edit: the draft it was taken from, the text that draft started
+    // from, and the text that was taken, which is what is built and applied.
+    std::optional<ShaderDraftKey> Draft;
+    std::shared_ptr<const rtsr::ShaderSource> Base;
+    std::shared_ptr<const std::string> Text;
+    // The run it was started in. What a step reports belongs to that run.
+    uint64_t Run{};
+    // What came of it, and what Details shows.
+    std::string Summary;
+    std::string Report;
+  };
+
+  // What is asked before shaders are replaced in every pipeline that uses
+  // them: the counts, for an edit of the editor or for the import's Apply.
+  struct BatchConfirmation {
+    bool Import{false};
+    std::string Subject;
+    BatchPreview Preview;
+    // What else the toolchain said of an edit of the editor it built.
+    std::string Diagnostic;
+  };
+
   void AddOrUpdateRow(const RtsrEvent& event);
   void RemoveRow(rtsr::RTSR_ID id);
+
+  // Enters what a pipeline binds into the lookup by shader, in place of what
+  // it bound before, and takes it out again.
+  void IndexPipeline(rtsr::RTSR_ID id);
+  void UnindexPipeline(rtsr::RTSR_ID id);
+  // The pipelines that bind the shader with that entry point at that stage.
+  // Null when none does.
+  const std::set<rtsr::RTSR_ID>* PipelinesUsing(const rtsr::ShaderSummary& shader) const;
 
   void RebuildVisibleRows();
   std::optional<size_t> VisiblePositionOf(rtsr::RTSR_ID id) const;
@@ -214,7 +270,19 @@ private:
   ShaderDraft& DraftFor(const ShaderDraftKey& key,
                         const std::shared_ptr<const rtsr::ShaderSource>& base);
   void ProcessApplyResult(const ShaderDraftKey& key, ShaderDraft& draft);
+  // What follows from a stage running the text of a draft: that text is the
+  // draft's applied text, the draft says so with what the toolchain also said,
+  // and whatever else was applied to the stage is no longer what runs.
+  void DraftApplied(const ShaderDraftKey& key,
+                    ShaderDraft& draft,
+                    std::string text,
+                    const std::string& diagnostic);
   void ProcessResetResult(rtsr::RTSR_ID pipelineId);
+  // Takes what has finished of the applies to a stage, from either of its
+  // views, and of a reset of its pipeline. Called before the stage is shown to
+  // run what replaced it since: a result taken later would say that it is what
+  // the stage runs.
+  void ProcessFinishedResults(rtsr::RTSR_ID pipelineId, rtsr::RTSR_SHADER_STAGE stage);
   void ClearPipelineDrafts(rtsr::RTSR_ID pipelineId);
 
   // Opens the dialog that picks a file to load into a view's draft, or one to
@@ -246,16 +314,48 @@ private:
   // Displays that dialog and starts the check of the folder it returns.
   void RenderImportFolderDialog();
   void StartImportCheck(std::filesystem::path folder);
+  void StartImportApply(RtsrShaderImportJob::Scope scope);
   // Takes what the import job has finished: the summaries, the files the
   // editor is pointed at, and the text of every stage that was replaced.
   void TakeImportResults();
-  void RenderImportReport();
   // Marks the text an import applied as no longer applied: for a stage, in
-  // every view but the one that has just been applied to it; without a stage,
-  // in the whole pipeline.
+  // every view but the one that has just been applied to it, or in every view
+  // when none is named; without a stage, in the whole pipeline.
   void UnapplyImportedTexts(rtsr::RTSR_ID pipelineId,
                             std::optional<rtsr::RTSR_SHADER_STAGE> stage,
                             std::optional<RtsrShaderSourceCache::View> except);
+  // Makes a view of a stage show the text that was applied to it from
+  // elsewhere, once the view is next shown. bytecodeHash is what the text was
+  // built into: a stage that no longer runs it is left as the editor has it.
+  void AdoptAppliedText(const ShaderDraftKey& key,
+                        rtsr::RTSR_HASH bytecodeHash,
+                        std::shared_ptr<const std::string> text,
+                        const std::shared_ptr<const std::string>& notice);
+
+  // The row under the list toolbar of an edit applied to every pipeline that
+  // uses its shader, and of a shader restored in them: the progress of a
+  // running step, and what came of the last one.
+  void RenderBatch();
+  // Builds the draft once for every pipeline that uses the shader. The
+  // confirmation follows when it is built.
+  void StartBatch(const ShaderDraftKey& key,
+                  const ShaderDraft& draft,
+                  const rtsr::ShaderSummary& shader,
+                  std::string entrypointName,
+                  bool assembly);
+  void StartShaderRestore(const rtsr::ShaderSummary& shader);
+  // Takes what the batch job has finished: the confirmation of an edit that
+  // was built, the summaries, and what the editor shows of the stages that
+  // were replaced or restored.
+  void TakeBatchResults();
+  // The confirmation with the counts, for an edit of the editor and for the
+  // edited shaders of a folder alike. Its Apply starts the replacing.
+  void RenderBatchConfirmation();
+
+  // Shows a report, and what else there is to say of it, in the window that
+  // RenderReport displays.
+  void OpenReport(const char* title, const std::string& text, std::string note);
+  void RenderReport();
 
   void PipelineToggleButton(const std::string& label,
                             const std::string& hint,
@@ -272,6 +372,17 @@ private:
 
   std::vector<PipelineRow> m_Pipelines;
   std::unordered_map<rtsr::RTSR_ID, size_t> m_RowByPipelineId;
+  // Which pipelines bind which shader, and what each pipeline binds, by which
+  // it is taken out again. Kept from the pipeline events, so that neither the
+  // filter nor the editor reads the store or walks the list for it while a
+  // frame is drawn.
+  std::map<ShaderUse, std::set<rtsr::RTSR_ID>> m_PipelinesByShader;
+  std::unordered_map<rtsr::RTSR_ID, std::vector<ShaderUse>> m_ShaderUses;
+  // The pipelines that run a replacement, with what each stage runs: a copy
+  // of what the replacement service holds, taken again once something has
+  // happened that can change it and not for every frame.
+  RtsrReplacementService::ReplacedStageMap m_Replaced;
+  bool m_ReplacedDirty{true};
   // Indices into m_Pipelines that pass the filter, rebuilt only when the filter
   // or the rows change.
   std::vector<size_t> m_VisibleRows;
@@ -345,10 +456,27 @@ private:
   // belongs to the run it was started in, not to one that began since.
   uint64_t m_Run{};
   uint64_t m_ImportApplyRun{};
-  gits::ImGuiHelper::TextEditorWidget m_ImportReport;
+  // Whether the import's Apply is for every pipeline of the run that uses an
+  // edited shader, rather than for the bindings the export lists. Kept for
+  // the life of the panel.
+  bool m_ImportEveryPipeline{false};
   // A check is not stopped by ClearSession either: it needs no run. An Apply
   // ends by itself with the run it replaces in.
   RtsrShaderImportJob m_ImportJob;
+
+  BatchState m_Batch;
+  // Set while the confirmation is asked, and what makes it open.
+  std::optional<BatchConfirmation> m_Confirmation;
+  bool m_OpenConfirmation{false};
+  // Its steps end by themselves with the run they work in.
+  RtsrShaderBatchJob m_BatchJob;
+
+  // The report on screen, of an import or of a batch: its text, the title of
+  // its window, and what is said above the text. The last makes it open.
+  gits::ImGuiHelper::TextEditorWidget m_Report;
+  std::string m_ReportTitle;
+  std::string m_ReportNote;
+  bool m_OpenReport{false};
 
   std::map<rtsr::RTSR_PIPELINE_TYPE, bool> m_PipelineTypeFilters = {
       {rtsr::RTSR_PIPELINE_TYPE::RTSR_PIPELINE_TYPE_COMPUTE, true},

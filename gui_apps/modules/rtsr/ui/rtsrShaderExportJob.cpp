@@ -226,6 +226,9 @@ edited in it, in a live run of the same application.
   `contentHash`, and refuses the folder when the manifest is not one that an export wrote.
 - An edited shader replaces the original in the pipelines its row lists in `boundAt`, where the
   run has them with the state and the bindings the manifest gives.
+- With *Apply to every pipeline that uses an edited shader* ticked, it replaces the original in
+  every pipeline of the run that binds it at a stage `boundAt` lists it for, whether this export
+  lists that pipeline or not.
 - The import writes `import-report.md` into this folder. It names every shader that could not
   be built, with what the compiler or the assembler said, and every binding that was not
   applied, with the reason.
@@ -241,18 +244,6 @@ constexpr const char* NO_DXBC_SOURCE = "Source cannot be reconstructed from DXBC
 std::string OriginalTooLarge() {
   return "The source is larger than " + std::to_string(MAX_SHADER_TEXT_BYTES / (1024u * 1024u)) +
          " MB, the largest text an import reads.";
-}
-
-std::string TimeText(std::time_t time, const char* format, bool utc) {
-  std::tm parts{};
-  if (utc) {
-    gmtime_s(&parts, &time);
-  } else {
-    localtime_s(&parts, &time);
-  }
-  char text[32]{};
-  std::strftime(text, sizeof(text), format, &parts);
-  return text;
 }
 
 std::string FileNameText(std::string text) {

@@ -20,6 +20,8 @@
 namespace gits::gui {
 namespace {
 
+constexpr const char* PIPELINE_RECREATED = "The pipeline was released or recreated.";
+
 void PublishReplacementUpdate() {
   RtsrEvent event;
   event.EventType = RtsrEvent::Type::ReplacementUpdated;
@@ -119,6 +121,18 @@ RtsrReplacementService::OperationId RtsrReplacementService::Replace(ReplaceReque
                m_Store.SnapshotForReplacement(pipelineId), generation);
 }
 
+RtsrReplacementService::OperationId RtsrReplacementService::RestoreStage(
+    RestoreStageRequest request) {
+  const auto pipelineId = request.PipelineId;
+  const auto stage = request.Stage;
+  const uint64_t generation = request.Generation;
+  Work work;
+  work.Kind = OperationKind::RestoreStage;
+  work.Restore = std::move(request);
+  return Queue(std::move(work), pipelineId, stage, m_Store.SnapshotForReplacement(pipelineId),
+               generation);
+}
+
 RtsrReplacementService::OperationId RtsrReplacementService::ResetPipeline(
     rtsr::RTSR_ID pipelineId) {
   Work work;
@@ -167,6 +181,26 @@ std::set<rtsr::RTSR_ID> RtsrReplacementService::ReplacedPipelines() const {
   return pipelines;
 }
 
+RtsrReplacementService::ReplacedStageMap RtsrReplacementService::ReplacedStages() const {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  ReplacedStageMap pipelines;
+  for (const auto& [pipelineId, overlays] : m_Overlays) {
+    if (overlays.empty()) {
+      continue;
+    }
+    StageHashes& stages = pipelines[pipelineId];
+    for (const auto& [stage, replacement] : overlays) {
+      stages.emplace(stage, replacement.BytecodeHash);
+    }
+  }
+  return pipelines;
+}
+
+size_t RtsrReplacementService::SupersededReplacements() const {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  return m_Superseded;
+}
+
 bool RtsrReplacementService::HasActiveReplacement(rtsr::RTSR_ID pipelineId) const {
   std::lock_guard<std::mutex> lock(m_Mutex);
   const auto pipeline = m_Overlays.find(pipelineId);
@@ -201,6 +235,13 @@ bool RtsrReplacementService::HasPendingOperation(rtsr::RTSR_ID pipelineId) const
   });
 }
 
+bool RtsrReplacementService::HasPendingOperations() const {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  return std::any_of(m_Results.begin(), m_Results.end(), [](const auto& entry) {
+    return entry.second.State == OperationState::Pending;
+  });
+}
+
 void RtsrReplacementService::Clear() {
   {
     std::lock_guard<std::mutex> lock(m_Mutex);
@@ -209,6 +250,7 @@ void RtsrReplacementService::Clear() {
     m_Results.clear();
     m_Overlays.clear();
     m_PipelineGenerations.clear();
+    m_Superseded = 0;
   }
   m_Finished.notify_all();
 }
@@ -218,14 +260,22 @@ void RtsrReplacementService::ForgetPipeline(rtsr::RTSR_ID pipelineId) {
   {
     std::lock_guard<std::mutex> lock(m_Mutex);
     ++m_PipelineGenerations[pipelineId];
-    m_Overlays.erase(pipelineId);
+    const auto overlays = m_Overlays.find(pipelineId);
+    if (overlays != m_Overlays.end()) {
+      // The client may keep the replacement of a pipeline that has gone for as
+      // long as something could still use it.
+      if (!overlays->second.empty()) {
+        ++m_Superseded;
+      }
+      m_Overlays.erase(overlays);
+    }
     std::erase_if(m_Queue, [pipelineId](const Work& work) {
       return work.Snapshot.Pipeline.Id == pipelineId;
     });
     for (auto& entry : m_Results) {
       if (entry.second.PipelineId == pipelineId && entry.second.State == OperationState::Pending) {
         entry.second.State = OperationState::Failed;
-        entry.second.Diagnostic = "The pipeline was released or recreated.";
+        entry.second.Diagnostic = PIPELINE_RECREATED;
         changed = true;
       }
     }
@@ -317,10 +367,8 @@ std::optional<rtsr::RTSR_UPDATE_PIPELINES_REQUEST> RtsrReplacementService::Build
   return request;
 }
 
-void RtsrReplacementService::Finish(const Work& work,
-                                    OperationState state,
-                                    std::string diagnostic,
-                                    Detail detail) {
+void RtsrReplacementService::Finish(
+    const Work& work, OperationState state, std::string diagnostic, Detail detail, bool rebuilt) {
   {
     std::lock_guard<std::mutex> lock(m_Mutex);
     const auto pipeline = m_PipelineGenerations.find(work.Snapshot.Pipeline.Id);
@@ -338,9 +386,24 @@ void RtsrReplacementService::Finish(const Work& work,
     result->second.Diagnostic = std::move(diagnostic);
     result->second.Refused = detail == Detail::Refused;
     result->second.Unchanged = detail == Detail::Unchanged;
+    result->second.Rebuilt = rebuilt;
   }
   m_Finished.notify_all();
   PublishReplacementUpdate();
+}
+
+rtsr::ShaderCompileResult RtsrReplacementService::Build(
+    const ApplyRequest& request,
+    const rtsr::SessionStore::ShaderBlob& original,
+    rtsr::RTSR_API api) {
+  rtsr::ShaderCompileInput input;
+  input.Stage = request.Stage;
+  input.D3DShaderVersion = request.D3DShaderVersion;
+  input.EntrypointName = request.EntrypointName;
+  input.OriginalEntrypointName = original.EntrypointName;
+  input.Source = request.Source;
+  input.TargetApi = api;
+  return rtsr::BuildReplacement(input, request.Assembly, original, request.PlayerPath);
 }
 
 void RtsrReplacementService::ApplyShader(Work work) {
@@ -360,15 +423,8 @@ void RtsrReplacementService::ApplyShader(Work work) {
     return;
   }
 
-  rtsr::ShaderCompileInput input;
-  input.Stage = work.Apply.Stage;
-  input.D3DShaderVersion = work.Apply.D3DShaderVersion;
-  input.EntrypointName = work.Apply.EntrypointName;
-  input.OriginalEntrypointName = original->Shader.EntrypointName;
-  input.Source = work.Apply.Source;
-  input.TargetApi = work.Snapshot.Session.UsedApi;
   rtsr::ShaderCompileResult compiled =
-      rtsr::BuildReplacement(input, work.Apply.Assembly, original->Shader, work.Apply.PlayerPath);
+      Build(work.Apply, original->Shader, work.Snapshot.Session.UsedApi);
   if (!compiled) {
     Finish(work, OperationState::Failed, std::move(compiled.Diagnostic));
     return;
@@ -395,6 +451,10 @@ void RtsrReplacementService::ApplyShader(Work work) {
 
 void RtsrReplacementService::ReplaceStages(Work work) {
   const rtsr::PipelineRecord& pipeline = work.Snapshot.Pipeline;
+  if (pipeline.Incarnation != work.Replace.Incarnation) {
+    Finish(work, OperationState::Failed, PIPELINE_RECREATED);
+    return;
+  }
   if (pipeline.Type != work.Replace.Type || pipeline.StateHash != work.Replace.StateHash) {
     Finish(work, OperationState::Failed,
            "The pipeline is not the one the replacement was built for.");
@@ -443,25 +503,77 @@ void RtsrReplacementService::ReplaceStages(Work work) {
   Install(work, std::move(replacements), {}, true);
 }
 
+void RtsrReplacementService::RestoreOneStage(Work work) {
+  const RestoreStageRequest& request = work.Restore;
+  if (work.Snapshot.Pipeline.Incarnation != request.Incarnation) {
+    Finish(work, OperationState::Failed, PIPELINE_RECREATED);
+    return;
+  }
+  const bool bound = std::any_of(
+      work.Snapshot.Shaders.begin(), work.Snapshot.Shaders.end(), [&request](const auto& shader) {
+        return shader.Stage == request.Stage && shader.BytecodeHash == request.OriginalShaderHash &&
+               shader.Shader.EntrypointName == request.OriginalEntrypointName;
+      });
+  if (!bound) {
+    Finish(work, OperationState::Failed,
+           "The shader to restore is no longer bound by this pipeline.");
+    return;
+  }
+
+  std::optional<StageOverlays> overlays = CurrentOverlays(work);
+  if (!overlays.has_value()) {
+    return;
+  }
+  if (overlays->erase(request.Stage) == 0) {
+    if (!WorkIsCurrent(work) || !SnapshotIsCurrent(work.Snapshot)) {
+      Finish(work, OperationState::Failed, "The selected pipeline is no longer available.");
+      return;
+    }
+    // The stage runs the shader the application gave it, and the pipeline is
+    // still that one.
+    Finish(work, OperationState::Succeeded, {}, Detail::Unchanged);
+    return;
+  }
+
+  // A replacement is one pipeline for all stages. Without another replaced
+  // stage the original pipeline is what is wanted. With one, the client has to
+  // build the pipeline again with what remains.
+  if (overlays->empty()) {
+    SendReset(work);
+    return;
+  }
+  const rtsr::PipelineRecord& pipeline = work.Snapshot.Pipeline;
+  if (!pipeline.ReplacementEligible) {
+    std::string diagnostic = "The pipeline takes no replacement any more, so it cannot be built "
+                             "again with the replacements of its other stages.";
+    AppendDiagnostic(diagnostic, pipeline.ReplacementDiagnostic);
+    Finish(work, OperationState::Failed, std::move(diagnostic));
+    return;
+  }
+  SendUpdate(work, std::move(*overlays), {}, true);
+}
+
+std::optional<RtsrReplacementService::StageOverlays> RtsrReplacementService::CurrentOverlays(
+    const Work& work) const {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  const auto generation = m_PipelineGenerations.find(work.Snapshot.Pipeline.Id);
+  if (m_Stopping || work.ServiceGeneration != m_Generation ||
+      generation == m_PipelineGenerations.end() || generation->second != work.PipelineGeneration) {
+    return std::nullopt;
+  }
+  const auto pipeline = m_Overlays.find(work.Snapshot.Pipeline.Id);
+  return pipeline == m_Overlays.end() ? StageOverlays{} : pipeline->second;
+}
+
 void RtsrReplacementService::Install(const Work& work,
                                      StageOverlays replacements,
                                      std::string diagnostic,
                                      bool skipInstalled) {
-  const rtsr::RTSR_ID pipelineId = work.Snapshot.Pipeline.Id;
-  StageOverlays overlays;
-  {
-    std::lock_guard<std::mutex> lock(m_Mutex);
-    const auto generation = m_PipelineGenerations.find(pipelineId);
-    if (m_Stopping || work.ServiceGeneration != m_Generation ||
-        generation == m_PipelineGenerations.end() ||
-        generation->second != work.PipelineGeneration) {
-      return;
-    }
-    const auto pipeline = m_Overlays.find(pipelineId);
-    if (pipeline != m_Overlays.end()) {
-      overlays = pipeline->second;
-    }
+  std::optional<StageOverlays> current = CurrentOverlays(work);
+  if (!current.has_value()) {
+    return;
   }
+  StageOverlays& overlays = *current;
 
   const bool installed =
       skipInstalled &&
@@ -476,13 +588,9 @@ void RtsrReplacementService::Install(const Work& work,
     overlays[stage] = std::move(replacement);
   }
 
-  std::optional<rtsr::RTSR_UPDATE_PIPELINES_REQUEST> request;
   if (!installed) {
-    request = BuildUpdateRequest(work, overlays, diagnostic);
-    if (!request.has_value()) {
-      Finish(work, OperationState::Failed, std::move(diagnostic));
-      return;
-    }
+    SendUpdate(work, std::move(overlays), std::move(diagnostic), false);
+    return;
   }
   if (!WorkIsCurrent(work) || !SnapshotIsCurrent(work.Snapshot)) {
     Finish(work, OperationState::Failed, "The RTSR session changed before the update was sent.");
@@ -490,8 +598,22 @@ void RtsrReplacementService::Install(const Work& work,
   }
   // The client has already rebuilt the pipeline with these, and the pipeline
   // is still that one.
-  if (installed) {
-    Finish(work, OperationState::Succeeded, std::move(diagnostic), Detail::Unchanged);
+  Finish(work, OperationState::Succeeded, std::move(diagnostic), Detail::Unchanged);
+}
+
+void RtsrReplacementService::SendUpdate(const Work& work,
+                                        StageOverlays overlays,
+                                        std::string diagnostic,
+                                        bool rebuilt) {
+  const rtsr::RTSR_ID pipelineId = work.Snapshot.Pipeline.Id;
+  const std::optional<rtsr::RTSR_UPDATE_PIPELINES_REQUEST> request =
+      BuildUpdateRequest(work, overlays, diagnostic);
+  if (!request.has_value()) {
+    Finish(work, OperationState::Failed, std::move(diagnostic));
+    return;
+  }
+  if (!WorkIsCurrent(work) || !SnapshotIsCurrent(work.Snapshot)) {
+    Finish(work, OperationState::Failed, "The RTSR session changed before the update was sent.");
     return;
   }
 
@@ -499,7 +621,7 @@ void RtsrReplacementService::Install(const Work& work,
   if (!result) {
     AppendDiagnostic(diagnostic, result.Diagnostic);
     Finish(work, OperationState::Failed, std::move(diagnostic),
-           result.Refused ? Detail::Refused : Detail::None);
+           result.Refused ? Detail::Refused : Detail::None, rebuilt);
     return;
   }
   if (!WorkIsCurrent(work) || !SnapshotIsCurrent(work.Snapshot)) {
@@ -516,12 +638,17 @@ void RtsrReplacementService::Install(const Work& work,
         generation->second != work.PipelineGeneration) {
       return;
     }
-    m_Overlays[pipelineId] = std::move(overlays);
+    StageOverlays& installed = m_Overlays[pipelineId];
+    // The client has put aside the replacement the pipeline ran until now.
+    if (!installed.empty()) {
+      ++m_Superseded;
+    }
+    installed = std::move(overlays);
   }
-  Finish(work, OperationState::Succeeded, std::move(diagnostic));
+  Finish(work, OperationState::Succeeded, std::move(diagnostic), Detail::None, rebuilt);
 }
 
-void RtsrReplacementService::Reset(Work work) {
+void RtsrReplacementService::SendReset(const Work& work) {
   if (!WorkIsCurrent(work) || !SnapshotIsCurrent(work.Snapshot)) {
     Finish(work, OperationState::Failed, "The selected pipeline is no longer available.");
     return;
@@ -531,7 +658,8 @@ void RtsrReplacementService::Reset(Work work) {
       {{work.Snapshot.Pipeline.Id, work.Snapshot.Pipeline.Incarnation}}};
   const rtsr::ServerRequestResult result = m_Server.ResetPipelines(request);
   if (!result) {
-    Finish(work, OperationState::Failed, result.Diagnostic);
+    Finish(work, OperationState::Failed, result.Diagnostic,
+           result.Refused ? Detail::Refused : Detail::None);
     return;
   }
   if (!WorkIsCurrent(work) || !SnapshotIsCurrent(work.Snapshot)) {
@@ -548,7 +676,14 @@ void RtsrReplacementService::Reset(Work work) {
         generation->second != work.PipelineGeneration) {
       return;
     }
-    m_Overlays.erase(work.Snapshot.Pipeline.Id);
+    const auto overlays = m_Overlays.find(work.Snapshot.Pipeline.Id);
+    if (overlays != m_Overlays.end()) {
+      // The client has put the replacement aside, and may keep it for a while.
+      if (!overlays->second.empty()) {
+        ++m_Superseded;
+      }
+      m_Overlays.erase(overlays);
+    }
   }
   Finish(work, OperationState::Succeeded, {});
 }
@@ -573,8 +708,11 @@ void RtsrReplacementService::Run() {
     case OperationKind::Replace:
       ReplaceStages(std::move(work));
       break;
+    case OperationKind::RestoreStage:
+      RestoreOneStage(std::move(work));
+      break;
     case OperationKind::ResetPipeline:
-      Reset(std::move(work));
+      SendReset(work);
       break;
     }
   }

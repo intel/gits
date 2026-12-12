@@ -20,9 +20,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
+#include <initializer_list>
 #include <iterator>
 #include <span>
 #include <sstream>
@@ -141,6 +144,54 @@ SourceView ViewOf(ShaderForm form) {
   }
 }
 
+// A shader as a summary names it: the hash and the entry point as the panel
+// shows them, and the stage.
+std::string ShaderSubject(const rtsr::ShaderSummary& shader) {
+  return HashText(shader.BytecodeHash) + " (" + shader.EntrypointName + "), " +
+         StageText(shader.Stage);
+}
+
+// A count as the label words it, after a space. Empty for zero.
+std::string CountText(const char* label, size_t count) {
+  if (count == 0) {
+    return {};
+  }
+  char text[160];
+  std::snprintf(text, sizeof(text), label, count);
+  return std::string(" ") + text;
+}
+
+// The counts above zero as one sentence after a space: what introduces them,
+// then each as its label words it. Empty when all are zero.
+std::string CountsText(const char* introduction,
+                       std::initializer_list<std::pair<const char*, size_t>> counts) {
+  std::string listed;
+  for (const auto& [label, count] : counts) {
+    if (count != 0) {
+      listed += listed.empty() ? "" : ",";
+      listed += CountText(label, count);
+    }
+  }
+  return listed.empty() ? listed : std::string(" ") + introduction + listed + ".";
+}
+
+// The pipelines of an apply to many as a summary counts them: those that were
+// replaced and those that ran the edit already, then what left a pipeline as
+// it was, as far as it happened.
+std::string OutcomeSummary(size_t replaced,
+                           size_t alreadyApplied,
+                           size_t refused,
+                           size_t gone,
+                           size_t leftOut,
+                           size_t notReached) {
+  char counts[160];
+  std::snprintf(counts, sizeof(counts), LB::IMPORT_APPLY_SUMMARY, replaced, alreadyApplied);
+  return counts + CountsText(LB::IMPORT_NOT_REPLACED, {{LB::IMPORT_COUNT_REFUSED, refused},
+                                                       {LB::IMPORT_COUNT_GONE, gone},
+                                                       {LB::IMPORT_COUNT_LEFT_OUT, leftOut},
+                                                       {LB::IMPORT_COUNT_NOT_REACHED, notReached}});
+}
+
 } // namespace
 
 RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
@@ -151,8 +202,9 @@ RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
       m_SourceViewer("RTSRSourceViewer"),
       m_Log("RTSRLog"),
       m_SourceCache(m_Store),
-      m_ImportReport("RTSRImportReport"),
-      m_ImportJob(m_Store, module.Replacements()) {
+      m_ImportJob(m_Store, module.Replacements()),
+      m_BatchJob(m_Store, module.Replacements()),
+      m_Report("RTSRReport") {
   m_YamlTreeViewer.SetTextEditor(&m_PipelineViewer.GetEditor());
   m_PipelineViewer.GetEditor().SetShowWhitespaces(false);
   m_PipelineViewer.GetEditor().SetTabSize(4);
@@ -167,10 +219,10 @@ RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
   m_Log.SetConfig(logConfig);
   m_ExportOptions.Stages.fill(true);
 
-  m_ImportReport.SetConfig(gits::ImGuiHelper::TextEditorWidget::CONFIG_NO_TOOLBAR);
-  m_ImportReport.GetEditor().SetColorizerEnable(false);
-  m_ImportReport.GetEditor().SetShowWhitespaces(false);
-  m_ImportReport.GetEditor().SetReadOnly(true);
+  m_Report.SetConfig(gits::ImGuiHelper::TextEditorWidget::CONFIG_NO_TOOLBAR);
+  m_Report.GetEditor().SetColorizerEnable(false);
+  m_Report.GetEditor().SetShowWhitespaces(false);
+  m_Report.GetEditor().SetReadOnly(true);
 
   OnThemeChanged();
 }
@@ -178,7 +230,7 @@ RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
 void RtsrShaderPanel::OnThemeChanged() {
   m_PipelineViewer.UpdatePalette();
   m_SourceViewer.UpdatePalette();
-  m_ImportReport.UpdatePalette();
+  m_Report.UpdatePalette();
   //m_Log.UpdatePalette();
 }
 
@@ -201,8 +253,10 @@ void RtsrShaderPanel::OnRtsrEvent(const RtsrEvent& event) {
     break;
 
   case RtsrEvent::Type::ReplacementUpdated:
-    // Notification only; the visible stage reads its operation from the
-    // replacement service.
+    // The visible stage reads its operation from the replacement service. The
+    // pipelines that run a replacement are read again before they are next
+    // drawn.
+    m_ReplacedDirty = true;
     break;
 
   case RtsrEvent::Type::SessionClosed:
@@ -214,6 +268,8 @@ void RtsrShaderPanel::OnRtsrEvent(const RtsrEvent& event) {
     }
     m_ResetOperations.clear();
     m_PipelineNotices.clear();
+    // No pipeline runs a replacement any more.
+    m_ReplacedDirty = true;
     break;
 
   case RtsrEvent::Type::PipelineCreated:
@@ -277,7 +333,50 @@ void RtsrShaderPanel::AddOrUpdateRow(const RtsrEvent& event) {
     m_Pipelines.push_back(
         PipelineRow{event.PipelineId, event.PipelineType, event.StageCount, std::string{}});
   }
+  IndexPipeline(event.PipelineId);
+  // A pipeline that is reported again has lost its replacement.
+  m_ReplacedDirty = true;
   m_VisibleRowsDirty = true;
+}
+
+void RtsrShaderPanel::IndexPipeline(rtsr::RTSR_ID id) {
+  UnindexPipeline(id);
+  // One read of the pipeline's bindings for each pipeline that is reported.
+  // It copies neither bytecode nor state. A pipeline that has gone again
+  // since the event binds nothing, and its release follows.
+  std::vector<ShaderUse> uses;
+  for (const rtsr::ShaderSummary& shader : m_Store.PipelineShaders(id)) {
+    ShaderUse use{shader.BytecodeHash, shader.EntrypointName, shader.Stage};
+    m_PipelinesByShader[use].insert(id);
+    uses.push_back(std::move(use));
+  }
+  if (!uses.empty()) {
+    m_ShaderUses.emplace(id, std::move(uses));
+  }
+}
+
+void RtsrShaderPanel::UnindexPipeline(rtsr::RTSR_ID id) {
+  const auto uses = m_ShaderUses.find(id);
+  if (uses == m_ShaderUses.end()) {
+    return;
+  }
+  for (const ShaderUse& use : uses->second) {
+    const auto pipelines = m_PipelinesByShader.find(use);
+    if (pipelines != m_PipelinesByShader.end()) {
+      pipelines->second.erase(id);
+      if (pipelines->second.empty()) {
+        m_PipelinesByShader.erase(pipelines);
+      }
+    }
+  }
+  m_ShaderUses.erase(uses);
+}
+
+const std::set<rtsr::RTSR_ID>* RtsrShaderPanel::PipelinesUsing(
+    const rtsr::ShaderSummary& shader) const {
+  const auto pipelines =
+      m_PipelinesByShader.find(ShaderUse{shader.BytecodeHash, shader.EntrypointName, shader.Stage});
+  return pipelines == m_PipelinesByShader.end() ? nullptr : &pipelines->second;
 }
 
 void RtsrShaderPanel::RemoveRow(rtsr::RTSR_ID id) {
@@ -298,6 +397,8 @@ void RtsrShaderPanel::RemoveRow(rtsr::RTSR_ID id) {
     }
   }
 
+  UnindexPipeline(id);
+  m_ReplacedDirty = true;
   m_VisibleRowsDirty = true;
   ClearPipelineDrafts(id);
   if (m_Selected == id) {
@@ -330,6 +431,9 @@ void RtsrShaderPanel::ClearSession() {
   ++m_Run;
   m_Import.ApplySummary.clear();
   m_Import.Report = m_Import.CheckReport;
+  // An edit that was applied to many pipelines went with the run as well, and
+  // one that waits to be confirmed was built for it.
+  DiscardBatch();
   m_EditorKey.reset();
   m_ResetOperations.clear();
   m_PipelineNotices.clear();
@@ -343,6 +447,10 @@ void RtsrShaderPanel::ClearSession() {
 
   m_Pipelines.clear();
   m_RowByPipelineId.clear();
+  m_PipelinesByShader.clear();
+  m_ShaderUses.clear();
+  m_Replaced.clear();
+  m_ReplacedDirty = true;
   m_VisibleRows.clear();
   m_VisibleRowsDirty = true;
   m_RevealAttemptsLeft = 0;
@@ -361,6 +469,18 @@ void RtsrShaderPanel::CancelExport() {
 void RtsrShaderPanel::DiscardImport() {
   m_ImportJob.Discard();
   m_Import = {};
+  // The confirmation of its Apply is not asked any more.
+  if (m_Confirmation.has_value() && m_Confirmation->Import) {
+    m_Confirmation.reset();
+    m_OpenConfirmation = false;
+  }
+}
+
+void RtsrShaderPanel::DiscardBatch() {
+  m_BatchJob.Discard();
+  m_Batch = {};
+  m_Confirmation.reset();
+  m_OpenConfirmation = false;
 }
 
 void RtsrShaderPanel::RebuildVisibleRows() {
@@ -369,12 +489,32 @@ void RtsrShaderPanel::RebuildVisibleRows() {
   m_VisibleRows.reserve(m_Pipelines.size());
 
   const std::string filter = ToLower(m_Filter);
+  // A filter that can begin a bytecode hash also lists the pipelines that
+  // bind such a shader, at any stage and with any entry point. The lookup is
+  // ordered by the hash first, so the entries of one bytecode follow each
+  // other.
+  std::set<rtsr::RTSR_ID> byShader;
+  if (CanBeginHash(filter)) {
+    std::optional<rtsr::RTSR_HASH> hash;
+    bool matches = false;
+    for (const auto& [use, pipelines] : m_PipelinesByShader) {
+      if (hash != use.Hash) {
+        hash = use.Hash;
+        matches = HashBeginsWith(use.Hash, filter);
+      }
+      if (matches) {
+        byShader.insert(pipelines.begin(), pipelines.end());
+      }
+    }
+  }
+
   for (size_t i = 0; i < m_Pipelines.size(); ++i) {
     if (!m_PipelineTypeFilters[m_Pipelines[i].Type]) {
       continue;
     }
     if (filter.empty() || ToLower(m_Pipelines[i].Name).find(filter) != std::string::npos ||
-        std::to_string(m_Pipelines[i].Id).find(filter) != std::string::npos) {
+        std::to_string(m_Pipelines[i].Id).find(filter) != std::string::npos ||
+        byShader.contains(m_Pipelines[i].Id)) {
       m_VisibleRows.push_back(i);
     }
   }
@@ -519,6 +659,7 @@ void RtsrShaderPanel::RenderPipelineList() {
     m_VisibleRowsDirty = true;
   }
   ImGui::PopItemWidth();
+  ImGuiHelper::AddTooltip(LB::FILTER_TOOLTIP);
 
   ImGui::SameLine();
   PipelineToggleButton(RtsrLabels::PIPELINES_FILTER_CMP, RtsrLabels::PIPELINES_FILTER_CMP_HINT,
@@ -548,6 +689,17 @@ void RtsrShaderPanel::RenderPipelineList() {
   RenderExportModal();
   RenderExportProgress();
   RenderImport();
+  RenderBatch();
+  // Both are opened from the rows above, and belong to neither.
+  RenderBatchConfirmation();
+  RenderReport();
+
+  // The rows mark the pipelines that run a replacement, which the replacement
+  // service is asked for again only after something that can change them.
+  if (m_ReplacedDirty) {
+    m_ReplacedDirty = false;
+    m_Replaced = m_Module.Replacements().ReplacedStages();
+  }
 
   constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
@@ -611,6 +763,11 @@ void RtsrShaderPanel::RenderPipelineList() {
         if (ImGui::IsItemVisible()) {
           m_RevealAttemptsLeft = 0;
         }
+      }
+      if (m_Replaced.contains(row.Id)) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImGuiHelper::Colors::SUCCESS, "%s", LB::PIPELINE_REPLACED);
+        ImGuiHelper::AddTooltip(LB::PIPELINE_REPLACED_HINT);
       }
 
       ImGui::TableNextColumn();
@@ -863,20 +1020,37 @@ void RtsrShaderPanel::RenderImport() {
 
   TakeImportResults();
   if (!m_Import.Folder.empty()) {
+    using Scope = RtsrShaderImportJob::Scope;
     const bool live = m_State == SessionState::Open;
+    // An edit of the editor that is applied to many pipelines, or waits to be
+    // confirmed, has the replacing to itself.
+    const bool batchBusy = m_BatchJob.IsRunning() || m_Confirmation.has_value();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!live || m_Import.Ready == 0);
+    ImGui::BeginDisabled(!live || m_Import.Ready == 0 || batchBusy);
     if (ImGui::Button(LB::IMPORT_APPLY)) {
-      m_Import.ApplySummary.clear();
-      m_ImportApplyRun = m_Run;
-      m_ImportJob.Apply();
+      // Every pipeline of the run is confirmed first, with the counts. Without
+      // them, which is when the run is not one to apply to, Apply says why.
+      const auto preview = m_ImportEveryPipeline ? m_ImportJob.Preview() : std::nullopt;
+      if (preview.has_value()) {
+        m_Confirmation =
+            BatchConfirmation{true,
+                              std::string(LB::BATCH_CONFIRM_IMPORT) + " " +
+                                  PathText(m_Import.Folder) + ": " + std::to_string(m_Import.Ready),
+                              *preview,
+                              {}};
+        m_OpenConfirmation = true;
+      } else {
+        StartImportApply(m_ImportEveryPipeline ? Scope::Run : Scope::Manifest);
+      }
     }
     ImGui::EndDisabled();
     // A disabled item reports hovering only when asked to.
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip("%s", m_Import.Ready == 0 ? LB::IMPORT_APPLY_NOTHING
-                              : !live             ? LB::IMPORT_APPLY_NO_RUN
-                                                  : LB::IMPORT_APPLY_HINT);
+      ImGui::SetTooltip("%s", m_Import.Ready == 0     ? LB::IMPORT_APPLY_NOTHING
+                              : !live                 ? LB::IMPORT_APPLY_NO_RUN
+                              : batchBusy             ? LB::IMPORT_APPLY_BUSY
+                              : m_ImportEveryPipeline ? LB::IMPORT_APPLY_RUN_HINT
+                                                      : LB::IMPORT_APPLY_HINT);
     }
 
     ImGui::SameLine();
@@ -888,8 +1062,9 @@ void RtsrShaderPanel::RenderImport() {
     ImGui::SameLine();
     ImGui::BeginDisabled(m_Import.Report.empty());
     if (ImGui::Button(LB::IMPORT_DETAILS)) {
-      m_ImportReport.SetText(m_Import.Report);
-      ImGui::OpenPopup(LB::IMPORT_REPORT_TITLE);
+      char note[128];
+      std::snprintf(note, sizeof(note), LB::IMPORT_REPORT_NOTE, RtsrShaderImportJob::REPORT_FILE);
+      OpenReport(LB::IMPORT_REPORT_TITLE, m_Import.Report, note);
     }
     ImGui::EndDisabled();
     ImGuiHelper::AddTooltip(LB::IMPORT_DETAILS_HINT);
@@ -899,8 +1074,11 @@ void RtsrShaderPanel::RenderImport() {
       DiscardImport();
     }
     ImGuiHelper::AddTooltip(LB::IMPORT_DISCARD_HINT);
+
+    // On a line of its own: the list pane is narrow.
+    ImGui::Checkbox(LB::IMPORT_SCOPE_RUN, &m_ImportEveryPipeline);
+    ImGuiHelper::AddTooltip(LB::IMPORT_SCOPE_RUN_HINT);
   }
-  RenderImportReport();
 
   for (const std::string* text :
        {&m_Import.Notice, &m_Import.CheckSummary, &m_Import.ApplySummary}) {
@@ -967,6 +1145,12 @@ void RtsrShaderPanel::StartImportCheck(std::filesystem::path folder) {
   m_Import.Folder = std::move(folder);
 }
 
+void RtsrShaderPanel::StartImportApply(RtsrShaderImportJob::Scope scope) {
+  m_Import.ApplySummary.clear();
+  m_ImportApplyRun = m_Run;
+  m_ImportJob.Apply(scope);
+}
+
 void RtsrShaderPanel::TakeImportResults() {
   if (auto check = m_ImportJob.TakeCheckResult()) {
     std::string& summary = m_Import.CheckSummary;
@@ -1016,40 +1200,30 @@ void RtsrShaderPanel::TakeImportResults() {
     summary = LB::IMPORT_APPLIED;
   }
   // Nothing to count when the run was not one to apply to.
-  if (apply->Replaced + apply->AlreadyApplied + notReplaced + apply->Unmatched != 0) {
-    char counts[160];
-    std::snprintf(counts, sizeof(counts), LB::IMPORT_APPLY_SUMMARY, apply->Replaced,
-                  apply->AlreadyApplied);
-    summary += " ";
-    summary += counts;
-
-    // What left a pipeline as it was, as far as it happened.
-    const std::pair<const char*, size_t> outcomes[] = {
-        {LB::IMPORT_COUNT_REFUSED, apply->Refused},
-        {LB::IMPORT_COUNT_GONE, apply->Gone},
-        {LB::IMPORT_COUNT_LEFT_OUT, apply->LeftOut},
-        {LB::IMPORT_COUNT_NOT_REACHED, apply->NotReached}};
-    std::string left;
-    for (const auto& [label, count] : outcomes) {
-      if (count != 0) {
-        std::snprintf(counts, sizeof(counts), label, count);
-        left += left.empty() ? " " : ", ";
-        left += counts;
-      }
-    }
-    if (!left.empty()) {
-      summary += " ";
-      summary += LB::IMPORT_NOT_REPLACED;
-      summary += left + ".";
-    }
-    if (apply->Unmatched != 0) {
-      std::snprintf(counts, sizeof(counts), LB::IMPORT_COUNT_UNMATCHED, apply->Unmatched);
-      summary += " ";
-      summary += counts;
-    }
+  if (apply->Replaced + apply->AlreadyApplied + notReplaced + apply->Unmatched +
+          apply->NotReplaceable !=
+      0) {
+    summary += " " + OutcomeSummary(apply->Replaced, apply->AlreadyApplied, apply->Refused,
+                                    apply->Gone, apply->LeftOut, apply->NotReached);
+    summary += CountText(LB::IMPORT_COUNT_UNMATCHED, apply->Unmatched);
+    summary += CountText(LB::BATCH_COUNT_NOT_REPLACEABLE, apply->NotReplaceable);
   }
   if (!apply->Error.empty()) {
     summary += " " + apply->Error;
+  }
+  // When every pipeline was meant, the time says which frames ran a mix of
+  // the shaders of before and after. An application that keeps every
+  // replacement it has put aside holds that many by now, as far as the module
+  // knows; the Vulkan plugin lets go of them.
+  if (apply->ApplyScope == RtsrShaderImportJob::Scope::Run) {
+    char ended[64];
+    std::snprintf(ended, sizeof(ended), LB::IMPORT_ENDED,
+                  TimeText(apply->Ended, "%H:%M:%S", false).c_str());
+    summary += " ";
+    summary += ended;
+    if (!IsVulkan(m_UsedApi)) {
+      summary += CountText(LB::BATCH_SUPERSEDED, m_Module.Replacements().SupersededReplacements());
+    }
   }
   if (!apply->ReportWritten) {
     summary += " ";
@@ -1063,50 +1237,432 @@ void RtsrShaderPanel::TakeImportResults() {
   const auto notice = std::make_shared<const std::string>(std::string(LB::IMPORT_DRAFT_NOTICE) +
                                                           " " + PathText(m_Import.Folder));
   for (RtsrShaderImportJob::AppliedStage& stage : apply->Applied) {
-    // A pipeline that has gone since has no row, and no draft either.
-    if (m_RowByPipelineId.find(stage.Pipeline) == m_RowByPipelineId.end()) {
-      continue;
-    }
-    // Apply reports when all its pipelines are done. A stage that was applied
-    // to by hand, restored, or created anew since its turn no longer runs the
-    // imported text, and what the editor holds of it is newer.
-    if (m_Module.Replacements().ActiveReplacementHash(stage.Pipeline, stage.Stage) !=
-        stage.BytecodeHash) {
-      continue;
-    }
-    const ShaderDraftKey key{stage.Pipeline, stage.Stage, ViewOf(stage.Form)};
-    // What the stage's other view applied, by hand or by an earlier import, is
-    // no longer what runs.
-    UnapplyImportedTexts(key.Pipeline, key.Stage, key.View);
-    for (const SourceView other : {SourceView::Disassembly, SourceView::Reconstructed}) {
-      const auto draft = m_Drafts.find(ShaderDraftKey{key.Pipeline, key.Stage, other});
-      if (other != key.View && draft != m_Drafts.end()) {
-        draft->second.AppliedText.clear();
-        draft->second.Diagnostic.clear();
-      }
-    }
-    m_ImportedTexts[key] = ImportedText{std::move(stage.Text), notice, true};
-    // The original source was picked on the stage before this text came, so
-    // the pick does not hold against it.
-    if (m_OriginalPicked.has_value() && m_OriginalPicked->Pipeline == key.Pipeline &&
-        m_OriginalPicked->Stage == key.Stage) {
-      m_OriginalPicked.reset();
-    }
+    AdoptAppliedText(ShaderDraftKey{stage.Pipeline, stage.Stage, ViewOf(stage.Form)},
+                     stage.BytecodeHash, std::move(stage.Text), notice);
   }
 }
 
-void RtsrShaderPanel::RenderImportReport() {
+void RtsrShaderPanel::AdoptAppliedText(const ShaderDraftKey& key,
+                                       rtsr::RTSR_HASH bytecodeHash,
+                                       std::shared_ptr<const std::string> text,
+                                       const std::shared_ptr<const std::string>& notice) {
+  // A pipeline that has gone since has no row, and no draft either.
+  if (m_RowByPipelineId.find(key.Pipeline) == m_RowByPipelineId.end()) {
+    return;
+  }
+  // What replaced the stage reports when all its pipelines are done. A stage
+  // that was applied to by hand, restored, or created anew since its turn no
+  // longer runs this text, and what the editor holds of it is newer.
+  if (m_Module.Replacements().ActiveReplacementHash(key.Pipeline, key.Stage) != bytecodeHash) {
+    return;
+  }
+  // The stage runs this text, so what has finished on it came before its turn.
+  // It is taken now, in either view: taken when the view is next shown, it
+  // would say that it is what the stage runs.
+  ProcessFinishedResults(key.Pipeline, key.Stage);
+  // What the stage's other view applied, by hand or from elsewhere, is no
+  // longer what runs.
+  UnapplyImportedTexts(key.Pipeline, key.Stage, key.View);
+  for (const SourceView other : {SourceView::Disassembly, SourceView::Reconstructed}) {
+    const auto draft = m_Drafts.find(ShaderDraftKey{key.Pipeline, key.Stage, other});
+    if (other != key.View && draft != m_Drafts.end()) {
+      draft->second.AppliedText.clear();
+      draft->second.Diagnostic.clear();
+    }
+  }
+  m_ImportedTexts[key] = ImportedText{std::move(text), notice, true};
+  // The original source was picked on the stage before this text came, so
+  // the pick does not hold against it.
+  if (m_OriginalPicked.has_value() && m_OriginalPicked->Pipeline == key.Pipeline &&
+      m_OriginalPicked->Stage == key.Stage) {
+    m_OriginalPicked.reset();
+  }
+}
+
+void RtsrShaderPanel::OpenReport(const char* title, const std::string& text, std::string note) {
+  m_Report.SetText(text);
+  m_ReportTitle = title;
+  m_ReportNote = std::move(note);
+  m_OpenReport = true;
+}
+
+void RtsrShaderPanel::RenderReport() {
+  // One window for every report. What follows ### names it, so it stays the
+  // same window whatever its title says.
+  const std::string title = m_ReportTitle + "###RtsrReport";
+  if (m_OpenReport) {
+    m_OpenReport = false;
+    ImGui::OpenPopup(title.c_str());
+  }
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
   ImGui::SetNextWindowSize(ImVec2(viewport->Size.x * 0.6f, viewport->Size.y * 0.7f),
                            ImGuiCond_Appearing);
   // Closed with the button of its title bar.
   bool open = true;
-  if (!ImGui::BeginPopupModal(LB::IMPORT_REPORT_TITLE, &open, ImGuiWindowFlags_NoCollapse)) {
+  if (!ImGui::BeginPopupModal(title.c_str(), &open, ImGuiWindowFlags_NoCollapse)) {
     return;
   }
-  ImGui::Text(LB::IMPORT_REPORT_NOTE, RtsrShaderImportJob::REPORT_FILE);
-  m_ImportReport.Render(ImVec2(0.0f, 0.0f));
+  if (!m_ReportNote.empty()) {
+    ImGui::TextUnformatted(m_ReportNote.c_str());
+  }
+  m_Report.Render(ImVec2(0.0f, 0.0f));
+  ImGui::EndPopup();
+}
+
+void RtsrShaderPanel::RenderBatch() {
+  // Its Cancel has the label of the export's and the import's, which can be
+  // on screen with it.
+  ImGui::PushID("RtsrBatch");
+  if (m_BatchJob.IsRunning()) {
+    using Step = RtsrShaderBatchJob::Step;
+    const Step step = m_BatchJob.CurrentStep();
+    if (step == Step::Prepare) {
+      // A build has no parts to count, and is not stopped: Cancel leaves it
+      // to end by itself and forgets it.
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(LB::BATCH_BUILDING);
+      ImGui::SameLine();
+      if (ImGui::Button(LB::CANCEL)) {
+        DiscardBatch();
+      }
+    } else {
+      const auto counts = m_BatchJob.Progress();
+      char overlay[64];
+      std::snprintf(overlay, sizeof(overlay),
+                    step == Step::Apply ? LB::IMPORT_APPLY_PROGRESS : LB::BATCH_RESTORE_PROGRESS,
+                    counts.Done, counts.Total);
+      const float cancelWidth = ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, LB::CANCEL) +
+                                ImGui::GetStyle().ItemSpacing.x;
+      ImGui::ProgressBar(counts.Total == 0
+                             ? 0.0f
+                             : static_cast<float>(counts.Done) / static_cast<float>(counts.Total),
+                         ImVec2(ImGui::GetContentRegionAvail().x - cancelWidth, 0.0f), overlay);
+      ImGui::SameLine();
+      if (ImGui::Button(LB::CANCEL)) {
+        m_BatchJob.Cancel();
+      }
+    }
+    ImGui::PopID();
+    return;
+  }
+
+  TakeBatchResults();
+  if (!m_Batch.Summary.empty()) {
+    if (!m_Batch.Report.empty()) {
+      if (ImGui::Button(LB::IMPORT_DETAILS)) {
+        OpenReport(LB::BATCH_REPORT_TITLE, m_Batch.Report, {});
+      }
+      ImGuiHelper::AddTooltip(LB::BATCH_DETAILS_HINT);
+      ImGui::SameLine();
+    }
+    ImGui::TextWrapped("%s", m_Batch.Summary.c_str());
+  }
+  ImGui::PopID();
+}
+
+void RtsrShaderPanel::StartBatch(const ShaderDraftKey& key,
+                                 const ShaderDraft& draft,
+                                 const rtsr::ShaderSummary& shader,
+                                 std::string entrypointName,
+                                 bool assembly) {
+  m_Batch = {};
+  m_Batch.Stage = shader.Stage;
+  m_Batch.Subject = ShaderSubject(shader);
+  m_Batch.Draft = key;
+  m_Batch.Base = draft.Base;
+  // The text as it is now. The editor can take more input while it is built
+  // and applied.
+  m_Batch.Text = std::make_shared<const std::string>(draft.Text);
+  m_Batch.Run = m_Run;
+
+  RtsrShaderBatchJob::Request request;
+  request.ShaderHash = shader.BytecodeHash;
+  request.BindingEntrypoint = shader.EntrypointName;
+  request.Stage = shader.Stage;
+  request.D3DShaderVersion = shader.D3DShaderVersion;
+  request.EntrypointName = std::move(entrypointName);
+  request.Text = m_Batch.Text;
+  request.Assembly = assembly;
+  request.PlayerPath = BaseContext::GetBaseInstance().GetGITSPlayerPath();
+  m_BatchJob.Prepare(std::move(request));
+}
+
+void RtsrShaderPanel::StartShaderRestore(const rtsr::ShaderSummary& shader) {
+  m_Batch = {};
+  m_Batch.Stage = shader.Stage;
+  m_Batch.Subject = ShaderSubject(shader);
+  m_Batch.Run = m_Run;
+  m_BatchJob.Restore(shader.BytecodeHash, shader.EntrypointName, shader.Stage);
+}
+
+void RtsrShaderPanel::TakeBatchResults() {
+  auto prepared = m_BatchJob.TakePrepareResult();
+  auto applied = m_BatchJob.TakeApplyResult();
+  auto restored = m_BatchJob.TakeRestoreResult();
+  // What a step of a run that has been replaced since reports is not about
+  // the pipelines on screen.
+  if (m_Batch.Run != m_Run) {
+    return;
+  }
+
+  // When a step ended, because the frames that were timed meanwhile ran a mix
+  // of the shaders of before and after. And what an application that keeps
+  // every replacement it has put aside holds by now, as far as the module
+  // knows; the Vulkan plugin lets go of them.
+  const auto ended = [this](std::time_t at, std::chrono::milliseconds took, size_t superseded) {
+    char text[200];
+    std::snprintf(text, sizeof(text), LB::BATCH_ENDED, TimeText(at, "%H:%M:%S", false).c_str(),
+                  static_cast<double>(took.count()) / 1000.0);
+    std::string line = std::string(" ") + text;
+    if (!IsVulkan(m_UsedApi)) {
+      line += CountText(LB::BATCH_SUPERSEDED, superseded);
+    }
+    return line;
+  };
+
+  if (prepared.has_value() && prepared->Error.empty()) {
+    // Built: the counts are shown before anything is replaced.
+    m_Confirmation = BatchConfirmation{false, m_Batch.Subject, prepared->Preview,
+                                       std::move(prepared->Diagnostic)};
+    m_OpenConfirmation = true;
+  } else if (prepared.has_value()) {
+    const auto draft = m_Batch.Draft.has_value() ? m_Drafts.find(*m_Batch.Draft) : m_Drafts.end();
+    m_Batch.Summary = std::string(LB::BATCH_NOT_APPLIED) + " " + m_Batch.Subject + ". ";
+    if (prepared->BuildFailed && draft != m_Drafts.end() && draft->second.Base == m_Batch.Base) {
+      // The draft says why, as after an apply to its own pipeline.
+      draft->second.Diagnostic = std::string(LB::APPLY_FAILED) + "\n" + prepared->Error;
+      m_Batch.Summary += LB::BATCH_NOT_BUILT;
+    } else {
+      m_Batch.Summary += prepared->Error;
+    }
+    LOG_INFO << m_Batch.Summary;
+  }
+
+  if (applied.has_value()) {
+    std::string& summary = m_Batch.Summary;
+    const size_t notReplaced =
+        applied->Refused + applied->Gone + applied->LeftOut + applied->NotReached;
+    if (applied->Replaced + applied->AlreadyApplied == 0) {
+      summary = LB::BATCH_NOT_APPLIED;
+    } else if (applied->Cancelled) {
+      summary = LB::BATCH_APPLY_CANCELLED;
+    } else if (!applied->Error.empty()) {
+      summary = LB::BATCH_APPLY_STOPPED;
+    } else {
+      summary = LB::BATCH_APPLIED;
+    }
+    summary += " " + m_Batch.Subject + ".";
+    // Nothing to count when the run was not one to apply to.
+    if (applied->Replaced + applied->AlreadyApplied + notReplaced + applied->NotReplaceable != 0) {
+      summary += " " + OutcomeSummary(applied->Replaced, applied->AlreadyApplied, applied->Refused,
+                                      applied->Gone, applied->LeftOut, applied->NotReached);
+      summary += CountText(LB::BATCH_COUNT_NOT_REPLACEABLE, applied->NotReplaceable);
+    }
+    if (!applied->Error.empty()) {
+      summary += " " + applied->Error;
+    }
+    // A part of the pipelines runs the edit and a part does not.
+    if (applied->Replaced + applied->AlreadyApplied != 0 && notReplaced != 0) {
+      summary += " ";
+      summary += LB::BATCH_OFFER_RESTORE;
+    }
+    summary += ended(applied->Ended, applied->Took, applied->Superseded);
+    m_Batch.Report = std::move(applied->Report);
+    LOG_INFO << summary;
+
+    // The editor shows what runs. The draft the edit was taken from is the
+    // applied text, as after an apply to its own pipeline, and keeps what was
+    // typed since. In every other pipeline that was replaced, the text
+    // becomes the draft of that view when the view is next shown.
+    if (m_Batch.Draft.has_value() && m_Batch.Text != nullptr) {
+      const ShaderDraftKey source = *m_Batch.Draft;
+      const auto draft = m_Drafts.find(source);
+      // The stage of that draft may run the edit because it was replaced now,
+      // or because it ran it already.
+      const bool taken = draft != m_Drafts.end() && draft->second.Base == m_Batch.Base &&
+                         m_Module.Replacements().ActiveReplacementHash(
+                             source.Pipeline, source.Stage) == applied->BytecodeHash;
+      if (taken) {
+        // What has finished on that stage came before this, also an apply
+        // from its other view, and says so first.
+        ProcessFinishedResults(source.Pipeline, source.Stage);
+        DraftApplied(source, draft->second, *m_Batch.Text, applied->Diagnostic);
+      }
+      const auto notice = std::make_shared<const std::string>(
+          std::string(LB::BATCH_DRAFT_NOTICE) + " " + std::to_string(source.Pipeline) + ".");
+      for (const rtsr::RTSR_ID pipeline : applied->Applied) {
+        if (!taken || pipeline != source.Pipeline) {
+          AdoptAppliedText(ShaderDraftKey{pipeline, source.Stage, source.View},
+                           applied->BytecodeHash, m_Batch.Text, notice);
+        }
+      }
+    }
+  }
+
+  if (restored.has_value()) {
+    std::string& summary = m_Batch.Summary;
+    const size_t done = restored->Reset + restored->Rebuilt + restored->AlreadyRestored;
+    const size_t notRestored = restored->Refused + restored->Gone + restored->NotReached;
+    if (done == 0) {
+      summary = LB::BATCH_NOT_RESTORED;
+    } else if (restored->Cancelled) {
+      summary = LB::BATCH_RESTORE_CANCELLED;
+    } else if (!restored->Error.empty()) {
+      summary = LB::BATCH_RESTORE_STOPPED;
+    } else {
+      summary = LB::BATCH_RESTORED;
+    }
+    summary += " " + m_Batch.Subject + ".";
+    if (done + notRestored != 0) {
+      char counts[160];
+      std::snprintf(counts, sizeof(counts), LB::BATCH_RESTORE_SUMMARY, restored->Reset,
+                    restored->Rebuilt);
+      summary += " ";
+      summary += counts;
+      summary += CountsText(LB::BATCH_NOT_RESTORED_COUNTS,
+                            {{LB::IMPORT_COUNT_REFUSED, restored->Refused},
+                             {LB::IMPORT_COUNT_GONE, restored->Gone},
+                             {LB::IMPORT_COUNT_NOT_REACHED, restored->NotReached}});
+    }
+    if (!restored->Error.empty()) {
+      summary += " " + restored->Error;
+    }
+    summary += ended(restored->Ended, restored->Took, restored->Superseded);
+    m_Batch.Report = std::move(restored->Report);
+    LOG_INFO << summary;
+
+    // A restored stage is not shown as applied any more: its drafts lose the
+    // applied text, what they said of it, and the result of an apply that the
+    // restore has undone. Their texts stay, as edits that can be applied
+    // again.
+    for (const rtsr::RTSR_ID pipeline : restored->Restored) {
+      // The restore reports when all its pipelines are done. A stage that was
+      // applied to since runs a replacement again, and what the editor holds
+      // of it is newer.
+      if (m_Module.Replacements().HasActiveReplacement(pipeline, m_Batch.Stage)) {
+        continue;
+      }
+      // The key orders by pipeline first, so the drafts of one follow each
+      // other.
+      for (auto draft = m_Drafts.lower_bound(ShaderDraftKey{pipeline});
+           draft != m_Drafts.end() && draft->first.Pipeline == pipeline; ++draft) {
+        if (draft->first.Stage != m_Batch.Stage) {
+          continue;
+        }
+        ShaderDraft& stageDraft = draft->second;
+        if (stageDraft.Operation.has_value()) {
+          const auto result = m_Module.Replacements().Result(*stageDraft.Operation);
+          // An apply that is still on its way says what the stage runs when
+          // it is done.
+          if (result.has_value() &&
+              result->State == RtsrReplacementService::OperationState::Pending) {
+            continue;
+          }
+          stageDraft.Operation.reset();
+        }
+        stageDraft.AppliedText.clear();
+        stageDraft.Diagnostic.clear();
+      }
+      UnapplyImportedTexts(pipeline, m_Batch.Stage, std::nullopt);
+    }
+  }
+}
+
+void RtsrShaderPanel::RenderBatchConfirmation() {
+  if (m_OpenConfirmation) {
+    m_OpenConfirmation = false;
+    ImGui::OpenPopup(LB::BATCH_CONFIRM_TITLE);
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                          ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(LB::BATCH_CONFIRM_TITLE, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  // What it asked about has gone: the run, or the checked folder.
+  if (!m_Confirmation.has_value()) {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  const bool import = m_Confirmation->Import;
+  const BatchPreview& preview = m_Confirmation->Preview;
+  const bool live = m_State == SessionState::Open;
+
+  // The window is as wide as its content, so the long lines need a limit.
+  ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
+  ImGui::TextUnformatted(m_Confirmation->Subject.c_str());
+  ImGui::Separator();
+  ImGui::Text(LB::BATCH_CONFIRM_REPLACE, preview.ToReplace);
+  if (preview.Overwritten != 0) {
+    ImGui::Indent();
+    ImGui::Text(LB::BATCH_CONFIRM_OVERWRITE, preview.Overwritten);
+    ImGui::Unindent();
+  }
+  if (preview.AlreadyApplied != 0) {
+    ImGui::Text(LB::BATCH_CONFIRM_ALREADY, preview.AlreadyApplied);
+  }
+  if (preview.NotReplaceable != 0) {
+    ImGui::Text(LB::BATCH_CONFIRM_NOT_REPLACEABLE, preview.NotReplaceable);
+  }
+  if (preview.OtherStages != 0) {
+    ImGui::Text(LB::BATCH_CONFIRM_OTHER_STAGES, preview.OtherStages);
+  }
+
+  // Of the Vulkan limit the module can only give its own count. It names it
+  // as that, and never says that everything fits.
+  const std::string estimate = EstimateText(preview);
+  if (!estimate.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, preview.CannotFit
+                                             ? ImGuiHelper::Colors::FAILURE
+                                             : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    ImGui::TextUnformatted(estimate.c_str());
+    ImGui::PopStyleColor();
+  }
+  const std::string warning = MayNotFitText(preview);
+  if (!warning.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGuiHelper::Colors::CRITICAL);
+    ImGui::TextUnformatted(warning.c_str());
+    ImGui::PopStyleColor();
+  }
+  if (!m_Confirmation->Diagnostic.empty()) {
+    ImGui::TextUnformatted(LB::BATCH_CONFIRM_TOOLCHAIN);
+    ImGui::TextUnformatted(m_Confirmation->Diagnostic.c_str());
+  }
+  if (preview.ToReplace == 0) {
+    ImGui::TextUnformatted(LB::BATCH_CONFIRM_NOTHING);
+  }
+  if (!live) {
+    ImGui::TextUnformatted(LB::IMPORT_APPLY_NO_RUN);
+  }
+  ImGui::PopTextWrapPos();
+
+  bool close = false;
+  ImGui::BeginDisabled(!live || preview.ToReplace == 0 || preview.CannotFit);
+  if (ImGui::Button(LB::BATCH_CONFIRM_APPLY)) {
+    if (import) {
+      StartImportApply(RtsrShaderImportJob::Scope::Run);
+    } else {
+      m_BatchJob.Apply();
+    }
+    m_Confirmation.reset();
+    close = true;
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button(LB::CANCEL)) {
+    if (import) {
+      m_Confirmation.reset();
+    } else {
+      // The edit that was built for it is not kept.
+      DiscardBatch();
+    }
+    close = true;
+  }
+  if (close) {
+    ImGui::CloseCurrentPopup();
+  }
   ImGui::EndPopup();
 }
 
@@ -1197,24 +1753,7 @@ void RtsrShaderPanel::ProcessApplyResult(const ShaderDraftKey& key, ShaderDraft&
   }
 
   if (result->State == RtsrReplacementService::OperationState::Succeeded) {
-    draft.AppliedText = draft.SubmittedText;
-    // The stage runs this draft now. The draft of its other view is no longer
-    // what is applied: it can be applied again, and what it last reported is
-    // out of date.
-    for (auto& [otherKey, other] : m_Drafts) {
-      if (otherKey.Pipeline == key.Pipeline && otherKey.Stage == key.Stage &&
-          otherKey.View != key.View) {
-        other.AppliedText.clear();
-        other.Diagnostic.clear();
-      }
-    }
-    // The same for text an import applied there that no draft has taken yet.
-    UnapplyImportedTexts(key.Pipeline, key.Stage, key.View);
-    draft.Diagnostic = LB::APPLY_SUCCEEDED;
-    if (!result->Diagnostic.empty()) {
-      draft.Diagnostic += '\n';
-      draft.Diagnostic += result->Diagnostic;
-    }
+    DraftApplied(key, draft, draft.SubmittedText, result->Diagnostic);
   } else {
     draft.Diagnostic = LB::APPLY_FAILED;
     if (!result->Diagnostic.empty()) {
@@ -1223,6 +1762,31 @@ void RtsrShaderPanel::ProcessApplyResult(const ShaderDraftKey& key, ShaderDraft&
     }
   }
   draft.Operation.reset();
+}
+
+void RtsrShaderPanel::DraftApplied(const ShaderDraftKey& key,
+                                   ShaderDraft& draft,
+                                   std::string text,
+                                   const std::string& diagnostic) {
+  draft.AppliedText = std::move(text);
+  // The stage runs this draft now. The draft of its other view is no longer
+  // what is applied: it can be applied again, and what it last reported is
+  // out of date.
+  for (auto& [otherKey, other] : m_Drafts) {
+    if (otherKey.Pipeline == key.Pipeline && otherKey.Stage == key.Stage &&
+        otherKey.View != key.View) {
+      other.AppliedText.clear();
+      other.Diagnostic.clear();
+    }
+  }
+  // The same for text applied there from elsewhere that no draft has taken
+  // yet.
+  UnapplyImportedTexts(key.Pipeline, key.Stage, key.View);
+  draft.Diagnostic = LB::APPLY_SUCCEEDED;
+  if (!diagnostic.empty()) {
+    draft.Diagnostic += '\n';
+    draft.Diagnostic += diagnostic;
+  }
 }
 
 void RtsrShaderPanel::ProcessResetResult(rtsr::RTSR_ID pipelineId) {
@@ -1259,6 +1823,27 @@ void RtsrShaderPanel::ProcessResetResult(rtsr::RTSR_ID pipelineId) {
                                     (result->Diagnostic.empty() ? "" : "\n" + result->Diagnostic);
   }
   m_ResetOperations.erase(operation);
+}
+
+void RtsrShaderPanel::ProcessFinishedResults(rtsr::RTSR_ID pipelineId,
+                                             rtsr::RTSR_SHADER_STAGE stage) {
+  // In the order RenderShader takes them in. One that is still pending was
+  // sent after what replaced the stage, and says what the stage runs when it
+  // is done. The key orders by pipeline first, so the drafts of one follow
+  // each other.
+  for (auto draft = m_Drafts.lower_bound(ShaderDraftKey{pipelineId});
+       draft != m_Drafts.end() && draft->first.Pipeline == pipelineId; ++draft) {
+    if (draft->first.Stage == stage) {
+      ProcessApplyResult(draft->first, draft->second);
+    }
+  }
+  // A reset that has ended came before what replaced the stage, so what it
+  // says of the pipeline is no longer so.
+  const bool resetSent = m_ResetOperations.contains(pipelineId);
+  ProcessResetResult(pipelineId);
+  if (resetSent && !m_ResetOperations.contains(pipelineId)) {
+    m_PipelineNotices.erase(pipelineId);
+  }
 }
 
 void RtsrShaderPanel::OpenShaderFileDialog(ShaderFileAction action,
@@ -1651,11 +2236,63 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
   ImGui::EndDisabled();
   gits::ImGuiHelper::AddTooltip(LB::RESTORE_PIPELINE_HINT);
 
+  // The shader in every pipeline that binds it at this stage: how many they
+  // are, and what can be done in all of them at once.
+  const std::set<rtsr::RTSR_ID>* users = PipelinesUsing(shader);
+  ImGui::AlignTextToFramePadding();
+  if (users != nullptr && users->size() > 1) {
+    ImGui::Text(LB::SHADER_USED_BY, users->size());
+  } else {
+    ImGui::TextUnformatted(LB::SHADER_USED_BY_ONE);
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(LB::LIST_PIPELINES)) {
+    std::snprintf(m_Filter, sizeof(m_Filter), "%s", HashText(shader.BytecodeHash).c_str());
+    m_VisibleRowsDirty = true;
+  }
+  gits::ImGuiHelper::AddTooltip(LB::LIST_PIPELINES_HINT);
+
+  // One at a time: an edit that is being built, waits to be confirmed or is
+  // being applied, a restore, and an import that replaces.
+  const bool replacingMany =
+      (m_BatchJob.IsRunning() && m_BatchJob.CurrentStep() != RtsrShaderBatchJob::Step::Prepare) ||
+      (m_ImportJob.IsRunning() && m_ImportJob.IsApplying());
+  const bool batchBusy = m_BatchJob.IsRunning() || m_Confirmation.has_value() || replacingMany;
+  ImGui::SameLine();
+  // What an apply to this pipeline needs, but for the stage running the text
+  // already: the other pipelines may not.
+  ImGui::BeginDisabled(!editorEditable || draft == nullptr || !draft->Dirty || batchBusy);
+  if (ImGui::Button(LB::APPLY_TO_ALL)) {
+    StartBatch(key, *draft, shader,
+               disassembly ? shader.EntrypointName : entry.Source->EntrypointName, disassembly);
+    draft->Diagnostic.clear();
+  }
+  ImGui::EndDisabled();
+  gits::ImGuiHelper::AddTooltip(LB::APPLY_TO_ALL_HINT);
+
+  // Whether one of those pipelines runs a replacement at the stage, whatever
+  // made it.
+  const bool shaderReplaced =
+      users != nullptr && std::any_of(users->begin(), users->end(), [&](rtsr::RTSR_ID id) {
+        const auto replaced = m_Replaced.find(id);
+        return replaced != m_Replaced.end() && replaced->second.contains(shader.Stage);
+      });
+  ImGui::SameLine();
+  ImGui::BeginDisabled(m_State != SessionState::Open || batchBusy || !shaderReplaced);
+  if (ImGui::Button(LB::RESTORE_SHADER)) {
+    StartShaderRestore(shader);
+  }
+  ImGui::EndDisabled();
+  gits::ImGuiHelper::AddTooltip(LB::RESTORE_SHADER_HINT);
+
   if (pipelineBusy) {
     const bool resetPending = m_ResetOperations.find(*m_Selected) != m_ResetOperations.end();
     ImGui::TextUnformatted(resetPending ? LB::RESET_PENDING : LB::APPLY_PENDING);
   } else if (replacementActive) {
     ImGui::TextUnformatted(LB::REPLACEMENT_ACTIVE);
+  }
+  if (replacingMany) {
+    ImGui::TextWrapped("%s", LB::BATCH_BUSY_NOTE);
   }
   const auto pipelineNotice = m_PipelineNotices.find(*m_Selected);
   if (pipelineNotice != m_PipelineNotices.end() && !pipelineNotice->second.empty()) {

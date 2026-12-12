@@ -10,11 +10,13 @@
 
 #include "rtsr/shared/server/rtsrSessionStore.h"
 #include "rtsr/ui/rtsrReplacementService.h"
+#include "rtsr/ui/rtsrShaderBatch.h"
 #include "rtsr/ui/rtsrShaderImport.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -29,15 +31,27 @@ namespace gits::gui {
 // Brings the shaders edited in an exported folder into a live run, in two
 // steps. The check reads the folder against its manifest and builds every
 // edited shader once. It needs no run, and nothing of it reaches the
-// application. Apply then replaces those shaders in the pipelines the manifest
-// lists for them, with what the check built: it reads nothing again, so what
-// it does follows from the checked folder and the run alone. One step at a
-// time, on its own thread, which touches neither Studio nor a widget.
+// application. Apply then replaces those shaders with what the check built,
+// in the pipelines the manifest lists for them or in every pipeline of the run
+// that binds them: it reads nothing again, so what it does follows from the
+// checked folder and the run alone. One step at a time, on its own thread,
+// which touches neither Studio nor a widget.
 class RtsrShaderImportJob {
 public:
   // Written into the folder after each step, for whoever edited the shaders.
   // An import never reads it.
   static constexpr const char* REPORT_FILE = "import-report.md";
+
+  // The pipelines Apply replaces an edited shader in.
+  enum class Scope {
+    // The bindings the manifest lists for the shader, where the run has the
+    // pipeline the manifest describes. What can be applied is applied.
+    Manifest,
+    // Every pipeline of the run that binds the shader at a stage the manifest
+    // binds it at, whether the manifest lists the pipeline or not. Every one
+    // is meant: see BatchScope::Run for what that changes.
+    Run
+  };
 
   struct Counts {
     size_t Done{};
@@ -84,6 +98,7 @@ public:
   };
 
   struct ApplyResult {
+    Scope ApplyScope{Scope::Manifest};
     // Why nothing was applied, or why Apply stopped before its end. Empty when
     // every pipeline had its turn.
     std::string Error;
@@ -98,8 +113,15 @@ public:
     size_t Gone{};
     size_t LeftOut{};
     size_t NotReached{};
-    // Bindings the manifest lists that this run does not have.
+    // Under the scope of the manifest: bindings it lists that this run does
+    // not have.
     size_t Unmatched{};
+    // Under the scope of the run: pipelines that bind an edited shader and
+    // take no replacement, and bindings of one at a stage it was not built
+    // for.
+    size_t NotReplaceable{};
+    size_t OtherStages{};
+    std::time_t Ended{};
     std::vector<AppliedStage> Applied;
     // The check's report with what Apply did added to it.
     std::string Report;
@@ -117,7 +139,12 @@ public:
   void Check(std::filesystem::path folder, std::filesystem::path playerPath);
   // Does nothing without a checked folder either. It replaces in the run that
   // is live when it is called, and in none that begins after.
-  void Apply();
+  void Apply(Scope scope);
+  // What an Apply to every pipeline of the run would do now, counted from a
+  // copy of the run's bindings on the calling thread. Empty while a step is
+  // running, without a checked folder, and for a run the folder cannot be
+  // applied to, which Apply then says.
+  std::optional<BatchPreview> Preview();
   // The running step stops before its next shader or pipeline.
   void Cancel();
   // Cancel, and forget the checked folder and every result not taken yet.
@@ -139,7 +166,9 @@ private:
   bool Launch(std::function<void()> step);
   void RunCheck(const std::filesystem::path& folder, const std::filesystem::path& playerPath);
   // generation names the run Apply was called in.
-  void RunApply(const Checked& checked, uint64_t generation);
+  void RunApply(const Checked& checked, Scope scope, uint64_t generation);
+  // The pipelines of the run with their bindings, without a shader's bytes.
+  rtsr::SessionStore::SessionSnapshot Bindings() const;
   std::shared_ptr<const Checked> CheckFolder(const std::filesystem::path& folder,
                                              const std::filesystem::path& playerPath,
                                              CheckResult& result);

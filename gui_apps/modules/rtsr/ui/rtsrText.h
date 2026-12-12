@@ -11,6 +11,7 @@
 #include "rtsr/shared/protocol/rtsrWireTypes.h"
 
 #include <cstddef>
+#include <ctime>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,9 +49,22 @@ std::optional<rtsr::RTSR_API> ApiFromText(std::string_view text);
 // One to sixteen hexadecimal digits, of either case.
 std::optional<rtsr::RTSR_HASH> HashFromText(std::string_view text);
 
+// Whether a text that filters pipelines can be the beginning of a hash as
+// HashText writes it: eight to sixteen hexadecimal digits. A shorter text is
+// left to names and ids, which it matches far more often than it is meant as
+// a hash.
+bool CanBeginHash(std::string_view text);
+// Whether the hash, as HashText writes it, begins with the text, whatever the
+// case of its letters.
+bool HashBeginsWith(rtsr::RTSR_HASH hash, std::string_view text);
+
 // A known shader model, exactly as ShaderModelText writes it.
 std::optional<size_t> ShaderModelFromText(std::string_view text);
 
 std::string ToLower(std::string text);
+
+// A time by a strftime format, as local time or as UTC. The text has at most
+// 31 characters.
+std::string TimeText(std::time_t time, const char* format, bool utc);
 
 } // namespace gits::gui

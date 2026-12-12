@@ -21,6 +21,8 @@ list(APPEND RTSR_MODULE_HEADER
   ${RTSR_MODULE_DIR}/ui/rtsrRunContext.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderPanel.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderSourceCache.h
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderBatch.h
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderBatchJob.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderExportJob.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderFile.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderImport.h
@@ -39,6 +41,8 @@ list(APPEND RTSR_MODULE_SOURCE
   ${RTSR_MODULE_DIR}/ui/rtsrRunContext.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderPanel.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderSourceCache.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderBatch.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderBatchJob.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderExportJob.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderFile.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderImport.cpp
