@@ -63,6 +63,8 @@ uv.lock
 
 # General
 build/
+_CPack_Packages/
+/Scripts/Installer/Output/
 third_party/*
 !third_party/patch
 !third_party/dependencies.yaml

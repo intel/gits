@@ -116,12 +116,15 @@ nav:
         - 'documentation/OpenCL/Subcapture.md'
   - Development:
     - 'development/project.md'
-    - 'development/codebase-map.md'
-    - 'development/codebase-map-vulkan.md'
-    - 'development/configuration.md'
-    - 'development/dependencies.md'
-    - 'development/versioning.md'
-    - 'development/documentation.md'
+    - Codebase:
+      - 'development/codebase-map.md'
+      - 'development/codebase-map-vulkan.md'
+      - 'development/configuration.md'
+    - Miscellaneous:
+      - 'development/installer.md'
+      - 'development/versioning.md'
+      - 'development/dependencies.md'
+      - 'development/documentation.md'
     - Community:
       - 'development/community/how_to_reproducer.md'
 
