@@ -15,6 +15,8 @@
 #include <utility>
 #include <optional>
 #include <memory>
+#include <mutex>
+#include <cstdint>
 #include <iostream>
 #include <atomic>
 #include <string>
@@ -105,6 +107,12 @@ public:
   void AddGITSLogText(std::string msg);
   bool SaveGITSLogToFile(const std::filesystem::path& filePath) const;
 
+  using StatusId = std::uint64_t;
+  StatusId SetStatusMessage(std::string message);
+  void AppendStatusMessage(StatusId id, const std::string& outcome);
+  std::string GetStatusMessage() const;
+  void ClearStatusMessage();
+
   void RenderGITSLogEditor();
   void RenderLogEditor();
 
@@ -146,5 +154,8 @@ private:
   void UpdateConfigDelta(std::optional<GitsAction> action = std::nullopt);
 
   AppPaths Paths;
+  mutable std::mutex StatusMutex;
+  StatusId StatusGeneration = 0;
+  std::string StatusMessage;
 };
 } // namespace gits::gui

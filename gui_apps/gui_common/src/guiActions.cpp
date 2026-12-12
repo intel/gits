@@ -97,7 +97,8 @@ void RunPlayer(const std::filesystem::path gitsPlayerPath,
                const gits::Configuration& configuration,
                ActionEvent::Type eventType,
                std::function<void(bool)> onFinished = nullptr,
-               std::function<void(const std::string&)> onOutput = nullptr) {
+               std::function<void(const std::string&)> onOutput = nullptr,
+               std::uint64_t statusId = 0) {
   auto& context = BaseContext::GetBaseInstance();
   const auto tmpConfigInfo =
       PrepareTemporaryConfigFile(configuration, gitsPlayerPath.parent_path());
@@ -107,7 +108,7 @@ void RunPlayer(const std::filesystem::path gitsPlayerPath,
       onFinished(false);
     } else {
       EventBus::GetInstance().publish(eventType, ActionEvent::State::Ended,
-                                      ActionEvent::Result::RESULT_FAILURE);
+                                      ActionEvent::Result::RESULT_FAILURE, "", statusId);
     }
     return;
   }
@@ -128,7 +129,8 @@ void RunPlayer(const std::filesystem::path gitsPlayerPath,
 
   FileActions::LaunchExecutableThreadCallbackOnExit(
       gitsPlayerPath, argsWithTmpConfig, gitsPlayerPath.parent_path(), std::move(onOutput), nullptr,
-      nullptr, [eventType, tmpConfigInfo, onFinished = std::move(onFinished)](bool success) {
+      nullptr,
+      [eventType, tmpConfigInfo, statusId, onFinished = std::move(onFinished)](bool success) {
         std::error_code error;
         std::filesystem::remove(tmpConfigInfo.TemporaryConfigPath, error);
         if (onFinished) {
@@ -138,10 +140,10 @@ void RunPlayer(const std::filesystem::path gitsPlayerPath,
         // Check log for errors and publish result
         const std::string logText = BaseContext::GetBaseInstance().GetGITSLogText();
         bool oom = logText.find("E_OUTOFMEMORY") != std::string::npos;
-        EventBus::GetInstance().publish(eventType, ActionEvent::State::Ended,
-                                        oom || !success ? ActionEvent::Result::RESULT_FAILURE
-                                                        : ActionEvent::Result::RESULT_SUCCESS,
-                                        oom ? "E_OUTOFMEMORY" : "");
+        const auto result = oom || !success ? ActionEvent::Result::RESULT_FAILURE
+                                            : ActionEvent::Result::RESULT_SUCCESS;
+        EventBus::GetInstance().publish(eventType, ActionEvent::State::Ended, result,
+                                        oom ? "E_OUTOFMEMORY" : "", statusId);
       });
 }
 } // namespace
@@ -212,6 +214,9 @@ bool DetectBasePaths() {
     }
   }
 
+  if (!detected) {
+    context.SetStatusMessage("Could not detect GITS base path. Please set it manually.");
+  }
   return detected;
 }
 
@@ -425,7 +430,8 @@ void AnalyzeStreamAsync(const std::filesystem::path streamPath,
                         const std::filesystem::path outputPath,
                         Configuration configuration,
                         bool generateScreenshots,
-                        bool generateTrace) {
+                        bool generateTrace,
+                        std::uint64_t statusId) {
   auto& context = BaseContext::GetBaseInstance();
 
   configuration.common.shared.screenshots.enabled = generateScreenshots;
@@ -442,11 +448,15 @@ void AnalyzeStreamAsync(const std::filesystem::path streamPath,
 
   if (gitsPlayerPath.empty()) {
     LOG_ERROR << "Anazlye called with no player set";
+    EventBus::GetInstance().publish(ActionEvent::Type::StudioAnalysisExecuted,
+                                    ActionEvent::State::Ended, ActionEvent::Result::RESULT_FAILURE,
+                                    "", statusId);
     return;
   }
 
   LOG_INFO << "Running stream analysis for stream: " << streamPath.string();
-  RunPlayer(gitsPlayerPath, streamPath, configuration, ActionEvent::Type::StudioAnalysisExecuted);
+  RunPlayer(gitsPlayerPath, streamPath, configuration, ActionEvent::Type::StudioAnalysisExecuted,
+            nullptr, nullptr, statusId);
 }
 
 std::string CreateEmailBodyWithLog(const std::string& bodyText, const std::string& logText) {

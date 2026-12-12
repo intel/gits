@@ -305,6 +305,11 @@ namespace {
 // `configuration` is null, and writes `configuration` there otherwise.
 void LaunchCaptureTarget(const Configuration* configuration) {
   auto& context = BaseContext::GetBaseInstance();
+  const auto status = context.SetStatusMessage("Capturing stream...");
+  const auto preparationFailed = [&] {
+    context.AppendStatusMessage(status, "setup failed. See the application log.");
+    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+  };
 
   context.SetGITSLogText("");
 
@@ -314,7 +319,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   std::filesystem::path executablePath = context.GetPathSafe(Path::CAPTURE_TARGET);
   if (executablePath.empty()) {
     LOG_ERROR << "No target application was selected for capture";
-    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+    preparationFailed();
 
     return;
   }
@@ -322,7 +327,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   const auto gitsBasePath = context.GetPathSafe(Path::GITS_BASE);
   if (gitsBasePath.empty()) {
     LOG_ERROR << "No GITS base path for capture was selected";
-    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+    preparationFailed();
 
     return;
   }
@@ -332,7 +337,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   if (configuration == nullptr) {
     if (captureConfigPath.empty()) {
       LOG_ERROR << "No config for capture was selected";
-      EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+      preparationFailed();
       return;
     }
   }
@@ -340,14 +345,14 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   if (!FileActions::Exists(gitsBasePath)) {
     LOG_ERROR << "Selected GITS base path for capture: " << gitsBasePath.string()
               << " doesn't exist";
-    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+    preparationFailed();
 
     return;
   }
 
   if (context.SelectedApiForCapture == Api::UNKNOWN) {
     LOG_ERROR << "No API was selected for capture";
-    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+    preparationFailed();
 
     return;
   }
@@ -358,7 +363,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
 #ifdef _WIN32
   if (!CopyRecorderFiles(gitsBasePath, executablePath.parent_path(),
                          context.SelectedApiForCapture)) {
-    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+    preparationFailed();
 
     return;
   }
@@ -366,7 +371,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   const auto recorderDirectory =
       GetRecorderDirectoryPath(gitsBasePath, context.SelectedApiForCapture);
   if (!recorderDirectory.has_value()) {
-    EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+    preparationFailed();
 
     return;
   }
@@ -392,7 +397,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
     LOG_INFO << "Copying config file for capture";
     if (!FileActions::CopyFileSafe(captureConfigPath, targetConfigPath)) {
       // Recorder needs the hardcoded config name
-      EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+      preparationFailed();
 
       return;
     }
@@ -400,7 +405,7 @@ void LaunchCaptureTarget(const Configuration* configuration) {
     LOG_INFO << "Writing in-memory config for capture to: " << targetConfigPath;
     if (!Configurator::Save(targetConfigPath, *configuration)) {
       LOG_ERROR << "Failed to write in-memory config for capture to: " << targetConfigPath;
-      EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ShowAppLog);
+      preparationFailed();
       return;
     }
   }
@@ -410,14 +415,17 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   event.ActionState = ActionEvent::State::Started;
   EventBus::GetInstance().publish(event);
   FileActions::LaunchExecutableThreadCallbackOnExit(
-      executablePath, context.CLIArguments, executablePath.parent_path(), nullptr,
-      [executablePath, &context]() {
+      executablePath, context.CLIArguments, executablePath.parent_path(), nullptr, nullptr, nullptr,
+      [&context, status](bool success) {
+        context.AppendStatusMessage(status, success ? "done." : "failed.");
         ActionEvent event;
+        event.ActionResult =
+            success ? ActionEvent::Result::RESULT_SUCCESS : ActionEvent::Result::RESULT_FAILURE;
         event.EventType = ActionEvent::Type::Capture;
         event.ActionState = ActionEvent::State::Ended;
         EventBus::GetInstance().publish(event);
       },
-      nullptr, nullptr, environmentOverrides);
+      environmentOverrides);
 }
 
 } // namespace
@@ -538,8 +546,10 @@ bool CleanupRecorderFiles(Api api, gui::CaptureCleanupOptions cleanupSelections)
   return result;
 }
 
-void StartPostExitMonitoring(const std::filesystem::path& executablePath) {
-  std::thread([executablePath]() {
+void StartPostExitMonitoring(const std::filesystem::path& executablePath,
+                             BaseContext::StatusId status,
+                             bool success) {
+  std::thread([executablePath, status, success]() {
     auto& context = BaseContext::GetBaseInstance();
     constexpr auto pollingInterval = std::chrono::milliseconds(500);
     constexpr auto quietPeriod = QUIET_PERIOD;
@@ -581,7 +591,10 @@ void StartPostExitMonitoring(const std::filesystem::path& executablePath) {
           LOG_INFO << Labels::LOG_CAPTURE_MONITORING_QUIET_PERIOD_STARTED;
         } else if (now - noProcessSince >= quietPeriod) {
           LOG_INFO << Labels::LOG_CAPTURE_MONITORING_FINALIZING;
+          context.AppendStatusMessage(status, success ? "done." : "failed.");
           ActionEvent event;
+          event.ActionResult =
+              success ? ActionEvent::Result::RESULT_SUCCESS : ActionEvent::Result::RESULT_FAILURE;
           event.EventType = ActionEvent::Type::Capture;
           event.ActionState = ActionEvent::State::Ended;
           EventBus::GetInstance().publish(event);

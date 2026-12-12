@@ -24,7 +24,6 @@ set(IMGUI_APP_CPP_FILES
   ${GUI_COMMON_SOURCE_DIR}/vulkanLoader.cpp
   ${GUI_COMMON_SOURCE_DIR}/yamlUtils.cpp
 )
-source_group("ImGui App/Source Files" FILES ${IMGUI_APP_CPP_FILES})
 
 set(IMGUI_APP_HEADER_FILES
   ${GUI_COMMON_HEADER_DIR}/appPaths.h
@@ -43,31 +42,37 @@ set(IMGUI_APP_HEADER_FILES
   ${GUI_COMMON_HEADER_DIR}/yamlUtils.h
   ${GUI_COMMON_HEADER_DIR}/windowEvents.h
 )
+source_group("ImGui App/Source Files" FILES ${IMGUI_APP_CPP_FILES})
 source_group("ImGui App/Header Files" FILES ${IMGUI_APP_HEADER_FILES})
 
-set(SHARED_PANELS_FILES
-${GUI_COMMON_SOURCE_DIR}/metaDataPanel.cpp
-
-${GUI_COMMON_HEADER_DIR}/metaDataPanel.h
+set(SHARED_PANELS_CPP_FILES
+  ${GUI_COMMON_SOURCE_DIR}/metaDataPanel.cpp
+  ${GUI_COMMON_SOURCE_DIR}/statusBar.cpp
 )
-source_group("Shared Panels" FILES ${SHARED_PANELS_FILES})
+
+set(SHARED_PANELS_HEADER_FILES
+  ${GUI_COMMON_HEADER_DIR}/metaDataPanel.h
+  ${GUI_COMMON_HEADER_DIR}/statusBar.h
+)
+source_group("Shadred Panels/Source Files" FILES ${SHARED_PANELS_CPP_FILES})
+source_group("Shadred Panels/Header Files" FILES ${SHARED_PANELS_HEADER_FILES})
 
 set(GUI_ACTIONS_SOURCE_FILES
-${GUI_COMMON_SOURCE_DIR}/captureActions.cpp
-${GUI_COMMON_SOURCE_DIR}/fileActions.cpp
-${GUI_COMMON_SOURCE_DIR}/guiActions.cpp
-${GUI_COMMON_SOURCE_DIR}/metaDataActions.cpp
+  ${GUI_COMMON_SOURCE_DIR}/captureActions.cpp
+  ${GUI_COMMON_SOURCE_DIR}/fileActions.cpp
+  ${GUI_COMMON_SOURCE_DIR}/guiActions.cpp
+  ${GUI_COMMON_SOURCE_DIR}/metaDataActions.cpp
 )
 set(GUI_ACTIONS_HEADER_FILES
-${GUI_COMMON_HEADER_DIR}/captureActions.h
-${GUI_COMMON_HEADER_DIR}/fileActions.h
-${GUI_COMMON_HEADER_DIR}/guiActions.h
-${GUI_COMMON_HEADER_DIR}/metaDataActions.h
+  ${GUI_COMMON_HEADER_DIR}/captureActions.h
+  ${GUI_COMMON_HEADER_DIR}/fileActions.h
+  ${GUI_COMMON_HEADER_DIR}/guiActions.h
+  ${GUI_COMMON_HEADER_DIR}/metaDataActions.h
 )
 source_group("Actions/Source Files" FILES ${GUI_ACTIONS_SOURCE_FILES})
 source_group("Actions/Header Files" FILES ${GUI_ACTIONS_HEADER_FILES})
 
-add_library(gui_common STATIC ${IMGUI_APP_CPP_FILES} ${IMGUI_APP_HEADER_FILES} ${SHARED_PANELS_FILES} ${GUI_ACTIONS_SOURCE_FILES} ${GUI_ACTIONS_HEADER_FILES})
+add_library(gui_common STATIC ${IMGUI_APP_CPP_FILES} ${IMGUI_APP_HEADER_FILES} ${SHARED_PANELS_CPP_FILES} ${SHARED_PANELS_HEADER_FILES} ${GUI_ACTIONS_SOURCE_FILES} ${GUI_ACTIONS_HEADER_FILES})
 set_target_properties(gui_common PROPERTIES FOLDER "${GUI_APPS_FOLDER}")
 
 target_include_directories(

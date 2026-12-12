@@ -51,6 +51,7 @@ bool PlaybackSession::Send(const std::string& command) {
   if (command == "stop") {
     m_Stopping = true;
     m_Status = Labels::Status::PLAYBACK_STOPPING;
+    m_PlaybackStatusId = BaseContext::GetBaseInstance().SetStatusMessage("Stopping playback...");
   }
   return true;
 }
@@ -66,6 +67,7 @@ void PlaybackSession::LoadReset(const std::filesystem::path& stream,
       !std::filesystem::is_regular_file(BaseContext::GetBaseInstance().GetGITSPlayerPath(),
                                         error)) {
     m_Status = Labels::Status::NO_STREAM_ERROR;
+    BaseContext::GetBaseInstance().SetStatusMessage(m_Status);
     return;
   }
   if (m_Active && !Send("stop")) {
@@ -86,11 +88,14 @@ void PlaybackSession::RetireConnection() {
 
 void PlaybackSession::Launch() {
   m_Reload = false;
+  auto& context = BaseContext::GetBaseInstance();
+  m_PlaybackStatusId = context.SetStatusMessage("Playing stream...");
   m_RemoteEnabled = m_Supported && m_Configuration->common.player.interactive;
   if (m_RemoteEnabled) {
     m_Connection = std::make_shared<Connection>();
     if (!m_Connection->Manager.m_statusPipe->create()) {
       m_Status = Labels::Status::PIPE_ALREADY_OWNED;
+      context.AppendStatusMessage(m_PlaybackStatusId, m_Status);
       m_Connection.reset();
       return;
     }
@@ -140,6 +145,8 @@ void PlaybackSession::Update() {
     m_Stopping = false;
     m_Status =
         m_Output->Result == 1 ? Labels::Status::SESSION_ENDED : Labels::Status::PLAYER_FAILED;
+    BaseContext::GetBaseInstance().AppendStatusMessage(m_PlaybackStatusId,
+                                                       m_Output->Result == 1 ? "done." : "failed.");
     RetireConnection();
   }
   if (m_Retiring.valid() &&
@@ -151,6 +158,10 @@ void PlaybackSession::Update() {
   }
   if (m_Active && m_Connection) {
     if (m_Connection->Control.CommandFailed()) {
+      if (m_Stopping) {
+        BaseContext::GetBaseInstance().AppendStatusMessage(m_PlaybackStatusId,
+                                                           "stop command failed.");
+      }
       m_Stopping = false;
       m_Reload = false;
       m_Status = Labels::Status::COMMAND_FAILED;

@@ -165,12 +165,17 @@ void UpdateCLICall() {
 
 void PlaybackStream() {
   auto& context = LauncherContext::GetInstance();
+  const auto status = context.SetStatusMessage("Playing stream...");
   const auto gitsPlayerPath = context.GetGITSPlayerPath();
 
   auto tmpConfigInfo =
       PrepareTemporaryConfigFile(GitsAction::PLAYBACK, gitsPlayerPath.parent_path());
   if (tmpConfigInfo.TemporaryConfigPath.empty()) {
     LOG_ERROR << "Couldn't playback the stream, couldn't create a temporary config file";
+    context.AppendStatusMessage(status, "failed to create the player configuration.");
+    EventBus::GetInstance().publish(ActionEvent::Type::Playback, ActionEvent::State::Ended,
+                                    ActionEvent::Result::RESULT_FAILURE);
+    return;
   }
   auto argsWithTmpConfig = context.CLIArguments;
 
@@ -185,14 +190,15 @@ void PlaybackStream() {
 
   FileActions::LaunchExecutableThreadCallbackOnExit(
       gitsPlayerPath, argsWithTmpConfig, gitsPlayerPath.parent_path(),
-      [&context](const std::string& log) { context.AddGITSLogText(log); },
-      [&context, tmpConfigInfo = std::move(tmpConfigInfo)]() {
+      [&context](const std::string& log) { context.AddGITSLogText(log); }, nullptr, nullptr,
+      [&context, status, tmpConfigInfo = std::move(tmpConfigInfo)](bool success) {
         // Check log for errors and publish result
         const auto& logText = context.GetGITSLogText();
         bool oom = logText.find("E_OUTOFMEMORY") != std::string::npos;
+        context.AppendStatusMessage(status, success && !oom ? "done." : "failed.");
         EventBus::GetInstance().publish(ActionEvent::Type::Playback, ActionEvent::State::Ended,
-                                        oom ? ActionEvent::Result::RESULT_FAILURE
-                                            : ActionEvent::Result::RESULT_SUCCESS,
+                                        !success || oom ? ActionEvent::Result::RESULT_FAILURE
+                                                        : ActionEvent::Result::RESULT_SUCCESS,
                                         oom ? "E_OUTOFMEMORY" : "");
         std::filesystem::remove(tmpConfigInfo.TemporaryConfigPath);
       });
@@ -201,12 +207,15 @@ void PlaybackStream() {
 
 void SubcaptureStream() {
   auto& context = LauncherContext::GetInstance();
+  const auto status = context.SetStatusMessage("Subcapturing stream...");
   auto gitsPlayerPath = context.GetGITSPlayerPath();
 
   auto tmpConfigInfo =
       PrepareTemporaryConfigFile(GitsAction::SUBCAPTURE, gitsPlayerPath.parent_path());
   if (tmpConfigInfo.TemporaryConfigPath.empty()) {
     LOG_ERROR << "Couldn't playback the stream, couldn't create a temporary config file";
+    context.AppendStatusMessage(status, "failed to create the player configuration.");
+    return;
   }
   auto argsWithTmpConfig = context.CLIArguments;
 #ifdef _WIN32
@@ -218,18 +227,23 @@ void SubcaptureStream() {
 
   context.SetGITSLogText("");
   // TODO: Create a generic solution for this
-  std::thread([gitsPlayerPath = std::move(gitsPlayerPath), &context,
+  std::thread([gitsPlayerPath = std::move(gitsPlayerPath), &context, status,
                tmpConfigInfo = std::move(tmpConfigInfo),
                argsWithTmpConfig = std::move(argsWithTmpConfig)]() {
     context.SubcaptureInProgress = true;
     // since we need to run player twice, consecutively & blocking, we do it in a separate thread
-    FileActions::LaunchExecutable(
-        gitsPlayerPath, argsWithTmpConfig, true, gitsPlayerPath.parent_path(),
-        [&context](const std::string& log) { context.AddGITSLogText(log); });
-    FileActions::LaunchExecutable(
-        gitsPlayerPath, argsWithTmpConfig, true, gitsPlayerPath.parent_path(),
-        [&context](const std::string& log) { context.AddGITSLogText(log); });
-    std::filesystem::remove(tmpConfigInfo.TemporaryConfigPath);
+    const auto runPlayer = [&] {
+      return FileActions::LaunchExecutable(
+          gitsPlayerPath, argsWithTmpConfig, true, gitsPlayerPath.parent_path(),
+          [&context](const std::string& log) { context.AddGITSLogText(log); });
+    };
+    const bool analyzed = runPlayer();
+    const bool recorded = analyzed && runPlayer();
+    std::error_code error;
+    std::filesystem::remove(tmpConfigInfo.TemporaryConfigPath, error);
+    context.AppendStatusMessage(status, !analyzed  ? "analysis failed."
+                                        : recorded ? "done."
+                                                   : "recording failed.");
     context.SubcaptureInProgress = false;
   }).detach();
 
@@ -238,6 +252,7 @@ void SubcaptureStream() {
 
 void GenerateCCode(CCodeExport parameters) {
   auto& context = LauncherContext::GetInstance();
+  const auto status = context.SetStatusMessage("Generating CCode...");
   const auto gitsPlayerPath = context.GetGITSPlayerPath();
 
   context.SetGITSLogText("");
@@ -256,15 +271,17 @@ void GenerateCCode(CCodeExport parameters) {
 
   FileActions::LaunchExecutableThreadCallbackOnExit(
       gitsPlayerPath, cliArguments, gitsPlayerPath.parent_path(),
-      [&context](const std::string& log) { context.AddGITSLogText(log); },
-      [&context]() {
+      [&context](const std::string& log) { context.AddGITSLogText(log); }, nullptr, nullptr,
+      [&context, status](bool success) {
         // Check log for errors and publish result
         const auto& logText = context.GetGITSLogText();
         bool oom = logText.find("E_OUTOFMEMORY") != std::string::npos;
-        EventBus::GetInstance().publish(
-            ActionEvent::Type::CCodeGeneration, ActionEvent::State::Ended,
-            oom ? ActionEvent::Result::RESULT_FAILURE : ActionEvent::Result::RESULT_SUCCESS,
-            oom ? "E_OUTOFMEMORY" : "");
+        context.AppendStatusMessage(status, success && !oom ? "done." : "failed.");
+        EventBus::GetInstance().publish(ActionEvent::Type::CCodeGeneration,
+                                        ActionEvent::State::Ended,
+                                        !success || oom ? ActionEvent::Result::RESULT_FAILURE
+                                                        : ActionEvent::Result::RESULT_SUCCESS,
+                                        oom ? "E_OUTOFMEMORY" : "");
       });
   context.BtnsSideBar->SelectEntry(SideBarItem::LOG);
 }

@@ -24,6 +24,7 @@ void OpenStream() {
   }
 
   // load metadata
+  const auto status = context.SetStatusMessage("Opening stream...");
   context.ConfigurationForAction(GitsAction::PLAYBACK).MetaData = LoadStreamMetaData(streamPath);
 
   auto analysisPath = streamPath.parent_path() / "analysis_output";
@@ -42,6 +43,8 @@ void OpenStream() {
   }
 
   ProcessAnalysis(false);
+  context.AppendStatusMessage(status, metadata.IsValid ? "Stream metadata loaded."
+                                                       : "failed to read stream metadata.");
 }
 
 void MakeConfigInteractive(Configuration& config) {
@@ -50,10 +53,12 @@ void MakeConfigInteractive(Configuration& config) {
 
 void AnalyzeStream(Configuration config, bool genScrenshots, bool genTrace) {
   auto& context = StudioContext::GetInstance();
+  const auto status = context.SetStatusMessage("Analyzing stream...");
 
   const auto streamPath = context.GetPathSafe(Path::INPUT_STREAM, GitsAction::PLAYBACK);
   if (streamPath.empty()) {
     LOG_ERROR << "No stream path set for analysis";
+    context.AppendStatusMessage(status, "no stream selected.");
     return;
   }
 
@@ -62,20 +67,22 @@ void AnalyzeStream(Configuration config, bool genScrenshots, bool genTrace) {
     outputPath = streamPath.parent_path() / "analysis_output";
     if (outputPath.empty()) {
       LOG_ERROR << "No output path set for analysis";
+      context.AppendStatusMessage(status, "no output directory selected.");
       return;
     }
     if (!std::filesystem::exists(outputPath)) {
       if (!FileActions::CreateDirectorySafe(outputPath)) {
         LOG_ERROR << "Could not create output directory for analysis: " << outputPath.string();
+        context.AppendStatusMessage(status, "failed to create the output directory.");
         return;
       }
     }
   }
   context.SetPath(outputPath, gits::gui::Path::ANALYSIS);
-  gui_actions::AnalyzeStreamAsync(streamPath, outputPath, config, genScrenshots, genTrace);
+  gui_actions::AnalyzeStreamAsync(streamPath, outputPath, config, genScrenshots, genTrace, status);
 }
 
-void ProcessAnalysis(bool logFail) {
+bool ProcessAnalysis(bool logFail) {
   auto& context = StudioContext::GetInstance();
 
   auto& analysisState = context.Analysis;
@@ -84,27 +91,27 @@ void ProcessAnalysis(bool logFail) {
 
   auto analysisPath = context.GetPathSafe(Path::ANALYSIS, GitsAction::PLAYBACK);
   if (analysisPath.empty()) {
-    if (!logFail) {
+    if (logFail) {
       LOG_ERROR << "No analysis path set.";
     }
     EventBus::GetInstance().publish(ActionEvent::Type::StudioAnalysisFinished,
                                     ActionEvent::State::Ended, ActionEvent::Result::RESULT_FAILURE);
-    return;
+    return false;
   }
   if (!std::filesystem::exists(analysisPath)) {
-    if (!logFail) {
+    if (logFail) {
       LOG_ERROR << "Analysis path does not exist: " << analysisPath;
     }
     EventBus::GetInstance().publish(ActionEvent::Type::StudioAnalysisFinished,
                                     ActionEvent::State::Ended, ActionEvent::Result::RESULT_FAILURE);
-    return;
+    return false;
   }
 
   // Create Panel with editor
   // Make panel subscribe to analysis done even & paths changed event - load when found.
   // Panel only visible when
   const auto tracePath = analysisPath / "trace" / "_tracefile.txt";
-  if (!std::filesystem::exists(analysisPath)) {
+  if (!std::filesystem::is_regular_file(tracePath)) {
     LOG_INFO << "No trace file found: " << tracePath;
   } else {
     context.traceFilePath = tracePath;
@@ -113,7 +120,7 @@ void ProcessAnalysis(bool logFail) {
 
   const auto screenshotsPath = analysisPath / "screenshots";
   if (!std::filesystem::exists(screenshotsPath)) {
-    if (!logFail) {
+    if (logFail) {
       LOG_ERROR << "Screenshots path does not exist: " << analysisPath;
     }
   } else {
@@ -133,5 +140,6 @@ void ProcessAnalysis(bool logFail) {
 
   EventBus::GetInstance().publish(ActionEvent::Type::StudioAnalysisFinished,
                                   ActionEvent::State::Ended, ActionEvent::Result::RESULT_SUCCESS);
+  return true;
 }
 } // namespace gits::gui::studio_actions

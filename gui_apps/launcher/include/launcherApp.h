@@ -10,12 +10,13 @@
 
 #include "launcherConfig.h"
 #include "mainWindow.h"
+#include "statusBar.h"
 
 namespace gits::gui {
 
 class LauncherApp : public ImGuiApp {
 public:
-  LauncherApp(int argc, char** argv) : ImGuiApp(argc, argv) {}
+  LauncherApp(int argc, char** argv) : ImGuiApp(argc, argv), m_StatusBar() {}
 
 private:
   LauncherConfig* InitializeApp() override;
@@ -27,6 +28,7 @@ private:
 
   LauncherConfig* m_LauncherConfig = nullptr;
   std::shared_ptr<MainWindow> mainWindow;
+  StatusBar m_StatusBar;
 };
 
 } // namespace gits::gui

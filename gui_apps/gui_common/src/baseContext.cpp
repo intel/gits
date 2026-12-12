@@ -16,6 +16,10 @@
 #include <optional>
 #include <iostream>
 #include <atomic>
+#include <chrono>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <yaml-cpp/yaml.h>
 
@@ -51,6 +55,21 @@
 #include <yaml-cpp/node/node.h>
 
 namespace {
+std::string CurrentStatusTimestamp() {
+  const auto now = std::chrono::system_clock::now();
+  const auto nowTime = std::chrono::system_clock::to_time_t(now);
+  std::tm localTime{};
+#ifdef _WIN32
+  localtime_s(&localTime, &nowTime);
+#else
+  localtime_r(&nowTime, &localTime);
+#endif
+
+  std::ostringstream timestamp;
+  timestamp << '[' << std::put_time(&localTime, "%H:%M") << "] ";
+  return timestamp.str();
+}
+
 bool IsValidGITSBasePath(const std::filesystem::path& path) {
   if (path.empty()) {
     return false;
@@ -83,6 +102,31 @@ BaseContext& BaseContext::GetBaseInstance() {
 
 void BaseContext::SetBaseInstance(BaseContext& context) {
   Instance = &context;
+}
+
+BaseContext::StatusId BaseContext::SetStatusMessage(std::string message) {
+  std::lock_guard lock(StatusMutex);
+  StatusMessage = CurrentStatusTimestamp() + std::move(message);
+  return ++StatusGeneration;
+}
+
+void BaseContext::AppendStatusMessage(StatusId id, const std::string& outcome) {
+  std::lock_guard lock(StatusMutex);
+  if (id == StatusGeneration && !StatusMessage.empty()) {
+    StatusMessage += " " + outcome;
+    ++StatusGeneration;
+  }
+}
+
+std::string BaseContext::GetStatusMessage() const {
+  std::lock_guard lock(StatusMutex);
+  return StatusMessage;
+}
+
+void BaseContext::ClearStatusMessage() {
+  std::lock_guard lock(StatusMutex);
+  ++StatusGeneration;
+  StatusMessage.clear();
 }
 
 namespace {

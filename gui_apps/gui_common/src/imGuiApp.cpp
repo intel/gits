@@ -64,6 +64,8 @@ bool ImGuiApp::Initialize(std::string appName, const wchar_t* windowTitle) {
 
   m_VKWindow->RestoreWindow();
 
+  context.SetStatusMessage(appName + " successfully started.");
+
   return true;
 }
 

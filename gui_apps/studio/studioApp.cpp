@@ -63,11 +63,14 @@ void StudioApp::RenderUI() {
   ImGui::SetNextWindowSize(io.DisplaySize);
 
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 
   ImGui::Begin("Full Window", nullptr,
-               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                   ImGuiWindowFlags_MenuBar);
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize);
+  ImGui::PopStyleVar();
 
+  ImGui::BeginChild("StudioContent", ImVec2(0.0f, -StatusBar::GetHeight()),
+                    ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_MenuBar);
   try {
     mainWindow->RenderMainMenu();
     mainWindow->Render();
@@ -75,6 +78,9 @@ void StudioApp::RenderUI() {
   } catch (const std::exception& e) {
     ImGui::Text("UI Rendering Error: %s", e.what());
   }
+  ImGui::EndChild();
+  m_StatusBar.Render();
+
   if (context.UIScaleDelta.has_value()) {
     m_UpdateUIScale = context.UIScaleDelta;
     context.UIScaleDelta = std::nullopt;

@@ -13,6 +13,7 @@
 #include "ipcPipe.h"
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <future>
 #include <memory>
@@ -62,6 +63,7 @@ private:
   bool m_Reload = false;
   bool m_RemoteEnabled = false;
   uint64_t m_Frame = 0;
+  std::uint64_t m_PlaybackStatusId = 0;
   std::string m_Status = "Load/Reset is required to launch a player session.";
 };
 

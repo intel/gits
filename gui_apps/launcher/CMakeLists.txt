@@ -24,7 +24,7 @@ list(APPEND LAUNCHER_SOURCE
   ${LAUNCHER_HEADER_DIR}/resource.h
   ${LAUNCHER_HEADER_DIR}/launcherLabels.h
   ${LAUNCHER_HEADER_DIR}/configOptionsGuiHelpers.h
-  )
+)
 
 list(APPEND LAUNCHER_PANEL_SOURCE
   ${LAUNCHER_SOURCE_DIR}/contentPanel.cpp

@@ -275,6 +275,11 @@ void CapturePanel::RowOutputPath() {
 
 void CapturePanel::CaptureStream() {
   auto& context = LauncherContext::GetInstance();
+  const auto status = context.SetStatusMessage("Capturing stream...");
+  const auto preparationFailed = [&] {
+    context.AppendStatusMessage(status, "setup failed. See the application log.");
+    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+  };
 
   context.SetGITSLogText("");
 
@@ -284,7 +289,7 @@ void CapturePanel::CaptureStream() {
   std::filesystem::path executablePath = context.GetPathSafe(Path::CAPTURE_TARGET);
   if (executablePath.empty()) {
     LOG_ERROR << "No target application was selected for capture";
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
@@ -292,7 +297,7 @@ void CapturePanel::CaptureStream() {
   const auto gitsBasePath = context.GetPathSafe(Path::GITS_BASE);
   if (gitsBasePath.empty()) {
     LOG_ERROR << "No GITS base path for capture was selected";
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
@@ -300,7 +305,7 @@ void CapturePanel::CaptureStream() {
   std::filesystem::path captureConfigPath = context.GetPathSafe(Path::CONFIG, GitsAction::CAPTURE);
   if (captureConfigPath.empty()) {
     LOG_ERROR << "No config for capture was selected";
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
@@ -308,14 +313,14 @@ void CapturePanel::CaptureStream() {
   if (!FileActions::Exists(gitsBasePath)) {
     LOG_ERROR << "Selected GITS base path for capture: " << gitsBasePath.string()
               << " doesn't exist";
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
 
   if (context.SelectedApiForCapture == Api::UNKNOWN) {
     LOG_ERROR << "No API was selected for capture";
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
@@ -326,7 +331,7 @@ void CapturePanel::CaptureStream() {
            << stringForApi.at(context.SelectedApiForCapture);
   if (!capture_actions::CopyRecorderFiles(gitsBasePath, executablePath.parent_path(),
                                           context.SelectedApiForCapture)) {
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
@@ -338,7 +343,7 @@ void CapturePanel::CaptureStream() {
   if (recorderDirectoryName.empty() || !FileActions::Exists(recorderDirectory)) {
     LOG_ERROR << "Recorder directory for selected API: " << recorderDirectory.string()
               << " doesn't exist";
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    preparationFailed();
 
     return;
   }
@@ -363,6 +368,7 @@ void CapturePanel::CaptureStream() {
 
   if (TmpConfigInfo.TemporaryConfigPath.empty()) {
     LOG_ERROR << "Couldn't capture the stream. Couldn't create a temporary config file";
+    preparationFailed();
 
     return;
   }
@@ -376,14 +382,16 @@ void CapturePanel::CaptureStream() {
   EventBus::GetInstance().publish(event);
 
   FileActions::LaunchExecutableThreadCallbackOnExit(
-      executablePath, context.CLIArguments, executablePath.parent_path(), nullptr,
-      [executablePath]() { capture_actions::StartPostExitMonitoring(executablePath); },
+      executablePath, context.CLIArguments, executablePath.parent_path(), nullptr, nullptr,
       [&context](uint32_t pid) {
         context.CaptureMonitoredPid = pid;
         context.CaptureInQuietPeriod = false;
         context.CaptureQuietPeriodStartTick = 0;
       },
-      nullptr, environmentOverrides);
+      [executablePath, status](bool success) {
+        capture_actions::StartPostExitMonitoring(executablePath, status, success);
+      },
+      environmentOverrides);
 }
 
 void CapturePanel::PathCallback(const Event& e) {

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <unordered_map>
 #include <vector>
 #include <string>
@@ -107,6 +108,7 @@ struct ActionEvent : Event {
   Result ActionResult = Result::RESULT_UNKNOWN;
 
   std::string Details;
+  std::uint64_t StatusId = 0;
 };
 
 struct FileDropEvent : Event {
@@ -211,12 +213,14 @@ public:
   void publish(ActionEvent::Type type,
                ActionEvent::State state,
                ActionEvent::Result result,
-               const std::string& details = "") {
+               const std::string& details = "",
+               std::uint64_t statusId = 0) {
     ActionEvent event;
     event.EventType = type;
     event.ActionState = state;
     event.ActionResult = result;
     event.Details = details;
+    event.StatusId = statusId;
     publish<ActionEvent>(event);
   }
 

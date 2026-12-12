@@ -13,5 +13,5 @@ namespace gits::gui::studio_actions {
 void OpenStream();
 void MakeConfigInteractive(Configuration& config);
 void AnalyzeStream(Configuration config, bool genScrenshots, bool genTrace);
-void ProcessAnalysis(bool logFail);
+bool ProcessAnalysis(bool logFail);
 } // namespace gits::gui::studio_actions

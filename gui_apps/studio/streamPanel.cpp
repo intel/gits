@@ -145,7 +145,16 @@ void StreamPanel::ActionCallback(const Event& e) {
   const ActionEvent& actionEvent = static_cast<const ActionEvent&>(e);
   auto& context = StudioContext::GetInstance();
   if (actionEvent.EventType == ActionEvent::Type::StudioAnalysisExecuted) {
-    studio_actions::ProcessAnalysis(true);
+    if (actionEvent.ActionResult != ActionEvent::Result::RESULT_SUCCESS) {
+      context.AppendStatusMessage(actionEvent.StatusId, "failed.");
+      EventBus::GetInstance().publish(ActionEvent::Type::StudioAnalysisFinished,
+                                      ActionEvent::State::Ended,
+                                      ActionEvent::Result::RESULT_FAILURE);
+      return;
+    }
+    const bool processed = studio_actions::ProcessAnalysis(true);
+    context.AppendStatusMessage(actionEvent.StatusId,
+                                processed ? "done." : "failed to load results.");
   }
 }
 } // namespace gits::gui

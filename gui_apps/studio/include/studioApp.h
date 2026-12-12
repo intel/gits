@@ -9,12 +9,13 @@
 #include "imGuiApp.h"
 #include "studioEventBus.h"
 #include "studioConfig.h"
+#include "statusBar.h"
 #include "mainWindow.h"
 
 namespace gits::gui {
 class StudioApp : public ImGuiApp {
 public:
-  StudioApp(int argc, char** argv) : ImGuiApp(argc, argv) {}
+  StudioApp(int argc, char** argv) : ImGuiApp(argc, argv), m_StatusBar() {}
 
 private:
   void PathCallback(const Event& e);
@@ -27,5 +28,7 @@ private:
 
   StudioConfig* m_StudioConfig = nullptr;
   std::shared_ptr<MainWindow> mainWindow;
+
+  StatusBar m_StatusBar;
 };
 } // namespace gits::gui

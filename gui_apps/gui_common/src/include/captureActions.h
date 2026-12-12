@@ -33,5 +33,7 @@ void CaptureStream(bool useInMemoryConfig = false);
 void CaptureStream(const Configuration& configuration);
 std::vector<std::string> GetRecorderFilesForApi(Api api);
 bool CleanupRecorderFiles(Api api, CaptureCleanupOptions cleanupSelections);
-void StartPostExitMonitoring(const std::filesystem::path& executablePath);
+void StartPostExitMonitoring(const std::filesystem::path& executablePath,
+                             BaseContext::StatusId status,
+                             bool success);
 } // namespace gits::gui::capture_actions

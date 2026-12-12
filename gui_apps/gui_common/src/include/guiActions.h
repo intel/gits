@@ -34,7 +34,8 @@ void AnalyzeStreamAsync(const std::filesystem::path streamPath,
                         const std::filesystem::path outputPath,
                         Configuration configuration,
                         bool generateScreenshots,
-                        bool generateTrace = false);
+                        bool generateTrace,
+                        std::uint64_t statusId);
 
 std::string CreateEmailBodyWithLog(const std::string& bodyText, const std::string& logText);
 void SendEmail(const std::string& recipient, const std::string& subject, const std::string& body);

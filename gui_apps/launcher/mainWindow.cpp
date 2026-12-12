@@ -837,7 +837,10 @@ void MainWindow::PathCallback(const Event& e) {
   if (pathEvent.EventType == PathEvent::Type::INPUT_STREAM) {
     const auto& streamPath = context.GetPathSafe(Path::INPUT_STREAM, eventMode);
     if (!streamPath.empty()) {
-      context.ConfigurationForAction(eventMode).MetaData = LoadStreamMetaData(streamPath);
+      auto& metadata = context.ConfigurationForAction(eventMode).MetaData;
+      metadata = LoadStreamMetaData(streamPath);
+      context.SetStatusMessage(metadata.IsValid ? "Stream metadata loaded."
+                                                : "Failed to read stream metadata.");
       EventBus::GetInstance().publish(ContextEvent::Type::MetadataLoaded, eventMode);
     }
   } else if (pathEvent.EventType == PathEvent::Type::GITS_LOG) {
