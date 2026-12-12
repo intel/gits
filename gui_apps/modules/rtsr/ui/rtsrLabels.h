@@ -357,6 +357,8 @@ struct RtsrLabels {
   static constexpr const char* BROWSE = "Browse";
   static constexpr const char* EXPORT = ICON_MDI_CHECK " Export";
   static constexpr const char* CANCEL = ICON_MDI_CLOSE " Cancel";
+  // What the status bar says until the export ends.
+  static constexpr const char* EXPORT_STARTED = "Exporting shaders...";
   static constexpr const char* EXPORT_PROGRESS = "Exporting %zu of %zu files";
   static constexpr const char* EXPORT_SUMMARY = "%zu pipelines: %zu shaders exported, %zu failed.";
   static constexpr const char* EXPORT_SUMMARY_ORIGINALS =
@@ -377,6 +379,10 @@ struct RtsrLabels {
   // The folder that was picked follows it.
   static constexpr const char* IMPORT_NO_MANIFEST =
       "Not a folder that an export created, because it has no manifest.json:";
+  // What the status bar says until a check or an Apply ends. Each is followed
+  // by the name of the folder, then by "...".
+  static constexpr const char* IMPORT_CHECK_STARTED = "Checking the folder";
+  static constexpr const char* IMPORT_APPLY_STARTED = "Applying the edited shaders of";
   static constexpr const char* IMPORT_CHECK_PROGRESS = "Checking %zu of %zu shaders";
   static constexpr const char* IMPORT_APPLY_PROGRESS = "Replacing %zu of %zu pipelines";
   static constexpr const char* IMPORT_CHECKED = "Folder checked.";

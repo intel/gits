@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "rtsr/ui/rtsrShaderPanel.h"
+#include "rtsr/shared/rtsrCommon.h"
 #include "rtsr/toolchain/rtsrShaderToolchain.h"
 #include "rtsr/ui/rtsrLabels.h"
 #include "rtsr/ui/rtsrShaderFile.h"
@@ -149,6 +150,27 @@ SourceView ViewOf(ShaderForm form) {
 std::string ShaderSubject(const rtsr::ShaderSummary& shader) {
   return HashText(shader.BytecodeHash) + " (" + shader.EntrypointName + "), " +
          StageText(shader.Stage);
+}
+
+// Studio's status bar shows one line: what was done last, by Studio or by a
+// module. A line break would put the rest of the text below the bar.
+void SetStatus(const std::string& text) {
+  std::string line;
+  line.reserve(text.size());
+  for (const char c : text) {
+    if (c != '\n' && c != '\r') {
+      line += c;
+    } else if (!line.empty() && line.back() != ' ') {
+      line += ' ';
+    }
+  }
+  BaseContext::GetBaseInstance().SetStatusMessage(line, rtsr::MODULE_NAME);
+}
+
+// How the status bar names a folder: by its name. The log names it by its path.
+std::string FolderName(const std::filesystem::path& folder) {
+  const std::filesystem::path name = folder.filename();
+  return PathText(name.empty() ? folder : name);
 }
 
 // A count as the label words it, after a space. Empty for zero.
@@ -311,6 +333,11 @@ void RtsrShaderPanel::OnRtsrEvent(const RtsrEvent& event) {
     // The performance tab's business.
     break;
 
+  case RtsrEvent::Type::JobFinished:
+    TakeExportResult();
+    TakeImportResults();
+    break;
+
   case RtsrEvent::Type::Log:
     LOG_INFO << event.Text;
     break;
@@ -429,7 +456,6 @@ void RtsrShaderPanel::ClearSession() {
   m_ImportedTexts.clear();
   m_OriginalPicked.reset();
   ++m_Run;
-  m_Import.ApplySummary.clear();
   m_Import.Report = m_Import.CheckReport;
   // An edit that was applied to many pipelines went with the run as well, and
   // one that waits to be confirmed was built for it.
@@ -467,6 +493,15 @@ void RtsrShaderPanel::CancelExport() {
 }
 
 void RtsrShaderPanel::DiscardImport() {
+  // No line may be left saying that a step is under way. What has finished
+  // says what came of it before it is dropped, and a step that was running
+  // is cancelled. Read before the results are taken: a step that is no longer
+  // running has left its result, so only one that was can end unreported.
+  const bool running = m_ImportJob.IsRunning();
+  TakeImportResults();
+  if (running) {
+    SetStatus(m_ImportJob.IsApplying() ? LB::IMPORT_APPLY_CANCELLED : LB::IMPORT_CHECK_CANCELLED);
+  }
   m_ImportJob.Discard();
   m_Import = {};
   // The confirmation of its Apply is not asked any more.
@@ -915,74 +950,87 @@ void RtsrShaderPanel::StartExport() {
     }
   }
 
-  m_ExportSummary.clear();
+  SetStatus(LB::EXPORT_STARTED);
   m_ExportJob.Start(std::move(request));
 }
 
 void RtsrShaderPanel::RenderExportProgress() {
-  if (m_ExportJob.IsRunning()) {
-    const auto counts = m_ExportJob.Progress();
-    char overlay[64];
-    std::snprintf(overlay, sizeof(overlay), LB::EXPORT_PROGRESS, counts.Done, counts.Total);
-    const float cancelWidth = ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, LB::CANCEL) +
-                              ImGui::GetStyle().ItemSpacing.x;
-    ImGui::ProgressBar(counts.Total == 0
-                           ? 0.0f
-                           : static_cast<float>(counts.Done) / static_cast<float>(counts.Total),
-                       ImVec2(ImGui::GetContentRegionAvail().x - cancelWidth, 0.0f), overlay);
-    ImGui::SameLine();
-    if (ImGui::Button(LB::CANCEL)) {
-      m_ExportJob.Cancel();
-    }
+  if (!m_ExportJob.IsRunning()) {
+    return;
+  }
+  const auto counts = m_ExportJob.Progress();
+  char overlay[64];
+  std::snprintf(overlay, sizeof(overlay), LB::EXPORT_PROGRESS, counts.Done, counts.Total);
+  const float cancelWidth = ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, LB::CANCEL) +
+                            ImGui::GetStyle().ItemSpacing.x;
+  ImGui::ProgressBar(
+      counts.Total == 0 ? 0.0f : static_cast<float>(counts.Done) / static_cast<float>(counts.Total),
+      ImVec2(ImGui::GetContentRegionAvail().x - cancelWidth, 0.0f), overlay);
+  ImGui::SameLine();
+  if (ImGui::Button(LB::CANCEL)) {
+    m_ExportJob.Cancel();
+  }
+}
+
+void RtsrShaderPanel::TakeExportResult() {
+  const auto result = m_ExportJob.TakeResult();
+  if (!result.has_value()) {
     return;
   }
 
-  if (const auto result = m_ExportJob.TakeResult()) {
-    if (!result->Error.empty()) {
-      m_ExportSummary = std::string(LB::EXPORT_FAILED) + " " + result->Error;
-    } else if (result->Cancelled) {
-      m_ExportSummary = LB::EXPORT_CANCELLED;
-    } else if (result->Exported + result->Failed == 0) {
-      m_ExportSummary = LB::EXPORT_NOTHING;
-    } else {
-      m_ExportSummary = LB::EXPORT_SUCCEEDED;
-    }
-    char counts[160];
-    std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY, result->Pipelines, result->Exported,
-                  result->Failed);
-    m_ExportSummary += " ";
-    m_ExportSummary += counts;
-    if (result->Originals + result->OriginalFailures != 0) {
-      std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_ORIGINALS, result->Originals,
-                    result->OriginalFailures);
-      m_ExportSummary += " ";
-      m_ExportSummary += counts;
-    }
-    if (result->Disassemblies + result->DisassemblyFailures != 0) {
-      std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_DISASSEMBLY, result->Disassemblies,
-                    result->DisassemblyFailures);
-      m_ExportSummary += " ";
-      m_ExportSummary += counts;
-    }
-    if (result->Sources + result->SourceFailures != 0) {
-      std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_SOURCES, result->Sources,
-                    result->SourceFailures);
-      m_ExportSummary += " ";
-      m_ExportSummary += counts;
-    }
-    if (!result->OutputFolder.empty()) {
-      m_ExportSummary += " ";
-      m_ExportSummary += result->OutputFolder.string();
-      // The folder an import offers first. One that failed has no manifest.
-      if (result->Error.empty()) {
-        m_ExportedFolder = result->OutputFolder;
-      }
-    }
-    LOG_INFO << m_ExportSummary;
+  std::string headline;
+  if (!result->Error.empty()) {
+    headline = std::string(LB::EXPORT_FAILED) + " " + result->Error;
+  } else if (result->Cancelled) {
+    headline = LB::EXPORT_CANCELLED;
+  } else if (result->Exported + result->Failed == 0) {
+    headline = LB::EXPORT_NOTHING;
+  } else {
+    headline = LB::EXPORT_SUCCEEDED;
   }
-  if (!m_ExportSummary.empty()) {
-    ImGui::TextWrapped("%s", m_ExportSummary.c_str());
+  char counts[160];
+  std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY, result->Pipelines, result->Exported,
+                result->Failed);
+
+  // The status bar has the shaders of an export that wrote some, and the name
+  // of the folder of one that finished. The log has every count and the path.
+  std::string status = headline;
+  if (result->Error.empty() && result->Exported + result->Failed != 0) {
+    status += std::string(" ") + counts;
+    if (!result->Cancelled && !result->OutputFolder.empty()) {
+      status += std::string(" ") + LB::EXPORT_FOLDER + ": " + FolderName(result->OutputFolder);
+    }
   }
+  SetStatus(status);
+
+  std::string summary = headline + " " + counts;
+  if (result->Originals + result->OriginalFailures != 0) {
+    std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_ORIGINALS, result->Originals,
+                  result->OriginalFailures);
+    summary += " ";
+    summary += counts;
+  }
+  if (result->Disassemblies + result->DisassemblyFailures != 0) {
+    std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_DISASSEMBLY, result->Disassemblies,
+                  result->DisassemblyFailures);
+    summary += " ";
+    summary += counts;
+  }
+  if (result->Sources + result->SourceFailures != 0) {
+    std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_SOURCES, result->Sources,
+                  result->SourceFailures);
+    summary += " ";
+    summary += counts;
+  }
+  if (!result->OutputFolder.empty()) {
+    summary += " ";
+    summary += result->OutputFolder.string();
+    // The folder an import offers first. One that failed has no manifest.
+    if (result->Error.empty()) {
+      m_ExportedFolder = result->OutputFolder;
+    }
+  }
+  LOG_INFO << summary;
 }
 
 void RtsrShaderPanel::RenderImport() {
@@ -1018,7 +1066,6 @@ void RtsrShaderPanel::RenderImport() {
     return;
   }
 
-  TakeImportResults();
   if (!m_Import.Folder.empty()) {
     using Scope = RtsrShaderImportJob::Scope;
     const bool live = m_State == SessionState::Open;
@@ -1053,11 +1100,16 @@ void RtsrShaderPanel::RenderImport() {
                                                       : LB::IMPORT_APPLY_HINT);
     }
 
+    // Both name the folder, which nothing else on the panel does. AddTooltip
+    // would read its path as part of a format string.
+    const std::string folder = PathText(m_Import.Folder);
     ImGui::SameLine();
     if (ImGui::Button(LB::IMPORT_CHECK_AGAIN)) {
       StartImportCheck(m_Import.Folder);
     }
-    ImGuiHelper::AddTooltip(LB::IMPORT_CHECK_AGAIN_HINT);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s\n%s", LB::IMPORT_CHECK_AGAIN_HINT, folder.c_str());
+    }
 
     ImGui::SameLine();
     ImGui::BeginDisabled(m_Import.Report.empty());
@@ -1073,18 +1125,13 @@ void RtsrShaderPanel::RenderImport() {
     if (ImGui::Button(LB::IMPORT_DISCARD)) {
       DiscardImport();
     }
-    ImGuiHelper::AddTooltip(LB::IMPORT_DISCARD_HINT);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("%s\n%s", LB::IMPORT_DISCARD_HINT, folder.c_str());
+    }
 
     // On a line of its own: the list pane is narrow.
     ImGui::Checkbox(LB::IMPORT_SCOPE_RUN, &m_ImportEveryPipeline);
     ImGuiHelper::AddTooltip(LB::IMPORT_SCOPE_RUN_HINT);
-  }
-
-  for (const std::string* text :
-       {&m_Import.Notice, &m_Import.CheckSummary, &m_Import.ApplySummary}) {
-    if (!text->empty()) {
-      ImGui::TextWrapped("%s", text->c_str());
-    }
   }
   ImGui::PopID();
 }
@@ -1095,7 +1142,6 @@ void RtsrShaderPanel::OpenImportFolderDialog() {
   if (ImGuiFileDialog::Instance()->IsOpened()) {
     return;
   }
-  m_Import.Notice.clear();
 
   // In the folder imported last or else exported last, where confirming takes
   // that folder. Before either, next to what the run came from.
@@ -1132,7 +1178,8 @@ void RtsrShaderPanel::RenderImportFolderDialog() {
     if (std::filesystem::is_regular_file(folder / SHADER_MANIFEST_FILE, error)) {
       StartImportCheck(folder);
     } else {
-      m_Import.Notice = std::string(LB::IMPORT_NO_MANIFEST) + " " + PathText(folder);
+      SetStatus(std::string(LB::IMPORT_NO_MANIFEST) + " " + FolderName(folder));
+      LOG_INFO << LB::IMPORT_NO_MANIFEST << " " << PathText(folder);
     }
   }
   dialog->Close();
@@ -1141,31 +1188,32 @@ void RtsrShaderPanel::RenderImportFolderDialog() {
 void RtsrShaderPanel::StartImportCheck(std::filesystem::path folder) {
   m_Import = {};
   m_ImportFolder = folder;
+  SetStatus(std::string(LB::IMPORT_CHECK_STARTED) + " " + FolderName(folder) + "...");
   m_ImportJob.Check(folder, BaseContext::GetBaseInstance().GetGITSPlayerPath());
   m_Import.Folder = std::move(folder);
 }
 
 void RtsrShaderPanel::StartImportApply(RtsrShaderImportJob::Scope scope) {
-  m_Import.ApplySummary.clear();
   m_ImportApplyRun = m_Run;
+  SetStatus(std::string(LB::IMPORT_APPLY_STARTED) + " " + FolderName(m_Import.Folder) + "...");
   m_ImportJob.Apply(scope);
 }
 
 void RtsrShaderPanel::TakeImportResults() {
   if (auto check = m_ImportJob.TakeCheckResult()) {
-    std::string& summary = m_Import.CheckSummary;
+    std::string status;
     if (!check->Error.empty()) {
-      summary = std::string(LB::IMPORT_REFUSED) + " " + check->Error;
+      status = std::string(LB::IMPORT_REFUSED) + " " + check->Error;
     } else if (check->Cancelled) {
-      summary = LB::IMPORT_CHECK_CANCELLED;
+      status = LB::IMPORT_CHECK_CANCELLED;
     } else {
       char counts[200];
       std::snprintf(counts, sizeof(counts), LB::IMPORT_CHECK_SUMMARY, check->Shaders,
                     check->Unchanged, check->Ready, check->Problems);
-      summary = std::string(LB::IMPORT_CHECKED) + " " + counts;
+      status = std::string(LB::IMPORT_CHECKED) + " " + counts;
       if (!check->ReportWritten) {
-        summary += " ";
-        summary += LB::IMPORT_REPORT_NOT_WRITTEN;
+        status += " ";
+        status += LB::IMPORT_REPORT_NOT_WRITTEN;
       }
       m_Import.Ready = check->Ready;
       m_Import.CheckReport = std::move(check->Report);
@@ -1177,20 +1225,19 @@ void RtsrShaderPanel::TakeImportResults() {
         m_ShaderFiles[ShaderFileKey{file.Hash, file.EntrypointName, ViewOf(file.Form)}] = file.Path;
       }
     }
-    summary += " " + PathText(check->Folder);
-    LOG_INFO << summary;
+    SetStatus(status);
+    LOG_INFO << status << " " << PathText(check->Folder);
   }
 
   auto apply = m_ImportJob.TakeApplyResult();
-  // What an Apply of a run that has been replaced since reports is not about
-  // the pipelines on screen.
-  if (!apply.has_value() || m_ImportApplyRun != m_Run) {
+  if (!apply.has_value()) {
     return;
   }
 
-  std::string& summary = m_Import.ApplySummary;
+  const bool applied = apply->Replaced + apply->AlreadyApplied != 0;
   const size_t notReplaced = apply->Refused + apply->Gone + apply->LeftOut + apply->NotReached;
-  if (apply->Replaced + apply->AlreadyApplied == 0) {
+  std::string summary;
+  if (!applied) {
     summary = LB::IMPORT_NOT_APPLIED;
   } else if (apply->Cancelled) {
     summary = LB::IMPORT_APPLY_CANCELLED;
@@ -1200,11 +1247,27 @@ void RtsrShaderPanel::TakeImportResults() {
     summary = LB::IMPORT_APPLIED;
   }
   // Nothing to count when the run was not one to apply to.
-  if (apply->Replaced + apply->AlreadyApplied + notReplaced + apply->Unmatched +
-          apply->NotReplaceable !=
-      0) {
+  const bool counted = apply->Replaced + apply->AlreadyApplied + notReplaced + apply->Unmatched +
+                           apply->NotReplaceable !=
+                       0;
+  if (counted) {
     summary += " " + OutcomeSummary(apply->Replaced, apply->AlreadyApplied, apply->Refused,
                                     apply->Gone, apply->LeftOut, apply->NotReached);
+  }
+
+  // The status bar has the pipelines, and the reason when nothing was applied.
+  // Why an Apply stopped part way is in the report and in the log.
+  std::string status = summary;
+  if (!applied && !apply->Error.empty()) {
+    status += " " + apply->Error;
+  }
+  if (!apply->ReportWritten) {
+    status += " ";
+    status += LB::IMPORT_REPORT_NOT_WRITTEN;
+  }
+  SetStatus(status);
+
+  if (counted) {
     summary += CountText(LB::IMPORT_COUNT_UNMATCHED, apply->Unmatched);
     summary += CountText(LB::BATCH_COUNT_NOT_REPLACEABLE, apply->NotReplaceable);
   }
@@ -1229,8 +1292,14 @@ void RtsrShaderPanel::TakeImportResults() {
     summary += " ";
     summary += LB::IMPORT_REPORT_NOT_WRITTEN;
   }
-  m_Import.Report = std::move(apply->Report);
   LOG_INFO << summary;
+
+  // An Apply of a run that has been replaced since is not about the pipelines
+  // on screen, and neither is its report.
+  if (m_ImportApplyRun != m_Run) {
+    return;
+  }
+  m_Import.Report = std::move(apply->Report);
 
   // The editor shows what runs: the text of every stage that was replaced
   // becomes the draft of its view when that view is next shown.

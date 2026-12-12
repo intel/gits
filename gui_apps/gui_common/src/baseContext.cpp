@@ -150,9 +150,14 @@ void BaseContext::SetBaseInstance(BaseContext& context) {
   Instance = &context;
 }
 
-BaseContext::StatusId BaseContext::SetStatusMessage(std::string message) {
+BaseContext::StatusId BaseContext::SetStatusMessage(const std::string& message,
+                                                    const std::string& source) {
   std::lock_guard lock(StatusMutex);
-  StatusMessage = CurrentStatusTimestamp() + std::move(message);
+  StatusMessage = CurrentStatusTimestamp();
+  if (!source.empty()) {
+    StatusMessage += '[' + source + "] ";
+  }
+  StatusMessage += message;
   return ++StatusGeneration;
 }
 

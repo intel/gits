@@ -9,6 +9,7 @@
 #include "rtsr/ui/rtsrShaderExportJob.h"
 #include "rtsr/shared/rtsrCommon.h"
 #include "rtsr/toolchain/rtsrShaderToolchain.h"
+#include "rtsr/ui/rtsrEvents.h"
 #include "rtsr/ui/rtsrShaderFile.h"
 #include "rtsr/ui/rtsrText.h"
 
@@ -565,6 +566,13 @@ std::string ContextText(const Json& context,
   return text;
 }
 
+// Tells the panel, on the UI thread, that the result waits to be taken.
+void PublishFinished() {
+  RtsrEvent event;
+  event.EventType = RtsrEvent::Type::JobFinished;
+  EventBus::GetInstance().publish<RtsrEvent>(event);
+}
+
 } // namespace
 
 RtsrShaderExportJob::~RtsrShaderExportJob() {
@@ -592,9 +600,12 @@ void RtsrShaderExportJob::Start(Request request) {
   try {
     m_Worker = std::thread([this, request = std::move(request)] { Run(request); });
   } catch (const std::system_error& error) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
-    m_Result = Result{.Error = error.what()};
+    {
+      std::lock_guard<std::mutex> lock(m_Mutex);
+      m_Result = Result{.Error = error.what()};
+    }
     m_Running = false;
+    PublishFinished();
   }
 }
 
@@ -629,6 +640,7 @@ void RtsrShaderExportJob::Run(const Request& request) {
     m_Result = std::move(result);
   }
   m_Running = false;
+  PublishFinished();
 }
 
 void RtsrShaderExportJob::Export(const Request& request, Result& result) {

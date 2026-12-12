@@ -185,18 +185,14 @@ private:
     std::string Folder;
   };
 
-  // What is shown of an import: the folder being checked or checked last, and
-  // what its check and its last Apply came to.
+  // What is kept of an import: the folder being checked or checked last, and
+  // what its check and its last Apply came to. The status bar says that in a
+  // line, and Details shows the report.
   struct ImportState {
     // Empty when no folder is checked or being checked.
     std::filesystem::path Folder;
-    // Why the folder picked last was not taken, when it was not.
-    std::string Notice;
-    std::string CheckSummary;
     // The shaders the check found ready to apply.
     size_t Ready{};
-    // Empty until Apply has run in the current run.
-    std::string ApplySummary;
     // The report of the check, and what Details shows: that report, with the
     // part of the last Apply of the current run added.
     std::string CheckReport;
@@ -305,18 +301,21 @@ private:
   void RenderExportProgress();
   // Copies the session and hands it to the export job.
   void StartExport();
+  // Takes what the export job has finished, and says what came of it in the
+  // status bar and in the log.
+  void TakeExportResult();
 
   // The import's row under the list toolbar: its button, the progress of a
-  // running step, and for a checked folder what to do with it and what came
-  // of it.
+  // running step, and for a checked folder what to do with it.
   void RenderImport();
   void OpenImportFolderDialog();
   // Displays that dialog and starts the check of the folder it returns.
   void RenderImportFolderDialog();
   void StartImportCheck(std::filesystem::path folder);
   void StartImportApply(RtsrShaderImportJob::Scope scope);
-  // Takes what the import job has finished: the summaries, the files the
-  // editor is pointed at, and the text of every stage that was replaced.
+  // Takes what the import job has finished: what came of it, which the status
+  // bar and the log say, the files the editor is pointed at, and the text of
+  // every stage that was replaced.
   void TakeImportResults();
   // Marks the text an import applied as no longer applied: for a stage, in
   // every view but the one that has just been applied to it, or in every view
@@ -437,9 +436,6 @@ private:
   std::filesystem::path m_ShaderFileFolder;
 
   ExportOptions m_ExportOptions;
-  // Outcome of the last export, shown until the next one starts. It survives
-  // the session, because the files it names do.
-  std::string m_ExportSummary;
   // Not stopped by ClearSession, so a new run does not end it: it works on its
   // own copy of the run.
   RtsrShaderExportJob m_ExportJob;

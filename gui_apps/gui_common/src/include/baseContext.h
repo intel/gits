@@ -109,10 +109,12 @@ public:
   bool SaveLogToFile(const std::filesystem::path& filePath) const;
 
   using StatusId = std::uint64_t;
-  StatusId SetStatusMessage(std::string message);
-  void AppendStatusMessage(StatusId id, const std::string& outcome);
+  // Virtual, so that a Studio module's call runs the code of the binary that created the
+  // context: every binary has its own C++ runtime, and the message belongs to that binary.
+  virtual StatusId SetStatusMessage(const std::string& message, const std::string& source = {});
+  virtual void AppendStatusMessage(StatusId id, const std::string& outcome);
   std::string GetStatusMessage() const;
-  void ClearStatusMessage();
+  virtual void ClearStatusMessage();
 
   std::vector<UiLogEntry> DrainLogEntries();
   void ExportLog(std::string text);

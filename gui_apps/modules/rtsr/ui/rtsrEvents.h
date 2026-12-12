@@ -42,6 +42,9 @@ struct RtsrEvent : Event {
     // re-reads PerformanceStats, which is cheaper than putting a frame's worth
     // of pipeline timings on the bus once per frame.
     TimeStatsUpdated,
+    // An export or a step of an import has ended. Carries nothing: the panel
+    // takes what it left from its job, whether the panel is on screen or not.
+    JobFinished,
     Log
   };
 

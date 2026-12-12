@@ -75,8 +75,10 @@ void RtsrPanel::OnRtsrEvent(const RtsrEvent& event) {
   // The bus is drained a frame after it is written, so an event can outlive the
   // server that raised it. One raised just before the module was disabled
   // describes a run both tabs have already discarded, and applying it would put
-  // a finished run back on a panel that is meant to be waiting.
-  if (!m_Module.IsListening()) {
+  // a finished run back on a panel that is meant to be waiting. What a job has
+  // finished is not about the run: an export that disabling the module
+  // cancelled still says so.
+  if (!m_Module.IsListening() && event.EventType != RtsrEvent::Type::JobFinished) {
     return;
   }
 

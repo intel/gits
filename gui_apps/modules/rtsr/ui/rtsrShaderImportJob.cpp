@@ -9,6 +9,7 @@
 #include "rtsr/ui/rtsrShaderImportJob.h"
 #include "rtsr/shared/rtsrCommon.h"
 #include "rtsr/toolchain/rtsrShaderToolchain.h"
+#include "rtsr/ui/rtsrEvents.h"
 #include "rtsr/ui/rtsrShaderFile.h"
 #include "rtsr/ui/rtsrText.h"
 
@@ -346,6 +347,14 @@ std::string ApplyReport(const std::vector<BatchShader>& shaders,
   return text;
 }
 
+// Tells the panel, on the UI thread, that the step has ended and what it left
+// waits to be taken.
+void PublishFinished() {
+  RtsrEvent event;
+  event.EventType = RtsrEvent::Type::JobFinished;
+  EventBus::GetInstance().publish<RtsrEvent>(event);
+}
+
 } // namespace
 
 struct RtsrShaderImportJob::Checked {
@@ -402,10 +411,13 @@ void RtsrShaderImportJob::Check(std::filesystem::path folder, std::filesystem::p
     m_Discarded = false;
   }
   if (!Launch([this, folder, playerPath] { RunCheck(folder, playerPath); })) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
-    m_CheckResult =
-        CheckResult{.Folder = std::move(folder), .Error = "The check could not be started."};
+    {
+      std::lock_guard<std::mutex> lock(m_Mutex);
+      m_CheckResult =
+          CheckResult{.Folder = std::move(folder), .Error = "The check could not be started."};
+    }
     m_Running = false;
+    PublishFinished();
   }
 }
 
@@ -429,9 +441,12 @@ void RtsrShaderImportJob::Apply(Scope scope) {
   // has another generation, and nothing is replaced in it.
   const uint64_t generation = m_Replacements.Generation();
   if (!Launch([this, checked, scope, generation] { RunApply(*checked, scope, generation); })) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
-    m_ApplyResult = ApplyResult{.ApplyScope = scope, .Error = "Apply could not be started."};
+    {
+      std::lock_guard<std::mutex> lock(m_Mutex);
+      m_ApplyResult = ApplyResult{.ApplyScope = scope, .Error = "Apply could not be started."};
+    }
     m_Running = false;
+    PublishFinished();
   }
 }
 
@@ -515,6 +530,7 @@ void RtsrShaderImportJob::RunCheck(const std::filesystem::path& folder,
     }
   }
   m_Running = false;
+  PublishFinished();
 }
 
 std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFolder(
@@ -696,6 +712,7 @@ void RtsrShaderImportJob::RunApply(const Checked& checked, Scope scope, uint64_t
     }
   }
   m_Running = false;
+  PublishFinished();
 }
 
 } // namespace gits::gui
