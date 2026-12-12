@@ -101,7 +101,7 @@ void ContentPanel::Render() {
     }
     if (renderDummy) {
       ImGui::BeginChild("ContentArea", ImVec2(area.x, area.y), true);
-      ImGui::Text("Not implemented yet.");
+      ImGui::Text(gits::gui::Labels::NOT_IMPLEMENTED_YET);
       ImGui::EndChild();
     }
     ImGui::EndTable();
@@ -129,19 +129,8 @@ void ContentPanel::CaptureActionCallback(const Event& e) {
     break;
   }
   case ActionEvent::State::Ended: {
-    std::filesystem::path logDirectory =
-        baseContext.GetPathSafe(Path::CAPTURE_TARGET).parent_path();
-#ifndef _WIN32
-    const auto recorderDirectoryName =
-        capture_actions::GetRecorderDirectoryNameForApi(baseContext.SelectedApiForCapture);
-    const auto recorderDirectory = baseContext.GetPathSafe(Path::GITS_BASE) /
-                                   filesystem_names::RECORDER_DIRECTORY_NAME /
-                                   recorderDirectoryName;
-    if (!recorderDirectoryName.empty() && std::filesystem::exists(recorderDirectory)) {
-      logDirectory = recorderDirectory;
-    }
-#endif
-    auto logPath = capture_actions::FindLatestRecorderLog(logDirectory);
+    auto logPath =
+        capture_actions::FindLatestRecorderLog(capture_actions::GetRecorderLogDirectory());
 
     if (logPath.empty()) {
       context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);

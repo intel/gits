@@ -9,6 +9,7 @@
 #include "fileActions.h"
 #include "baseContext.h"
 
+#include <cstring>
 #include <iostream>
 #include <vector>
 #include <string>
@@ -79,6 +80,48 @@ private:
 };
 
 #ifdef _WIN32
+std::vector<char> BuildWindowsEnvironmentBlock(
+    const std::unordered_map<std::string, std::string>& overrides) {
+  std::vector<char> block;
+  if (overrides.empty()) {
+    return block;
+  }
+
+  char* environmentStrings = GetEnvironmentStringsA();
+  if (environmentStrings == nullptr) {
+    return block;
+  }
+
+  for (char* entry = environmentStrings; *entry != '\0'; entry += std::strlen(entry) + 1) {
+    const std::string text(entry);
+    const auto separator = text.find('=');
+    if (separator == std::string::npos) {
+      continue;
+    }
+
+    const std::string key = text.substr(0, separator);
+    bool overridden = false;
+    for (const auto& [overrideKey, overrideValue] : overrides) {
+      if (_stricmp(key.c_str(), overrideKey.c_str()) == 0) {
+        overridden = true;
+        break;
+      }
+    }
+    if (!overridden) {
+      block.insert(block.end(), entry, entry + std::strlen(entry) + 1);
+    }
+  }
+  FreeEnvironmentStringsA(environmentStrings);
+
+  for (const auto& [key, value] : overrides) {
+    const std::string entry = key + "=" + value;
+    block.insert(block.end(), entry.begin(), entry.end());
+    block.push_back('\0');
+  }
+  block.push_back('\0');
+  return block;
+}
+
 bool LaunchExecutableWindows(
     const fs::path& executablePath,
     const std::vector<std::string>& arguments,
@@ -90,11 +133,6 @@ bool LaunchExecutableWindows(
   std::string cmdLine = "\"" + executablePath.string() + "\"";
   for (const auto& arg : arguments) {
     cmdLine += " " + arg;
-  }
-
-  if (!environmentOverrides.empty()) {
-    LOG_DEBUG << "LaunchExecutableWindows got environment overrides but they are not yet supported "
-                 "on Windows";
   }
 
   // Create pipes for stdout/stderr
@@ -124,9 +162,11 @@ bool LaunchExecutableWindows(
     LOG_INFO << "Using current working directory: " << fs::current_path();
   }
 
-  BOOL result = CreateProcessA(nullptr, const_cast<char*>(cmdLine.c_str()), nullptr, nullptr,
-                               TRUE, // inherit handles
-                               0, nullptr, workDir, &si, &pi);
+  auto environmentBlock = BuildWindowsEnvironmentBlock(environmentOverrides);
+
+  BOOL result = CreateProcessA(nullptr, const_cast<char*>(cmdLine.c_str()), nullptr, nullptr, TRUE,
+                               0, environmentBlock.empty() ? nullptr : environmentBlock.data(),
+                               workDir, &si, &pi);
 
   // Close write ends in parent
   CloseHandle(hStdOutWrite);
@@ -220,7 +260,7 @@ bool LaunchExecutableUnix(const fs::path& executablePath,
       }
     }
 
-    execv(execPathStr.c_str(), args.data());
+    execvp(args[0], args.data());
     _exit(127);
   } else if (pid > 0) {
     // Parent

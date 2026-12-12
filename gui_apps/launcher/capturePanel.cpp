@@ -8,7 +8,11 @@
 
 #include "capturePanel.h"
 
+#include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstdlib>
+#include <thread>
 #include <unordered_map>
 
 #include "imGuiHelper.h"
@@ -71,6 +75,41 @@ float WidthLastButton() {
       result = width;
     }
   }
+  return result;
+}
+
+std::vector<std::string> SplitSteamLaunchArguments(const std::string& arguments) {
+  std::vector<std::string> result;
+  std::string current;
+  bool quoted = false;
+  char quoteCharacter = '\0';
+
+  for (std::size_t i = 0; i < arguments.size(); ++i) {
+    const char character = arguments[i];
+    if (character == '"' || character == '\'') {
+      if (quoted && character == quoteCharacter) {
+        quoted = false;
+        quoteCharacter = '\0';
+      } else if (!quoted) {
+        quoted = true;
+        quoteCharacter = character;
+      } else {
+        current.push_back(character);
+      }
+    } else if (std::isspace(static_cast<unsigned char>(character)) && !quoted) {
+      if (!current.empty()) {
+        result.push_back(current);
+        current.clear();
+      }
+    } else {
+      current.push_back(character);
+    }
+  }
+
+  if (!current.empty()) {
+    result.push_back(current);
+  }
+
   return result;
 }
 } // namespace
@@ -150,34 +189,111 @@ void CapturePanel::RowTargetPath() {
   const std::vector<const char*> apis = GetApiNames();
   const std::map<std::string, Api> apiForString = GetApiMap();
 
-  auto comboWidth = ImGui::CalcTextSize("N/A   ").x + style.FramePadding.x * 2.0f;
-
   auto& context = LauncherContext::GetInstance();
   auto availableWidth = ImGui::GetContentRegionAvail().x;
+
+  if (!this->SteamAppsLoaded) {
+    this->SteamAppNames.clear();
+    this->SteamAppDisplayNames.clear();
+
+    auto steamInstallRoot = context.GetPathSafe(Path::STEAM_PATH, GitsAction::CAPTURE);
+    if (steamInstallRoot.empty()) {
+      steamInstallRoot = gui_actions::GetSteamInstallRoot();
+      if (!steamInstallRoot.empty()) {
+        context.SetPath(steamInstallRoot, Path::STEAM_PATH, GitsAction::CAPTURE, false);
+      }
+    }
+    const auto steamApps = gui_actions::GetAvailableSteamApps(steamInstallRoot);
+    this->SteamAppNames.reserve(steamApps.size() + 1);
+    for (const auto& app : steamApps) {
+      this->SteamAppNames.emplace_back(app.Name + " (" + app.AppId + ")");
+    }
+
+    if (this->SteamAppNames.empty()) {
+      this->SteamAppNames.emplace_back(Labels::STEAM_APPS_EMPTY);
+    }
+
+    this->SteamAppDisplayNames.reserve(this->SteamAppNames.size());
+    for (const auto& appName : this->SteamAppNames) {
+      this->SteamAppDisplayNames.push_back(appName.c_str());
+    }
+
+    this->SteamAppsLoaded = true;
+  }
 
   ImGui::Text(Labels::TARGET);
 
   ImGui::SameLine();
   ImGui::SetCursorPosX(context.TheMainWindow->WidthLeftColumn);
 
-  auto allocatedWidth = availableWidth - ImGui::GetCursorPosX() - WidthLastButton();
-
-  context_helper::PathInput("###InputPath", Path::CAPTURE_TARGET, GitsAction::CAPTURE, 0,
-                            allocatedWidth);
-  ImGuiHelper::AddTooltip(Labels::TARGET_INPUT_HINT);
-
-  if (DroppedFilePath.has_value() &&
-      ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
-    context.SetPath(DroppedFilePath.value(), Path::CAPTURE_TARGET, GitsAction::CAPTURE);
-    DroppedFilePath.reset();
-  }
-
+  ImGui::RadioButton(Labels::CAPTURE_TARGET_EXECUTABLE,
+                     reinterpret_cast<int*>(&context.SelectedCaptureTargetType), 0);
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(WidthLastButton());
-  if (ImGui::Button(Labels::CHOOSE_TARGET, ImVec2(WidthLastButton(), 0))) {
-    gui_actions::ShowFileDialog(FileDialogKey{Path::CAPTURE_TARGET, GitsAction::CAPTURE});
+  ImGui::RadioButton(Labels::CAPTURE_TARGET_STEAM_APP,
+                     reinterpret_cast<int*>(&context.SelectedCaptureTargetType), 1);
+
+  ImGui::SetCursorPosX(context.TheMainWindow->WidthLeftColumn);
+
+  if (context.SelectedCaptureTargetType == CaptureTargetType::EXECUTABLE) {
+    auto allocatedWidth = availableWidth - ImGui::GetCursorPosX() - WidthLastButton();
+    context_helper::PathInput("###InputPath", Path::CAPTURE_TARGET, GitsAction::CAPTURE, 0,
+                              allocatedWidth);
+    ImGuiHelper::AddTooltip(Labels::TARGET_INPUT_HINT);
+
+    if (DroppedFilePath.has_value() &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+      context.SetPath(DroppedFilePath.value(), Path::CAPTURE_TARGET, GitsAction::CAPTURE);
+      DroppedFilePath.reset();
+    }
+
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(WidthLastButton());
+    if (ImGui::Button(Labels::CHOOSE_TARGET, ImVec2(WidthLastButton(), 0))) {
+      gui_actions::ShowFileDialog(FileDialogKey{Path::CAPTURE_TARGET, GitsAction::CAPTURE});
+    }
+    ImGuiHelper::AddTooltip(Labels::CHOOSE_TARGET_HINT);
+  } else {
+    float longestSteamLabelWidth = 0.0f;
+    for (const auto& appName : this->SteamAppNames) {
+      longestSteamLabelWidth =
+          std::max(longestSteamLabelWidth, ImGui::CalcTextSize(appName.c_str()).x);
+    }
+
+    const float availableSteamComboWidth =
+        std::max(0.0f, availableWidth - context.TheMainWindow->WidthLeftColumn);
+    const float steamComboWidth =
+        std::min(availableSteamComboWidth,
+                 std::max(longestSteamLabelWidth + style.FramePadding.x * 2.0f + 32.0f, 180.0f));
+
+    ImGui::SetNextItemWidth(steamComboWidth);
+    ImGui::Combo("###SteamAppSelection", &this->SelectedSteamAppIndex,
+                 this->SteamAppDisplayNames.data(),
+                 static_cast<int>(this->SteamAppDisplayNames.size()));
+    ImGuiHelper::AddTooltip(Labels::STEAM_APP_SELECTION_HINT);
+
+    ImGui::Text(Labels::STEAM_ROOT);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(context.TheMainWindow->WidthLeftColumn);
+    const auto steamPathWidth =
+        std::max(180.0f, availableWidth - ImGui::GetCursorPosX() - WidthLastButton());
+    context_helper::PathInput("###SteamRootPathInput", Path::STEAM_PATH, GitsAction::CAPTURE, 0,
+                              steamPathWidth);
+    ImGui::SameLine();
+    if (ImGui::Button(Labels::CHOOSE_STEAM_ROOT, ImVec2(WidthLastButton(), 0))) {
+      gui_actions::ShowFileDialog(FileDialogKey{Path::STEAM_PATH, GitsAction::CAPTURE});
+    }
+    ImGuiHelper::AddTooltip(Labels::STEAM_ROOT_HINT);
   }
-  ImGuiHelper::AddTooltip(Labels::CHOOSE_TARGET_HINT);
+
+  // Steam app capture is supported for Vulkan only for now
+  const bool steamTarget = context.SelectedCaptureTargetType == CaptureTargetType::STEAM_APP;
+  for (const auto& [api, item] : Labels::API_BUTTONS()) {
+    apiToolBar->SetVisible(api, !steamTarget || api == Api::VULKAN);
+  }
+  if (steamTarget && context.SelectedApiForCapture != Api::VULKAN) {
+    apiToolBar->SelectEntry(Api::VULKAN);
+    context.SetCaptureAPI(Api::VULKAN);
+  }
 
   ImGui::Text(Labels::API_LABEL);
   ImGui::SameLine();
@@ -283,11 +399,35 @@ void CapturePanel::CaptureStream() {
 
   context.SetGITSLogText("");
 
-  const std::map<Api, std::string> stringForApi = {
-      {Api::UNKNOWN, "N/A"}, {Api::DIRECTX, "DX"}, {Api::OPENGL, "GL"}, {Api::VULKAN, "VK"}};
+  const std::map<Api, std::string> stringForApi = {{Api::UNKNOWN, Labels::NOT_AVAILABLE},
+                                                   {Api::DIRECTX, Labels::API_NAME_SHORT_DX},
+                                                   {Api::OPENGL, Labels::API_NAME_SHORT_GL},
+                                                   {Api::VULKAN, Labels::API_NAME_SHORT_VK}};
 
+  const bool steamCapture = context.SelectedCaptureTargetType == CaptureTargetType::STEAM_APP;
   std::filesystem::path executablePath = context.GetPathSafe(Path::CAPTURE_TARGET);
-  if (executablePath.empty()) {
+  std::string steamAppId;
+
+  if (steamCapture) {
+    if (this->SelectedSteamAppIndex < 0 ||
+        this->SelectedSteamAppIndex >= static_cast<int>(this->SteamAppNames.size()) ||
+        this->SteamAppNames.empty() || this->SteamAppNames.front() == Labels::STEAM_APPS_EMPTY) {
+      LOG_ERROR << "No Steam app was selected for capture";
+      preparationFailed();
+      return;
+    }
+
+    const auto& selectedText = this->SteamAppNames[this->SelectedSteamAppIndex];
+    const auto appIdStart = selectedText.rfind(" (");
+    const auto appIdEnd = selectedText.rfind(')');
+    if (appIdStart == std::string::npos || appIdEnd == std::string::npos ||
+        appIdEnd <= appIdStart + 2) {
+      LOG_ERROR << "Selected Steam app did not contain a usable app ID: " << selectedText;
+      preparationFailed();
+      return;
+    }
+    steamAppId = selectedText.substr(appIdStart + 2, appIdEnd - appIdStart - 2);
+  } else if (executablePath.empty()) {
     LOG_ERROR << "No target application was selected for capture";
     preparationFailed();
 
@@ -325,15 +465,26 @@ void CapturePanel::CaptureStream() {
     return;
   }
 
+  ActionEvent startEvent;
+  startEvent.EventType = ActionEvent::Type::Capture;
+  startEvent.ActionState = ActionEvent::State::Started;
+  context.CaptureInQuietPeriod = false;
+  context.CaptureMonitoredPid = 0;
+  context.CaptureQuietPeriodStartTick = 0;
+  context.CaptureSteamAppTarget = steamCapture;
+  EventBus::GetInstance().publish(startEvent);
+
   std::unordered_map<std::string, std::string> environmentOverrides;
 #ifdef _WIN32
-  LOG_INFO << "Copying recorder files for capture for API: "
-           << stringForApi.at(context.SelectedApiForCapture);
-  if (!capture_actions::CopyRecorderFiles(gitsBasePath, executablePath.parent_path(),
-                                          context.SelectedApiForCapture)) {
-    preparationFailed();
+  if (!steamCapture) {
+    LOG_INFO << "Copying recorder files for capture for API: "
+             << stringForApi.at(context.SelectedApiForCapture);
+    if (!capture_actions::CopyRecorderFiles(gitsBasePath, executablePath.parent_path(),
+                                            context.SelectedApiForCapture)) {
+      preparationFailed();
 
-    return;
+      return;
+    }
   }
 #else
   const auto recorderDirectoryName =
@@ -348,23 +499,29 @@ void CapturePanel::CaptureStream() {
     return;
   }
 
-  std::string libraryPath = recorderDirectory.string();
-  const char* currentLibraryPath = std::getenv("LD_LIBRARY_PATH");
-  if (currentLibraryPath != nullptr && currentLibraryPath[0] != '\0') {
-    libraryPath += ":" + std::string(currentLibraryPath);
+  if (!steamCapture) {
+    std::string libraryPath = recorderDirectory.string();
+    const char* currentLibraryPath = std::getenv(steam_names::LD_LIBRARY_PATH_ENVIRONMENT);
+    if (currentLibraryPath != nullptr && currentLibraryPath[0] != '\0') {
+      libraryPath += ":" + std::string(currentLibraryPath);
+    }
+    environmentOverrides.emplace(steam_names::LD_LIBRARY_PATH_ENVIRONMENT, std::move(libraryPath));
+    LOG_INFO << "Using recorder directory via LD_LIBRARY_PATH for API: "
+             << stringForApi.at(context.SelectedApiForCapture);
   }
-  environmentOverrides.emplace("LD_LIBRARY_PATH", std::move(libraryPath));
-  LOG_INFO << "Using recorder directory via LD_LIBRARY_PATH for API: "
-           << stringForApi.at(context.SelectedApiForCapture);
 #endif
 
-  TmpConfigInfo = PrepareTemporaryConfigFile(GitsAction::CAPTURE,
+  const auto temporaryConfigDirectory =
+      steamCapture ? gitsBasePath / filesystem_names::RECORDER_DIRECTORY_NAME /
+                         steam_names::VULKAN_LAYER_DIRECTORY
+                   :
 #ifdef _WIN32
-                                             executablePath.parent_path()
+                   executablePath.parent_path()
 #else
-                                             recorderDirectory
+                   recorderDirectory
 #endif
-  );
+      ;
+  TmpConfigInfo = PrepareTemporaryConfigFile(GitsAction::CAPTURE, temporaryConfigDirectory);
 
   if (TmpConfigInfo.TemporaryConfigPath.empty()) {
     LOG_ERROR << "Couldn't capture the stream. Couldn't create a temporary config file";
@@ -373,13 +530,64 @@ void CapturePanel::CaptureStream() {
     return;
   }
 
-  ActionEvent event;
-  event.EventType = ActionEvent::Type::Capture;
-  event.ActionState = ActionEvent::State::Started;
-  context.CaptureInQuietPeriod = false;
-  context.CaptureMonitoredPid = 0;
-  context.CaptureQuietPeriodStartTick = 0;
-  EventBus::GetInstance().publish(event);
+  if (steamCapture) {
+#ifdef _WIN32
+    const auto steamInstallRoot = context.GetPathSafe(Path::STEAM_PATH, GitsAction::CAPTURE);
+    const std::filesystem::path steamExecutable = steamInstallRoot / "steam.exe";
+#else
+    const std::filesystem::path steamExecutable = steam_names::EXECUTABLE;
+#endif
+    const auto vkLayerPath = gitsBasePath / filesystem_names::RECORDER_DIRECTORY_NAME /
+                             steam_names::VULKAN_LAYER_DIRECTORY;
+    auto steamEnvironmentOverrides = environmentOverrides;
+    steamEnvironmentOverrides[steam_names::VK_LAYER_PATH_ENVIRONMENT] = vkLayerPath.string();
+    steamEnvironmentOverrides[steam_names::VK_INSTANCE_LAYERS_ENVIRONMENT] =
+        steam_names::VK_INSTANCE_LAYERS_VALUE;
+
+    std::vector<std::string> steamArgs = {steam_names::APPLAUNCH_ARGUMENT, steamAppId};
+    const auto customSteamLaunchArguments =
+        SplitSteamLaunchArguments(context.CaptureCustomArguments);
+    steamArgs.insert(steamArgs.end(), customSteamLaunchArguments.begin(),
+                     customSteamLaunchArguments.end());
+
+    std::thread([&context, steamExecutable, steamArgs, steamEnvironmentOverrides]() {
+      if (!context.SteamRelaunchedWithEnvironment.load()) {
+        if (gui_actions::IsSteamProcessRunning()) {
+          LOG_INFO << "Steam is already running; shutting it down before relaunch with GITS env "
+                      "vars";
+#ifdef _WIN32
+          // Let Steam shut itself down so its helper processes exit too. A hard kill is only the
+          // fallback.
+          FileActions::LaunchExecutable(steamExecutable, {"-shutdown"}, true);
+          if (gui_actions::WaitForSteamToExit(std::chrono::seconds(30))) {
+            LOG_INFO << "Steam shut down gracefully";
+          } else {
+            LOG_WARNING << "Steam did not shut down gracefully; terminating it";
+            gui_actions::TerminateSteamProcess();
+          }
+#else
+          if (!gui_actions::TerminateSteamProcess()) {
+            LOG_ERROR << "Failed to terminate Steam before relaunch; game launch aborted";
+            return;
+          }
+#endif
+          if (!gui_actions::WaitForSteamToExit(std::chrono::seconds(10))) {
+            LOG_ERROR << "Steam did not exit before relaunch; game launch aborted";
+            return;
+          }
+        }
+      }
+
+      // Steam's app-launch flow exits as soon as the Steam client acknowledges the request.
+      // The actual game lifetime is not the lifetime of the steam process, so do not wait for it or
+      // trigger the capture-end logic here. Finalize capture remains user-driven.
+      FileActions::LaunchExecutableAsync(steamExecutable, steamArgs, std::filesystem::path(),
+                                         nullptr, steamEnvironmentOverrides);
+      context.SteamRelaunchedWithEnvironment = true;
+    }).detach();
+
+    return;
+  }
 
   FileActions::LaunchExecutableThreadCallbackOnExit(
       executablePath, context.CLIArguments, executablePath.parent_path(), nullptr, nullptr,
@@ -404,6 +612,10 @@ void CapturePanel::PathCallback(const Event& e) {
   switch (pathEvent.EventType) {
   case PathEvent::Type::CONFIG:
     gui_actions::LoadConfigFile(GitsAction::CAPTURE);
+    break;
+  case PathEvent::Type::STEAM_PATH:
+    this->SteamAppsLoaded = false;
+    this->SelectedSteamAppIndex = 0;
     break;
   default:
     break;
@@ -436,6 +648,8 @@ void CapturePanel::ActionCallback(const Event& e) {
       actionEvent.ActionState == ActionEvent::State::Ended) {
     gui_actions::RestoreOriginalConfigIfNeeded(TmpConfigInfo);
     TmpConfigInfo = TemporaryConfigInfo();
+    auto& context = LauncherContext::GetInstance();
+    context.CaptureSteamAppTarget = false;
   }
 }
 } // namespace gits::gui

@@ -179,7 +179,7 @@ void SubcaptureOptionsPanel::Render() {
     }
 
     if (selectedMode == SubcaptureMode::CommandSubcapture) {
-      ImGui::Text("Not yet supported");
+      ImGui::Text(Labels::NOT_YET_SUPPORTED);
     }
 
     DroppedFilePath.reset();

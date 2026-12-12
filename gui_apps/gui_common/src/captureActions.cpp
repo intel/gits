@@ -110,7 +110,7 @@ std::optional<uint32_t> FindMatchingProcessPid(const std::filesystem::path& exec
   const auto targetProcessPath = targetPathError ? executablePath : normalizedTargetProcessPath;
 
   std::error_code procError;
-  std::filesystem::directory_iterator procIterator("/proc", procError);
+  std::filesystem::directory_iterator procIterator(steam_names::PROC_DIRECTORY, procError);
   if (procError) {
     LOG_WARNING << Labels::LOG_CAPTURE_MONITORING_PROC_ENUMERATION_FAILURE;
     return std::nullopt;
@@ -164,6 +164,32 @@ std::string GetRecorderDirectoryNameForApi(Api api) {
 #endif
 
   return recorderDirectoryForApi.at(api);
+}
+
+std::filesystem::path GetRecorderLogDirectory() {
+  auto& context = BaseContext::GetBaseInstance();
+  const auto targetDirectory = context.GetPathSafe(Path::CAPTURE_TARGET).parent_path();
+  const bool steamCapture = context.SelectedCaptureTargetType == CaptureTargetType::STEAM_APP;
+
+#ifdef _WIN32
+  // Outside of Steam captures the recorder files are copied next to the target executable.
+  if (!steamCapture) {
+    return targetDirectory;
+  }
+#endif
+
+  const auto gitsBasePath = context.GetPathSafe(Path::GITS_BASE);
+  const auto recorderDirectoryName =
+      steamCapture ? std::string(steam_names::VULKAN_LAYER_DIRECTORY)
+                   : GetRecorderDirectoryNameForApi(context.SelectedApiForCapture);
+  const auto recorderDirectory =
+      gitsBasePath / filesystem_names::RECORDER_DIRECTORY_NAME / recorderDirectoryName;
+  if (!gitsBasePath.empty() && !recorderDirectoryName.empty() &&
+      std::filesystem::exists(recorderDirectory)) {
+    return recorderDirectory;
+  }
+
+  return targetDirectory;
 }
 
 bool UpdateConfigDumpPath() {
@@ -241,29 +267,165 @@ bool CopyRecorderFiles(const std::filesystem::path& gitsBasePath,
   return true;
 }
 
+namespace {
+
+bool YamlNodeExists(const YAML::Node& node,
+                    const std::vector<std::string>& path,
+                    std::size_t level = 0) {
+  if (!node) {
+    return false;
+  }
+
+  if (level >= path.size()) {
+    return true;
+  }
+
+  if (!node.IsMap()) {
+    return false;
+  }
+
+  const YAML::Node child = node[path[level]];
+  return YamlNodeExists(child, path, level + 1);
+}
+
+std::string TrimWhitespace(const std::string& value) {
+  const auto begin = value.find_first_not_of(" \t\r\n");
+  if (begin == std::string::npos) {
+    return {};
+  }
+
+  const auto end = value.find_last_not_of(" \t\r\n");
+  return value.substr(begin, end - begin + 1);
+}
+
+std::string NormalizeProcessNameForComparison(const std::string& processName) {
+  std::string normalized = TrimWhitespace(processName);
+
+  if (normalized.size() >= 2 && ((normalized.front() == '"' && normalized.back() == '"') ||
+                                 (normalized.front() == '\'' && normalized.back() == '\''))) {
+    normalized = normalized.substr(1, normalized.size() - 2);
+    normalized = TrimWhitespace(normalized);
+  }
+
+  const auto pathStripped = std::filesystem::path(normalized).filename().string();
+  normalized = TrimWhitespace(pathStripped);
+
+  std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  return normalized;
+}
+
+std::unordered_set<std::string> GetIgnoredRecorderProcessesFromOverrides() {
+  std::unordered_set<std::string> ignoredProcesses;
+
+  auto& context = BaseContext::GetBaseInstance();
+  auto& captureConfiguration = context.ConfigurationForAction(GitsAction::CAPTURE);
+
+  const YAML::Node& overrides = captureConfiguration.ModifiedOverrides.IsSequence()
+                                    ? captureConfiguration.ModifiedOverrides
+                                    : captureConfiguration.BaseOverrides;
+  if (!overrides || !overrides.IsSequence()) {
+    return ignoredProcesses;
+  }
+
+  for (const auto& overrideEntry : overrides) {
+    const YAML::Node executableNode = overrideEntry["Executable"];
+    if (!YamlNodeExists(overrideEntry, {"Config", "Common", "Recorder", "Enabled"}) ||
+        !executableNode || !executableNode.IsScalar()) {
+      continue;
+    }
+
+    try {
+      if (overrideEntry["Config"]["Common"]["Recorder"]["Enabled"].as<bool>()) {
+        continue;
+      }
+    } catch (const YAML::Exception&) {
+      continue;
+    }
+
+    const auto normalizedExecutable =
+        NormalizeProcessNameForComparison(executableNode.as<std::string>());
+    if (!normalizedExecutable.empty()) {
+      ignoredProcesses.insert(normalizedExecutable);
+    }
+  }
+
+  return ignoredProcesses;
+}
+
+std::optional<std::string> GetConfiguredProcessNameFromLog(const std::string& log) {
+  const std::string searchPattern = "GITS configured for process: ";
+  const auto markerPos = log.find(searchPattern);
+  if (markerPos == std::string::npos) {
+    return std::nullopt;
+  }
+
+  const auto valueStart = markerPos + searchPattern.length();
+  const auto valueEnd = log.find('\n', valueStart);
+  const auto processName =
+      log.substr(valueStart, (valueEnd == std::string::npos) ? (log.length() - valueStart)
+                                                             : (valueEnd - valueStart));
+  const auto trimmed = TrimWhitespace(processName);
+  if (trimmed.empty()) {
+    return std::nullopt;
+  }
+
+  return trimmed;
+}
+
+} // namespace
+
 std::filesystem::path FindLatestRecorderLog(std::filesystem::path directory) {
-  std::filesystem::path latestPath;
-  std::filesystem::file_time_type latestLastWriteTime;
+  const auto ignoredProcesses = GetIgnoredRecorderProcessesFromOverrides();
+
   try {
+    std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> candidates;
     for (const auto& item : std::filesystem::directory_iterator(directory)) {
       if (item.path().extension() == ".log" &&
           item.path().string().find("gits_") != std::string::npos) {
-        if (latestPath.empty() || latestLastWriteTime < item.last_write_time()) {
-          latestPath = item.path();
-          latestLastWriteTime = item.last_write_time();
-        }
+        candidates.emplace_back(item.path(), item.last_write_time());
       }
     }
 
-    if (latestPath.empty()) {
-      LOG_ERROR << "Couldn't find any recorder log";
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.second > rhs.second; });
 
+    // Logs that don't name their process are only used when no other log qualifies.
+    std::filesystem::path logWithoutProcessName;
+    for (const auto& candidate : candidates) {
+      std::ifstream file(candidate.first);
+      if (!file.is_open()) {
+        continue;
+      }
+
+      const std::string logContent((std::istreambuf_iterator<char>(file)),
+                                   std::istreambuf_iterator<char>());
+      const auto configuredProcess = GetConfiguredProcessNameFromLog(logContent);
+      if (!configuredProcess.has_value()) {
+        if (logWithoutProcessName.empty()) {
+          logWithoutProcessName = candidate.first;
+        }
+        continue;
+      }
+
+      if (ignoredProcesses.contains(NormalizeProcessNameForComparison(*configuredProcess))) {
+        LOG_INFO << "Skipping recorder log for recorder-disabled process '" << *configuredProcess
+                 << "': " << candidate.first;
+        continue;
+      }
+
+      LOG_INFO << "Latest recorder log file found: " << candidate.first;
+      return candidate.first;
+    }
+
+    if (logWithoutProcessName.empty()) {
+      LOG_ERROR << "Couldn't find any recorder log after applying recorder-disabled process "
+                   "filtering";
       return std::filesystem::path();
     }
 
-    LOG_INFO << "Latest recorder log file found: " << latestPath;
-
-    return latestPath;
+    LOG_INFO << "Latest recorder log file found: " << logWithoutProcessName;
+    return logWithoutProcessName;
   } catch (const std::filesystem::filesystem_error& e) {
     LOG_ERROR << "Error while trying to find the latest recorder log. Error: " << e.what();
     return std::filesystem::path();
@@ -313,8 +475,10 @@ void LaunchCaptureTarget(const Configuration* configuration) {
 
   context.SetGITSLogText("");
 
-  const std::map<Api, std::string> stringForApi = {
-      {Api::UNKNOWN, "N/A"}, {Api::DIRECTX, "DX"}, {Api::OPENGL, "GL"}, {Api::VULKAN, "VK"}};
+  const std::map<Api, std::string> stringForApi = {{Api::UNKNOWN, Labels::NOT_AVAILABLE},
+                                                   {Api::DIRECTX, Labels::API_NAME_SHORT_DX},
+                                                   {Api::OPENGL, Labels::API_NAME_SHORT_GL},
+                                                   {Api::VULKAN, Labels::API_NAME_SHORT_VK}};
 
   std::filesystem::path executablePath = context.GetPathSafe(Path::CAPTURE_TARGET);
   if (executablePath.empty()) {
@@ -377,11 +541,11 @@ void LaunchCaptureTarget(const Configuration* configuration) {
   }
 
   std::string libraryPath = recorderDirectory.value().string();
-  const char* currentLibraryPath = std::getenv("LD_LIBRARY_PATH");
+  const char* currentLibraryPath = std::getenv(steam_names::LD_LIBRARY_PATH_ENVIRONMENT);
   if (currentLibraryPath != nullptr && currentLibraryPath[0] != '\0') {
     libraryPath += ":" + std::string(currentLibraryPath);
   }
-  environmentOverrides.emplace("LD_LIBRARY_PATH", std::move(libraryPath));
+  environmentOverrides.emplace(steam_names::LD_LIBRARY_PATH_ENVIRONMENT, std::move(libraryPath));
   LOG_INFO << "Using recorder directory via LD_LIBRARY_PATH: "
            << recorderDirectory.value().string();
 #endif
@@ -479,7 +643,13 @@ bool CleanupRecorderFiles(Api api, gui::CaptureCleanupOptions cleanupSelections)
     return false;
   }
 
-  std::filesystem::path targetDirectory = context.GetPathSafe(Path::CAPTURE_TARGET).parent_path();
+  // Steam captures use the installed Vulkan layer in place. No recorder files are copied and the
+  // temporary config is restored when the capture ends, so only the log is left to clean.
+  const bool steamCapture = context.SelectedCaptureTargetType == CaptureTargetType::STEAM_APP;
+
+  std::filesystem::path targetDirectory =
+      steamCapture ? GetRecorderLogDirectory()
+                   : context.GetPathSafe(Path::CAPTURE_TARGET).parent_path();
   if (targetDirectory.empty()) {
     LOG_ERROR << "Couldn't perform cleanup. No target directory was selected.";
     return false;
@@ -490,7 +660,8 @@ bool CleanupRecorderFiles(Api api, gui::CaptureCleanupOptions cleanupSelections)
     return false;
   }
 
-  auto filesToRemove = GetRecorderFilesForApi(context.SelectedApiForCapture);
+  auto filesToRemove = steamCapture ? std::vector<std::string>()
+                                    : GetRecorderFilesForApi(context.SelectedApiForCapture);
 
   if (!cleanupSelections.CleanRecorderFiles) {
     // Recorder files means files other than the config (DLLs etc.)
@@ -507,19 +678,7 @@ bool CleanupRecorderFiles(Api api, gui::CaptureCleanupOptions cleanupSelections)
 
   if (cleanupSelections.CleanRecorderLog) {
     // Since the recorder log filename will not appear in the initial list, we need to add it if user wants to delete it
-    std::filesystem::path logDirectory = targetDirectory;
-#ifndef _WIN32
-    const auto gitsBasePath = context.GetPathSafe(Path::GITS_BASE);
-    const auto recorderDirectoryName =
-        GetRecorderDirectoryNameForApi(context.SelectedApiForCapture);
-    const auto recorderDirectory =
-        gitsBasePath / filesystem_names::RECORDER_DIRECTORY_NAME / recorderDirectoryName;
-    if (!gitsBasePath.empty() && !recorderDirectoryName.empty() &&
-        std::filesystem::exists(recorderDirectory)) {
-      logDirectory = recorderDirectory;
-    }
-#endif
-    const auto& latestLogPath = FindLatestRecorderLog(logDirectory);
+    const auto latestLogPath = FindLatestRecorderLog(GetRecorderLogDirectory());
     if (!latestLogPath.empty() && std::filesystem::exists(latestLogPath)) {
       filesToRemove.push_back(latestLogPath.string());
     }

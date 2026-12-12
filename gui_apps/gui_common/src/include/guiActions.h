@@ -9,12 +9,29 @@
 #pragma once
 
 #include <filesystem>
+#include <chrono>
 #include <optional>
+#include <vector>
 #include "baseCommon.h"
 #include "baseEventBus.h"
 #include "configurationAuto.h"
 
 namespace gits::gui::gui_actions {
+struct SteamAppInfo {
+  std::string AppId;
+  std::string Name;
+};
+
+std::filesystem::path GetSteamInstallRoot(
+    const std::filesystem::path& steamInstallRoot = std::filesystem::path{});
+
+std::vector<SteamAppInfo> GetAvailableSteamApps(
+    const std::filesystem::path& steamInstallRoot = std::filesystem::path{});
+
+bool IsSteamProcessRunning();
+bool TerminateSteamProcess();
+bool WaitForSteamToExit(std::chrono::seconds timeout = std::chrono::seconds(10));
+
 void RestoreOriginalConfigIfNeeded(const TemporaryConfigInfo& tmpConfigInfo);
 bool IsValidGITSBasePath(const std::filesystem::path& path);
 bool DetectBasePaths();

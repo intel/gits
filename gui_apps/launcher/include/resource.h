@@ -13,6 +13,12 @@
 #define APP_VERSION   "2.0"
 
 inline const char* RELEASE_NOTES = R"(
+Release Notes v2.1
+====================
+- Added support for launching Steam applications via the launcher
+  - Mainly intended to allow capturing Steam applications on Linux
+  - Vulkan only for now
+
 Release Notes v2.0
 ====================
 - The launcher is now supported on Linux

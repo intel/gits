@@ -8,15 +8,28 @@
 
 #include "guiActions.h"
 
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cctype>
+#include <filesystem>
+#include <thread>
+#include <fstream>
 #include <optional>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #else
 #include <unistd.h>
 #include <limits.h>
+#include <sys/types.h>
+#include <signal.h>
 #endif
 
 #include "imgui.h"
@@ -32,8 +45,201 @@
 #include "fileActions.h"
 #include "streamFile.h"
 
+namespace gits::gui::gui_actions {
+
+std::filesystem::path GetSteamInstallRoot(const std::filesystem::path& steamInstallRoot) {
+#ifdef _WIN32
+  const auto resolveWindowsRoot = [](const std::filesystem::path& candidate) {
+    if (candidate.empty()) {
+      return std::filesystem::path{};
+    }
+
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(candidate, ec) && candidate.filename() == "steam.exe") {
+      return candidate.parent_path();
+    }
+
+    const auto steamExecutable = candidate / "steam.exe";
+    if (std::filesystem::is_regular_file(steamExecutable, ec)) {
+      return candidate;
+    }
+
+    return std::filesystem::path{};
+  };
+
+  if (!steamInstallRoot.empty()) {
+    const auto resolved = resolveWindowsRoot(steamInstallRoot);
+    if (!resolved.empty()) {
+      LOG_INFO << "Steam install root resolved from explicit override: " << resolved.string();
+      return resolved;
+    }
+  }
+
+  const char* steamRoot = std::getenv(steam_names::STEAM_ROOT_ENVIRONMENT);
+  if (steamRoot != nullptr && steamRoot[0] != '\0') {
+    const auto resolved = resolveWindowsRoot(std::filesystem::path(steamRoot));
+    if (!resolved.empty()) {
+      LOG_INFO << "Steam install root resolved from STEAM_ROOT: " << resolved.string();
+      return resolved;
+    }
+  }
+
+  const auto readRegistrySteamPath = [](HKEY hive) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(hive, L"SOFTWARE\\Valve\\Steam", 0, KEY_READ, &key) != ERROR_SUCCESS) {
+      return std::filesystem::path{};
+    }
+
+    wchar_t installPath[MAX_PATH] = {};
+    DWORD installPathSize = sizeof(installPath);
+    DWORD valueType = 0;
+    const LONG result = RegGetValueW(key, nullptr, L"InstallPath", RRF_RT_REG_SZ, &valueType,
+                                     installPath, &installPathSize);
+    RegCloseKey(key);
+    if (result != ERROR_SUCCESS) {
+      return std::filesystem::path{};
+    }
+
+    return std::filesystem::path(installPath);
+  };
+
+  for (const HKEY hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+    const auto resolved = resolveWindowsRoot(readRegistrySteamPath(hive));
+    if (!resolved.empty()) {
+      LOG_INFO << "Steam install root resolved from Windows registry: " << resolved.string();
+      return resolved;
+    }
+  }
+
+  const char* programFilesX86 = std::getenv("ProgramFiles(x86)");
+  if (programFilesX86 != nullptr && programFilesX86[0] != '\0') {
+    const auto resolved = resolveWindowsRoot(std::filesystem::path(programFilesX86) / "Steam");
+    if (!resolved.empty()) {
+      LOG_INFO << "Steam install root resolved from Program Files: " << resolved.string();
+      return resolved;
+    }
+  }
+
+  LOG_WARNING << "Steam install root could not be resolved from explicit override, STEAM_ROOT, "
+                 "Windows registry, or Program Files";
+  return {};
+#else
+  if (!steamInstallRoot.empty()) {
+    LOG_INFO << "Steam install root resolved from explicit override: " << steamInstallRoot.string();
+    return steamInstallRoot;
+  }
+
+  const char* pathEnv = std::getenv("PATH");
+  if (pathEnv != nullptr && pathEnv[0] != '\0') {
+    std::string pathValue(pathEnv);
+    std::size_t start = 0;
+    while (start <= pathValue.size()) {
+      const auto end = pathValue.find(':', start);
+      const std::string directory =
+          pathValue.substr(start, end == std::string::npos ? end : end - start);
+      start = end == std::string::npos ? pathValue.size() + 1 : end + 1;
+      if (directory.empty()) {
+        continue;
+      }
+
+      const auto steamBinary = std::filesystem::path(directory) / steam_names::EXECUTABLE;
+      std::error_code ec;
+      const auto resolvedSteamBinary = std::filesystem::weakly_canonical(steamBinary, ec);
+      if (ec || !std::filesystem::exists(resolvedSteamBinary) ||
+          ::access(resolvedSteamBinary.c_str(), X_OK) != 0) {
+        continue;
+      }
+
+      std::filesystem::path current = resolvedSteamBinary.parent_path();
+      while (true) {
+        if (std::filesystem::exists(current / steam_names::STEAMAPPS_DIRECTORY)) {
+          LOG_INFO << "Steam install root resolved from PATH at: " << current.string();
+          return current;
+        }
+
+        const auto parent = current.parent_path();
+        if (parent == current) {
+          break;
+        }
+        current = parent;
+      }
+    }
+  }
+
+  const char* steamRoot = std::getenv(steam_names::STEAM_ROOT_ENVIRONMENT);
+  if (steamRoot != nullptr && steamRoot[0] != '\0') {
+    const auto resolvedRoot = std::filesystem::path(steamRoot);
+    if (std::filesystem::exists(resolvedRoot / steam_names::STEAMAPPS_DIRECTORY)) {
+      LOG_INFO << "Steam install root resolved from STEAM_ROOT: " << resolvedRoot.string();
+      return resolvedRoot;
+    }
+  }
+
+  const char* home = std::getenv("HOME");
+  if (home != nullptr && home[0] != '\0') {
+    const auto homeRoot = std::filesystem::path(home);
+    const std::vector<std::filesystem::path> candidateRoots = {
+        homeRoot / steam_names::HOME_STEAM_DIRECTORY,
+        homeRoot / steam_names::HOME_DEBIAN_STEAM_DIRECTORY,
+        homeRoot / steam_names::HOME_LOCAL_STEAM_DIRECTORY};
+    for (const auto& root : candidateRoots) {
+      if (std::filesystem::exists(root / steam_names::STEAMAPPS_DIRECTORY)) {
+        LOG_INFO << "Steam install root resolved from HOME fallback: " << root.string();
+        return root;
+      }
+    }
+  }
+
+  LOG_WARNING << "Steam install root could not be resolved from explicit override, PATH, "
+                 "STEAM_ROOT, or HOME fallback";
+  return {};
+#endif
+}
+
+} // namespace gits::gui::gui_actions
+
 namespace {
 using namespace gits::gui;
+
+std::optional<std::string> ParseQuotedValue(const std::string& text, const std::string& key) {
+  const auto keyToken = "\"" + key + "\"";
+  const auto keyPos = text.find(keyToken);
+  if (keyPos == std::string::npos) {
+    return std::nullopt;
+  }
+  const auto firstQuote = text.find('"', keyPos + keyToken.size());
+  if (firstQuote == std::string::npos) {
+    return std::nullopt;
+  }
+  const auto secondQuote = text.find('"', firstQuote + 1);
+  if (secondQuote == std::string::npos) {
+    return std::nullopt;
+  }
+  return text.substr(firstQuote + 1, secondQuote - firstQuote - 1);
+}
+
+std::optional<gui_actions::SteamAppInfo> ReadSteamAppManifest(const std::filesystem::path& path) {
+  std::ifstream manifest(path);
+  std::string line;
+  std::optional<std::string> appId;
+  std::optional<std::string> appName;
+  while (!(appId && appName) && std::getline(manifest, line)) {
+    if (!appId) {
+      appId = ParseQuotedValue(line, "appid");
+      if (!appId) {
+        appId = ParseQuotedValue(line, "AppID");
+      }
+    }
+    if (!appName) {
+      appName = ParseQuotedValue(line, "name");
+    }
+  }
+
+  if (!appId || !appName || appId->empty() || appName->empty()) {
+    return std::nullopt;
+  }
+  return gui_actions::SteamAppInfo{*appId, *appName};
+}
 
 static constexpr const char* PLAYER_TEMPORARY_CONFIG_FILENAME =
     "gits_player_temporary_config_from_launcher.yml"; // For when we serialize the in-memory configuration into a temporary config file
@@ -148,6 +354,279 @@ void RunPlayer(const std::filesystem::path gitsPlayerPath,
 }
 } // namespace
 namespace gits::gui::gui_actions {
+
+#ifndef _WIN32
+std::vector<pid_t> GetSteamProcessIds() {
+  std::vector<pid_t> steamPids;
+  std::error_code ec;
+  std::filesystem::directory_iterator it(
+      steam_names::PROC_DIRECTORY, std::filesystem::directory_options::skip_permission_denied, ec);
+  const std::filesystem::directory_iterator end;
+
+  for (; it != end; it.increment(ec)) {
+    if (ec) {
+      ec.clear();
+      continue;
+    }
+
+    const auto filename = it->path().filename().string();
+    if (filename.empty() || !std::all_of(filename.begin(), filename.end(),
+                                         [](unsigned char c) { return std::isdigit(c) != 0; })) {
+      continue;
+    }
+
+    std::ifstream commFile(it->path() / steam_names::COMM_FILENAME);
+    if (!commFile.is_open()) {
+      continue;
+    }
+
+    std::string processName;
+    std::getline(commFile, processName);
+    if (processName != steam_names::PROCESS_NAME) {
+      continue;
+    }
+
+    try {
+      steamPids.push_back(static_cast<pid_t>(std::stol(filename)));
+    } catch (const std::exception&) {
+      continue;
+    }
+  }
+
+  return steamPids;
+}
+#endif
+
+#ifdef _WIN32
+static bool IsSteamClientProcessName(const wchar_t* exeName) {
+  return _wcsicmp(exeName, L"steam.exe") == 0 || _wcsicmp(exeName, L"steamwebhelper.exe") == 0;
+}
+#endif
+
+bool IsSteamProcessRunning() {
+#ifdef _WIN32
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+
+  PROCESSENTRY32W entry = {};
+  entry.dwSize = sizeof(entry);
+  bool running = false;
+  if (Process32FirstW(snapshot, &entry)) {
+    do {
+      if (IsSteamClientProcessName(entry.szExeFile)) {
+        running = true;
+        break;
+      }
+    } while (Process32NextW(snapshot, &entry));
+  }
+  CloseHandle(snapshot);
+  return running;
+#else
+  return !GetSteamProcessIds().empty();
+#endif
+}
+
+bool TerminateSteamProcess() {
+#ifdef _WIN32
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+
+  bool terminatedAny = false;
+  PROCESSENTRY32W entry = {};
+  entry.dwSize = sizeof(entry);
+  if (Process32FirstW(snapshot, &entry)) {
+    do {
+      if (!IsSteamClientProcessName(entry.szExeFile)) {
+        continue;
+      }
+
+      HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
+      if (process != nullptr) {
+        if (TerminateProcess(process, 0)) {
+          terminatedAny = true;
+        }
+        CloseHandle(process);
+      }
+    } while (Process32NextW(snapshot, &entry));
+  }
+  CloseHandle(snapshot);
+  return terminatedAny || !IsSteamProcessRunning();
+#else
+  bool terminatedAny = false;
+  const auto steamPids = GetSteamProcessIds();
+  for (const auto pid : steamPids) {
+    if (::kill(pid, SIGTERM) == 0 || errno == ESRCH) {
+      terminatedAny = true;
+    }
+  }
+  return terminatedAny || !IsSteamProcessRunning();
+#endif
+}
+
+bool WaitForSteamToExit(std::chrono::seconds timeout) {
+  const auto start = std::chrono::steady_clock::now();
+  while (IsSteamProcessRunning()) {
+    if (std::chrono::steady_clock::now() - start >= timeout) {
+      LOG_WARNING << "Timed out waiting for Steam to exit after relaunch preparation";
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  return true;
+}
+
+std::vector<SteamAppInfo> GetAvailableSteamApps(const std::filesystem::path& steamInstallRoot) {
+#ifdef _WIN32
+  std::vector<SteamAppInfo> apps;
+  std::vector<std::filesystem::path> scanRoots;
+  std::unordered_set<std::wstring> scanRootKeys;
+
+  const auto addScanRoot = [&](std::filesystem::path scanRoot) {
+    if (scanRoot.empty()) {
+      return;
+    }
+
+    std::error_code ec;
+    const auto canonicalRoot = std::filesystem::weakly_canonical(scanRoot, ec);
+    const auto uniqueRoot = ec ? scanRoot : canonicalRoot;
+    if (!std::filesystem::is_directory(uniqueRoot, ec)) {
+      return;
+    }
+
+    const std::wstring key = uniqueRoot.wstring();
+    if (scanRootKeys.insert(key).second) {
+      scanRoots.push_back(uniqueRoot);
+    }
+  };
+
+  if (!steamInstallRoot.empty()) {
+    const auto primarySteamApps =
+        std::filesystem::exists(steamInstallRoot / steam_names::STEAMAPPS_DIRECTORY)
+            ? steamInstallRoot / steam_names::STEAMAPPS_DIRECTORY
+            : steamInstallRoot;
+    addScanRoot(primarySteamApps);
+
+    const auto libraryFoldersPath = primarySteamApps / "libraryfolders.vdf";
+    if (std::filesystem::is_regular_file(libraryFoldersPath)) {
+      std::ifstream libraryFolders(libraryFoldersPath);
+      std::string line;
+      while (std::getline(libraryFolders, line)) {
+        const auto pathToken = line.find("\"path\"");
+        if (pathToken == std::string::npos) {
+          continue;
+        }
+        const auto firstQuote = line.find('"', pathToken + 6);
+        if (firstQuote == std::string::npos) {
+          continue;
+        }
+        const auto secondQuote = line.find('"', firstQuote + 1);
+        if (secondQuote == std::string::npos) {
+          continue;
+        }
+        auto externalRootText = line.substr(firstQuote + 1, secondQuote - firstQuote - 1);
+        std::size_t escapePos = 0;
+        while ((escapePos = externalRootText.find("\\\\", escapePos)) != std::string::npos) {
+          externalRootText.replace(escapePos, 2, "\\");
+          ++escapePos;
+        }
+
+        auto externalRoot = std::filesystem::path(externalRootText);
+        externalRoot /= steam_names::STEAMAPPS_DIRECTORY;
+        if (std::filesystem::is_directory(externalRoot)) {
+          addScanRoot(externalRoot);
+        }
+      }
+    }
+  }
+
+  std::unordered_set<std::string> discoveredAppIds;
+
+  for (const auto& scanRoot : scanRoots) {
+    std::error_code ec;
+    std::filesystem::directory_iterator it(scanRoot, ec);
+    const std::filesystem::directory_iterator end;
+    for (; it != end; it.increment(ec)) {
+      if (ec) {
+        ec.clear();
+        continue;
+      }
+      const auto filename = it->path().filename().string();
+      if (!it->is_regular_file(ec) || !filename.starts_with(steam_names::APP_MANIFEST_PREFIX) ||
+          !filename.ends_with(steam_names::APP_MANIFEST_SUFFIX)) {
+        ec.clear();
+        continue;
+      }
+
+      const auto app = ReadSteamAppManifest(it->path());
+      if (app && discoveredAppIds.insert(app->AppId).second) {
+        apps.push_back(*app);
+      }
+    }
+  }
+
+  std::sort(apps.begin(), apps.end(),
+            [](const SteamAppInfo& lhs, const SteamAppInfo& rhs) { return lhs.Name < rhs.Name; });
+  LOG_INFO << "Steam app discovery complete. Found " << apps.size() << " app(s)";
+  return apps;
+#else
+  std::vector<SteamAppInfo> apps;
+  const std::filesystem::path scanRoot =
+      !steamInstallRoot.empty() &&
+              std::filesystem::exists(steamInstallRoot / steam_names::STEAMAPPS_DIRECTORY)
+          ? steamInstallRoot / steam_names::STEAMAPPS_DIRECTORY
+          : steamInstallRoot;
+  LOG_INFO << "Steam app scan root: " << scanRoot.string();
+  if (scanRoot.empty() || !std::filesystem::exists(scanRoot)) {
+    LOG_WARNING << "Steam app scan root does not exist or is empty";
+    return apps;
+  }
+
+  const auto isSteamManifest = [](const std::filesystem::path& path) {
+    const auto filename = path.filename().string();
+    return filename == steam_names::MANIFEST_VDF_FILENAME ||
+           (filename.starts_with(steam_names::APP_MANIFEST_PREFIX) &&
+            filename.ends_with(steam_names::APP_MANIFEST_SUFFIX));
+  };
+
+  std::error_code ec;
+  std::filesystem::recursive_directory_iterator it(
+      scanRoot, std::filesystem::directory_options::skip_permission_denied, ec);
+  std::filesystem::recursive_directory_iterator end;
+
+  for (; it != end; it.increment(ec)) {
+    if (ec) {
+      ec.clear();
+      continue;
+    }
+
+    const auto& path = it->path();
+    if (!it->is_regular_file(ec) || !isSteamManifest(path)) {
+      ec.clear();
+      continue;
+    }
+
+    const auto app = ReadSteamAppManifest(path);
+    if (!app) {
+      LOG_WARNING << "Steam manifest did not yield usable app ID/name: " << path.string();
+      continue;
+    }
+
+    LOG_INFO << "Discovered Steam app: " << app->Name << " (" << app->AppId << ")";
+    apps.push_back(*app);
+  }
+
+  std::sort(apps.begin(), apps.end(),
+            [](const SteamAppInfo& lhs, const SteamAppInfo& rhs) { return lhs.Name < rhs.Name; });
+
+  LOG_INFO << "Steam app discovery complete. Found " << apps.size() << " app(s)";
+  return apps;
+#endif
+}
+
 bool IsValidGITSBasePath(const std::filesystem::path& path) {
   if (path.empty()) {
     return false;

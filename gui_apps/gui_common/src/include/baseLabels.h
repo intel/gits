@@ -49,6 +49,7 @@ static constexpr const char* STREAM = "Stream";
 static constexpr const char* STREAM_HINT = "Select a stream";
 static constexpr const char* TARGET = "Target";
 static constexpr const char* TARGET_HINT = "Select an application to run the stream with";
+static constexpr const char* STEAM_PATH_DIALOG_TITLE = "Choose Steam installation path";
 static constexpr const char* START = "Start";
 static constexpr const char* START_HINT = "Start playback/capture";
 static constexpr const char* START_CAPTURE = "Start";
@@ -416,6 +417,9 @@ static const std::string DialogTitle(FileDialogKey key) {
     break;
   case Path::CAPTURE_TARGET:
     return "Choose target application";
+    break;
+  case Path::STEAM_PATH:
+    return STEAM_PATH_DIALOG_TITLE;
     break;
   case Path::CONFIG:
     return "Choose GITS config";

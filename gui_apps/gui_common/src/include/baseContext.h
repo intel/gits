@@ -128,6 +128,7 @@ public:
 #else
   Api SelectedApiForCapture = Api::VULKAN;
 #endif
+  CaptureTargetType SelectedCaptureTargetType = CaptureTargetType::EXECUTABLE;
   Api GetStreamAPI();
 
   void SetCaptureAPI(Api api);
@@ -139,6 +140,8 @@ public:
   std::atomic<bool> SubcaptureInProgress = false;
   std::atomic<uint32_t> CaptureMonitoredPid = 0;
   std::atomic<bool> CaptureInQuietPeriod = false;
+  std::atomic<bool> CaptureSteamAppTarget = false;
+  std::atomic<bool> SteamRelaunchedWithEnvironment = false;
   std::atomic<std::chrono::steady_clock::duration::rep> CaptureQuietPeriodStartTick = 0;
 
 protected:

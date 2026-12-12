@@ -67,3 +67,67 @@ ${render_group(option, 0)}\
 # GITS will override the base configuration with the YAML under each entry
 
 Overrides:
+# Steam helper processes
+
+  - Name: steamsysinfo
+    Executable: steamsysinfo
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []
+
+  - Name: vulkandriverque
+    Executable: vulkandriverque
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []
+
+  - Name: steamwebhelper
+    Executable: steamwebhelper
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []
+
+  - Name: fossilize_repla
+    Executable: fossilize_repla
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []
+
+  - Name: xalia.exe
+    Executable: xalia.exe
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []
+
+  - Name: explorer.exe
+    Executable: explorer.exe
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []
+
+  - Name: vulkandriverquery64
+    Executable: vulkandriverquery64
+    Remark: Do not record a stream or enable any plugins
+    Config:
+      Common:
+        Recorder:
+          Enabled: false
+          Plugins: []

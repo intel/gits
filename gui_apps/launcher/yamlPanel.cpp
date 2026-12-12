@@ -74,7 +74,7 @@ void YAMLPanel::Render() {
     m_ActiveConfig = currentConfig;
 
     if (m_ActiveConfig == YAMLEditorConfig::NO_CONFIG) {
-      ImGui::Text("Not implemented yet.");
+      ImGui::Text(Labels::NOT_IMPLEMENTED_YET);
       return;
     }
 

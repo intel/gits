@@ -40,6 +40,10 @@ private:
   void ContextCallback(const Event& e);
   void ActionCallback(const Event& e);
 
+  int SelectedSteamAppIndex = 0;
+  std::vector<std::string> SteamAppNames;
+  std::vector<const char*> SteamAppDisplayNames;
+  bool SteamAppsLoaded = false;
   TemporaryConfigInfo TmpConfigInfo;
   CaptureCleanupOptions CleanupOptions;
   std::unique_ptr<gits::ImGuiHelper::TabGroup<Api>> apiToolBar;

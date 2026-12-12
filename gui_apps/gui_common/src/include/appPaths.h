@@ -18,6 +18,7 @@ struct AppPaths {
   struct CapturePaths {
     std::filesystem::path ConfigPath;
     std::filesystem::path CaptureTargetPath;
+    std::filesystem::path SteamPath;
     std::filesystem::path OutputStreamPath;
   } Capture;
 

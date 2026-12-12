@@ -93,6 +93,33 @@ void RenderCenteredStatusPanel(const char* panelId,
 
 void RenderCapturePlaceholderContent(const gits::gui::LauncherContext& context, float cardWidth) {
   auto& baseContext = gits::gui::BaseContext::GetBaseInstance();
+
+  if (baseContext.CaptureSteamAppTarget.load()) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.82f, 0.18f, 0.18f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.92f, 0.24f, 0.24f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.70f, 0.12f, 0.12f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+
+    const float buttonWidth = cardWidth * 0.8f;
+    const float buttonHeight = 150.0f;
+    const auto contentRegion = ImGui::GetContentRegionAvail();
+    const float buttonX = std::max(0.0f, (contentRegion.x - buttonWidth) * 0.5f);
+    const float buttonY = std::max(0.0f, (contentRegion.y - buttonHeight) * 0.5f);
+    ImGui::SetCursorPosX(buttonX);
+    ImGui::SetCursorPosY(buttonY);
+    if (ImGui::Button(gits::gui::Labels::STEAM_FINALIZE_CAPTURE,
+                      ImVec2(buttonWidth, buttonHeight))) {
+      gits::gui::ActionEvent event;
+      event.EventType = gits::gui::ActionEvent::Type::Capture;
+      event.ActionState = gits::gui::ActionEvent::State::Ended;
+      gits::gui::EventBus::GetInstance().publish(event);
+    }
+
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    return;
+  }
+
   const auto executablePath = baseContext.GetPathSafe(gits::gui::Path::CAPTURE_TARGET);
   const auto monitoredPid = context.CaptureMonitoredPid.load();
   const auto waitingForQuietPeriod = context.CaptureInQuietPeriod.load();

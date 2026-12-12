@@ -222,6 +222,11 @@ std::optional<std::filesystem::path> BaseContext::GetPath(
       return Paths.Capture.CaptureTargetPath;
     }
     return std::nullopt;
+  case Path::STEAM_PATH:
+    if (noMode || action == GitsAction::CAPTURE) {
+      return Paths.Capture.SteamPath;
+    }
+    return std::nullopt;
   case Path::ANALYSIS:
     return Paths.Studio.AnalysisPath;
   default:
@@ -323,6 +328,10 @@ bool BaseContext::SetPath(std::filesystem::path path,
         break;
       case Path::CAPTURE_TARGET:
         Paths.Capture.CaptureTargetPath = path;
+        result = true;
+        break;
+      case Path::STEAM_PATH:
+        Paths.Capture.SteamPath = path;
         result = true;
         break;
       case Path::OUTPUT_STREAM:

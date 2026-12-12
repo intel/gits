@@ -35,6 +35,8 @@ static constexpr const char* SUBCAPTURE = "Subcapture (DX)";
 static constexpr const char* SUBCAPTURE_HINT = "Subcapture (DX only!) an existing stream";
 
 static constexpr const char* SIMPLE_MODE_BACK_TO_SELECTION_BUTTON = "Back";
+static constexpr const char* NOT_IMPLEMENTED_YET = "Not implemented yet.";
+static constexpr const char* NOT_YET_SUPPORTED = "Not yet supported";
 static constexpr const char* SIMPLE_MODE_LABEL = ICON_MDI_FLASH_OUTLINE " Simple Mode";
 static constexpr const char* ADVANCED_MODE_LABEL = ICON_MDI_TOOLS " Advanced Mode";
 static constexpr const char* GITS_BASE_FOLDER_MENU_ITEM = "GITS Base";
@@ -57,6 +59,16 @@ static constexpr const char* CUSTOM_ARGS_PLAYBACK_HELP_TEXT =
     "The Arguments set here are not validated by the GITS Launcher and have thus no influence on "
     "the YAML configuration shown. Config values set here have precedence over the YAML config "
     "file.";
+
+static constexpr const char* CAPTURE_TARGET_EXECUTABLE = "Executable";
+static constexpr const char* CAPTURE_TARGET_STEAM_APP = "Steam App";
+static constexpr const char* STEAM_APPS_EMPTY = "No Steam apps found";
+static constexpr const char* STEAM_APP_SELECTION_HINT = "Select a Steam app to launch";
+static constexpr const char* STEAM_ROOT = "Steam root";
+static constexpr const char* CHOOSE_STEAM_ROOT = "Browse###SteamRoot";
+static constexpr const char* STEAM_ROOT_HINT =
+    "Optional Steam install root or steam executable path. Leave empty for auto-detection.";
+static constexpr const char* STEAM_FINALIZE_CAPTURE = "Finalize capture";
 
 // Capture-Options
 static constexpr const char* RECORDING_ENABLED = "Enable recording";

@@ -433,6 +433,7 @@ void NewLauncherSession() {
   SetAllConfigsFromBasePath();
 
   context.SetPath(emptyPath, Path::CAPTURE_TARGET, GitsAction::CAPTURE);
+  context.SetPath(emptyPath, Path::STEAM_PATH, GitsAction::CAPTURE);
   context.SetPath(emptyPath, Path::OUTPUT_STREAM, GitsAction::CAPTURE);
 
   context.SetPath(emptyPath, Path::INPUT_STREAM, GitsAction::PLAYBACK);

@@ -29,6 +29,27 @@ namespace yaml_constants {
 static constexpr const char* OVERRIDES_KEY = "Overrides";
 }
 
+namespace steam_names {
+static constexpr const char* EXECUTABLE = "steam";
+static constexpr const char* PROCESS_NAME = "steam";
+static constexpr const char* APPLAUNCH_ARGUMENT = "-applaunch";
+static constexpr const char* STEAMAPPS_DIRECTORY = "steamapps";
+static constexpr const char* STEAM_ROOT_ENVIRONMENT = "STEAM_ROOT";
+static constexpr const char* PROC_DIRECTORY = "/proc";
+static constexpr const char* COMM_FILENAME = "comm";
+static constexpr const char* MANIFEST_VDF_FILENAME = "manifest.vdf";
+static constexpr const char* APP_MANIFEST_PREFIX = "appmanifest_";
+static constexpr const char* APP_MANIFEST_SUFFIX = ".acf";
+static constexpr const char* VULKAN_LAYER_DIRECTORY = "VulkanLayer";
+static constexpr const char* VK_LAYER_PATH_ENVIRONMENT = "VK_LAYER_PATH";
+static constexpr const char* VK_INSTANCE_LAYERS_ENVIRONMENT = "VK_INSTANCE_LAYERS";
+static constexpr const char* VK_INSTANCE_LAYERS_VALUE = "VK_LAYER_INTEL_vulkan_GITS_recorder";
+static constexpr const char* LD_LIBRARY_PATH_ENVIRONMENT = "LD_LIBRARY_PATH";
+static constexpr const char* HOME_STEAM_DIRECTORY = ".steam/steam";
+static constexpr const char* HOME_DEBIAN_STEAM_DIRECTORY = ".steam/debian-installation";
+static constexpr const char* HOME_LOCAL_STEAM_DIRECTORY = ".local/share/Steam";
+} // namespace steam_names
+
 enum class Api {
   UNKNOWN = 0,
   DIRECTX,
@@ -43,6 +64,11 @@ enum class GitsAction {
   SUBCAPTURE
 };
 
+enum class CaptureTargetType {
+  EXECUTABLE = 0,
+  STEAM_APP = 1,
+};
+
 enum class Path {
   // universal paths
   GITS_BASE = 0,
@@ -50,6 +76,7 @@ enum class Path {
   ARTIFACTS,
   TRACE,
   CAPTURE_TARGET,
+  STEAM_PATH,
   // shared paths across modes
   CONFIG,
   INPUT_STREAM,
@@ -87,4 +114,5 @@ struct TemporaryConfigInfo {
   bool OriginalNeedsRestoring = false;
   std::filesystem::path OriginalBackupPath = "";
 };
+
 } // namespace gits::gui

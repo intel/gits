@@ -16,6 +16,8 @@
 #include <memory>
 #include <typeindex>
 #include <any>
+#include <algorithm>
+#include <optional>
 #include <filesystem>
 #include <queue>
 #include <mutex>

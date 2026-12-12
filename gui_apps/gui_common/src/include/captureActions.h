@@ -23,6 +23,7 @@ namespace gits::gui::capture_actions {
 constexpr auto QUIET_PERIOD = std::chrono::seconds(3);
 
 std::string GetRecorderDirectoryNameForApi(Api api);
+std::filesystem::path GetRecorderLogDirectory();
 bool UpdateConfigDumpPath();
 bool CopyRecorderFiles(const std::filesystem::path& gitsBasePath,
                        const std::filesystem::path& targetDirectory,
