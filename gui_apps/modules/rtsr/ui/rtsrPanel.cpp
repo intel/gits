@@ -8,6 +8,7 @@
 
 #include "rtsr/ui/rtsrPanel.h"
 #include "rtsr/ui/rtsrLabels.h"
+#include "rtsr/ui/rtsrRunContext.h"
 #include "rtsr/shared/rtsrCommon.h"
 
 #include "moduleRegistry.h"
@@ -93,6 +94,13 @@ void RtsrPanel::OnRtsrEvent(const RtsrEvent& event) {
   // behind and need rebuilding when the user switches to it.
   m_ShaderPanel.OnRtsrEvent(event);
   m_PerformancePanel.OnRtsrEvent(event);
+
+  if (event.EventType == RtsrEvent::Type::SessionOpened) {
+    // Captured now, because Studio can load another stream before the run is
+    // exported. After the fan-out, because the tab drops the previous run,
+    // context included, when it sees this event.
+    m_ShaderPanel.SetRunContext(CaptureRunContext());
+  }
 }
 
 const char* RtsrPanel::GetName() const {
@@ -128,6 +136,8 @@ void RtsrPanel::OnDeactivate() {
   // not. Done here rather than through an event because this already runs on
   // the UI thread and owns both tabs.
   m_ShaderPanel.ClearSession();
+  m_ShaderPanel.CancelExport();
+  m_ShaderPanel.DiscardImport();
   m_PerformancePanel.ClearSession();
   m_SessionAction.reset();
 }

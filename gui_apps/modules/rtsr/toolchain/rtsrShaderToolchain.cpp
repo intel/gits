@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -717,6 +718,27 @@ ShaderCompileResult CompileCandidate(DxcLibrary& library,
   compiled.Diagnostic = diagnostics;
   return compiled;
 }
+
+// The version word of a container's DXIL program: the kind of shader and its
+// shader model.
+uint32_t DxilProgramVersion(const std::vector<uint8_t>& bytes) {
+  constexpr uint32_t DXIL_PART = 0x4C495844; // "DXIL"
+  const size_t chunks = ReadWord(bytes, 28);
+  for (size_t i = 0; i < chunks; ++i) {
+    const size_t offset = ReadWord(bytes, 32 + i * 4);
+    if (ReadWord(bytes, offset) == DXIL_PART) {
+      return ReadWord(bytes, offset + 8);
+    }
+  }
+  throw std::runtime_error("The shader container has no DXIL program.");
+}
+
+// The 16 bytes after a container's magic hold the hash the validator gives a
+// shader it has accepted. They are zero until then.
+bool HasValidatorHash(const std::vector<uint8_t>& bytes) {
+  return bytes.size() >= 20 &&
+         std::any_of(bytes.begin() + 4, bytes.begin() + 20, [](uint8_t byte) { return byte != 0; });
+}
 #endif
 
 void ValidateDxil([[maybe_unused]] const SessionStore::ShaderBlob& blob,
@@ -747,8 +769,8 @@ void ValidateDxil([[maybe_unused]] const SessionStore::ShaderBlob& blob,
 #endif
 }
 
-ShaderSource Disassemble([[maybe_unused]] const SessionStore::ShaderBlob& blob,
-                         [[maybe_unused]] const std::filesystem::path& playerPath) {
+ShaderSource DisassembleDxc([[maybe_unused]] const SessionStore::ShaderBlob& blob,
+                            [[maybe_unused]] const std::filesystem::path& playerPath) {
 #if defined(RTSR_HAS_DXC)
   DxcLibrary library(playerPath);
   Microsoft::WRL::ComPtr<IDxcCompiler3> compiler;
@@ -768,11 +790,119 @@ ShaderSource Disassemble([[maybe_unused]] const SessionStore::ShaderBlob& blob,
     source.pop_back();
   }
   Require(!source.empty(), "DXC returned empty disassembly.");
-  return {SourceKind::Disassembly, std::move(source),
-          "DXBC disassembly; HLSL reconstruction is not supported for DXBC."};
+  return {SourceKind::Disassembly, std::move(source), {}};
 #else
   return {SourceKind::Disassembly, {}, "DXC disassembly is unavailable in this build."};
 #endif
+}
+
+#if defined(RTSR_HAS_DXC)
+std::vector<uint8_t> BlobBytes(IDxcBlob* blob) {
+  const auto* bytes = static_cast<const uint8_t*>(blob->GetBufferPointer());
+  if (bytes == nullptr) {
+    return {};
+  }
+  return std::vector<uint8_t>(bytes, bytes + blob->GetBufferSize());
+}
+
+// Assembles DXIL disassembly into a container that DXC has validated and
+// signed, and that keeps the shader kind, the shader model and the signatures
+// of the shader it replaces. Throws what stopped it.
+std::vector<uint8_t> AssembleDxilContainer(DxcLibrary& library,
+                                           const std::string& text,
+                                           const std::vector<uint8_t>& originalBytecode) {
+  Require(text.size() <= static_cast<size_t>(std::numeric_limits<UINT32>::max()),
+          "The DXIL assembly is too large.");
+  Microsoft::WRL::ComPtr<IDxcUtils> utils;
+  Require(SUCCEEDED(library.CreateInstance()(CLSID_DxcUtils, IID_PPV_ARGS(&utils))),
+          "Could not create the DXC utilities.");
+  Microsoft::WRL::ComPtr<IDxcBlobEncoding> source;
+  Require(SUCCEEDED(utils->CreateBlobFromPinned(text.data(), static_cast<UINT32>(text.size()),
+                                                DXC_CP_UTF8, &source)),
+          "Could not prepare the DXIL assembly.");
+
+  Microsoft::WRL::ComPtr<IDxcAssembler> assembler;
+  Require(SUCCEEDED(library.CreateInstance()(CLSID_DxcAssembler, IID_PPV_ARGS(&assembler))),
+          "Could not create the DXIL assembler.");
+  Microsoft::WRL::ComPtr<IDxcOperationResult> assembled;
+  Require(SUCCEEDED(assembler->AssembleToContainer(source.Get(), &assembled)),
+          "DXIL assembly call failed.");
+  CheckDxcResult(assembled.Get(), "DXIL assembly");
+  Microsoft::WRL::ComPtr<IDxcBlob> container;
+  Require(SUCCEEDED(assembled->GetResult(&container)) && container &&
+              container->GetBufferPointer() != nullptr && container->GetBufferSize() != 0,
+          "The DXIL assembler returned no shader container.");
+
+  // The assembler does not validate. The validator signs a container it accepts
+  // by writing its hash into it: into the one it was given, which InPlaceEdit
+  // allows, or into a copy that it returns.
+  Microsoft::WRL::ComPtr<IDxcValidator> validator;
+  Require(SUCCEEDED(library.CreateInstance()(CLSID_DxcValidator, IID_PPV_ARGS(&validator))),
+          "Could not create the DXIL validator.");
+  Microsoft::WRL::ComPtr<IDxcOperationResult> validated;
+  Require(
+      SUCCEEDED(validator->Validate(container.Get(), DxcValidatorFlags_InPlaceEdit, &validated)),
+      "DXIL validation call failed.");
+  CheckDxcResult(validated.Get(), "DXIL validation");
+  std::vector<uint8_t> bytecode = BlobBytes(container.Get());
+  Microsoft::WRL::ComPtr<IDxcBlob> returned;
+  if (!HasValidatorHash(bytecode) && SUCCEEDED(validated->GetResult(&returned)) && returned) {
+    bytecode = BlobBytes(returned.Get());
+  }
+  Require(HasValidatorHash(bytecode),
+          "The DXIL validator did not sign the assembled shader, which D3D12 would refuse.");
+  ValidateContainer(bytecode, true);
+  Require(DxilProgramVersion(bytecode) == DxilProgramVersion(originalBytecode),
+          "The assembled DXIL changed the shader stage or the shader model.");
+
+  std::string difference;
+  if (!SameSignature(ReflectSignature(library, originalBytecode),
+                     ReflectSignature(library, bytecode), difference)) {
+    throw std::runtime_error("The assembled DXIL changed the shader interface. " + difference);
+  }
+  return bytecode;
+}
+
+// Whether the disassembly DXC gives for a shader fails to assemble back as it
+// is. No edit of such a text can be applied, whatever the edit.
+bool UneditedDxilFails(DxcLibrary& library,
+                       const std::vector<uint8_t>& bytecode,
+                       const std::filesystem::path& playerPath) {
+  std::string unedited;
+  try {
+    const SessionStore::ShaderBlob shader{RTSR_BYTECODE_TYPE_DXIL, {}, 0, bytecode};
+    unedited = DisassembleDxc(shader, playerPath).Text;
+  } catch (...) {
+    // Without the text there is nothing to tell about it.
+    return false;
+  }
+  try {
+    AssembleDxilContainer(library, unedited, bytecode);
+    return false;
+  } catch (...) {
+    return true;
+  }
+}
+#endif
+
+ShaderSource DisassembleSpirv(const SessionStore::ShaderBlob& blob) {
+  const std::vector<uint32_t> words = SpirvWords(blob.Bytecode.data(), blob.Bytecode.size());
+  std::string diagnostic;
+  // The newest environment also reads modules of every earlier SPIR-V version.
+  spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
+  tools.SetMessageConsumer([&diagnostic](spv_message_level_t, const char*,
+                                         const spv_position_t& position, const char* message) {
+    diagnostic += "SPIR-V word " + std::to_string(position.index) + ": " +
+                  (message != nullptr ? message : "disassembly error") + "\n";
+  });
+  std::string text;
+  Require(tools.Disassemble(words, &text,
+                            SPV_BINARY_TO_TEXT_OPTION_INDENT |
+                                SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES |
+                                SPV_BINARY_TO_TEXT_OPTION_COMMENT),
+          diagnostic.empty() ? "SPIR-V disassembly failed." : diagnostic.c_str());
+  Require(!text.empty(), "SPIRV-Tools returned empty disassembly.");
+  return {SourceKind::Disassembly, std::move(text), {}};
 }
 
 } // namespace
@@ -795,7 +925,10 @@ ShaderSource Decompile(const SessionStore::ShaderBlob& blob,
       break;
     case RTSR_BYTECODE_TYPE_DXBC:
       ValidateContainer(blob.Bytecode, false);
-      source = Disassemble(blob, playerPath);
+      source = DisassembleDxc(blob, playerPath);
+      if (!source.Text.empty()) {
+        source.Diagnostic = "DXBC disassembly; HLSL reconstruction is not supported for DXBC.";
+      }
       break;
     default:
       throw std::runtime_error("Unsupported shader bytecode type.");
@@ -811,27 +944,100 @@ ShaderSource Decompile(const SessionStore::ShaderBlob& blob,
   }
 }
 
+ShaderSource Disassemble(const SessionStore::ShaderBlob& blob,
+                         const std::filesystem::path& playerPath) {
+  try {
+    Require(!blob.Bytecode.empty(), "The shader bytecode is empty.");
+    switch (blob.BytecodeType) {
+    case RTSR_BYTECODE_TYPE_DXIL:
+      ValidateContainer(blob.Bytecode, true);
+      return DisassembleDxc(blob, playerPath);
+    case RTSR_BYTECODE_TYPE_DXBC:
+      ValidateContainer(blob.Bytecode, false);
+      return DisassembleDxc(blob, playerPath);
+    case RTSR_BYTECODE_TYPE_SPIRV:
+      return DisassembleSpirv(blob);
+    default:
+      throw std::runtime_error("Unsupported shader bytecode type.");
+    }
+  } catch (const std::exception& error) {
+    return {SourceKind::Disassembly, {}, error.what()};
+  } catch (...) {
+    return {SourceKind::Disassembly, {}, "Unknown shader disassembly failure."};
+  }
+}
+
 namespace {
 
+// What a replacement of a SPIR-V module is built for. Its SPIR-V version is the
+// one of the module it replaces, which the device has accepted. The Vulkan
+// version an application asked for does not say what its shaders were built as.
 struct VulkanEnvironment {
   glslang::EShTargetClientVersion Client;
   glslang::EShTargetLanguageVersion Spirv;
+  // Writes a module of that SPIR-V version.
+  spv_target_env Assembler;
+  // The rules of the session's Vulkan version, or of the lowest Vulkan version
+  // that takes that SPIR-V version when the session's does not.
   spv_target_env Validator;
 };
 
-VulkanEnvironment EnvironmentFor(RTSR_API api) {
+VulkanEnvironment EnvironmentFor(RTSR_API api, const std::vector<uint32_t>& original) {
+  // In the order of the highest SPIR-V version each accepts: 1.0, 1.3, 1.4,
+  // 1.5 and 1.6.
+  static constexpr spv_target_env VALIDATORS[] = {SPV_ENV_VULKAN_1_0, SPV_ENV_VULKAN_1_1,
+                                                  SPV_ENV_VULKAN_1_1_SPIRV_1_4, SPV_ENV_VULKAN_1_2,
+                                                  SPV_ENV_VULKAN_1_3};
+  struct Version {
+    glslang::EShTargetLanguageVersion Spirv;
+    spv_target_env Assembler;
+    // The first of VALIDATORS that accepts this version.
+    size_t Validator;
+  };
+  // By the minor number of the SPIR-V version.
+  static constexpr Version VERSIONS[] = {{glslang::EShTargetSpv_1_0, SPV_ENV_UNIVERSAL_1_0, 0},
+                                         {glslang::EShTargetSpv_1_1, SPV_ENV_UNIVERSAL_1_1, 1},
+                                         {glslang::EShTargetSpv_1_2, SPV_ENV_UNIVERSAL_1_2, 1},
+                                         {glslang::EShTargetSpv_1_3, SPV_ENV_UNIVERSAL_1_3, 1},
+                                         {glslang::EShTargetSpv_1_4, SPV_ENV_UNIVERSAL_1_4, 2},
+                                         {glslang::EShTargetSpv_1_5, SPV_ENV_UNIVERSAL_1_5, 3},
+                                         {glslang::EShTargetSpv_1_6, SPV_ENV_UNIVERSAL_1_6, 4}};
+
+  glslang::EShTargetClientVersion client{};
+  size_t validator{};
   switch (api) {
   case RTSR_API_VULKAN_1_0:
-    return {glslang::EShTargetVulkan_1_0, glslang::EShTargetSpv_1_0, SPV_ENV_VULKAN_1_0};
+    client = glslang::EShTargetVulkan_1_0;
+    validator = 0;
+    break;
   case RTSR_API_VULKAN_1_1:
-    return {glslang::EShTargetVulkan_1_1, glslang::EShTargetSpv_1_3, SPV_ENV_VULKAN_1_1};
+    client = glslang::EShTargetVulkan_1_1;
+    validator = 1;
+    break;
   case RTSR_API_VULKAN_1_2:
-    return {glslang::EShTargetVulkan_1_2, glslang::EShTargetSpv_1_5, SPV_ENV_VULKAN_1_2};
+    client = glslang::EShTargetVulkan_1_2;
+    validator = 3;
+    break;
   case RTSR_API_VULKAN_1_3:
-    return {glslang::EShTargetVulkan_1_3, glslang::EShTargetSpv_1_6, SPV_ENV_VULKAN_1_3};
+    client = glslang::EShTargetVulkan_1_3;
+    validator = 4;
+    break;
   default:
-    throw std::runtime_error("A Vulkan API version is required for GLSL compilation.");
+    throw std::runtime_error("A Vulkan API version is required to replace a SPIR-V shader.");
   }
+
+  // SpirvWords has checked that the header is there. Its second word is the
+  // version: the major number in the third byte, the minor one in the second.
+  constexpr uint32_t MAGIC = 0x07230203;
+  Require(original[0] == MAGIC, "The original shader has no SPIR-V magic number.");
+  const uint32_t version = original[1];
+  const uint32_t minorVersion = (version >> 8) & 0xFF;
+  Require((version & 0xFF0000FF) == 0 && ((version >> 16) & 0xFF) == 1 &&
+              minorVersion < std::size(VERSIONS),
+          "The original shader has an unsupported SPIR-V version.");
+  const Version& target = VERSIONS[minorVersion];
+  return {client, target.Spirv, target.Assembler,
+          VALIDATORS[std::max(validator, target.Validator)]};
 }
 
 EShLanguage GlslangStage(RTSR_SHADER_STAGE stage) {
@@ -853,6 +1059,47 @@ EShLanguage GlslangStage(RTSR_SHADER_STAGE stage) {
   }
 }
 
+// The execution model of the entry point that a pipeline runs at a stage.
+spv::ExecutionModel SpirvExecutionModel(RTSR_SHADER_STAGE stage) {
+  switch (stage) {
+  case RTSR_SHADER_STAGE_VERTEX:
+    return spv::ExecutionModelVertex;
+  case RTSR_SHADER_STAGE_TESSELLATION_CONTROL:
+    return spv::ExecutionModelTessellationControl;
+  case RTSR_SHADER_STAGE_TESSELLATION_EVALUATION:
+    return spv::ExecutionModelTessellationEvaluation;
+  case RTSR_SHADER_STAGE_GEOMETRY:
+    return spv::ExecutionModelGeometry;
+  case RTSR_SHADER_STAGE_FRAGMENT:
+    return spv::ExecutionModelFragment;
+  case RTSR_SHADER_STAGE_COMPUTE:
+    return spv::ExecutionModelGLCompute;
+  default:
+    throw std::runtime_error("This shader stage is outside Vulkan shader replacement scope.");
+  }
+}
+
+// Makes the entry point that a pipeline runs at a stage the one the compiler
+// looks at, and returns its execution model. A stage finds its entry point by
+// the name and the execution model together. A module can hold entry points of
+// one name for several stages, and the name alone would take whichever of them
+// comes first.
+spv::ExecutionModel SelectSpirvEntryPoint(spirv_cross::Compiler& compiler,
+                                          std::string_view name,
+                                          RTSR_SHADER_STAGE stage) {
+  const spv::ExecutionModel model = SpirvExecutionModel(stage);
+  const auto entries = compiler.get_entry_points_and_stages();
+  const auto selected = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
+    return entry.name == name && entry.execution_model == model;
+  });
+  if (selected == entries.end()) {
+    throw std::runtime_error("The SPIR-V module has no entrypoint named \"" + std::string(name) +
+                             "\" for the stage that is replaced.");
+  }
+  compiler.set_entry_point(selected->name, model);
+  return model;
+}
+
 class GlslangProcess {
 public:
   GlslangProcess() {
@@ -870,13 +1117,11 @@ GlslangProcess& Glslang() {
 
 class RuntimeDescriptorArrayPreserver : public glslang::TIntermTraverser {
 public:
-  RuntimeDescriptorArrayPreserver(const std::vector<uint32_t>& words, std::string_view entrypoint) {
+  RuntimeDescriptorArrayPreserver(const std::vector<uint32_t>& words,
+                                  std::string_view entrypoint,
+                                  RTSR_SHADER_STAGE stage) {
     spirv_cross::Compiler compiler(words);
-    const auto entries = compiler.get_entry_points_and_stages();
-    const auto selected = std::find_if(entries.begin(), entries.end(),
-                                       [&](const auto& entry) { return entry.name == entrypoint; });
-    Require(selected != entries.end(), "Could not find the selected SPIR-V entrypoint.");
-    compiler.set_entry_point(selected->name, selected->execution_model);
+    SelectSpirvEntryPoint(compiler, entrypoint, stage);
     for (const auto id : compiler.get_active_interface_variables()) {
       if (!compiler.has_decoration(id, spv::DecorationBinding)) {
         continue;
@@ -1082,19 +1327,18 @@ void AppendSpirvResources(SpirvInterfaceCompiler& compiler,
   }
 }
 
-SpirvSignature SpirvInterface(const std::vector<uint32_t>& words, std::string_view entrypoint) {
+// The interface of the entry point that a pipeline runs at a stage.
+SpirvSignature SpirvInterface(const std::vector<uint32_t>& words,
+                              std::string_view entrypoint,
+                              RTSR_SHADER_STAGE stage) {
   SpirvInterfaceCompiler compiler(words);
-  const auto entries = compiler.get_entry_points_and_stages();
-  auto selected = std::find_if(entries.begin(), entries.end(),
-                               [&](const auto& entry) { return entry.name == entrypoint; });
-  Require(selected != entries.end(), "Could not find the selected SPIR-V entrypoint.");
-  compiler.set_entry_point(selected->name, selected->execution_model);
+  const spv::ExecutionModel model = SelectSpirvEntryPoint(compiler, entrypoint, stage);
   const auto declarations = compiler.get_shader_resources();
   const auto resources = compiler.get_shader_resources(compiler.get_active_interface_variables());
   compiler.update_active_builtins();
 
   SpirvSignature signature;
-  AddSpirvElement(signature, "execution model", std::to_string(selected->execution_model));
+  AddSpirvElement(signature, "execution model", std::to_string(model));
   const auto& modes = compiler.get_execution_mode_bitset();
   for (const auto mode : {spv::ExecutionModeInvocations,
                           spv::ExecutionModeSpacingEqual,
@@ -1129,7 +1373,7 @@ SpirvSignature SpirvInterface(const std::vector<uint32_t>& words, std::string_vi
       AddSpirvElement(signature, "execution mode " + std::to_string(mode), std::move(key));
     }
   }
-  if (selected->execution_model == spv::ExecutionModelGLCompute) {
+  if (model == spv::ExecutionModelGLCompute) {
     AddSpirvElement(signature, "compute workgroup size", compiler.WorkgroupKey());
   }
   const auto appendStage = [&](const auto& stageResources, const char* category) {
@@ -1200,8 +1444,10 @@ SpirvSignature SpirvInterface(const std::vector<uint32_t>& words, std::string_vi
   return signature;
 }
 
+// source names what produced the replacement, for the message.
 std::string SpirvInterfaceDifference(const SpirvSignature& original,
-                                     const SpirvSignature& replacement) {
+                                     const SpirvSignature& replacement,
+                                     const char* source) {
   std::ostringstream diagnostic;
   for (const auto& [identity, element] : replacement) {
     const auto previous = original.find(identity);
@@ -1219,7 +1465,119 @@ std::string SpirvInterfaceDifference(const SpirvSignature& original,
   }
   const std::string details = diagnostic.str();
   return details.empty() ? std::string{}
-                         : "Recompiled GLSL changed the Vulkan shader interface." + details;
+                         : std::string(source) + " changed the Vulkan shader interface." + details;
+}
+
+// The capabilities a module may declare on every Vulkan device: the ones the
+// Vulkan registry ties to the core version alone, and not to a feature, an
+// extension or a property of the device.
+bool IsUnconditionalCapability(uint32_t capability) {
+  switch (capability) {
+  case spv::CapabilityMatrix:
+  case spv::CapabilityShader:
+  case spv::CapabilityInputAttachment:
+  case spv::CapabilitySampled1D:
+  case spv::CapabilityImage1D:
+  case spv::CapabilitySampledBuffer:
+  case spv::CapabilityImageBuffer:
+  case spv::CapabilityImageQuery:
+  case spv::CapabilityDerivativeControl:
+  case spv::CapabilityStorageImageExtendedFormats:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// What a module requires of the device it runs on: its OpCapability and
+// OpExtension instructions, each as the words it is made of.
+std::set<std::vector<uint32_t>> SpirvRequirements(const std::vector<uint32_t>& words) {
+  // The header of a module: magic number, version, generator, id bound, schema.
+  constexpr size_t HEADER_WORDS = 5;
+  std::set<std::vector<uint32_t>> requirements;
+  for (size_t offset = HEADER_WORDS; offset < words.size();) {
+    // The first word of an instruction holds its length in words and its
+    // opcode.
+    const size_t length = words[offset] >> 16;
+    const uint32_t opcode = words[offset] & 0xFFFF;
+    Require(length != 0 && length <= words.size() - offset,
+            "The SPIR-V module has an instruction of an invalid length.");
+    if (opcode == spv::OpCapability || opcode == spv::OpExtension) {
+      requirements.emplace(words.data() + offset, words.data() + offset + length);
+    }
+    offset += length;
+  }
+  return requirements;
+}
+
+// A requirement as the disassembly of a module spells it.
+std::string SpirvRequirementText(const std::vector<uint32_t>& instruction) {
+  // A module of that one instruction, behind a header of SPIR-V 1.0.
+  std::vector<uint32_t> words{spv::MagicNumber, 0x00010000, 0, 1, 0};
+  words.insert(words.end(), instruction.begin(), instruction.end());
+  spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
+  std::string text;
+  if (!tools.Disassemble(words, &text, SPV_BINARY_TO_TEXT_OPTION_NO_HEADER)) {
+    text.clear();
+  }
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+    text.pop_back();
+  }
+  return text.empty() ? "an instruction of opcode " + std::to_string(instruction[0] & 0xFFFF)
+                      : text;
+}
+
+// What a replacement requires of the device beyond the module it replaces: the
+// capabilities and extensions it declares and the original does not. The device
+// runs the original, so it has what that one declares. Which other features and
+// extensions the application enabled is not known here, and a module that needs
+// one that is off is not valid for the device: what comes of it is up to the
+// driver. No edit is needed for a module to declare more: source reconstructed
+// from a shader and compiled back does not always declare what the shader did.
+// A capability counts as declared where the original writes it, not where
+// another capability of the original implies it. source names what produced
+// the replacement, for the message.
+std::string SpirvRequirementDifference(const std::vector<uint32_t>& original,
+                                       const std::vector<uint32_t>& replacement,
+                                       const char* source) {
+  const std::set<std::vector<uint32_t>> declared = SpirvRequirements(original);
+  std::string details;
+  for (const std::vector<uint32_t>& requirement : SpirvRequirements(replacement)) {
+    const bool unconditional = (requirement[0] & 0xFFFF) == spv::OpCapability &&
+                               requirement.size() == 2 && IsUnconditionalCapability(requirement[1]);
+    if (!unconditional && declared.find(requirement) == declared.end()) {
+      details += "\nAdded " + SpirvRequirementText(requirement) + '.';
+    }
+  }
+  return details.empty()
+             ? std::string{}
+             : std::string(source) +
+                   " declares capabilities or extensions that the original shader does not. "
+                   "Only what the original declares is known to be enabled on the device." +
+                   details;
+}
+
+// Refuses a module that cannot take the place of the original at a stage: one
+// whose entry point for that stage has another interface, and one that requires
+// more of the device. What is wrong on both counts is said together.
+void RequireSpirvReplacement(const std::vector<uint32_t>& original,
+                             std::string_view originalEntrypoint,
+                             const std::vector<uint32_t>& replacement,
+                             std::string_view entrypoint,
+                             RTSR_SHADER_STAGE stage,
+                             const char* source) {
+  const SpirvSignature originalInterface = SpirvInterface(original, originalEntrypoint, stage);
+  const SpirvSignature replacementInterface = SpirvInterface(replacement, entrypoint, stage);
+  std::string difference =
+      SpirvInterfaceDifference(originalInterface, replacementInterface, source);
+  const std::string requirements = SpirvRequirementDifference(original, replacement, source);
+  if (!difference.empty() && !requirements.empty()) {
+    difference += '\n';
+  }
+  difference += requirements;
+  if (!difference.empty()) {
+    throw std::runtime_error(difference);
+  }
 }
 
 } // namespace
@@ -1279,13 +1637,54 @@ ShaderCompileResult CompileHlslToDxil(const ShaderCompileInput& input,
 #endif
 }
 
-ShaderCompileResult CompileGlslToSpirv(const ShaderCompileInput& input,
-                                       const std::vector<uint8_t>& originalBytecode) {
+ShaderCompileResult AssembleDxil(const ShaderCompileInput& input,
+                                 const std::vector<uint8_t>& originalBytecode,
+                                 const std::filesystem::path& playerPath) {
+#if defined(RTSR_HAS_DXC)
+  try {
+    Require(!input.Source.empty(), "The DXIL assembly is empty.");
+    ValidateContainer(originalBytecode, true);
+    DxcLibrary library(playerPath);
+    try {
+      ShaderCompileResult result;
+      result.Bytecode = AssembleDxilContainer(library, input.Source, originalBytecode);
+      result.EntrypointName = input.EntrypointName;
+      return result;
+    } catch (const std::exception& error) {
+      // The edit is not always what failed: the text DXC gives for some shaders
+      // does not assemble back as it is. Saying so spares a search for the
+      // mistake in the edit.
+      std::string diagnostic = error.what();
+      if (UneditedDxilFails(library, originalBytecode, playerPath)) {
+        diagnostic += "\nThe unedited disassembly of this shader does not assemble either, so no "
+                      "edit of it can be applied.";
+      }
+      return {{}, input.EntrypointName, std::move(diagnostic)};
+    }
+  } catch (const std::exception& error) {
+    return {{}, input.EntrypointName, error.what()};
+  } catch (...) {
+    return {{}, input.EntrypointName, "Unknown DXIL assembly failure."};
+  }
+#else
+  (void)input;
+  (void)originalBytecode;
+  (void)playerPath;
+  return {{}, {}, "DXIL assembly requires DXC, which is unavailable in this build."};
+#endif
+}
+
+namespace {
+
+// CompileGlslToSpirv, without what that one says of the unedited source.
+ShaderCompileResult CompileGlsl(const ShaderCompileInput& input,
+                                const std::vector<uint8_t>& originalBytecode) {
   try {
     Require(!input.Source.empty(), "The GLSL source is empty.");
     Require(input.Source.size() <= static_cast<size_t>(std::numeric_limits<int>::max()),
             "The GLSL source is too large.");
-    const VulkanEnvironment environment = EnvironmentFor(input.TargetApi);
+    const auto originalWords = SpirvWords(originalBytecode.data(), originalBytecode.size());
+    const VulkanEnvironment environment = EnvironmentFor(input.TargetApi, originalWords);
     const EShLanguage stage = GlslangStage(input.Stage);
     Glslang();
 
@@ -1312,10 +1711,9 @@ ShaderCompileResult CompileGlslToSpirv(const ShaderCompileInput& input,
                                shader.getInfoDebugLog());
     }
 
-    const auto originalWords = SpirvWords(originalBytecode.data(), originalBytecode.size());
     const std::string_view originalEntrypoint =
         input.OriginalEntrypointName.empty() ? input.EntrypointName : input.OriginalEntrypointName;
-    RuntimeDescriptorArrayPreserver runtimeArrays(originalWords, originalEntrypoint);
+    RuntimeDescriptorArrayPreserver runtimeArrays(originalWords, originalEntrypoint, input.Stage);
     auto* parsed = shader.getIntermediate();
     Require(parsed != nullptr && parsed->getTreeRoot() != nullptr,
             "glslang returned no shader syntax tree.");
@@ -1347,12 +1745,8 @@ ShaderCompileResult CompileGlslToSpirv(const ShaderCompileInput& input,
     Require(validator.Validate(words), validationDiagnostic.empty() ? "SPIR-V validation failed."
                                                                     : validationDiagnostic.c_str());
 
-    const auto originalInterface = SpirvInterface(originalWords, originalEntrypoint);
-    const auto replacementInterface = SpirvInterface(words, entrypoint);
-    const auto difference = SpirvInterfaceDifference(originalInterface, replacementInterface);
-    if (!difference.empty()) {
-      throw std::runtime_error(difference);
-    }
+    RequireSpirvReplacement(originalWords, originalEntrypoint, words, entrypoint, input.Stage,
+                            "Recompiled GLSL");
 
     ShaderCompileResult result;
     result.Bytecode.resize(words.size() * sizeof(uint32_t));
@@ -1365,6 +1759,119 @@ ShaderCompileResult CompileGlslToSpirv(const ShaderCompileInput& input,
   } catch (...) {
     return {{}, input.EntrypointName, "Unknown GLSL compilation failure."};
   }
+}
+
+// Whether the GLSL reconstructed from a shader fails as it is: it does not
+// compile, or compiles into a module that cannot replace the shader.
+bool UneditedGlslFails(const ShaderCompileInput& input,
+                       const std::vector<uint8_t>& originalBytecode) {
+  ShaderCompileInput unedited = input;
+  try {
+    ShaderSource source = ToGlsl(
+        SpirvWords(originalBytecode.data(), originalBytecode.size()),
+        input.OriginalEntrypointName.empty() ? input.EntrypointName : input.OriginalEntrypointName);
+    unedited.Source = std::move(source.Text);
+    unedited.EntrypointName = std::move(source.EntrypointName);
+  } catch (...) {
+    // Without the text there is nothing to tell about it.
+    return false;
+  }
+  return !CompileGlsl(unedited, originalBytecode);
+}
+
+} // namespace
+
+ShaderCompileResult CompileGlslToSpirv(const ShaderCompileInput& input,
+                                       const std::vector<uint8_t>& originalBytecode) {
+  ShaderCompileResult compiled = CompileGlsl(input, originalBytecode);
+  // The edit is not always what failed: the source reconstructed from some
+  // shaders fails as it is. Saying so spares a search for the mistake in the
+  // edit.
+  if (!compiled && UneditedGlslFails(input, originalBytecode)) {
+    compiled.Diagnostic += "\nThe unedited source of this shader fails too.";
+  }
+  return compiled;
+}
+
+ShaderCompileResult AssembleSpirv(const ShaderCompileInput& input,
+                                  const std::vector<uint8_t>& originalBytecode) {
+  // The pipeline goes on naming the entrypoint of its binding, so that is the
+  // one the assembled module has to keep for the stage of the binding, with
+  // its interface.
+  const std::string& entrypoint =
+      input.OriginalEntrypointName.empty() ? input.EntrypointName : input.OriginalEntrypointName;
+  try {
+    Require(!input.Source.empty(), "The SPIR-V assembly is empty.");
+    const auto originalWords = SpirvWords(originalBytecode.data(), originalBytecode.size());
+    const VulkanEnvironment environment = EnvironmentFor(input.TargetApi, originalWords);
+
+    std::string assemblyDiagnostic;
+    spvtools::SpirvTools assembler(environment.Assembler);
+    assembler.SetMessageConsumer([&assemblyDiagnostic](spv_message_level_t, const char*,
+                                                       const spv_position_t& position,
+                                                       const char* message) {
+      // The assembler counts lines and columns from zero, an editor from one.
+      assemblyDiagnostic += std::to_string(position.line + 1) + ":" +
+                            std::to_string(position.column + 1) + ": " +
+                            (message != nullptr ? message : "assembly error") + "\n";
+    });
+    std::vector<uint32_t> words;
+    if (!assembler.Assemble(input.Source, &words) || words.empty()) {
+      throw std::runtime_error("SPIR-V assembly failed.\n" + assemblyDiagnostic);
+    }
+
+    // A message about an instruction quotes it, which is what locates it in the
+    // text; the position is one in the assembled module.
+    std::string validationDiagnostic;
+    spvtools::SpirvTools validator(environment.Validator);
+    validator.SetMessageConsumer([&validationDiagnostic](spv_message_level_t, const char*,
+                                                         const spv_position_t&,
+                                                         const char* message) {
+      validationDiagnostic += message != nullptr ? message : "validation error";
+      validationDiagnostic += "\n";
+    });
+    if (!validator.Validate(words)) {
+      throw std::runtime_error("SPIR-V validation failed.\n" + validationDiagnostic);
+    }
+
+    RequireSpirvReplacement(originalWords, entrypoint, words, entrypoint, input.Stage,
+                            "The assembled SPIR-V");
+
+    ShaderCompileResult result;
+    result.Bytecode.resize(words.size() * sizeof(uint32_t));
+    std::memcpy(result.Bytecode.data(), words.data(), result.Bytecode.size());
+    result.EntrypointName = entrypoint;
+    // Whatever the validator said about a module it accepted.
+    result.Diagnostic = std::move(validationDiagnostic);
+    return result;
+  } catch (const std::exception& error) {
+    return {{}, entrypoint, error.what()};
+  } catch (...) {
+    return {{}, entrypoint, "Unknown SPIR-V assembly failure."};
+  }
+}
+
+ShaderCompileResult BuildReplacement(const ShaderCompileInput& input,
+                                     bool assembly,
+                                     const SessionStore::ShaderBlob& original,
+                                     const std::filesystem::path& playerPath) {
+  const bool directX = input.TargetApi == RTSR_API_DX12 &&
+                       original.BytecodeType == RTSR_BYTECODE_TYPE_DXIL &&
+                       original.D3DShaderVersion == input.D3DShaderVersion;
+  const bool vulkan = input.TargetApi >= RTSR_API_VULKAN_1_0 &&
+                      input.TargetApi <= RTSR_API_VULKAN_1_3 &&
+                      original.BytecodeType == RTSR_BYTECODE_TYPE_SPIRV;
+  if (!directX && !vulkan) {
+    return {{},
+            input.EntrypointName,
+            "The selected source/bytecode pair has no supported replacement toolchain."};
+  }
+  if (assembly) {
+    return directX ? AssembleDxil(input, original.Bytecode, playerPath)
+                   : AssembleSpirv(input, original.Bytecode);
+  }
+  return directX ? CompileHlslToDxil(input, original.Bytecode, playerPath)
+                 : CompileGlslToSpirv(input, original.Bytecode);
 }
 
 } // namespace gits::rtsr

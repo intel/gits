@@ -11,14 +11,74 @@
 #include "rtsr/ui/rtsrEvents.h"
 #include "baseContext.h"
 
+#include <cstdio>
 #include <utility>
 
 namespace gits::gui {
 
+namespace {
+
+// 16 bytes a line: the offset, two groups of eight bytes and the printable
+// characters among them, the layout most hex viewers use.
+std::string HexDump(const std::vector<uint8_t>& bytes) {
+  constexpr size_t BYTES_PER_LINE = 16;
+  constexpr char DIGITS[] = "0123456789ABCDEF";
+  std::string text;
+  text.reserve((bytes.size() / BYTES_PER_LINE + 1) * 80);
+  for (size_t line = 0; line < bytes.size(); line += BYTES_PER_LINE) {
+    char offset[24];
+    std::snprintf(offset, sizeof(offset), "%08zX  ", line);
+    text += offset;
+    for (size_t i = 0; i < BYTES_PER_LINE; ++i) {
+      if (line + i < bytes.size()) {
+        const uint8_t byte = bytes[line + i];
+        text += DIGITS[byte >> 4];
+        text += DIGITS[byte & 0x0F];
+        text += ' ';
+      } else {
+        text += "   ";
+      }
+      if (i == BYTES_PER_LINE / 2 - 1) {
+        text += ' ';
+      }
+    }
+    text += " |";
+    for (size_t i = 0; i < BYTES_PER_LINE && line + i < bytes.size(); ++i) {
+      const uint8_t byte = bytes[line + i];
+      text += byte >= 0x20 && byte < 0x7F ? static_cast<char>(byte) : '.';
+    }
+    text += "|\n";
+  }
+  return text;
+}
+
+rtsr::ShaderSource SourceFor(RtsrShaderSourceCache::View view,
+                             const rtsr::SessionStore::ShaderBlob& blob,
+                             const std::filesystem::path& playerPath) {
+  switch (view) {
+  case RtsrShaderSourceCache::View::Disassembly:
+    return rtsr::Disassemble(blob, playerPath);
+  case RtsrShaderSourceCache::View::Reconstructed:
+    return rtsr::Decompile(blob, playerPath);
+  case RtsrShaderSourceCache::View::Hex:
+    if (blob.Bytecode.empty()) {
+      return {rtsr::SourceKind::Disassembly, {}, "The shader bytecode is empty."};
+    }
+    return {rtsr::SourceKind::Disassembly, HexDump(blob.Bytecode), {}};
+  }
+  return {rtsr::SourceKind::Disassembly, {}, "Unknown shader view."};
+}
+
+} // namespace
+
 size_t RtsrShaderSourceCache::KeyHash::operator()(const Key& key) const {
-  const size_t hash = std::hash<rtsr::RTSR_HASH>{}(key.Hash);
-  const size_t entrypoint = std::hash<std::string>{}(key.EntrypointName);
-  return hash ^ (entrypoint + 0x9e3779b9u + (hash << 6u) + (hash >> 2u));
+  size_t hash = std::hash<rtsr::RTSR_HASH>{}(key.Hash);
+  const auto combine = [&hash](size_t value) {
+    hash ^= value + 0x9e3779b9u + (hash << 6u) + (hash >> 2u);
+  };
+  combine(std::hash<std::string>{}(key.EntrypointName));
+  combine(static_cast<size_t>(key.View));
+  return hash;
 }
 
 RtsrShaderSourceCache::RtsrShaderSourceCache(const rtsr::SessionStore& store)
@@ -35,9 +95,10 @@ RtsrShaderSourceCache::~RtsrShaderSourceCache() {
 }
 
 RtsrShaderSourceCache::Entry RtsrShaderSourceCache::Request(rtsr::RTSR_HASH hash,
-                                                            std::string_view entrypointName) {
+                                                            std::string_view entrypointName,
+                                                            View view) {
   std::lock_guard<std::mutex> lock(m_Mutex);
-  Key key{hash, std::string(entrypointName)};
+  Key key{hash, std::string(entrypointName), view};
   const auto existing = m_Entries.find(key);
   if (existing != m_Entries.end()) {
     return existing->second;
@@ -81,8 +142,8 @@ void RtsrShaderSourceCache::Run() {
     }
 
     // No cache or store lock is held while third-party code runs.
-    auto source =
-        std::make_shared<const rtsr::ShaderSource>(rtsr::Decompile(work.Blob, work.PlayerPath));
+    auto source = std::make_shared<const rtsr::ShaderSource>(
+        SourceFor(work.Shader.View, work.Blob, work.PlayerPath));
     {
       std::lock_guard<std::mutex> lock(m_Mutex);
       if (m_Stopping) {

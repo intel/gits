@@ -9,8 +9,11 @@
 #include "rtsr/ui/rtsrShaderPanel.h"
 #include "rtsr/toolchain/rtsrShaderToolchain.h"
 #include "rtsr/ui/rtsrLabels.h"
+#include "rtsr/ui/rtsrShaderFile.h"
+#include "rtsr/ui/rtsrText.h"
 #include "baseContext.h"
 #include "imGuiHelper.h"
+#include "ImGuiFileDialog.h"
 
 #include <imgui.h>
 #include <nlohmann/json.hpp>
@@ -18,8 +21,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <iterator>
+#include <span>
 #include <sstream>
+#include <system_error>
+#include <utility>
 
 #include "metaDataActions.h"
 
@@ -35,107 +43,16 @@ using LB = RtsrLabels;
 // which can never be shown stops being chased almost immediately.
 constexpr int REVEAL_ATTEMPTS = 8;
 
-// Stage names are the DirectX ones, which is what the module's only client
-// speaks. The wire enum aliases the Vulkan spellings onto the same values, so
-// these cannot be listed as separate cases.
-const char* StageText(rtsr::RTSR_SHADER_STAGE stage) {
-  switch (stage) {
-  case rtsr::RTSR_SHADER_STAGE_VERTEX:
-    return "Vertex";
-  case rtsr::RTSR_SHADER_STAGE_TESSELLATION_CONTROL:
-    return "Hull";
-  case rtsr::RTSR_SHADER_STAGE_TESSELLATION_EVALUATION:
-    return "Domain";
-  case rtsr::RTSR_SHADER_STAGE_GEOMETRY:
-    return "Geometry";
-  case rtsr::RTSR_SHADER_STAGE_FRAGMENT:
-    return "Pixel";
-  case rtsr::RTSR_SHADER_STAGE_COMPUTE:
-    return "Compute";
-  case rtsr::RTSR_SHADER_STAGE_RAY_TRACING_RAYGEN:
-    return "Ray generation";
-  case rtsr::RTSR_SHADER_STAGE_RAY_TRACING_ANY_HIT:
-    return "Any hit";
-  case rtsr::RTSR_SHADER_STAGE_RAY_TRACING_CLOSEST_HIT:
-    return "Closest hit";
-  case rtsr::RTSR_SHADER_STAGE_RAY_TRACING_MISS:
-    return "Miss";
-  case rtsr::RTSR_SHADER_STAGE_RAY_TRACING_INTERSECTION:
-    return "Intersection";
-  default:
-    return LB::UNKNOWN;
-  }
-}
-
-const char* PipelineTypeText(rtsr::RTSR_PIPELINE_TYPE type) {
-  switch (type) {
-  case rtsr::RTSR_PIPELINE_TYPE_GRAPHICS:
-    return "Graphics";
-  case rtsr::RTSR_PIPELINE_TYPE_COMPUTE:
-    return "Compute";
-  case rtsr::RTSR_PIPELINE_TYPE_RAY_TRACING:
-    return "Ray tracing";
-  default:
-    return LB::UNKNOWN;
-  }
-}
-
-const char* BytecodeTypeText(rtsr::RTSR_BYTECODE_TYPE type) {
-  switch (type) {
-  case rtsr::RTSR_BYTECODE_TYPE_SPIRV:
-    return "SPIR-V";
-  case rtsr::RTSR_BYTECODE_TYPE_DXBC:
-    return "DXBC";
-  case rtsr::RTSR_BYTECODE_TYPE_DXIL:
-    return "DXIL";
-  default:
-    return LB::UNKNOWN;
-  }
-}
-
-const char* ApiText(rtsr::RTSR_API api) {
-  switch (api) {
-  case rtsr::RTSR_API_VULKAN_1_0:
-    return "Vulkan 1.0";
-  case rtsr::RTSR_API_VULKAN_1_1:
-    return "Vulkan 1.1";
-  case rtsr::RTSR_API_VULKAN_1_2:
-    return "Vulkan 1.2";
-  case rtsr::RTSR_API_VULKAN_1_3:
-    return "Vulkan 1.3";
-  case rtsr::RTSR_API_DX12:
-    return "DirectX 12";
-  default:
-    return LB::UNKNOWN;
-  }
-}
-
-// Uppercase, unpadded and without a prefix, which is how RTSREditor prints the
-// same hashes. Keeping the two identical is what makes cross-checking a session
-// against the old tool possible.
-std::string HashText(rtsr::RTSR_HASH hash) {
-  std::ostringstream oss;
-  oss << std::uppercase << std::hex << hash;
-  return oss.str();
-}
-
-// The client sends the shader model as major * 10 + minor, or zero when it could
-// not tell.
-std::string ShaderModelText(size_t version) {
-  if (version == 0) {
-    return LB::NOT_AVAILABLE;
-  }
-  return std::to_string(version / 10) + "." + std::to_string(version % 10);
-}
-
-std::string ToLower(std::string text) {
-  std::transform(text.begin(), text.end(), text.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  return text;
-}
+// Identifies the folder picker to the module's own ImGuiFileDialog instance.
+constexpr const char* EXPORT_FOLDER_DIALOG = "RtsrExportFolder";
+// And the dialog that picks a source file to load into the editor or to save
+// its text to.
+constexpr const char* SOURCE_FILE_DIALOG = "RtsrSourceFile";
+// And the one that picks an exported folder to import.
+constexpr const char* IMPORT_FOLDER_DIALOG = "RtsrImportFolder";
 
 // The client serializes the pipeline state without indentation, which is one
-// enormous line. Reformatting is the only way the viewer is of any use; a state
+// enormous line.
 // that does not parse is shown as it arrived rather than hidden.
 std::string PrettyJson(const std::string& text) {
   try {
@@ -143,6 +60,58 @@ std::string PrettyJson(const std::string& text) {
   } catch (const nlohmann::json::exception&) {
     return text;
   }
+}
+
+using SourceView = RtsrShaderSourceCache::View;
+
+// The views a shader of this bytecode type can be shown in, its default first.
+std::span<const SourceView> SourceViewsFor(rtsr::RTSR_BYTECODE_TYPE type) {
+  static constexpr SourceView RECONSTRUCTABLE[] = {SourceView::Disassembly,
+                                                   SourceView::Reconstructed, SourceView::Hex};
+  static constexpr SourceView DISASSEMBLY_ONLY[] = {SourceView::Disassembly, SourceView::Hex};
+  static constexpr SourceView BYTES_ONLY[] = {SourceView::Hex};
+  switch (type) {
+  case rtsr::RTSR_BYTECODE_TYPE_DXIL:
+  case rtsr::RTSR_BYTECODE_TYPE_SPIRV:
+    return RECONSTRUCTABLE;
+  case rtsr::RTSR_BYTECODE_TYPE_DXBC:
+    return DISASSEMBLY_ONLY;
+  default:
+    return BYTES_ONLY;
+  }
+}
+
+const char* SourceViewText(rtsr::RTSR_BYTECODE_TYPE type, SourceView view) {
+  switch (view) {
+  case SourceView::Disassembly:
+    return type == rtsr::RTSR_BYTECODE_TYPE_SPIRV  ? LB::SOURCE_VIEW_SPIRV
+           : type == rtsr::RTSR_BYTECODE_TYPE_DXBC ? LB::SOURCE_VIEW_DXBC
+                                                   : LB::SOURCE_VIEW_DXIL;
+  case SourceView::Reconstructed:
+    return type == rtsr::RTSR_BYTECODE_TYPE_SPIRV ? LB::SOURCE_VIEW_GLSL : LB::SOURCE_VIEW_HLSL;
+  case SourceView::Hex:
+    return LB::SOURCE_VIEW_HEX;
+  }
+  return LB::UNKNOWN;
+}
+
+// The file dialog's filter for a view's text: source by its language,
+// disassembly by the type of bytecode it was disassembled from.
+const char* SourceFilter(rtsr::SourceKind kind, rtsr::RTSR_BYTECODE_TYPE type) {
+  switch (kind) {
+  case rtsr::SourceKind::Hlsl:
+    return LB::SOURCE_FILTER_HLSL;
+  case rtsr::SourceKind::Glsl:
+    return LB::SOURCE_FILTER_GLSL;
+  default:
+    return type == rtsr::RTSR_BYTECODE_TYPE_SPIRV ? LB::SOURCE_FILTER_SPIRV
+                                                  : LB::SOURCE_FILTER_DXIL;
+  }
+}
+
+// The view that shows a text form of a shader.
+SourceView ViewOf(ShaderForm form) {
+  return form == ShaderForm::Source ? SourceView::Reconstructed : SourceView::Disassembly;
 }
 
 } // namespace
@@ -154,7 +123,9 @@ RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
       m_YamlTreeViewer(),
       m_SourceViewer("RTSRSourceViewer"),
       m_Log("RTSRLog"),
-      m_SourceCache(m_Store) {
+      m_SourceCache(m_Store),
+      m_ImportReport("RTSRImportReport"),
+      m_ImportJob(m_Store, module.Replacements()) {
   m_YamlTreeViewer.SetTextEditor(&m_PipelineViewer.GetEditor());
   m_PipelineViewer.GetEditor().SetShowWhitespaces(false);
   m_PipelineViewer.GetEditor().SetTabSize(4);
@@ -167,6 +138,12 @@ RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
   auto logConfig = gits::ImGuiHelper::TextEditorWidget::CONFIG_NO_TOOLBAR;
   logConfig.ScrollToBottom = true;
   m_Log.SetConfig(logConfig);
+  m_ExportOptions.Stages.fill(true);
+
+  m_ImportReport.SetConfig(gits::ImGuiHelper::TextEditorWidget::CONFIG_NO_TOOLBAR);
+  m_ImportReport.GetEditor().SetColorizerEnable(false);
+  m_ImportReport.GetEditor().SetShowWhitespaces(false);
+  m_ImportReport.GetEditor().SetReadOnly(true);
 
   OnThemeChanged();
 }
@@ -174,6 +151,7 @@ RtsrShaderPanel::RtsrShaderPanel(RtsrModule& module)
 void RtsrShaderPanel::OnThemeChanged() {
   m_PipelineViewer.UpdatePalette();
   m_SourceViewer.UpdatePalette();
+  m_ImportReport.UpdatePalette();
   //m_Log.UpdatePalette();
 }
 
@@ -302,11 +280,13 @@ void RtsrShaderPanel::RemoveRow(rtsr::RTSR_ID id) {
 
 void RtsrShaderPanel::ClearPipelineDrafts(rtsr::RTSR_ID pipelineId) {
   for (auto draft = m_Drafts.begin(); draft != m_Drafts.end();) {
-    draft = draft->first.first == pipelineId ? m_Drafts.erase(draft) : std::next(draft);
+    draft = draft->first.Pipeline == pipelineId ? m_Drafts.erase(draft) : std::next(draft);
   }
+  std::erase_if(m_ImportedTexts,
+                [pipelineId](const auto& text) { return text.first.Pipeline == pipelineId; });
   m_ResetOperations.erase(pipelineId);
   m_PipelineNotices.erase(pipelineId);
-  if (m_EditorKey.has_value() && m_EditorKey->first == pipelineId) {
+  if (m_EditorKey.has_value() && m_EditorKey->Pipeline == pipelineId) {
     m_EditorKey.reset();
     m_DisplayedSource.reset();
     m_SourceViewer.SetText({});
@@ -316,6 +296,12 @@ void RtsrShaderPanel::ClearPipelineDrafts(rtsr::RTSR_ID pipelineId) {
 void RtsrShaderPanel::ClearSession() {
   m_SourceCache.Clear();
   m_Drafts.clear();
+  // A checked folder stays, for the next run. What was applied from it went
+  // with this one.
+  m_ImportedTexts.clear();
+  ++m_Run;
+  m_Import.ApplySummary.clear();
+  m_Import.Report = m_Import.CheckReport;
   m_EditorKey.reset();
   m_ResetOperations.clear();
   m_PipelineNotices.clear();
@@ -325,6 +311,7 @@ void RtsrShaderPanel::ClearSession() {
   m_ApplicationName.clear();
   m_ApplicationPath.clear();
   m_UsedApi = rtsr::RTSR_API_UNKNOWN;
+  m_RunContext = {};
 
   m_Pipelines.clear();
   m_RowByPipelineId.clear();
@@ -333,6 +320,19 @@ void RtsrShaderPanel::ClearSession() {
   m_RevealAttemptsLeft = 0;
 
   SelectPipeline(std::nullopt);
+}
+
+void RtsrShaderPanel::SetRunContext(RtsrRunContext context) {
+  m_RunContext = std::move(context);
+}
+
+void RtsrShaderPanel::CancelExport() {
+  m_ExportJob.Cancel();
+}
+
+void RtsrShaderPanel::DiscardImport() {
+  m_ImportJob.Discard();
+  m_Import = {};
 }
 
 void RtsrShaderPanel::RebuildVisibleRows() {
@@ -437,6 +437,11 @@ void RtsrShaderPanel::Render() {
     ImGui::EndTable();
   }
   ImGui::EndChild();
+
+  // Here rather than in RenderShader, which does not run while a source is
+  // being prepared or nothing is selected.
+  RenderShaderFileDialog();
+  RenderImportFolderDialog();
 }
 
 void RtsrShaderPanel::RenderSession() {
@@ -478,13 +483,14 @@ void RtsrShaderPanel::RenderPipelineList() {
   auto area = ImGui::GetContentRegionAvail();
   auto size = ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, RtsrLabels::PIPELINES_FILTER_CMP) +
               ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, RtsrLabels::PIPELINES_FILTER_GFX) +
-              ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, RtsrLabels::PIPELINES_FILTER_RAY) +
+              ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, RtsrLabels::EXPORT_SHADERS) +
               ImGui::GetStyle().ItemSpacing.x * 2.0f;
   auto width = area.x - size - ImGui::GetStyle().ItemSpacing.x;
   ImGui::PushItemWidth(width);
   if (ImGui::InputTextWithHint("##RtsrFilter", LB::FILTER_HINT, m_Filter, sizeof(m_Filter))) {
     m_VisibleRowsDirty = true;
   }
+  ImGui::PopItemWidth();
 
   ImGui::SameLine();
   PipelineToggleButton(RtsrLabels::PIPELINES_FILTER_CMP, RtsrLabels::PIPELINES_FILTER_CMP_HINT,
@@ -492,9 +498,6 @@ void RtsrShaderPanel::RenderPipelineList() {
   ImGui::SameLine();
   PipelineToggleButton(RtsrLabels::PIPELINES_FILTER_GFX, RtsrLabels::PIPELINES_FILTER_GFX_HINT,
                        rtsr::RTSR_PIPELINE_TYPE::RTSR_PIPELINE_TYPE_GRAPHICS);
-  ImGui::SameLine();
-  PipelineToggleButton(RtsrLabels::PIPELINES_FILTER_RAY, RtsrLabels::PIPELINES_FILTER_RAY_HINT,
-                       rtsr::RTSR_PIPELINE_TYPE::RTSR_PIPELINE_TYPE_RAY_TRACING);
 
   if (m_VisibleRowsDirty) {
     RebuildVisibleRows();
@@ -502,6 +505,21 @@ void RtsrShaderPanel::RenderPipelineList() {
       SelectPipeline(std::nullopt);
     }
   }
+
+  ImGui::SameLine();
+  ImGui::BeginDisabled(m_Pipelines.empty() || m_ExportJob.IsRunning());
+  if (ImGui::Button(LB::EXPORT_SHADERS)) {
+    if (m_ExportOptions.Folder.empty()) {
+      // Next to what the run came from: the stream, or the captured application.
+      m_ExportOptions.Folder = m_RunContext.Source.parent_path().string();
+    }
+    ImGui::OpenPopup(LB::EXPORT_TITLE);
+  }
+  ImGui::EndDisabled();
+  ImGuiHelper::AddTooltip(LB::EXPORT_SHADERS_HINT);
+  RenderExportModal();
+  RenderExportProgress();
+  RenderImport();
 
   constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersOuter |
                          ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
@@ -579,6 +597,492 @@ void RtsrShaderPanel::RenderPipelineList() {
   ImGui::EndTable();
 }
 
+void RtsrShaderPanel::RenderExportModal() {
+  using Scope = RtsrShaderExportJob::Scope;
+
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                          ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(LB::EXPORT_TITLE, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  ExportOptions& options = m_ExportOptions;
+
+  ImGui::TextUnformatted(LB::EXPORT_STAGES);
+  for (size_t i = 0; i < options.Stages.size(); ++i) {
+    if (i != 0) {
+      ImGui::SameLine();
+    }
+    ImGui::Checkbox(StageText(RtsrShaderExportJob::STAGES[i]), &options.Stages[i]);
+  }
+
+  ImGui::TextUnformatted(LB::EXPORT_PIPELINES);
+  if (ImGui::RadioButton(LB::EXPORT_PIPELINES_ALL, options.Scope == Scope::All)) {
+    options.Scope = Scope::All;
+  }
+  if (ImGui::RadioButton(LB::EXPORT_PIPELINES_FILTERED, options.Scope == Scope::Listed)) {
+    options.Scope = Scope::Listed;
+  }
+
+  ImGui::Checkbox(LB::EXPORT_SOURCES, &options.Sources);
+  ImGuiHelper::AddTooltip(LB::EXPORT_SOURCES_HINT);
+  ImGui::Checkbox(LB::EXPORT_DISASSEMBLY, &options.Disassembly);
+  ImGuiHelper::AddTooltip(LB::EXPORT_DISASSEMBLY_HINT);
+
+  ImGui::TextUnformatted(LB::EXPORT_CONTEXT);
+  ImGui::Checkbox(LB::EXPORT_PIPELINE_DATA, &options.PipelineData);
+  ImGuiHelper::AddTooltip(LB::EXPORT_PIPELINE_DATA_HINT);
+
+  // Shown unticked while there is nothing to export, without losing the choice.
+  const bool hasFrames = m_Module.Performance().FrameCount() != 0;
+  bool unticked = false;
+  ImGui::BeginDisabled(!hasFrames);
+  ImGui::Checkbox(LB::EXPORT_PERFORMANCE, hasFrames ? &options.Performance : &unticked);
+  ImGui::EndDisabled();
+  // A disabled item reports hovering only when asked to.
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", hasFrames ? LB::EXPORT_PERFORMANCE_HINT : LB::EXPORT_PERFORMANCE_NONE);
+  }
+
+  ImGui::Checkbox(LB::EXPORT_METADATA, &options.Metadata);
+  ImGuiHelper::AddTooltip(LB::EXPORT_METADATA_HINT);
+
+  ImGui::TextUnformatted(LB::EXPORT_FOLDER);
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30.0f);
+  ImGui::InputText("##RtsrExportFolder", options.Folder.data(), options.Folder.size() + 1,
+                   ImGuiInputTextFlags_ReadOnly);
+  ImGui::SameLine();
+  if (ImGui::Button(LB::BROWSE)) {
+    // No filter puts the dialog in directory mode.
+    IGFD::FileDialogConfig config;
+    config.path = options.Folder;
+    config.flags = ImGuiFileDialogFlags_Modal;
+    ImGuiFileDialog::Instance()->OpenDialog(EXPORT_FOLDER_DIALOG, LB::EXPORT_FOLDER_HINT, nullptr,
+                                            config);
+  }
+  ImGuiHelper::AddTooltip(LB::EXPORT_FOLDER_HINT);
+
+  const ImVec2 viewport = ImGui::GetMainViewport()->Size;
+  if (ImGuiFileDialog::Instance()->Display(EXPORT_FOLDER_DIALOG, ImGuiWindowFlags_NoCollapse,
+                                           ImVec2(viewport.x * 0.5f, viewport.y * 0.5f),
+                                           viewport)) {
+    if (ImGuiFileDialog::Instance()->IsOk()) {
+      options.Folder = ImGuiFileDialog::Instance()->GetCurrentPath();
+    }
+    ImGuiFileDialog::Instance()->Close();
+  }
+
+  const bool anyStage =
+      std::find(options.Stages.begin(), options.Stages.end(), true) != options.Stages.end();
+  ImGui::BeginDisabled(options.Folder.empty() || !anyStage ||
+                       (options.Scope == Scope::Listed && m_VisibleRows.empty()));
+  if (ImGui::Button(LB::EXPORT)) {
+    StartExport();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button(LB::CANCEL)) {
+    ImGui::CloseCurrentPopup();
+  }
+
+  ImGui::EndPopup();
+}
+
+void RtsrShaderPanel::StartExport() {
+  using Scope = RtsrShaderExportJob::Scope;
+
+  rtsr::SessionStore::SnapshotFilter filter;
+  filter.IncludeState = m_ExportOptions.PipelineData;
+  filter.Stages.emplace();
+  for (size_t i = 0; i < m_ExportOptions.Stages.size(); ++i) {
+    if (m_ExportOptions.Stages[i]) {
+      filter.Stages->insert(RtsrShaderExportJob::STAGES[i]);
+    }
+  }
+  if (m_ExportOptions.Scope == Scope::Listed) {
+    filter.Pipelines.emplace();
+    for (const size_t row : m_VisibleRows) {
+      filter.Pipelines->insert(m_Pipelines[row].Id);
+    }
+  }
+
+  RtsrShaderExportJob::Request request;
+  request.Snapshot = m_Store.Snapshot(filter);
+  request.Stages = std::move(*filter.Stages);
+  request.PipelineScope = m_ExportOptions.Scope;
+  request.Folder = m_ExportOptions.Folder;
+  request.PlayerPath = BaseContext::GetBaseInstance().GetGITSPlayerPath();
+  request.Run = m_RunContext;
+  request.Sources = m_ExportOptions.Sources;
+  request.Disassembly = m_ExportOptions.Disassembly;
+  request.PipelineData = m_ExportOptions.PipelineData;
+  request.Metadata = m_ExportOptions.Metadata;
+  request.Performance = m_ExportOptions.Performance;
+  if (request.Performance) {
+    const PerformanceStats& performance = m_Module.Performance();
+    std::vector<float> positions;
+    std::vector<float> presentToPresent;
+    std::vector<size_t> frameNumbers;
+    performance.ReadFrameSeries(positions, presentToPresent, frameNumbers);
+    if (!frameNumbers.empty()) {
+      request.Timings = RtsrShaderExportJob::TimingWindow{
+          performance.ReadWindow(0, SIZE_MAX), frameNumbers.front(), frameNumbers.back()};
+    }
+  }
+
+  m_ExportSummary.clear();
+  m_ExportJob.Start(std::move(request));
+}
+
+void RtsrShaderPanel::RenderExportProgress() {
+  if (m_ExportJob.IsRunning()) {
+    const auto counts = m_ExportJob.Progress();
+    char overlay[64];
+    std::snprintf(overlay, sizeof(overlay), LB::EXPORT_PROGRESS, counts.Done, counts.Total);
+    const float cancelWidth = ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, LB::CANCEL) +
+                              ImGui::GetStyle().ItemSpacing.x;
+    ImGui::ProgressBar(counts.Total == 0
+                           ? 0.0f
+                           : static_cast<float>(counts.Done) / static_cast<float>(counts.Total),
+                       ImVec2(ImGui::GetContentRegionAvail().x - cancelWidth, 0.0f), overlay);
+    ImGui::SameLine();
+    if (ImGui::Button(LB::CANCEL)) {
+      m_ExportJob.Cancel();
+    }
+    return;
+  }
+
+  if (const auto result = m_ExportJob.TakeResult()) {
+    if (!result->Error.empty()) {
+      m_ExportSummary = std::string(LB::EXPORT_FAILED) + " " + result->Error;
+    } else if (result->Cancelled) {
+      m_ExportSummary = LB::EXPORT_CANCELLED;
+    } else if (result->Exported + result->Failed == 0) {
+      m_ExportSummary = LB::EXPORT_NOTHING;
+    } else {
+      m_ExportSummary = LB::EXPORT_SUCCEEDED;
+    }
+    char counts[160];
+    std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY, result->Pipelines, result->Exported,
+                  result->Failed);
+    m_ExportSummary += " ";
+    m_ExportSummary += counts;
+    if (result->Disassemblies + result->DisassemblyFailures != 0) {
+      std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_DISASSEMBLY, result->Disassemblies,
+                    result->DisassemblyFailures);
+      m_ExportSummary += " ";
+      m_ExportSummary += counts;
+    }
+    if (result->Sources + result->SourceFailures != 0) {
+      std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_SOURCES, result->Sources,
+                    result->SourceFailures);
+      m_ExportSummary += " ";
+      m_ExportSummary += counts;
+    }
+    if (!result->OutputFolder.empty()) {
+      m_ExportSummary += " ";
+      m_ExportSummary += result->OutputFolder.string();
+      // The folder an import offers first. One that failed has no manifest.
+      if (result->Error.empty()) {
+        m_ExportedFolder = result->OutputFolder;
+      }
+    }
+    LOG_INFO << m_ExportSummary;
+  }
+  if (!m_ExportSummary.empty()) {
+    ImGui::TextWrapped("%s", m_ExportSummary.c_str());
+  }
+}
+
+void RtsrShaderPanel::RenderImport() {
+  // Its Cancel has the label of the export's, which can be on screen with it.
+  ImGui::PushID("RtsrImport");
+  const bool running = m_ImportJob.IsRunning();
+
+  ImGui::BeginDisabled(running);
+  if (ImGui::Button(LB::IMPORT_SHADERS)) {
+    OpenImportFolderDialog();
+  }
+  ImGui::EndDisabled();
+  ImGuiHelper::AddTooltip(LB::IMPORT_SHADERS_HINT);
+
+  if (running) {
+    const auto counts = m_ImportJob.Progress();
+    char overlay[64];
+    std::snprintf(overlay, sizeof(overlay),
+                  m_ImportJob.IsApplying() ? LB::IMPORT_APPLY_PROGRESS : LB::IMPORT_CHECK_PROGRESS,
+                  counts.Done, counts.Total);
+    const float cancelWidth = ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Button, LB::CANCEL) +
+                              ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SameLine();
+    ImGui::ProgressBar(counts.Total == 0
+                           ? 0.0f
+                           : static_cast<float>(counts.Done) / static_cast<float>(counts.Total),
+                       ImVec2(ImGui::GetContentRegionAvail().x - cancelWidth, 0.0f), overlay);
+    ImGui::SameLine();
+    if (ImGui::Button(LB::CANCEL)) {
+      m_ImportJob.Cancel();
+    }
+    ImGui::PopID();
+    return;
+  }
+
+  TakeImportResults();
+  if (!m_Import.Folder.empty()) {
+    const bool live = m_State == SessionState::Open;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!live || m_Import.Ready == 0);
+    if (ImGui::Button(LB::IMPORT_APPLY)) {
+      m_Import.ApplySummary.clear();
+      m_ImportApplyRun = m_Run;
+      m_ImportJob.Apply();
+    }
+    ImGui::EndDisabled();
+    // A disabled item reports hovering only when asked to.
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", m_Import.Ready == 0 ? LB::IMPORT_APPLY_NOTHING
+                              : !live             ? LB::IMPORT_APPLY_NO_RUN
+                                                  : LB::IMPORT_APPLY_HINT);
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button(LB::IMPORT_CHECK_AGAIN)) {
+      StartImportCheck(m_Import.Folder);
+    }
+    ImGuiHelper::AddTooltip(LB::IMPORT_CHECK_AGAIN_HINT);
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_Import.Report.empty());
+    if (ImGui::Button(LB::IMPORT_DETAILS)) {
+      m_ImportReport.SetText(m_Import.Report);
+      ImGui::OpenPopup(LB::IMPORT_REPORT_TITLE);
+    }
+    ImGui::EndDisabled();
+    ImGuiHelper::AddTooltip(LB::IMPORT_DETAILS_HINT);
+
+    ImGui::SameLine();
+    if (ImGui::Button(LB::IMPORT_DISCARD)) {
+      DiscardImport();
+    }
+    ImGuiHelper::AddTooltip(LB::IMPORT_DISCARD_HINT);
+  }
+  RenderImportReport();
+
+  for (const std::string* text :
+       {&m_Import.Notice, &m_Import.CheckSummary, &m_Import.ApplySummary}) {
+    if (!text->empty()) {
+      ImGui::TextWrapped("%s", text->c_str());
+    }
+  }
+  ImGui::PopID();
+}
+
+void RtsrShaderPanel::OpenImportFolderDialog() {
+  // The dialog is the one the export's folder and the editor's files use, and
+  // it shows one thing at a time.
+  if (ImGuiFileDialog::Instance()->IsOpened()) {
+    return;
+  }
+  m_Import.Notice.clear();
+
+  // In the folder imported last or else exported last, where confirming takes
+  // that folder. Before either, next to what the run came from.
+  std::filesystem::path folder = m_RunContext.Source.parent_path();
+  if (!m_ImportFolder.empty()) {
+    folder = m_ImportFolder;
+  } else if (!m_ExportedFolder.empty()) {
+    folder = m_ExportedFolder;
+  }
+
+  // Paths go to the dialog and come back as narrow strings, not UTF-8, as they
+  // do for Studio's own dialogs. No filter puts it in directory mode.
+  IGFD::FileDialogConfig config;
+  config.path = folder.string();
+  config.flags = ImGuiFileDialogFlags_Modal;
+  ImGuiFileDialog::Instance()->OpenDialog(IMPORT_FOLDER_DIALOG, LB::IMPORT_FOLDER_HINT, nullptr,
+                                          config);
+}
+
+void RtsrShaderPanel::RenderImportFolderDialog() {
+  auto* dialog = ImGuiFileDialog::Instance();
+  const ImVec2 viewport = ImGui::GetMainViewport()->Size;
+  if (!dialog->Display(IMPORT_FOLDER_DIALOG, ImGuiWindowFlags_NoCollapse,
+                       ImVec2(viewport.x * 0.5f, viewport.y * 0.5f), viewport)) {
+    return;
+  }
+
+  if (dialog->IsOk()) {
+    const std::filesystem::path folder = dialog->GetCurrentPath();
+    // The folder an export was made into holds one folder per export, and is
+    // easily picked in place of one of them. It is refused here, before a
+    // check that could only say the same.
+    std::error_code error;
+    if (std::filesystem::is_regular_file(folder / SHADER_MANIFEST_FILE, error)) {
+      StartImportCheck(folder);
+    } else {
+      m_Import.Notice = std::string(LB::IMPORT_NO_MANIFEST) + " " + PathText(folder);
+    }
+  }
+  dialog->Close();
+}
+
+void RtsrShaderPanel::StartImportCheck(std::filesystem::path folder) {
+  m_Import = {};
+  m_ImportFolder = folder;
+  m_ImportJob.Check(folder, BaseContext::GetBaseInstance().GetGITSPlayerPath());
+  m_Import.Folder = std::move(folder);
+}
+
+void RtsrShaderPanel::TakeImportResults() {
+  if (auto check = m_ImportJob.TakeCheckResult()) {
+    std::string& summary = m_Import.CheckSummary;
+    if (!check->Error.empty()) {
+      summary = std::string(LB::IMPORT_REFUSED) + " " + check->Error;
+    } else if (check->Cancelled) {
+      summary = LB::IMPORT_CHECK_CANCELLED;
+    } else {
+      char counts[200];
+      std::snprintf(counts, sizeof(counts), LB::IMPORT_CHECK_SUMMARY, check->Shaders,
+                    check->Unchanged, check->Ready, check->Problems);
+      summary = std::string(LB::IMPORT_CHECKED) + " " + counts;
+      if (!check->ReportWritten) {
+        summary += " ";
+        summary += LB::IMPORT_REPORT_NOT_WRITTEN;
+      }
+      m_Import.Ready = check->Ready;
+      m_Import.CheckReport = std::move(check->Report);
+      m_Import.Report = m_Import.CheckReport;
+
+      // Load and Save of the editor open on the files that were edited, so a
+      // shader that does not build can be put right there and saved back.
+      for (const RtsrShaderImportJob::EditedFile& file : check->EditedFiles) {
+        m_ShaderFiles[ShaderFileKey{file.Hash, file.EntrypointName, ViewOf(file.Form)}] = file.Path;
+      }
+    }
+    summary += " " + PathText(check->Folder);
+    LOG_INFO << summary;
+  }
+
+  auto apply = m_ImportJob.TakeApplyResult();
+  // What an Apply of a run that has been replaced since reports is not about
+  // the pipelines on screen.
+  if (!apply.has_value() || m_ImportApplyRun != m_Run) {
+    return;
+  }
+
+  std::string& summary = m_Import.ApplySummary;
+  const size_t notReplaced = apply->Refused + apply->Gone + apply->LeftOut + apply->NotReached;
+  if (apply->Replaced + apply->AlreadyApplied == 0) {
+    summary = LB::IMPORT_NOT_APPLIED;
+  } else if (apply->Cancelled) {
+    summary = LB::IMPORT_APPLY_CANCELLED;
+  } else if (!apply->Error.empty()) {
+    summary = LB::IMPORT_APPLY_STOPPED;
+  } else {
+    summary = LB::IMPORT_APPLIED;
+  }
+  // Nothing to count when the run was not one to apply to.
+  if (apply->Replaced + apply->AlreadyApplied + notReplaced + apply->Unmatched != 0) {
+    char counts[160];
+    std::snprintf(counts, sizeof(counts), LB::IMPORT_APPLY_SUMMARY, apply->Replaced,
+                  apply->AlreadyApplied);
+    summary += " ";
+    summary += counts;
+
+    // What left a pipeline as it was, as far as it happened.
+    const std::pair<const char*, size_t> outcomes[] = {
+        {LB::IMPORT_COUNT_REFUSED, apply->Refused},
+        {LB::IMPORT_COUNT_GONE, apply->Gone},
+        {LB::IMPORT_COUNT_LEFT_OUT, apply->LeftOut},
+        {LB::IMPORT_COUNT_NOT_REACHED, apply->NotReached}};
+    std::string left;
+    for (const auto& [label, count] : outcomes) {
+      if (count != 0) {
+        std::snprintf(counts, sizeof(counts), label, count);
+        left += left.empty() ? " " : ", ";
+        left += counts;
+      }
+    }
+    if (!left.empty()) {
+      summary += " ";
+      summary += LB::IMPORT_NOT_REPLACED;
+      summary += left + ".";
+    }
+    if (apply->Unmatched != 0) {
+      std::snprintf(counts, sizeof(counts), LB::IMPORT_COUNT_UNMATCHED, apply->Unmatched);
+      summary += " ";
+      summary += counts;
+    }
+  }
+  if (!apply->Error.empty()) {
+    summary += " " + apply->Error;
+  }
+  if (!apply->ReportWritten) {
+    summary += " ";
+    summary += LB::IMPORT_REPORT_NOT_WRITTEN;
+  }
+  m_Import.Report = std::move(apply->Report);
+  LOG_INFO << summary;
+
+  // The editor shows what runs: the text of every stage that was replaced
+  // becomes the draft of its view when that view is next shown.
+  const auto notice = std::make_shared<const std::string>(std::string(LB::IMPORT_DRAFT_NOTICE) +
+                                                          " " + PathText(m_Import.Folder));
+  for (RtsrShaderImportJob::AppliedStage& stage : apply->Applied) {
+    // A pipeline that has gone since has no row, and no draft either.
+    if (m_RowByPipelineId.find(stage.Pipeline) == m_RowByPipelineId.end()) {
+      continue;
+    }
+    // Apply reports when all its pipelines are done. A stage that was applied
+    // to by hand, restored, or created anew since its turn no longer runs the
+    // imported text, and what the editor holds of it is newer.
+    if (m_Module.Replacements().ActiveReplacementHash(stage.Pipeline, stage.Stage) !=
+        stage.BytecodeHash) {
+      continue;
+    }
+    const ShaderDraftKey key{stage.Pipeline, stage.Stage, ViewOf(stage.Form)};
+    // What the stage's other view applied, by hand or by an earlier import, is
+    // no longer what runs.
+    UnapplyImportedTexts(key.Pipeline, key.Stage, key.View);
+    for (const SourceView other : {SourceView::Disassembly, SourceView::Reconstructed}) {
+      const auto draft = m_Drafts.find(ShaderDraftKey{key.Pipeline, key.Stage, other});
+      if (other != key.View && draft != m_Drafts.end()) {
+        draft->second.AppliedText.clear();
+        draft->second.Diagnostic.clear();
+      }
+    }
+    m_ImportedTexts[key] = ImportedText{std::move(stage.Text), notice, true};
+  }
+}
+
+void RtsrShaderPanel::RenderImportReport() {
+  const ImGuiViewport* viewport = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(ImVec2(viewport->Size.x * 0.6f, viewport->Size.y * 0.7f),
+                           ImGuiCond_Appearing);
+  // Closed with the button of its title bar.
+  bool open = true;
+  if (!ImGui::BeginPopupModal(LB::IMPORT_REPORT_TITLE, &open, ImGuiWindowFlags_NoCollapse)) {
+    return;
+  }
+  ImGui::Text(LB::IMPORT_REPORT_NOTE, RtsrShaderImportJob::REPORT_FILE);
+  m_ImportReport.Render(ImVec2(0.0f, 0.0f));
+  ImGui::EndPopup();
+}
+
+void RtsrShaderPanel::UnapplyImportedTexts(rtsr::RTSR_ID pipelineId,
+                                           std::optional<rtsr::RTSR_SHADER_STAGE> stage,
+                                           std::optional<RtsrShaderSourceCache::View> except) {
+  // The key orders by pipeline first, so the texts of one follow each other.
+  for (auto text = m_ImportedTexts.lower_bound(ShaderDraftKey{pipelineId});
+       text != m_ImportedTexts.end() && text->first.Pipeline == pipelineId; ++text) {
+    if ((!stage.has_value() || text->first.Stage == *stage) &&
+        (!except.has_value() || text->first.View != *except)) {
+      text->second.Applied = false;
+    }
+  }
+}
+
 void RtsrShaderPanel::RenderPipelineDetail() {
   if (!m_SelectedRecord.has_value()) {
     ImGui::TextUnformatted(LB::NO_SELECTION);
@@ -627,7 +1131,17 @@ void RtsrShaderPanel::RenderPipelineDetail() {
   ImGui::PopID();
 }
 
-void RtsrShaderPanel::ProcessApplyResult(ShaderDraft& draft) {
+RtsrShaderPanel::ShaderDraft& RtsrShaderPanel::DraftFor(
+    const ShaderDraftKey& key, const std::shared_ptr<const rtsr::ShaderSource>& base) {
+  const auto [draft, started] = m_Drafts.try_emplace(key);
+  if (started) {
+    draft->second.Base = base;
+    draft->second.Text = base->Text;
+  }
+  return draft->second;
+}
+
+void RtsrShaderPanel::ProcessApplyResult(const ShaderDraftKey& key, ShaderDraft& draft) {
   if (!draft.Operation.has_value()) {
     return;
   }
@@ -644,6 +1158,18 @@ void RtsrShaderPanel::ProcessApplyResult(ShaderDraft& draft) {
 
   if (result->State == RtsrReplacementService::OperationState::Succeeded) {
     draft.AppliedText = draft.SubmittedText;
+    // The stage runs this draft now. The draft of its other view is no longer
+    // what is applied: it can be applied again, and what it last reported is
+    // out of date.
+    for (auto& [otherKey, other] : m_Drafts) {
+      if (otherKey.Pipeline == key.Pipeline && otherKey.Stage == key.Stage &&
+          otherKey.View != key.View) {
+        other.AppliedText.clear();
+        other.Diagnostic.clear();
+      }
+    }
+    // The same for text an import applied there that no draft has taken yet.
+    UnapplyImportedTexts(key.Pipeline, key.Stage, key.View);
     draft.Diagnostic = LB::APPLY_SUCCEEDED;
     if (!result->Diagnostic.empty()) {
       draft.Diagnostic += '\n';
@@ -681,16 +1207,118 @@ void RtsrShaderPanel::ProcessResetResult(rtsr::RTSR_ID pipelineId) {
     // Completed apply results from a tab that was not visible must not later
     // announce an active replacement after this reset has superseded them.
     for (auto& [draftKey, draft] : m_Drafts) {
-      if (draftKey.first == pipelineId) {
+      if (draftKey.Pipeline == pipelineId) {
         draft.Operation.reset();
         draft.Diagnostic.clear();
       }
     }
+    // Text an import applied to the pipeline is an edit like any other now.
+    UnapplyImportedTexts(pipelineId, std::nullopt, std::nullopt);
   } else {
     m_PipelineNotices[pipelineId] = std::string(LB::RESET_FAILED) +
                                     (result->Diagnostic.empty() ? "" : "\n" + result->Diagnostic);
   }
   m_ResetOperations.erase(operation);
+}
+
+void RtsrShaderPanel::OpenShaderFileDialog(ShaderFileAction action,
+                                           const ShaderDraftKey& key,
+                                           const ShaderDraft& draft,
+                                           const rtsr::ShaderSummary& shader) {
+  // m_FileTarget has to stay that of the dialog on screen.
+  if (ImGuiFileDialog::Instance()->IsOpened()) {
+    return;
+  }
+  const bool save = action == ShaderFileAction::Save;
+  ShaderFileTarget target{
+      action, key, draft.Base, {shader.BytecodeHash, shader.EntrypointName, key.View}};
+
+  // The file last used for this view of the shader if it is still there;
+  // otherwise the folder last used or, before any was, the one the run came
+  // from.
+  std::filesystem::path folder =
+      m_ShaderFileFolder.empty() ? m_RunContext.Source.parent_path() : m_ShaderFileFolder;
+  std::string fileName =
+      save ? HashText(shader.BytecodeHash) + SourceExtension(draft.Base->Kind, shader.BytecodeType)
+           : std::string();
+  std::error_code error;
+  const auto remembered = m_ShaderFiles.find(target.File);
+  if (remembered != m_ShaderFiles.end() && std::filesystem::exists(remembered->second, error)) {
+    folder = remembered->second.parent_path();
+    fileName = remembered->second.filename().string();
+  }
+
+  // Paths go to the dialog and come back as narrow strings, not UTF-8, as they
+  // do for Studio's own dialogs.
+  IGFD::FileDialogConfig config;
+  config.path = folder.string();
+  config.fileName = std::move(fileName);
+  config.flags = save ? ImGuiFileDialogFlags_Modal | ImGuiFileDialogFlags_ConfirmOverwrite
+                      : ImGuiFileDialogFlags_Modal;
+  ImGuiFileDialog::Instance()->OpenDialog(
+      SOURCE_FILE_DIALOG, save ? LB::SAVE_DIALOG_TITLE : LB::LOAD_DIALOG_TITLE,
+      SourceFilter(draft.Base->Kind, shader.BytecodeType), config);
+  m_FileTarget = std::move(target);
+}
+
+void RtsrShaderPanel::RenderShaderFileDialog() {
+  auto* dialog = ImGuiFileDialog::Instance();
+  const ImVec2 viewport = ImGui::GetMainViewport()->Size;
+  if (!dialog->Display(SOURCE_FILE_DIALOG, ImGuiWindowFlags_NoCollapse,
+                       ImVec2(viewport.x * 0.5f, viewport.y * 0.5f), viewport)) {
+    return;
+  }
+
+  if (dialog->IsOk() && m_FileTarget.has_value()) {
+    const ShaderFileTarget& target = *m_FileTarget;
+    const bool save = target.Action == ShaderFileAction::Save;
+    // A name typed without an extension gets the filter's when saving, and is
+    // taken as typed when loading.
+    const std::filesystem::path path = dialog->GetFilePathName(
+        save ? IGFD_ResultMode_AddIfNoFileExt : IGFD_ResultMode_KeepInputFile);
+    const auto draft = m_Drafts.find(target.Draft);
+    if (draft == m_Drafts.end() || draft->second.Base != target.Base) {
+      LOG_WARNING << LB::FILE_SHADER_GONE;
+    } else if (save) {
+      SaveShaderFile(target, draft->second, path);
+    } else {
+      LoadShaderFile(target, draft->second, path);
+    }
+  }
+  dialog->Close();
+  m_FileTarget.reset();
+}
+
+void RtsrShaderPanel::LoadShaderFile(const ShaderFileTarget& target,
+                                     ShaderDraft& draft,
+                                     const std::filesystem::path& path) {
+  ShaderFileText file = ReadShaderText(path);
+  if (!file.Error.empty()) {
+    draft.Diagnostic = std::string(LB::FILE_NOT_LOADED) + " " + PathText(path) + ": " + file.Error;
+    return;
+  }
+
+  draft.Text = std::move(file.Text);
+  draft.Dirty = draft.Text != draft.Base->Text;
+  draft.Diagnostic = std::string(LB::FILE_LOADED) + " " + PathText(path);
+  if (m_EditorKey == target.Draft) {
+    // Makes RenderShader hand the draft's text to the editor again.
+    m_DisplayedSource.reset();
+  }
+  m_ShaderFiles[target.File] = path;
+  m_ShaderFileFolder = path.parent_path();
+}
+
+void RtsrShaderPanel::SaveShaderFile(const ShaderFileTarget& target,
+                                     ShaderDraft& draft,
+                                     const std::filesystem::path& path) {
+  if (!WriteFile(path, draft.Text)) {
+    draft.Diagnostic = std::string(LB::FILE_NOT_SAVED) + " " + PathText(path);
+    return;
+  }
+  draft.Diagnostic = std::string(LB::FILE_SAVED) + " " + PathText(path);
+  m_ShaderFiles[target.File] = path;
+  m_ShaderFileFolder = path.parent_path();
 }
 
 void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
@@ -702,7 +1330,55 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
               ShaderModelText(shader.D3DShaderVersion).c_str(), LB::COLUMN_BYTES,
               shader.BytecodeSize);
 
-  const auto entry = m_SourceCache.Request(shader.BytecodeHash, shader.EntrypointName);
+  const auto views = SourceViewsFor(shader.BytecodeType);
+  SourceView view = views.front();
+  const auto chosenView = m_SourceViews.find(shader.BytecodeType);
+  if (chosenView != m_SourceViews.end() &&
+      std::find(views.begin(), views.end(), chosenView->second) != views.end()) {
+    view = chosenView->second;
+  }
+
+  // A view is marked while its own draft differs from the text it started
+  // with, and while text that an import applied waits to become its draft.
+  const auto edited = [this, &shader](SourceView item) {
+    const ShaderDraftKey view{*m_Selected, shader.Stage, item};
+    const auto draft = m_Drafts.find(view);
+    return (draft != m_Drafts.end() && draft->second.Dirty) ||
+           m_ImportedTexts.find(view) != m_ImportedTexts.end();
+  };
+  // The ### ids keep each item's ImGui id stable while the edited marker comes
+  // and goes.
+  const auto viewText = [&shader](SourceView item, bool marked) {
+    std::string text = SourceViewText(shader.BytecodeType, item);
+    if (marked) {
+      text += LB::SOURCE_VIEW_EDITED;
+    }
+    return text;
+  };
+  float viewWidth = 0.0f;
+  for (const SourceView item : views) {
+    viewWidth = std::max(viewWidth,
+                         ImGuiHelper::WidthOf(ImGuiHelper::Widgets::Combo, viewText(item, true)));
+  }
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted(LB::SOURCE_VIEW);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(viewWidth);
+  if (ImGui::BeginCombo("##RtsrSourceView", viewText(view, edited(view)).c_str())) {
+    for (const SourceView item : views) {
+      const std::string label =
+          viewText(item, edited(item)) + "###" + std::to_string(static_cast<int>(item));
+      if (ImGui::Selectable(label.c_str(), item == view)) {
+        m_SourceViews[shader.BytecodeType] = item;
+        view = item;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  gits::ImGuiHelper::AddTooltip(LB::SOURCE_VIEW_HINT);
+
+  const ShaderDraftKey key{*m_Selected, shader.Stage, view};
+  const auto entry = m_SourceCache.Request(shader.BytecodeHash, shader.EntrypointName, view);
   if (entry.State == RtsrShaderSourceCache::State::Pending) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGuiHelper::Colors::CRITICAL);
     ImGui::TextUnformatted(LB::SOURCE_PENDING);
@@ -717,18 +1393,26 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
     return;
   }
 
+  const bool reconstructed = view == SourceView::Reconstructed;
+  const bool disassembly = view == SourceView::Disassembly;
   const bool hlsl = entry.Source->Kind == rtsr::SourceKind::Hlsl;
   const bool glsl = entry.Source->Kind == rtsr::SourceKind::Glsl;
+  const bool dxil = shader.BytecodeType == rtsr::RTSR_BYTECODE_TYPE_DXIL;
+  const bool spirv = shader.BytecodeType == rtsr::RTSR_BYTECODE_TYPE_SPIRV;
   const bool vulkan =
       m_UsedApi >= rtsr::RTSR_API_VULKAN_1_0 && m_UsedApi <= rtsr::RTSR_API_VULKAN_1_3;
-  const bool canEdit = m_State == SessionState::Open && pipeline.ReplacementEligible &&
-                       ((hlsl && shader.BytecodeType == rtsr::RTSR_BYTECODE_TYPE_DXIL &&
-                         shader.D3DShaderVersion != 0) ||
-                        (glsl && shader.BytecodeType == rtsr::RTSR_BYTECODE_TYPE_SPIRV && vulkan));
-  const char* sourceLabel = hlsl   ? (canEdit ? LB::SOURCE_HLSL_EDITABLE : LB::SOURCE_HLSL)
-                            : glsl ? (canEdit ? LB::SOURCE_GLSL_EDITABLE : LB::SOURCE_GLSL)
-                                   : LB::SOURCE_DISASSEMBLY;
-  ImGui::TextUnformatted(sourceLabel);
+  // The views that keep a draft: reconstructed source, which is compiled back
+  // into bytecode, and the disassembly of DXIL and SPIR-V, which is assembled
+  // back.
+  const bool draftView = reconstructed || (disassembly && (dxil || spirv));
+  const bool compiles = reconstructed && ((hlsl && dxil && shader.D3DShaderVersion != 0) ||
+                                          (glsl && spirv && vulkan));
+  const bool assembles = disassembly && (dxil || (spirv && vulkan));
+  const bool canEdit =
+      (compiles || assembles) && m_State == SessionState::Open && pipeline.ReplacementEligible;
+  ImGui::SameLine();
+  ImGui::TextColored(canEdit ? ImGuiHelper::Colors::SUCCESS : ImGuiHelper::Colors::CRITICAL, "%s",
+                     canEdit ? LB::SOURCE_EDITABLE : LB::SOURCE_READ_ONLY);
   if (!pipeline.ReplacementEligible && !pipeline.ReplacementDiagnostic.empty()) {
     ImGui::TextWrapped("Replacement unavailable: %s", pipeline.ReplacementDiagnostic.c_str());
   }
@@ -736,16 +1420,34 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
     ImGui::TextWrapped("%s", entry.Source->Diagnostic.c_str());
   }
 
-  const ShaderDraftKey key{*m_Selected, shader.Stage};
-  auto [draftIt, inserted] = m_Drafts.try_emplace(key);
-  ShaderDraft& draft = draftIt->second;
-  if (inserted) {
-    draft.Base = entry.Source;
-    draft.Text = entry.Source->Text;
+  // The draft of the stage's other view may have been applied from there, and
+  // its result changes what the one on screen can do.
+  for (const SourceView item : views) {
+    const auto stageDraft = m_Drafts.find(ShaderDraftKey{*m_Selected, shader.Stage, item});
+    if (stageDraft != m_Drafts.end()) {
+      ProcessApplyResult(stageDraft->first, stageDraft->second);
+    }
+  }
+  ProcessResetResult(*m_Selected);
+
+  // Text that an import applied to this view of the stage becomes its draft,
+  // now that the text the draft starts from is at hand. It is what the stage
+  // runs, unless something else was applied to the stage since.
+  const auto imported = m_ImportedTexts.find(key);
+  if (imported != m_ImportedTexts.end()) {
+    ShaderDraft& taken = DraftFor(key, entry.Source);
+    taken.Text = *imported->second.Text;
+    taken.Dirty = taken.Text != taken.Base->Text;
+    taken.AppliedText = imported->second.Applied ? taken.Text : std::string();
+    taken.Diagnostic = *imported->second.Notice;
+    m_ImportedTexts.erase(imported);
+    // Makes the editor take the draft's text below.
+    m_DisplayedSource.reset();
   }
 
-  ProcessApplyResult(draft);
-  ProcessResetResult(*m_Selected);
+  // Null until the view is edited, loaded into, saved or imported into.
+  const auto existingDraft = m_Drafts.find(key);
+  ShaderDraft* draft = existingDraft != m_Drafts.end() ? &existingDraft->second : nullptr;
 
   const bool pipelineBusy = m_Module.Replacements().HasPendingOperation(*m_Selected);
   const bool replacementActive = m_Module.Replacements().HasActiveReplacement(*m_Selected);
@@ -761,7 +1463,7 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
       m_SourceViewer.GetEditor().SetLanguageDefinition(TextEditor::LanguageDefinition::HLSL());
     }
     m_SourceViewer.GetEditor().SetColorizerEnable(hlsl || glsl);
-    m_SourceViewer.SetText(draft.Text);
+    m_SourceViewer.SetText(draft != nullptr ? draft->Text : entry.Source->Text);
     m_SourceViewer.GetEditor().SetCursorPosition(TextEditor::Coordinates(0, 0));
   }
   const bool shouldBeReadOnly = !editorEditable;
@@ -769,33 +1471,62 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
     m_SourceViewer.GetEditor().SetReadOnly(shouldBeReadOnly);
   }
 
-  const bool canApply =
-      editorEditable && draft.Dirty && (!stageReplacementActive || draft.Text != draft.AppliedText);
+  const bool canApply = editorEditable && draft != nullptr && draft->Dirty &&
+                        (!stageReplacementActive || draft->Text != draft->AppliedText);
   ImGui::BeginDisabled(!canApply);
-  if (ImGui::Button(LB::COMPILE_AND_APPLY)) {
+  if (ImGui::Button(disassembly ? LB::ASSEMBLE_AND_APPLY : LB::COMPILE_AND_APPLY)) {
     RtsrReplacementService::ApplyRequest request;
     request.PipelineId = *m_Selected;
     request.Stage = shader.Stage;
     request.OriginalShaderHash = shader.BytecodeHash;
     request.D3DShaderVersion = shader.D3DShaderVersion;
-    request.EntrypointName = entry.Source->EntrypointName;
-    request.Source = draft.Text;
+    // Assembled bytecode keeps the entry point the pipeline binds. Compiled
+    // source has the one the reconstruction gave it.
+    request.EntrypointName = disassembly ? shader.EntrypointName : entry.Source->EntrypointName;
+    request.Source = draft->Text;
+    request.Assembly = disassembly;
     request.PlayerPath = BaseContext::GetBaseInstance().GetGITSPlayerPath();
-    draft.SubmittedText = draft.Text;
-    draft.Operation = m_Module.Replacements().Apply(std::move(request));
-    draft.Diagnostic.clear();
+    draft->SubmittedText = draft->Text;
+    draft->Operation = m_Module.Replacements().Apply(std::move(request));
+    draft->Diagnostic.clear();
     m_PipelineNotices.erase(*m_Selected);
   }
   ImGui::EndDisabled();
-  gits::ImGuiHelper::AddTooltip(LB::COMPILE_AND_APPLY_HINT);
+  gits::ImGuiHelper::AddTooltip(disassembly ? LB::ASSEMBLE_AND_APPLY_HINT
+                                            : LB::COMPILE_AND_APPLY_HINT);
 
   ImGui::SameLine();
-  ImGui::BeginDisabled(!editorEditable || !draft.Dirty);
+  ImGui::BeginDisabled(!editorEditable);
+  if (ImGui::Button(LB::LOAD_FROM_FILE)) {
+    draft = &DraftFor(key, entry.Source);
+    OpenShaderFileDialog(ShaderFileAction::Load, key, *draft, shader);
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered()) {
+    if (disassembly) {
+      ImGui::SetTooltip("%s", LB::LOAD_ASSEMBLY_HINT);
+    } else {
+      // AddTooltip would read the entry point's name as part of a format string.
+      ImGui::SetTooltip(LB::LOAD_FROM_FILE_HINT, entry.Source->EntrypointName.c_str());
+    }
+  }
+
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!draftView);
+  if (ImGui::Button(LB::SAVE_TO_FILE)) {
+    draft = &DraftFor(key, entry.Source);
+    OpenShaderFileDialog(ShaderFileAction::Save, key, *draft, shader);
+  }
+  ImGui::EndDisabled();
+  gits::ImGuiHelper::AddTooltip(LB::SAVE_TO_FILE_HINT);
+
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!editorEditable || draft == nullptr || !draft->Dirty);
   if (ImGui::Button(LB::DISCARD_EDITS)) {
-    draft.Text = draft.Base->Text;
-    draft.Dirty = false;
-    draft.Diagnostic.clear();
-    m_SourceViewer.SetText(draft.Text);
+    draft->Text = draft->Base->Text;
+    draft->Dirty = false;
+    draft->Diagnostic.clear();
+    m_SourceViewer.SetText(draft->Text);
     m_SourceViewer.GetEditor().SetCursorPosition(TextEditor::Coordinates(0, 0));
   }
   ImGui::EndDisabled();
@@ -807,7 +1538,7 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
     m_ResetOperations[*m_Selected] = m_Module.Replacements().ResetPipeline(*m_Selected);
     m_PipelineNotices[*m_Selected] = LB::RESET_PENDING;
     for (auto& [draftKey, pipelineDraft] : m_Drafts) {
-      if (draftKey.first == *m_Selected) {
+      if (draftKey.Pipeline == *m_Selected) {
         pipelineDraft.Diagnostic.clear();
       }
     }
@@ -825,15 +1556,22 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
   if (pipelineNotice != m_PipelineNotices.end() && !pipelineNotice->second.empty()) {
     ImGui::TextWrapped("%s", pipelineNotice->second.c_str());
   }
-  if (!draft.Diagnostic.empty()) {
-    ImGui::TextWrapped("%s", draft.Diagnostic.c_str());
+  if (draft != nullptr && !draft->Diagnostic.empty()) {
+    ImGui::TextWrapped("%s", draft->Diagnostic.c_str());
   }
 
   m_SourceViewer.Render(ImVec2(0.0f, 0.0f));
   if (editorEditable && m_SourceViewer.GetEditor().IsTextChanged()) {
-    draft.Text = m_SourceViewer.GetText();
-    draft.Dirty = draft.Text != draft.Base->Text;
-    draft.Diagnostic.clear();
+    std::string text = m_SourceViewer.GetText();
+    // The first edit that changes the text is what starts the view's draft.
+    if (draft == nullptr && text != entry.Source->Text) {
+      draft = &DraftFor(key, entry.Source);
+    }
+    if (draft != nullptr) {
+      draft->Text = std::move(text);
+      draft->Dirty = draft->Text != draft->Base->Text;
+      draft->Diagnostic.clear();
+    }
   }
 }
 

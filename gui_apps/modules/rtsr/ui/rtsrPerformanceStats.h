@@ -78,6 +78,10 @@ public:
   void Add(const rtsr::RTSR_REPORT_TIME_STATS_MESSAGE& stats);
   void Clear();
 
+  // How many frames are kept, so a caller can tell whether there is anything to
+  // read without copying it.
+  size_t FrameCount() const;
+
   // Frame plot series. The x values are positions rather than frame numbers, so
   // a gap in measurement shows as a jump in frameNumbers instead of a hole in
   // the plot.

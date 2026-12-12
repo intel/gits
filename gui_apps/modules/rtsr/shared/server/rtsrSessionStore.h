@@ -11,11 +11,14 @@
 #include "rtsr/shared/protocol/rtsrWireTypes.h"
 
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // The server's model of one instrumented process: what it told us about itself,
@@ -93,6 +96,37 @@ public:
     std::vector<BoundShaderBlob> Shaders;
   };
 
+  // Which part of the run a snapshot copies. An unset set selects everything.
+  struct SnapshotFilter {
+    std::optional<std::set<RTSR_ID>> Pipelines;
+    // Shader blobs are copied only for bindings at these stages.
+    std::optional<std::set<RTSR_SHADER_STAGE>> Stages;
+    // Copies PipelineRecord::State of the selected pipelines. Off unless asked
+    // for: the states are most of what a pipeline record holds.
+    bool IncludeState{false};
+  };
+
+  // A run, or the part of it a filter selects, as one owned copy, for work that
+  // outlives the session, such as exporting shaders after the client has gone.
+  // PipelineRecord::State is empty unless the filter asked for it.
+  struct SessionSnapshot {
+    SessionInfo Session;
+    bool SessionOpen{};
+    // Sorted by id.
+    std::vector<PipelineRecord> Pipelines;
+    // One blob per bound (hash, entry point), stamped with the binding's entry
+    // point like Shader(hash, entrypoint); a multi-entry SPIR-V module appears
+    // once per entry point it is bound with.
+    std::map<std::pair<RTSR_HASH, std::string>, ShaderBlob> Shaders;
+
+    // The three below describe the whole run, whatever the filter.
+    size_t PipelineCount{};
+    // Distinct bytecodes, like ShaderCount().
+    size_t ShaderCount{};
+    // Bytecodes bound with more than one entry point.
+    std::set<RTSR_HASH> MultiEntryHashes;
+  };
+
   // Replaces whatever was there. A client that reconnects starts from an empty
   // store, so two runs of an application can never appear merged, which is what
   // RTSR does when the previous client died without saying goodbye.
@@ -142,6 +176,10 @@ public:
 
   // Expensive work checks this before sending and before committing its result.
   bool IsCurrent(const ReplacementSnapshot& snapshot) const;
+
+  // Copies the selected pipelines and the shader blobs they bind under one
+  // lock. Works on an ended session, unlike SnapshotForReplacement.
+  SessionSnapshot Snapshot(const SnapshotFilter& filter) const;
 
 private:
   struct ShaderRecord {

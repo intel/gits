@@ -8,6 +8,9 @@
 
 #include "rtsr/shared/server/rtsrSessionStore.h"
 
+#include <algorithm>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace gits::rtsr {
@@ -261,6 +264,55 @@ bool SessionStore::IsCurrent(const ReplacementSnapshot& snapshot) const {
     }
   }
   return true;
+}
+
+SessionStore::SessionSnapshot SessionStore::Snapshot(const SnapshotFilter& filter) const {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  SessionSnapshot snapshot;
+  snapshot.Session = m_Info;
+  snapshot.SessionOpen = m_SessionOpen;
+  snapshot.PipelineCount = m_Pipelines.size();
+  snapshot.ShaderCount = m_Shaders.size();
+
+  std::unordered_map<RTSR_HASH, std::string_view> firstEntrypoint;
+  for (const auto& [id, pipeline] : m_Pipelines) {
+    for (const PipelineStage& stage : pipeline.Stages) {
+      const auto first = firstEntrypoint.try_emplace(stage.BytecodeHash, stage.EntrypointName);
+      if (first.first->second != stage.EntrypointName) {
+        snapshot.MultiEntryHashes.insert(stage.BytecodeHash);
+      }
+    }
+    if (filter.Pipelines.has_value() && !filter.Pipelines->contains(id)) {
+      continue;
+    }
+
+    snapshot.Pipelines.push_back(
+        {.Id = pipeline.Id,
+         .Type = pipeline.Type,
+         .Name = pipeline.Name,
+         .State = filter.IncludeState ? pipeline.State : RTSR_SERIALIZED_PIPELINE_STATE{},
+         .StateHash = pipeline.StateHash,
+         .Incarnation = pipeline.Incarnation,
+         .ReplacementEligible = pipeline.ReplacementEligible,
+         .ReplacementDiagnostic = pipeline.ReplacementDiagnostic,
+         .Stages = pipeline.Stages});
+    for (const PipelineStage& stage : pipeline.Stages) {
+      if (filter.Stages.has_value() && !filter.Stages->contains(stage.Stage)) {
+        continue;
+      }
+      std::pair<RTSR_HASH, std::string> key{stage.BytecodeHash, stage.EntrypointName};
+      const auto record = m_Shaders.find(stage.BytecodeHash);
+      if (record == m_Shaders.end() || snapshot.Shaders.contains(key)) {
+        continue;
+      }
+      snapshot.Shaders.emplace(
+          std::move(key), ShaderBlob{record->second.BytecodeType, stage.EntrypointName,
+                                     record->second.D3DShaderVersion, record->second.Bytecode});
+    }
+  }
+  std::sort(snapshot.Pipelines.begin(), snapshot.Pipelines.end(),
+            [](const PipelineRecord& a, const PipelineRecord& b) { return a.Id < b.Id; });
+  return snapshot;
 }
 
 } // namespace gits::rtsr

@@ -61,8 +61,6 @@ struct RtsrLabels {
   static constexpr const char* PIPELINES_FILTER_GFX_HINT = "Filter Graphics Pipelines";
   static constexpr const char* PIPELINES_FILTER_CMP = "Cmp";
   static constexpr const char* PIPELINES_FILTER_CMP_HINT = "Filter Compute Pipelines";
-  static constexpr const char* PIPELINES_FILTER_RAY = "Ray";
-  static constexpr const char* PIPELINES_FILTER_RAY_HINT = "Filter RayTracing Pipelines";
 
   // Tabs.
   static constexpr const char* TAB_PIPELINES = ICON_MDI_PIPE " Pipelines";
@@ -70,21 +68,59 @@ struct RtsrLabels {
   static constexpr const char* TAB_PIPELINE_STATE = ICON_MDI_PIPE_VALVE " Pipeline state";
   static constexpr const char* SOURCE_PENDING = "Preparing shader source...";
   static constexpr const char* SOURCE_FAILED = "Shader source is unavailable.";
-  static constexpr const char* SOURCE_HLSL = "Reconstructed HLSL (read-only)";
-  static constexpr const char* SOURCE_HLSL_EDITABLE = "Reconstructed HLSL (editable)";
-  static constexpr const char* SOURCE_GLSL = "Reconstructed GLSL (read-only)";
-  static constexpr const char* SOURCE_GLSL_EDITABLE = "Reconstructed GLSL (editable)";
-  static constexpr const char* SOURCE_DISASSEMBLY = "Disassembly (read-only)";
+  static constexpr const char* SOURCE_VIEW = "Show";
+  static constexpr const char* SOURCE_VIEW_HINT =
+      "Disassembly and raw bytes show the bytecode as the application passed it.\n"
+      "Reconstructed source is decompiled from it.\n"
+      "The source and the disassembly of DXIL and SPIR-V can be edited. Each keeps its own\n"
+      "edits, and the one applied last is what the pipeline runs.";
+  static constexpr const char* SOURCE_VIEW_DXIL = "DXIL (disassembly)";
+  static constexpr const char* SOURCE_VIEW_SPIRV = "SPIR-V (disassembly)";
+  static constexpr const char* SOURCE_VIEW_DXBC = "DXBC (disassembly)";
+  static constexpr const char* SOURCE_VIEW_HLSL = "HLSL (reconstructed)";
+  static constexpr const char* SOURCE_VIEW_GLSL = "GLSL (reconstructed)";
+  static constexpr const char* SOURCE_VIEW_HEX = "Raw bytes (hex)";
+  static constexpr const char* SOURCE_VIEW_EDITED = " (edited)";
+  static constexpr const char* SOURCE_EDITABLE = "Editable";
+  static constexpr const char* SOURCE_READ_ONLY = "Read-only";
   static constexpr const char* COMPILE_AND_APPLY = "Compile and apply";
   static constexpr const char* COMPILE_AND_APPLY_HINT =
       "Compile this draft and replace the selected stage in the current pipeline";
+  static constexpr const char* ASSEMBLE_AND_APPLY = "Assemble and apply";
+  static constexpr const char* ASSEMBLE_AND_APPLY_HINT =
+      "Assemble this draft and replace the selected stage in the current pipeline";
+  static constexpr const char* LOAD_FROM_FILE = "Load from file...";
+  // Takes the entry point the loaded text has to define.
+  static constexpr const char* LOAD_FROM_FILE_HINT =
+      "Replace the text in the editor with a source file. Its entry point must be %s.";
+  // The same button over a disassembly.
+  static constexpr const char* LOAD_ASSEMBLY_HINT =
+      "Replace the text in the editor with an assembly file. It must keep the entry point and\n"
+      "the interface of this shader.";
+  static constexpr const char* SAVE_TO_FILE = "Save to file...";
+  static constexpr const char* SAVE_TO_FILE_HINT = "Write the text in the editor to a file";
+  static constexpr const char* LOAD_DIALOG_TITLE = "Load shader text";
+  static constexpr const char* SAVE_DIALOG_TITLE = "Save shader text";
+  // File dialog filters: a named group of extensions, then every file.
+  static constexpr const char* SOURCE_FILTER_HLSL = "HLSL (*.hlsl){.hlsl},.*";
+  static constexpr const char* SOURCE_FILTER_GLSL = "GLSL (*.glsl){.glsl},.*";
+  static constexpr const char* SOURCE_FILTER_DXIL = "DXIL assembly (*.dxil.asm){.dxil.asm},.*";
+  static constexpr const char* SOURCE_FILTER_SPIRV = "SPIR-V assembly (*.spv.asm){.spv.asm},.*";
+  // Each is followed by the path of the file, and FILE_NOT_LOADED by the reason too.
+  static constexpr const char* FILE_LOADED = "Loaded";
+  static constexpr const char* FILE_NOT_LOADED = "Could not load";
+  static constexpr const char* FILE_SAVED = "Saved";
+  static constexpr const char* FILE_NOT_SAVED = "Could not save";
+  static constexpr const char* FILE_SHADER_GONE =
+      "The shader the file dialog was opened for is gone; nothing was loaded or saved.";
   static constexpr const char* DISCARD_EDITS = "Discard edits";
   static constexpr const char* DISCARD_EDITS_HINT =
-      "Restore the reconstructed source in the editor; this does not change the running pipeline";
+      "Restore the original text of this view in the editor; this does not change the running "
+      "pipeline";
   static constexpr const char* RESTORE_PIPELINE = "Restore original pipeline";
   static constexpr const char* RESTORE_PIPELINE_HINT =
       "Remove every replacement currently installed for this pipeline";
-  static constexpr const char* APPLY_PENDING = "Compiling and applying the replacement...";
+  static constexpr const char* APPLY_PENDING = "Building and applying the replacement...";
   static constexpr const char* APPLY_SUCCEEDED = "Replacement applied.";
   static constexpr const char* APPLY_FAILED = "Replacement failed.";
   static constexpr const char* RESET_PENDING = "Restoring the original pipeline...";
@@ -176,6 +212,102 @@ struct RtsrLabels {
   static constexpr const char* ROW_MAX_DURATION = "Max duration";
   static constexpr const char* GO_TO_PIPELINE = ICON_MDI_FORWARD " Go to pipeline";
   static constexpr const char* GO_TO_PIPELINE_HINT = "Show this pipeline on the Shaders tab";
+
+  // Shader export.
+  static constexpr const char* EXPORT_SHADERS = ICON_MDI_EXPORT " Export shaders...";
+  static constexpr const char* EXPORT_SHADERS_HINT =
+      "Write the harvested shaders of this run to a folder on disk";
+  static constexpr const char* EXPORT_TITLE = "Export shaders";
+  static constexpr const char* EXPORT_STAGES = "Stages";
+  static constexpr const char* EXPORT_PIPELINES = "Pipelines";
+  static constexpr const char* EXPORT_PIPELINES_ALL = "All pipelines in this session";
+  static constexpr const char* EXPORT_PIPELINES_FILTERED = "Pipelines currently listed";
+  static constexpr const char* EXPORT_FOLDER = "Folder";
+  static constexpr const char* EXPORT_FOLDER_HINT = "Pick the folder to export into";
+  static constexpr const char* EXPORT_SOURCES = "Also reconstruct source (HLSL, GLSL)";
+  static constexpr const char* EXPORT_SOURCES_HINT =
+      "The bytecode of every shader is always written. Tick to also decompile each shader to\n"
+      "HLSL or GLSL. Decompiling is the slow part of an export, and DXBC cannot be decompiled.";
+  static constexpr const char* EXPORT_DISASSEMBLY = "Also write disassembly";
+  static constexpr const char* EXPORT_DISASSEMBLY_HINT =
+      "Tick to also write the disassembly of each shader's bytecode. It is the shader itself as\n"
+      "text, and for DXIL and SPIR-V it can be edited like the reconstructed source.";
+  static constexpr const char* EXPORT_CONTEXT = "Context";
+  static constexpr const char* EXPORT_PIPELINE_DATA = "Pipeline data";
+  static constexpr const char* EXPORT_PIPELINE_DATA_HINT =
+      "Write the serialized pipeline states, one file per pipeline that has state";
+  static constexpr const char* EXPORT_PERFORMANCE = "Performance and usage data";
+  static constexpr const char* EXPORT_PERFORMANCE_HINT =
+      "Write the timings of the frames kept on the Performance tab, per pipeline and per shader";
+  static constexpr const char* EXPORT_PERFORMANCE_NONE =
+      "No frames were collected. Start live data collection on the Performance tab first.";
+  static constexpr const char* EXPORT_METADATA = "Metadata";
+  static constexpr const char* EXPORT_METADATA_HINT =
+      "Write where the run came from and the hardware and system the stream was recorded on";
+  static constexpr const char* BROWSE = "Browse";
+  static constexpr const char* EXPORT = ICON_MDI_CHECK " Export";
+  static constexpr const char* CANCEL = ICON_MDI_CLOSE " Cancel";
+  static constexpr const char* EXPORT_PROGRESS = "Exporting %zu of %zu files";
+  static constexpr const char* EXPORT_SUMMARY = "%zu pipelines: %zu shaders exported, %zu failed.";
+  static constexpr const char* EXPORT_SUMMARY_DISASSEMBLY = "%zu disassembled, %zu failed.";
+  static constexpr const char* EXPORT_SUMMARY_SOURCES = "%zu sources reconstructed, %zu failed.";
+  static constexpr const char* EXPORT_SUCCEEDED = "Export finished.";
+  static constexpr const char* EXPORT_CANCELLED =
+      "Export cancelled; the manifest is marked incomplete.";
+  static constexpr const char* EXPORT_FAILED = "Export failed.";
+  static constexpr const char* EXPORT_NOTHING = "No shaders match the chosen stages and pipelines.";
+
+  // Shader import.
+  static constexpr const char* IMPORT_SHADERS = ICON_MDI_IMPORT " Import shaders...";
+  static constexpr const char* IMPORT_SHADERS_HINT =
+      "Check an exported folder for edited shaders, to apply them to a live run";
+  static constexpr const char* IMPORT_FOLDER_HINT = "Pick the exported folder to import";
+  // The folder that was picked follows it.
+  static constexpr const char* IMPORT_NO_MANIFEST =
+      "Not a folder that an export created, because it has no manifest.json:";
+  static constexpr const char* IMPORT_CHECK_PROGRESS = "Checking %zu of %zu shaders";
+  static constexpr const char* IMPORT_APPLY_PROGRESS = "Replacing %zu of %zu pipelines";
+  static constexpr const char* IMPORT_CHECKED = "Folder checked.";
+  static constexpr const char* IMPORT_CHECK_SUMMARY =
+      "%zu shaders: %zu unchanged, %zu ready to apply, %zu with a problem.";
+  static constexpr const char* IMPORT_REFUSED = "The folder cannot be imported.";
+  static constexpr const char* IMPORT_CHECK_CANCELLED = "Check cancelled.";
+  static constexpr const char* IMPORT_REPORT_NOT_WRITTEN =
+      "The report could not be written into the folder.";
+  static constexpr const char* IMPORT_APPLY = ICON_MDI_CHECK " Apply";
+  static constexpr const char* IMPORT_APPLY_HINT =
+      "Replace the edited shaders in the pipelines of this run that the export lists for them";
+  static constexpr const char* IMPORT_APPLY_NO_RUN = "Applying needs a live run.";
+  static constexpr const char* IMPORT_APPLY_NOTHING =
+      "The folder has no edited shader that is ready to apply.";
+  static constexpr const char* IMPORT_CHECK_AGAIN = ICON_MDI_REFRESH " Check again";
+  static constexpr const char* IMPORT_CHECK_AGAIN_HINT =
+      "Read the folder again, after its files were edited";
+  static constexpr const char* IMPORT_DETAILS = "Details";
+  static constexpr const char* IMPORT_DETAILS_HINT =
+      "Show the report: every shader with a problem and why, and what was and was not applied";
+  static constexpr const char* IMPORT_DISCARD = "Discard";
+  static constexpr const char* IMPORT_DISCARD_HINT =
+      "Forget the checked folder. Shaders that were applied stay applied.";
+  static constexpr const char* IMPORT_REPORT_TITLE = "Shader import report";
+  // Takes the name of the report file.
+  static constexpr const char* IMPORT_REPORT_NOTE = "Also written into the folder as %s.";
+  static constexpr const char* IMPORT_APPLIED = "Import applied.";
+  static constexpr const char* IMPORT_APPLY_STOPPED = "Import stopped.";
+  static constexpr const char* IMPORT_APPLY_CANCELLED = "Import cancelled.";
+  static constexpr const char* IMPORT_NOT_APPLIED = "Nothing was applied.";
+  static constexpr const char* IMPORT_APPLY_SUMMARY =
+      "%zu pipelines replaced, %zu already applied.";
+  // Introduces the counts below it, of which only those above zero are shown.
+  static constexpr const char* IMPORT_NOT_REPLACED = "Not replaced:";
+  static constexpr const char* IMPORT_COUNT_REFUSED = "%zu refused by the application";
+  static constexpr const char* IMPORT_COUNT_GONE = "%zu gone or changed";
+  static constexpr const char* IMPORT_COUNT_LEFT_OUT = "%zu left out at the Vulkan limit";
+  static constexpr const char* IMPORT_COUNT_NOT_REACHED = "%zu not reached";
+  static constexpr const char* IMPORT_COUNT_UNMATCHED =
+      "%zu bindings of the export are not in this run.";
+  // The notice of a draft that holds imported text. The folder follows it.
+  static constexpr const char* IMPORT_DRAFT_NOTICE = "Imported from";
 };
 
 } // namespace gits::gui

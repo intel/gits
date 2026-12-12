@@ -34,6 +34,14 @@ public:
     Failed
   };
 
+  // How a shader is shown: its bytecode as disassembly or as raw bytes, or the
+  // source reconstructed from it.
+  enum class View {
+    Disassembly,
+    Reconstructed,
+    Hex
+  };
+
   struct Entry {
     RtsrShaderSourceCache::State State{State::Pending};
     std::shared_ptr<const rtsr::ShaderSource> Source;
@@ -45,18 +53,20 @@ public:
   RtsrShaderSourceCache(const RtsrShaderSourceCache&) = delete;
   RtsrShaderSourceCache& operator=(const RtsrShaderSourceCache&) = delete;
 
-  // Copies the blob and enqueues it only on the first request for this hash.
-  // Subsequent calls copy only a status and shared pointer, not the source text.
-  Entry Request(rtsr::RTSR_HASH hash, std::string_view entrypointName);
+  // Copies the blob and enqueues it only on the first request for this hash,
+  // entry point and view. Subsequent calls copy only a status and shared
+  // pointer, not the source text.
+  Entry Request(rtsr::RTSR_HASH hash, std::string_view entrypointName, View view);
   void Clear();
 
 private:
   struct Key {
     rtsr::RTSR_HASH Hash{};
     std::string EntrypointName;
+    RtsrShaderSourceCache::View View{View::Disassembly};
 
     bool operator==(const Key& other) const {
-      return Hash == other.Hash && EntrypointName == other.EntrypointName;
+      return Hash == other.Hash && EntrypointName == other.EntrypointName && View == other.View;
     }
   };
 

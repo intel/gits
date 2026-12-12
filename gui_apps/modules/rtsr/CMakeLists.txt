@@ -17,8 +17,14 @@ list(APPEND RTSR_MODULE_HEADER
   ${RTSR_MODULE_DIR}/ui/rtsrModule.h
   ${RTSR_MODULE_DIR}/ui/rtsrEvents.h
   ${RTSR_MODULE_DIR}/ui/rtsrLabels.h
+  ${RTSR_MODULE_DIR}/ui/rtsrText.h
+  ${RTSR_MODULE_DIR}/ui/rtsrRunContext.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderPanel.h
   ${RTSR_MODULE_DIR}/ui/rtsrShaderSourceCache.h
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderExportJob.h
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderFile.h
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderImport.h
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderImportJob.h
   ${RTSR_MODULE_DIR}/ui/rtsrReplacementService.h
   ${RTSR_MODULE_DIR}/ui/rtsrPerformancePanel.h
   ${RTSR_MODULE_DIR}/ui/rtsrPerformanceStats.h
@@ -29,8 +35,14 @@ list(APPEND RTSR_MODULE_HEADER
 list(APPEND RTSR_MODULE_SOURCE
   ${RTSR_MODULE_DIR}/ui/rtsrPanel.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrModule.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrText.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrRunContext.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderPanel.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrShaderSourceCache.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderExportJob.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderFile.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderImport.cpp
+  ${RTSR_MODULE_DIR}/ui/rtsrShaderImportJob.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrReplacementService.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrPerformancePanel.cpp
   ${RTSR_MODULE_DIR}/ui/rtsrPerformanceStats.cpp
@@ -49,6 +61,10 @@ if(WIN64)
     ${IMGUI_COLOR_TEXT_EDIT_DIR}
     ${PLOG_SOURCE_DIR}/include
     ${COMMON_HEADER_DIR}
+  PRIVATE
+    # ImGuiFileDialog ships with imgui_addons but does not publish its include
+    # directory; only the export dialog implementation needs it.
+    ${IMGUI_FILE_DIALOG_DIR}
   )
 
   target_link_libraries(rtsr_module

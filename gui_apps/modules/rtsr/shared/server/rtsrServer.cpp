@@ -531,7 +531,7 @@ ServerRequestResult RtsrServer::SendReplacementRequest(Message message, const ch
               std::string("The client session changed while trying to ") + description + "."};
     }
     if (RtsrFailed(response->Result)) {
-      return {response->Result, std::string("The client failed to ") + description + "."};
+      return {response->Result, std::string("The client failed to ") + description + ".", true};
     }
     return {response->Result, {}};
   } catch (...) {

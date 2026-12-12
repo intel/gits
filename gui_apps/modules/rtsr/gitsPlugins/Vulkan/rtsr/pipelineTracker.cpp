@@ -9,6 +9,7 @@
 #include "pipelineTracker.h"
 
 #include "log.h"
+#include "rtsr/shared/rtsrCommon.h"
 #include "vulkanStateDocument.h"
 
 #include <algorithm>
@@ -19,8 +20,6 @@
 
 namespace gits::vulkan {
 namespace {
-
-constexpr size_t MAX_RETAINED_REPLACEMENTS_PER_DEVICE = 64;
 
 template <typename Handle>
 uint64_t HandleBits(Handle handle) {
@@ -632,7 +631,8 @@ bool PipelineTracker::InstallReplacement(GITSKey key,
     return false;
   }
   CollectRetiredLocked(found->second->Device->Key);
-  if (ReplacementCountLocked(found->second->Device->Key) >= MAX_RETAINED_REPLACEMENTS_PER_DEVICE) {
+  if (ReplacementCountLocked(found->second->Device->Key) >=
+      rtsr::MAX_RETAINED_VULKAN_REPLACEMENTS_PER_DEVICE) {
     LOG_WARNING << "Rtsr - the safe Vulkan replacement retention limit was reached";
     return false;
   }

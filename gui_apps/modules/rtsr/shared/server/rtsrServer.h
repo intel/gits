@@ -53,6 +53,9 @@ struct ServerCallbacks {
 struct ServerRequestResult {
   RTSR_RESULT Result{RTSR_RESULT_FAIL};
   std::string Diagnostic;
+  // The client received the request and answered that it failed. False for a
+  // request that never reached it and for an answer that never arrived.
+  bool Refused{false};
 
   explicit operator bool() const {
     return RtsrSucceeded(Result);

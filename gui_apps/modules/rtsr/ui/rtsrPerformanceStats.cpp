@@ -88,6 +88,11 @@ void PerformanceStats::Clear() {
   m_Frames.clear();
 }
 
+size_t PerformanceStats::FrameCount() const {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+  return m_Frames.size();
+}
+
 void PerformanceStats::ReadFrameSeries(std::vector<float>& positions,
                                        std::vector<float>& presentToPresent,
                                        std::vector<size_t>& frameNumbers) const {
