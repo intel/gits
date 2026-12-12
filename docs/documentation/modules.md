@@ -17,6 +17,8 @@ Each **GITS Module** lives in its own folder under `Modules/`:
 
 **GITS Studio** looks for `Modules/` next to `gitsStudio.exe`. When that folder does not exist, it uses `Modules/` in the GITS installation (the GITS base path). It loads `module.dll` from every direct subfolder. A **GITS Module** that cannot be loaded is logged and skipped.
 
+DLLs that a **GITS Module** imports ship in its `dependencies/` folder, like those of a **GITS Plugin**. **GITS Studio** loads every DLL in that folder before `module.dll`, so the module uses its own copy even when a DLL of the same name exists elsewhere.
+
 A **GITS Studio** run from the build tree has its own `Modules/`: every **GITS Module** built in the tree is copied next to it (see [Building a **GITS Module**](#building-a-module)), so it runs with all of them.
 
 **GITS Studio** never unloads a **GITS Module**: the DLL stays loaded until it exits. Replacing `module.dll` therefore needs a **GITS Studio** restart, and the file is locked while it runs.
@@ -131,7 +133,7 @@ Errors:
    endif()
    ```
 
-  `gui_module(target folder [INSTALL])` makes the target a Windows x64 DLL named `module.dll` that belongs in `Modules/<folder>/`; pass the module's id. It links the libraries every module needs (`module_common`, `gui_common`, `log`, `stream` and the others) and the ImGui add-ons that **GITS Studio** compiles into its executable, depends on `config_codegen`, and sets the IDE folder. Add the module's own libraries with `target_link_libraries`. Every time the module is built, its `module.dll` is copied into `Modules/<folder>/` next to the build-tree **GITS Studio**. With `INSTALL`, `module.dll` and its PDB are also installed into `Modules/<folder>/`, as part of the `gits_studio` component. Leave `INSTALL` out for a module that is not shipped, as `hello_module` does.
+  `gui_module(target folder [INSTALL] [DEPENDENCIES <target>...])` makes the target a Windows x64 DLL named `module.dll` that belongs in `Modules/<folder>/`; pass the module's id. It links the libraries every module needs (`module_common`, `gui_common`, `log`, `stream` and the others) and the ImGui add-ons that **GITS Studio** compiles into its executable, depends on `config_codegen`, and sets the IDE folder. Add the module's own libraries with `target_link_libraries`. When one of them is a DLL, also list its target after `DEPENDENCIES`, as `rtsr` does for `dxil-spirv-c-shared`: the DLL then belongs in `Modules/<folder>/dependencies/`. Every time the module is built, its `module.dll` is copied into `Modules/<folder>/` next to the build-tree **GITS Studio**, and those DLLs into the `dependencies/` folder beside it. With `INSTALL`, `module.dll`, its PDB and those DLLs are also installed there, as part of the `gits_studio` component. Leave `INSTALL` out for a module that is not shipped, as `hello_module` does.
 
 3. Add `add_subdirectory(<name>)` to `gui_apps/modules/CMakeLists.txt`. Guard the target with
    `if(WIN64)` inside the module's own folder, as `hello_module` and `rtsr` do.
@@ -149,7 +151,7 @@ The copies always match **GITS Studio**'s configuration. A **GITS Studio** that 
 | Log line or symptom | Cause |
 |---------------------|-----    --|
 | `ModuleRegistry: No Modules directory found` | Neither `Modules/` next to **GITS Studio** nor `Modules/` in the GITS installation exists. |
-| `ModuleRegistry: Loading <path> failed with Windows error 126` | A DLL the module imports was not found next to `module.dll`, next to **GITS Studio**, or in System32. |
+| `ModuleRegistry: Loading <path> failed with Windows error 126` | A DLL that `<path>` imports was not found in the module's `dependencies/` folder, next to `<path>`, next to **GITS Studio**, or in System32. |
 | `ModuleRegistry: <path> does not export GitsGuiModule` | `GITS_GUI_REGISTER_MODULE` is missing, or is in a file that is not compiled. |
 | `ModuleRegistry: <path> has no module id` | The first argument of `GITS_GUI_REGISTER_MODULE` is empty. |
 | `ModuleRegistry: <path> uses the module id <id> of another module` | Two modules declare the same id, ignoring case, or one module is installed twice under different folders. |

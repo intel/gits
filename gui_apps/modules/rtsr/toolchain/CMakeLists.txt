@@ -13,6 +13,10 @@ init_glslang()
 add_library(rtsr_module_toolchain STATIC rtsrShaderToolchain.cpp rtsrShaderToolchain.h)
 target_compile_features(rtsr_module_toolchain PRIVATE cxx_std_20)
 target_include_directories(rtsr_module_toolchain PUBLIC ${GUI_MODULES_DIR})
+# dxil-spirv is linked as a DLL to keep its private SPIR-V builder behind a DLL
+# boundary; linking it statically beside glslang's SPIRV target violates ODR for
+# spv::Builder. The module that links this library ships that DLL as one of its
+# dependencies: see the gui_module() call in ../CMakeLists.txt.
 target_link_libraries(rtsr_module_toolchain PRIVATE
   dxil-spirv-c-shared
   glslang
@@ -23,15 +27,7 @@ target_link_libraries(rtsr_module_toolchain PRIVATE
   spirv-cross-hlsl
 )
 
-# Keep dxil-spirv's private SPIR-V builder behind a DLL boundary; linking it
-# statically beside glslang's SPIRV target violates ODR for spv::Builder.
-# TARGETS is intentional: on Unix it installs the SONAME symlink chain as well
-# as the versioned shared object.
 foreach(component gits_studio gits_launcher)
-  install(TARGETS dxil-spirv-c-shared
-    RUNTIME DESTINATION . COMPONENT ${component}
-    LIBRARY DESTINATION . COMPONENT ${component}
-  )
   install(FILES ${DXIL_SPIRV_DIR}/LICENSE.MIT
     DESTINATION Licenses/RTSR RENAME LICENSE_dxil-spirv.txt COMPONENT ${component})
   install(FILES ${GLSLANG_DIR}/LICENSE.txt

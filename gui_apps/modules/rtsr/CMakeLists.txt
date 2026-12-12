@@ -81,7 +81,8 @@ if(WIN64)
 
   add_dependencies(rtsr_module generate_font_header)
 
-  gui_module(rtsr_module rtsr INSTALL)
+  # The toolchain's dxil-spirv comes as a DLL; no other binary imports it.
+  gui_module(rtsr_module rtsr INSTALL DEPENDENCIES dxil-spirv-c-shared)
   set_target_properties(rtsr_module PROPERTIES FOLDER "${GUI_MODULES_FOLDER}/rtsr")
 endif()
 

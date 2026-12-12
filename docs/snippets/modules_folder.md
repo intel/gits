@@ -4,5 +4,6 @@
   Modules/
     <id>/
       module.dll
-      <dependency>.dll    # optional: DLLs the module imports
+      dependencies/       # optional: DLLs the module imports
+        <dependency>.dll
 ```

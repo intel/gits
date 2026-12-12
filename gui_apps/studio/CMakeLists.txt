@@ -125,11 +125,6 @@ get_property(module_targets GLOBAL PROPERTY GUI_MODULE_TARGETS)
 if(module_targets)
   add_dependencies(gits_studio ${module_targets})
 endif()
-add_custom_command(TARGET gits_studio POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:dxil-spirv-c-shared>
-    $<TARGET_FILE_DIR:gits_studio>
-)
 
 install(TARGETS gits_studio
   DESTINATION .

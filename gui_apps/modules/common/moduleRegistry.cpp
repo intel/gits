@@ -98,6 +98,29 @@ ModuleContext StudioModuleContext() {
   context.Base = &BaseContext::GetBaseInstance();
   return context;
 }
+
+// A module ships the DLLs it imports in its dependencies folder, like a GITS plugin. They are
+// loaded first, so that module.dll binds to them and not to a DLL of the same name elsewhere.
+void LoadModuleDependencies(const std::filesystem::path& moduleDirectory) {
+  std::error_code status;
+  // Ends at once for a module without that folder.
+  for (std::filesystem::directory_iterator entry(moduleDirectory / "dependencies", status), end;
+       entry != end; entry.increment(status)) {
+    const auto& path = entry->path();
+    const std::wstring extension = path.extension().native();
+    if (!entry->is_regular_file(status) ||
+        CompareStringOrdinal(extension.c_str(), -1, L".dll", -1, TRUE) != CSTR_EQUAL) {
+      continue;
+    }
+    // A dependency's own imports are looked for next to it, so the files load in any order.
+    const auto library = LoadLibraryExW(
+        path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (library == nullptr) {
+      LOG_ERROR << "ModuleRegistry: Loading " << path << " failed with Windows error "
+                << GetLastError();
+    }
+  }
+}
 #endif
 
 } // namespace
@@ -145,6 +168,7 @@ void ModuleRegistry::LoadModules() {
       if (!std::filesystem::is_regular_file(path, status)) {
         continue;
       }
+      LoadModuleDependencies(directory.path());
       const auto library =
           LoadLibraryExW(path.c_str(), nullptr,
                          LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

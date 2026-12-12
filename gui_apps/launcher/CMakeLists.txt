@@ -138,11 +138,6 @@ if(NOT WIN64)
 target_link_libraries(gits_launcher PRIVATE glfw X11)
 endif()
 add_dependencies(gits_launcher config_codegen generate_font_header)
-add_custom_command(TARGET gits_launcher POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    $<TARGET_FILE:dxil-spirv-c-shared>
-    $<TARGET_FILE_DIR:gits_launcher>
-)
 
 install(TARGETS gits_launcher
   DESTINATION .
