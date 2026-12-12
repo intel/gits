@@ -116,6 +116,8 @@ const char* FormText(ShaderForm form) {
     return "disassembly";
   case ShaderForm::Bytecode:
     return "bytecode";
+  case ShaderForm::Original:
+    return "original source";
   }
   return "";
 }
@@ -609,14 +611,16 @@ std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFo
   m_Total = manifest.Shaders.size();
 
   for (size_t first = 0; first < manifest.Shaders.size();) {
-    // The rows of one bytecode follow each other. Its bytecode file and its
-    // disassembly are theirs in common, and are read once for all of them.
+    // The rows of one bytecode follow each other. Its bytecode file, its
+    // original source and its disassembly are theirs in common, and are read
+    // once for all of them.
     size_t end = first + 1;
     while (end < manifest.Shaders.size() &&
            manifest.Shaders[end].Hash == manifest.Shaders[first].Hash) {
       ++end;
     }
     const ImportedFileState bytecode = ReadImportedBytecode(manifest.Shaders[first].Bytecode);
+    std::optional<ImportedFileState> original;
     std::optional<ImportedFileState> disassembly;
 
     for (size_t row = first; row < end; ++row) {
@@ -626,6 +630,9 @@ std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFo
         return nullptr;
       }
       const ImportedShader& shader = manifest.Shaders[row];
+      if (shader.Original.has_value() && !original.has_value()) {
+        original = ReadImportedText(*shader.Original);
+      }
       if (shader.Disassembly.has_value() && !disassembly.has_value()) {
         disassembly = ReadImportedText(*shader.Disassembly);
       }
@@ -634,7 +641,8 @@ std::shared_ptr<const RtsrShaderImportJob::Checked> RtsrShaderImportJob::CheckFo
         source = ReadImportedText(*shader.Source);
       }
       const ShaderEdit edit =
-          ClassifyShader(shader, bytecode, shader.Disassembly.has_value() ? &*disassembly : nullptr,
+          ClassifyShader(shader, bytecode, shader.Original.has_value() ? &*original : nullptr,
+                         shader.Disassembly.has_value() ? &*disassembly : nullptr,
                          source.has_value() ? &*source : nullptr);
       if (edit.SourceChanged) {
         result.EditedFiles.push_back(

@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gits::rtsr {
@@ -21,7 +23,9 @@ namespace gits::rtsr {
 enum class SourceKind {
   Hlsl,
   Glsl,
-  Disassembly
+  Disassembly,
+  // Source in a language the editor has no highlighting for.
+  Text
 };
 
 struct ShaderSource {
@@ -31,6 +35,24 @@ struct ShaderSource {
   // The entrypoint emitted into Text. It comes from the intermediate SPIR-V,
   // not from the placeholder name attached during pipeline harvesting.
   std::string EntrypointName;
+};
+
+// The source a shader was compiled from, as the shader itself carries it.
+struct OriginalSource {
+  // Every file as one text. A source of several files has each file after a
+  // comment line that names it; a single file is its text alone. An empty Text
+  // means that the source is there and could not be read, and Diagnostic says
+  // why. EntrypointName is set where the shader records it, which DXIL does.
+  ShaderSource Source;
+  // The language as the shader names it, in lower case: "hlsl", "glsl",
+  // "essl", "slang" and so on, or "unknown".
+  std::string Language;
+  // The names of the files, in the order their text has in Source. The file
+  // that was compiled comes first where the shader tells which one it is.
+  std::vector<std::string> Files;
+  // What the shader records of how it was compiled: the arguments of DXC for
+  // DXIL, the processing steps of a SPIR-V module. Empty when it records none.
+  std::vector<std::string> Options;
 };
 
 struct ShaderCompileInput {
@@ -62,6 +84,21 @@ ShaderSource Decompile(const SessionStore::ShaderBlob& blob,
 // SPIR-V. CPU-only; call it off the UI thread with an owned copy of the blob.
 ShaderSource Disassemble(const SessionStore::ShaderBlob& blob,
                          const std::filesystem::path& playerPath);
+
+// Whether text is well-formed UTF-8 without NUL characters, which is what the
+// editor shows, a text file holds and the compilers are given. The source
+// that ReadOriginalSource returns is made such text.
+bool IsUtf8Text(std::string_view text);
+
+// The source a shader was compiled from, where the shader carries it: in the
+// debug information of a DXIL container, or in the source instructions of a
+// SPIR-V module. Empty for a shader without it, which is the usual case, and
+// for one that cannot be read at all. The text is for reading: nothing here
+// builds it back into a shader. DXC is loaded only for a DXIL shader that has
+// debug information. CPU-only; call it off the UI thread with an owned copy of
+// the blob.
+std::optional<OriginalSource> ReadOriginalSource(const SessionStore::ShaderBlob& blob,
+                                                 const std::filesystem::path& playerPath);
 
 // Compiles reconstructed HLSL into a validated DXIL container. CPU-only and
 // potentially slow: call it off the UI thread.

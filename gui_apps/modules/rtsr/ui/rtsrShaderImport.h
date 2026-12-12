@@ -30,7 +30,10 @@ namespace gits::gui {
 enum class ShaderForm {
   Source,
   Disassembly,
-  Bytecode
+  Bytecode,
+  // The source the shader was compiled from. It is there for reading: an
+  // import builds nothing from it.
+  Original
 };
 
 // A file that a row of the manifest names, and what the manifest says of it.
@@ -62,9 +65,11 @@ struct ImportedShader {
   // Zero when the export did not know it.
   size_t D3DShaderVersion{};
   ImportedFile Bytecode;
-  // Empty when the export has no such file for the shader.
+  // Empty when the export has no such file for the shader. The last is the
+  // source the shader was compiled from, which few shaders carry.
   std::optional<ImportedFile> Source;
   std::optional<ImportedFile> Disassembly;
+  std::optional<ImportedFile> Original;
   // The entry point inside the source text, and the language the manifest
   // gives the text. Both empty without a source.
   std::string SourceEntrypoint;
@@ -102,8 +107,8 @@ struct ImportManifestResult {
 // unless the manifest is one that an export writes: its format and version,
 // every field an import uses, each shader and each pipeline once, bindings
 // that its own pipeline table confirms, and files inside the folder that no
-// two shaders share, other than the bytecode and the disassembly that the rows
-// of one bytecode have in common.
+// two shaders share, other than the bytecode, the original source and the
+// disassembly that the rows of one bytecode have in common.
 ImportManifestResult ReadImportManifest(const std::filesystem::path& folder);
 
 // A file of the folder, compared with what the export wrote.
@@ -155,11 +160,13 @@ struct ShaderEdit {
 
 // Decides from the state of a row's files, in this order: a file that cannot
 // be used is a problem; no changed file leaves the shader alone; more than one
-// is a conflict; a single one is the edit, unless it is the bytecode, a text
-// the export marks as not importable, or not text at all. The states of the
-// disassembly and the source are null when the row names no such file.
+// is a conflict; a single one is the edit, unless it is the bytecode or the
+// original source, a text the export marks as not importable, or not text at
+// all. The states of the original source, the disassembly and the source are
+// null when the row names no such file.
 ShaderEdit ClassifyShader(const ImportedShader& shader,
                           const ImportedFileState& bytecode,
+                          const ImportedFileState* original,
                           const ImportedFileState* disassembly,
                           const ImportedFileState* source);
 

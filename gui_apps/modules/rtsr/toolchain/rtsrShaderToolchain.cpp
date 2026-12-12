@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #if defined(RTSR_HAS_DXC)
@@ -964,6 +965,622 @@ ShaderSource Disassemble(const SessionStore::ShaderBlob& blob,
     return {SourceKind::Disassembly, {}, error.what()};
   } catch (...) {
     return {SourceKind::Disassembly, {}, "Unknown shader disassembly failure."};
+  }
+}
+
+namespace {
+
+// One file of the source a shader was compiled from.
+struct SourceFile {
+  std::string Name;
+  std::string Text;
+};
+
+// The length of the well-formed UTF-8 sequence that begins at index, or zero
+// when the bytes there are not one. A NUL character is not one either: neither
+// the editor nor a text file takes it.
+size_t Utf8SequenceLength(std::string_view text, size_t index) {
+  const auto byte = [&text](size_t at) { return static_cast<unsigned char>(text[at]); };
+  const unsigned char lead = byte(index);
+  if (lead == 0x00) {
+    return 0;
+  }
+  if (lead < 0x80) {
+    return 1;
+  }
+
+  // The range of the second byte is what rules out overlong forms, surrogates
+  // and code points above U+10FFFF.
+  size_t length{};
+  unsigned char low = 0x80;
+  unsigned char high = 0xBF;
+  if (lead >= 0xC2 && lead <= 0xDF) {
+    length = 2;
+  } else if (lead >= 0xE0 && lead <= 0xEF) {
+    length = 3;
+    if (lead == 0xE0) {
+      low = 0xA0;
+    } else if (lead == 0xED) {
+      high = 0x9F;
+    }
+  } else if (lead >= 0xF0 && lead <= 0xF4) {
+    length = 4;
+    if (lead == 0xF0) {
+      low = 0x90;
+    } else if (lead == 0xF4) {
+      high = 0x8F;
+    }
+  } else {
+    return 0;
+  }
+
+  if (text.size() - index < length || byte(index + 1) < low || byte(index + 1) > high) {
+    return 0;
+  }
+  for (size_t trailing = 2; trailing < length; ++trailing) {
+    if (byte(index + trailing) < 0x80 || byte(index + trailing) > 0xBF) {
+      return 0;
+    }
+  }
+  return length;
+}
+
+// Makes text what the editor and a text file take: well-formed UTF-8 without
+// NUL characters. Every byte that is not part of such text becomes U+FFFD, the
+// replacement character. Returns whether there was one.
+bool ReplaceInvalidUtf8(std::string& text) {
+  constexpr std::string_view REPLACEMENT = "\xEF\xBF\xBD";
+  std::string repaired;
+  // How much of text repaired stands for already.
+  size_t copied = 0;
+  bool replaced = false;
+  for (size_t index = 0; index < text.size();) {
+    const size_t length = Utf8SequenceLength(text, index);
+    if (length != 0) {
+      index += length;
+      continue;
+    }
+    repaired.append(text, copied, index - copied);
+    repaired += REPLACEMENT;
+    copied = ++index;
+    replaced = true;
+  }
+  if (replaced) {
+    repaired.append(text, copied, std::string::npos);
+    text = std::move(repaired);
+  }
+  return replaced;
+}
+
+// A name or an option of a shader as one line of text shows it.
+std::string OneLine(std::string text) {
+  ReplaceInvalidUtf8(text);
+  std::replace_if(
+      text.begin(), text.end(),
+      [](unsigned char character) { return character < 0x20 || character == 0x7F; }, ' ');
+  return text;
+}
+
+// The source of a shader as it is shown and exported, made of its files in the
+// order given. A single file is its text alone. Each file of several follows a
+// comment line that names it. language is the name SPIR-V has for the language
+// of the source, empty where the shader does not tell it.
+OriginalSource MakeOriginalSource(std::vector<SourceFile> files,
+                                  SourceKind kind,
+                                  std::string_view language,
+                                  std::vector<std::string> options,
+                                  std::string entrypoint) {
+  OriginalSource original;
+  original.Source.Kind = kind;
+  original.Source.EntrypointName = std::move(entrypoint);
+  original.Language = language.empty() ? "unknown" : std::string(language);
+  std::transform(
+      original.Language.begin(), original.Language.end(), original.Language.begin(),
+      [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+
+  bool replaced = false;
+  std::string& text = original.Source.Text;
+  for (SourceFile& file : files) {
+    replaced = ReplaceInvalidUtf8(file.Text) || replaced;
+    original.Files.push_back(OneLine(std::move(file.Name)));
+    if (files.size() == 1) {
+      text = std::move(file.Text);
+      break;
+    }
+    // An empty line sets a file off from the one before it.
+    if (!text.empty()) {
+      text += text.back() == '\n' ? "\n" : "\n\n";
+    }
+    const std::string& name = original.Files.back();
+    text += "// ---- " + (name.empty() ? std::string("(unnamed)") : name) + " ----\n";
+    text += file.Text;
+  }
+
+  original.Source.Diagnostic = "Original ";
+  if (!language.empty()) {
+    original.Source.Diagnostic += std::string(language) + ' ';
+  }
+  original.Source.Diagnostic += "source, from the debug information of the shader.";
+  if (replaced) {
+    original.Source.Diagnostic += " Bytes that are not valid UTF-8 text were replaced.";
+  }
+
+  original.Options.reserve(options.size());
+  for (std::string& option : options) {
+    original.Options.push_back(OneLine(std::move(option)));
+  }
+  return original;
+}
+
+// What DXC reads of the source in the debug information of a DXIL container.
+struct DxilDebugSource {
+  // The files that have text, the one that was compiled first.
+  std::vector<SourceFile> Files;
+  std::string Entrypoint;
+  // The arguments the shader was compiled with.
+  std::vector<std::string> Arguments;
+};
+
+#if defined(RTSR_HAS_DXC)
+std::string WideToUtf8(IDxcBlobWide* text) {
+  if (text == nullptr || text->GetStringPointer() == nullptr || text->GetStringLength() == 0) {
+    return {};
+  }
+  Require(text->GetStringLength() <= static_cast<size_t>(std::numeric_limits<int>::max()),
+          "A name in the debug information of the shader is too long.");
+  const int length = static_cast<int>(text->GetStringLength());
+  // No flag asks for an unpaired surrogate to be refused, so one becomes U+FFFD.
+  const int size = WideCharToMultiByte(CP_UTF8, 0, text->GetStringPointer(), length, nullptr, 0,
+                                       nullptr, nullptr);
+  Require(size > 0, "A name in the debug information of the shader is not valid UTF-16.");
+  std::string result(static_cast<size_t>(size), '\0');
+  Require(WideCharToMultiByte(CP_UTF8, 0, text->GetStringPointer(), length, result.data(), size,
+                              nullptr, nullptr) == size,
+          "A name in the debug information of the shader could not be converted to UTF-8.");
+  return result;
+}
+#endif
+
+// Throws what stopped it.
+DxilDebugSource ReadDxilDebugSource([[maybe_unused]] const std::vector<uint8_t>& bytecode,
+                                    [[maybe_unused]] const std::filesystem::path& playerPath) {
+#if defined(RTSR_HAS_DXC)
+  Require(bytecode.size() <= std::numeric_limits<UINT32>::max(),
+          "The shader exceeds DXC's input size limit.");
+  DxcLibrary library(playerPath);
+  Microsoft::WRL::ComPtr<IDxcUtils> utils;
+  Require(SUCCEEDED(library.CreateInstance()(CLSID_DxcUtils, IID_PPV_ARGS(&utils))),
+          "Could not create the DXC utilities.");
+  Microsoft::WRL::ComPtr<IDxcPdbUtils2> reader;
+  Require(SUCCEEDED(library.CreateInstance()(CLSID_DxcPdbUtils, IID_PPV_ARGS(&reader))),
+          "Could not create the DXC reader of debug information.");
+  Microsoft::WRL::ComPtr<IDxcBlobEncoding> container;
+  Require(SUCCEEDED(utils->CreateBlobFromPinned(
+              bytecode.data(), static_cast<UINT32>(bytecode.size()), DXC_CP_ACP, &container)),
+          "Could not prepare the shader for reading its debug information.");
+  Require(SUCCEEDED(reader->Load(container.Get())),
+          "DXC could not read the debug information of the shader.");
+
+  DxilDebugSource debug;
+  UINT32 sources = 0;
+  Require(SUCCEEDED(reader->GetSourceCount(&sources)),
+          "DXC could not count the source files of the shader.");
+  for (UINT32 i = 0; i < sources; ++i) {
+    Microsoft::WRL::ComPtr<IDxcBlobWide> name;
+    Microsoft::WRL::ComPtr<IDxcBlobEncoding> content;
+    Microsoft::WRL::ComPtr<IDxcBlobUtf8> text;
+    Require(SUCCEEDED(reader->GetSourceName(i, &name)) &&
+                SUCCEEDED(reader->GetSource(i, &content)) && content &&
+                SUCCEEDED(utils->GetBlobAsUtf8(content.Get(), &text)) && text,
+            "DXC could not read a source file of the shader.");
+    std::string source;
+    if (text->GetStringPointer() != nullptr) {
+      source.assign(text->GetStringPointer(), text->GetStringLength());
+    }
+    while (!source.empty() && source.back() == '\0') {
+      source.pop_back();
+    }
+    // A file that the shader names without its text is left out.
+    if (!source.empty()) {
+      debug.Files.push_back({WideToUtf8(name.Get()), std::move(source)});
+    }
+  }
+
+  // DXC lists the files by name. The one that was compiled goes first.
+  Microsoft::WRL::ComPtr<IDxcBlobWide> mainFile;
+  if (SUCCEEDED(reader->GetMainFileName(&mainFile)) && mainFile) {
+    const std::string name = WideToUtf8(mainFile.Get());
+    const auto main = std::find_if(debug.Files.begin(), debug.Files.end(),
+                                   [&name](const SourceFile& file) { return file.Name == name; });
+    if (main != debug.Files.end()) {
+      std::rotate(debug.Files.begin(), main, main + 1);
+    }
+  }
+
+  // The source is what was asked for. What else the shader records is added
+  // where DXC gives it.
+  Microsoft::WRL::ComPtr<IDxcBlobWide> entrypoint;
+  if (SUCCEEDED(reader->GetEntryPoint(&entrypoint)) && entrypoint) {
+    debug.Entrypoint = WideToUtf8(entrypoint.Get());
+  }
+  UINT32 arguments = 0;
+  if (SUCCEEDED(reader->GetArgCount(&arguments))) {
+    for (UINT32 i = 0; i < arguments; ++i) {
+      Microsoft::WRL::ComPtr<IDxcBlobWide> argument;
+      if (SUCCEEDED(reader->GetArg(i, &argument)) && argument) {
+        debug.Arguments.push_back(WideToUtf8(argument.Get()));
+      }
+    }
+  }
+  return debug;
+#else
+  throw std::runtime_error(
+      "Reading the debug information of DXIL requires DXC, which is unavailable in this build.");
+#endif
+}
+
+// Whether a container that ValidateContainer has accepted holds a part.
+bool HasContainerPart(const std::vector<uint8_t>& bytes, uint32_t part) {
+  const size_t parts = ReadWord(bytes, 28);
+  for (size_t i = 0; i < parts; ++i) {
+    if (ReadWord(bytes, ReadWord(bytes, 32 + i * 4)) == part) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<OriginalSource> DxilOriginalSource(const std::vector<uint8_t>& bytecode,
+                                                 const std::filesystem::path& playerPath) {
+  // The part that holds the debug module of a shader compiled with -Zi, which
+  // is where DXC keeps the source. Nearly every shader is without it, and is
+  // answered here, before DXC is loaded.
+  constexpr uint32_t DEBUG_PART = 0x42444C49; // "ILDB"
+  ValidateContainer(bytecode, false);
+  if (!HasContainerPart(bytecode, DEBUG_PART)) {
+    return std::nullopt;
+  }
+
+  // The shader has debug information. What goes wrong with it from here on is
+  // reported, and not taken for a shader without source.
+  const auto unreadable = [](const char* reason) {
+    OriginalSource original;
+    original.Source.Kind = SourceKind::Hlsl;
+    original.Source.Diagnostic =
+        std::string("The debug information of the shader could not be read for its source.\n") +
+        reason;
+    original.Language = "hlsl";
+    return original;
+  };
+  try {
+    DxilDebugSource debug = ReadDxilDebugSource(bytecode, playerPath);
+    if (debug.Files.empty()) {
+      return std::nullopt;
+    }
+    return MakeOriginalSource(std::move(debug.Files), SourceKind::Hlsl, "HLSL",
+                              std::move(debug.Arguments), std::move(debug.Entrypoint));
+  } catch (const std::exception& error) {
+    return unreadable(error.what());
+  } catch (...) {
+    return unreadable("Unknown failure.");
+  }
+}
+
+// The name SPIR-V has for a source language, empty for one it has none for.
+std::string_view SourceLanguageName(uint32_t language) {
+  switch (language) {
+  case spv::SourceLanguageESSL:
+    return "ESSL";
+  case spv::SourceLanguageGLSL:
+    return "GLSL";
+  case spv::SourceLanguageOpenCL_C:
+    return "OpenCL_C";
+  case spv::SourceLanguageOpenCL_CPP:
+    return "OpenCL_CPP";
+  case spv::SourceLanguageHLSL:
+    return "HLSL";
+  case spv::SourceLanguageCPP_for_OpenCL:
+    return "CPP_for_OpenCL";
+  case spv::SourceLanguageSYCL:
+    return "SYCL";
+  case spv::SourceLanguageHERO_C:
+    return "HERO_C";
+  case spv::SourceLanguageNZSL:
+    return "NZSL";
+  case spv::SourceLanguageWGSL:
+    return "WGSL";
+  case spv::SourceLanguageSlang:
+    return "Slang";
+  case spv::SourceLanguageZig:
+    return "Zig";
+  case spv::SourceLanguageRust:
+    return "Rust";
+  default:
+    return {};
+  }
+}
+
+// glslang has no instruction to say how it processed a module of SPIR-V 1.0,
+// and says it in the source instead: as comment lines before the text, with a
+// line directive after them that keeps the line numbers of the text. Takes
+// those lines out of the text and into the options.
+void TakeProcessedPreamble(std::string& text, std::vector<std::string>& options) {
+  constexpr std::string_view PROCESSED = "// OpModuleProcessed ";
+  constexpr std::string_view LINE_RESET = "#line 1\n";
+  std::vector<std::string> processes;
+  size_t offset = 0;
+  while (text.compare(offset, PROCESSED.size(), PROCESSED) == 0) {
+    const size_t end = text.find('\n', offset);
+    if (end == std::string::npos) {
+      return;
+    }
+    processes.emplace_back(text, offset + PROCESSED.size(), end - offset - PROCESSED.size());
+    offset = end + 1;
+  }
+  if (processes.empty() || text.compare(offset, LINE_RESET.size(), LINE_RESET) != 0) {
+    return;
+  }
+  text.erase(0, offset + LINE_RESET.size());
+  options.insert(options.end(), std::make_move_iterator(processes.begin()),
+                 std::make_move_iterator(processes.end()));
+}
+
+std::optional<OriginalSource> SpirvOriginalSource(const std::vector<uint8_t>& bytecode) {
+  // The header of a module: magic number, version, generator, id bound, schema.
+  constexpr size_t HEADER_WORDS = 5;
+  // The extended instruction sets that describe the source of a module, and
+  // the numbers of the instructions that do. The last two are in the first
+  // set only.
+  constexpr std::string_view SHADER_DEBUG_INFO = "NonSemantic.Shader.DebugInfo.100";
+  constexpr std::string_view OPENCL_DEBUG_INFO = "OpenCL.DebugInfo.100";
+  constexpr uint32_t DEBUG_COMPILATION_UNIT = 1;
+  constexpr uint32_t DEBUG_SOURCE = 35;
+  constexpr uint32_t DEBUG_SOURCE_CONTINUED = 102;
+  constexpr uint32_t DEBUG_ENTRY_POINT = 107;
+
+  const std::vector<uint32_t> words = SpirvWords(bytecode.data(), bytecode.size());
+  Require(words[0] == spv::MagicNumber, "The shader has no SPIR-V magic number.");
+
+  // A literal string: it begins at a word of an instruction, and ends at its
+  // NUL or with the instruction.
+  const auto literal = [&words](size_t begin, size_t end) {
+    if (begin >= end) {
+      return std::string_view();
+    }
+    const char* text = reinterpret_cast<const char*>(words.data() + begin);
+    const size_t size = (end - begin) * sizeof(uint32_t);
+    const void* terminator = std::memchr(text, '\0', size);
+    return std::string_view(
+        text, terminator != nullptr ? static_cast<const char*>(terminator) - text : size);
+  };
+
+  // OpSource, with the text that OpSourceContinued adds to it.
+  struct CoreSource {
+    uint32_t Language{};
+    // The id of the string that names the file. Zero without one.
+    uint32_t File{};
+    std::string Text;
+  };
+  // DebugSource. Its text is in strings, the first its own and the others
+  // those of DebugSourceContinued.
+  struct DebugSource {
+    uint32_t Id{};
+    uint32_t File{};
+    std::vector<uint32_t> Text;
+  };
+  // DebugCompilationUnit: the source that was compiled and its language, which
+  // the first set gives as the id of a constant and the second as the value.
+  struct CompilationUnit {
+    uint32_t Source{};
+    uint32_t Language{};
+    bool LanguageIsConstant{};
+  };
+
+  std::unordered_map<uint32_t, std::string_view> strings;
+  std::unordered_map<uint32_t, uint32_t> constants;
+  std::vector<CoreSource> coreSources;
+  std::vector<DebugSource> debugSources;
+  std::optional<CompilationUnit> unit;
+  // The compiler and the command line of DebugEntryPoint, as ids of strings.
+  std::vector<std::pair<uint32_t, uint32_t>> entryPoints;
+  std::vector<std::string> options;
+  uint32_t shaderDebugInfo = 0;
+  uint32_t openclDebugInfo = 0;
+
+  for (size_t offset = HEADER_WORDS; offset < words.size();) {
+    // The first word of an instruction holds its length in words and its
+    // opcode.
+    const size_t length = words[offset] >> 16;
+    const uint32_t opcode = words[offset] & 0xFFFF;
+    Require(length != 0 && length <= words.size() - offset,
+            "The SPIR-V module has an instruction of an invalid length.");
+    const uint32_t* instruction = words.data() + offset;
+    const size_t end = offset + length;
+    switch (opcode) {
+    case spv::OpString:
+      if (length >= 2) {
+        strings.emplace(instruction[1], literal(offset + 2, end));
+      }
+      break;
+    case spv::OpSource:
+      // The language and its version, then the file, then the text. The last
+      // two need not be there.
+      if (length >= 3) {
+        coreSources.push_back({instruction[1], length >= 4 ? instruction[3] : 0,
+                               std::string(literal(offset + 4, end))});
+      }
+      break;
+    case spv::OpSourceContinued:
+      if (!coreSources.empty()) {
+        coreSources.back().Text += literal(offset + 1, end);
+      }
+      break;
+    case spv::OpModuleProcessed:
+      options.emplace_back(literal(offset + 1, end));
+      break;
+    case spv::OpExtInstImport:
+      if (length >= 2) {
+        const std::string_view set = literal(offset + 2, end);
+        if (set == SHADER_DEBUG_INFO) {
+          shaderDebugInfo = instruction[1];
+        } else if (set == OPENCL_DEBUG_INFO) {
+          openclDebugInfo = instruction[1];
+        }
+      }
+      break;
+    case spv::OpConstant:
+      // Only the first set refers to constants, and it is imported before any
+      // is declared. The result type, the id, then a value of one word.
+      if (shaderDebugInfo != 0 && length == 4) {
+        constants.emplace(instruction[2], instruction[3]);
+      }
+      break;
+    case spv::OpExtInst: {
+      // The result type, the id, the set, the number of the instruction, then
+      // its operands.
+      if (length < 5) {
+        break;
+      }
+      const bool shader = shaderDebugInfo != 0 && instruction[3] == shaderDebugInfo;
+      const bool opencl = openclDebugInfo != 0 && instruction[3] == openclDebugInfo;
+      if (!shader && !opencl) {
+        break;
+      }
+      const uint32_t number = instruction[4];
+      const uint32_t* operands = instruction + 5;
+      const size_t count = length - 5;
+      if (number == DEBUG_SOURCE && count >= 1) {
+        // The file, then the text, which need not be there.
+        debugSources.push_back({instruction[2], operands[0], {}});
+        if (count >= 2) {
+          debugSources.back().Text.push_back(operands[1]);
+        }
+      } else if (shader && number == DEBUG_SOURCE_CONTINUED && count >= 1 &&
+                 !debugSources.empty()) {
+        debugSources.back().Text.push_back(operands[0]);
+      } else if (number == DEBUG_COMPILATION_UNIT && count >= 4 && !unit.has_value()) {
+        // Two versions, then the source and the language.
+        unit = CompilationUnit{operands[2], operands[3], shader};
+      } else if (shader && number == DEBUG_ENTRY_POINT && count >= 4) {
+        // The entry point and its compilation unit, then the compiler and the
+        // command line.
+        entryPoints.emplace_back(operands[2], operands[3]);
+      }
+      break;
+    }
+    default:
+      break;
+    }
+    offset = end;
+  }
+
+  const auto stringOf = [&strings](uint32_t id) {
+    const auto found = strings.find(id);
+    return found != strings.end() ? found->second : std::string_view();
+  };
+
+  // The text of the source instructions first: a module that has it needs
+  // nothing else. Compilers write the file that was compiled first.
+  std::vector<SourceFile> files;
+  uint32_t language = spv::SourceLanguageUnknown;
+  for (CoreSource& source : coreSources) {
+    if (source.Text.empty()) {
+      continue;
+    }
+    if (files.empty()) {
+      language = source.Language;
+    }
+    files.push_back({std::string(stringOf(source.File)), std::move(source.Text)});
+  }
+  if (files.empty()) {
+    for (const DebugSource& source : debugSources) {
+      std::string text;
+      for (const uint32_t part : source.Text) {
+        text += stringOf(part);
+      }
+      if (text.empty()) {
+        continue;
+      }
+      // The source of the compilation unit is the file that was compiled. It
+      // goes first, wherever the module has it.
+      const bool compiled = unit.has_value() && unit->Source == source.Id;
+      files.insert(compiled ? files.begin() : files.end(),
+                   {std::string(stringOf(source.File)), std::move(text)});
+    }
+    if (unit.has_value() && !unit->LanguageIsConstant) {
+      language = unit->Language;
+    } else if (unit.has_value()) {
+      const auto constant = constants.find(unit->Language);
+      language = constant != constants.end() ? constant->second : language;
+    } else if (!coreSources.empty()) {
+      // A source instruction without text still names the language.
+      language = coreSources.front().Language;
+    }
+  }
+  if (files.empty()) {
+    return std::nullopt;
+  }
+
+  for (SourceFile& file : files) {
+    TakeProcessedPreamble(file.Text, options);
+  }
+  for (const auto& [compiler, commandLine] : entryPoints) {
+    const std::pair<const char*, std::string_view> records[] = {
+        {"compiler: ", stringOf(compiler)}, {"command line: ", stringOf(commandLine)}};
+    for (const auto& [title, text] : records) {
+      // Without the spaces a compiler puts around it. Every entry point of a
+      // module says the same.
+      const size_t begin = text.find_first_not_of(' ');
+      if (begin == std::string_view::npos) {
+        continue;
+      }
+      std::string option =
+          title + std::string(text.substr(begin, text.find_last_not_of(' ') - begin + 1));
+      if (std::find(options.begin(), options.end(), option) == options.end()) {
+        options.push_back(std::move(option));
+      }
+    }
+  }
+
+  SourceKind kind = SourceKind::Text;
+  if (language == spv::SourceLanguageHLSL) {
+    kind = SourceKind::Hlsl;
+  } else if (language == spv::SourceLanguageGLSL || language == spv::SourceLanguageESSL) {
+    kind = SourceKind::Glsl;
+  }
+  return MakeOriginalSource(std::move(files), kind, SourceLanguageName(language),
+                            std::move(options), {});
+}
+
+} // namespace
+
+bool IsUtf8Text(std::string_view text) {
+  for (size_t index = 0; index < text.size();) {
+    const size_t length = Utf8SequenceLength(text, index);
+    if (length == 0) {
+      return false;
+    }
+    index += length;
+  }
+  return true;
+}
+
+std::optional<OriginalSource> ReadOriginalSource(const SessionStore::ShaderBlob& blob,
+                                                 const std::filesystem::path& playerPath) {
+  try {
+    switch (blob.BytecodeType) {
+    case RTSR_BYTECODE_TYPE_DXIL:
+      return DxilOriginalSource(blob.Bytecode, playerPath);
+    case RTSR_BYTECODE_TYPE_SPIRV:
+      return SpirvOriginalSource(blob.Bytecode);
+    default:
+      // DXBC keeps its debug information in a form that nothing here reads.
+      return std::nullopt;
+    }
+  } catch (...) {
+    // A shader that cannot be read at all is not known to carry source. Its
+    // other views say what is wrong with it.
+    return std::nullopt;
   }
 }
 

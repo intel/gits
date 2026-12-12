@@ -55,6 +55,14 @@ constexpr const char* PIPELINE_FOLDER = "pipelines";
 constexpr const char* NOT_REQUESTED = "Not requested.";
 constexpr const char* NOT_WRITTEN = "The file could not be written.";
 
+// Why an export holds no original source.
+constexpr const char* NO_ORIGINAL = "No exported shader carries the source it was compiled from.";
+constexpr const char* ORIGINAL_FAILED =
+    "The source that shaders of this export carry was not written. Their rows say why in "
+    "`originalFailure`.";
+constexpr const char* ORIGINAL_NOT_REACHED =
+    "The export was cancelled before every shader was looked at for it.";
+
 // How many pipelines and shaders CONTEXT.md lists by time; the rest is in
 // performance.json.
 constexpr size_t TOP_ROWS = 20;
@@ -68,6 +76,10 @@ struct ContextPart {
 };
 
 constexpr ContextPart CONTEXT_PARTS[] = {
+    {"originalSources", "Original sources",
+     "- `shaders/<HASH>.original.hlsl`, `.original.glsl` or `.original.txt` - the source a\n"
+     "  shader was compiled from, for a shader that carries it. One file per bytecode. The\n"
+     "  manifest's `original.file` names it.\n"},
     {"sources", "Reconstructed sources",
      "- `shaders/<HASH>.hlsl` - HLSL reconstructed from DXIL.\n"
      "- `shaders/<HASH>.glsl` - GLSL 450 reconstructed from SPIR-V.\n"
@@ -119,13 +131,31 @@ single bytecode file, which all of those rows name.
 constexpr const char* CONTEXT_BYTECODE_ONLY = R"(
 ## Bytecode only
 
-Neither source nor disassembly was written for this export. A shader is edited as one of those
-texts, so none of these shaders can be edited and built back; export again with one of them for
-that.
+Neither reconstructed source nor disassembly was written for this export. A shader is edited as
+one of those texts, so none of these shaders can be edited and built back; export again with one
+of them for that.
+)";
+
+constexpr const char* CONTEXT_ORIGINALS = R"(
+## What the original sources are
+
+A shader can carry the source it was compiled from, as debug information. A row whose shader
+does has `original`, and `original.file` is that source: the text as it was written, with its
+names, comments and macros. The rows of one bytecode share the file.
+
+- `original.language` is the language the shader names for it.
+- A source of several files is one text, in which each file follows a comment line that names it.
+- `original.contentHash` is the XXH64 of the file as written (UTF-8, LF line endings).
+- A row whose source is there and was not written has `originalFailure` with the reason
+  instead.
+
+The original source is for reading: it says what the code of a shader means. It is not built
+back into a shader. Change a shader in its reconstructed source or in its disassembly. An import
+reports an edited original source as a problem, and applies nothing for that shader.
 )";
 
 constexpr const char* CONTEXT_SOURCES = R"(
-## What the sources are
+## What the reconstructed sources are
 
 The text is reconstructed from bytecode. It is not the original shader source: names, comments,
 macros and structure are gone. A row's `contentHash` is the XXH64 of its source file as written
@@ -205,6 +235,13 @@ file...*.
 )";
 
 constexpr const char* NO_DXBC_SOURCE = "Source cannot be reconstructed from DXBC.";
+
+// Why the source a shader carries is not written when it is larger than the
+// text an import reads.
+std::string OriginalTooLarge() {
+  return "The source is larger than " + std::to_string(MAX_SHADER_TEXT_BYTES / (1024u * 1024u)) +
+         " MB, the largest text an import reads.";
+}
 
 std::string TimeText(std::time_t time, const char* format, bool utc) {
   std::tm parts{};
@@ -478,8 +515,12 @@ std::string ContextText(const Json& context,
   text += CONTEXT_IDENTITY;
 
   // What the text forms are, then the rules for editing them.
+  const bool originals = context.at("originalSources").at("included").get<bool>();
   const bool sources = context.at("sources").at("included").get<bool>();
   const bool disassembly = context.at("disassembly").at("included").get<bool>();
+  if (originals) {
+    text += CONTEXT_ORIGINALS;
+  }
   if (sources) {
     text += CONTEXT_SOURCES;
   }
@@ -517,10 +558,12 @@ std::string ContextText(const Json& context,
     AppendBullets(metadata, {}, text);
   }
 
-  text += "\n## Not in this export\n\n"
-          "- The original shader source, unless the application left it in the bytecode as debug\n"
-          "  information.\n"
-          "- The graphics adapter and driver of the machine the run was replayed on.\n"
+  text += "\n## Not in this export\n\n";
+  // Without any original source, the parts below say why there is none.
+  if (originals) {
+    text += "- The original source of the shaders that do not carry it.\n";
+  }
+  text += "- The graphics adapter and driver of the machine the run was replayed on.\n"
           "- Ray tracing shaders.\n"
           "- The GITS Studio version.\n";
   for (const ContextPart& part : CONTEXT_PARTS) {
@@ -651,7 +694,9 @@ void RtsrShaderExportJob::Export(const Request& request, Result& result) {
   const auto stateCount =
       std::count_if(snapshot.Pipelines.begin(), snapshot.Pipelines.end(),
                     [](const rtsr::PipelineRecord& pipeline) { return !pipeline.State.empty(); });
-  m_Total = hashes.size() + (request.Disassembly ? hashes.size() : 0) +
+  // Every bytecode is two steps: it is written, and it is looked at for the
+  // source it may carry.
+  m_Total = hashes.size() * 2 + (request.Disassembly ? hashes.size() : 0) +
             (request.Sources ? units.size() : 0) +
             (request.PipelineData ? static_cast<size_t>(stateCount) : 0);
 
@@ -712,16 +757,77 @@ void RtsrShaderExportJob::Export(const Request& request, Result& result) {
     ++result.Exported;
   }
 
+  // Nothing is made from a bytecode that was not written, but the totals of
+  // the steps below count it.
+  const size_t unwritten =
+      hashes.size() -
+      static_cast<size_t>(std::count_if(bytecodes.begin(), bytecodes.end(),
+                                        [](const auto& entry) { return !entry.second.is_null(); }));
+
+  // The source a shader was compiled from, for a shader that carries it. It is
+  // written without being asked for, like the bytecode: no other text says as
+  // much of a shader, and for a shader without it there is nothing to do. One
+  // file per bytecode, which the rows of its entry points share.
+  bool originalsLooked = true;
+  {
+    m_Done += unwritten;
+    // How the manifest describes the file, a string that says why the source
+    // was not written, or null for a shader without source.
+    std::map<rtsr::RTSR_HASH, Json> originals;
+    for (ExportedShader& shader : exported) {
+      const rtsr::RTSR_HASH hash = shader.Key->first;
+      auto original = originals.find(hash);
+      if (original == originals.end()) {
+        // Only between bytecodes, so the rows that share one say the same of it.
+        if (m_Cancel) {
+          result.Cancelled = true;
+          originalsLooked = false;
+          break;
+        }
+        Json entry;
+        const std::optional<rtsr::OriginalSource> source =
+            rtsr::ReadOriginalSource(*shader.Blob, request.PlayerPath);
+        if (source.has_value()) {
+          const std::string text = NormalizeShaderText(source->Source.Text);
+          const std::string file = HashText(hash) + OriginalSourceExtension(source->Source.Kind);
+          if (text.empty()) {
+            entry = source->Source.Diagnostic;
+            ++result.OriginalFailures;
+          } else if (text.size() > MAX_SHADER_TEXT_BYTES) {
+            // An import reads no text above this size, and takes a file it
+            // cannot read for a problem of the shader, whose other forms it
+            // then leaves alone as well.
+            entry = OriginalTooLarge();
+            ++result.OriginalFailures;
+          } else if (!WriteFile(result.OutputFolder / SHADER_FOLDER / file, text)) {
+            entry = NOT_WRITTEN;
+            ++result.OriginalFailures;
+          } else {
+            // Nothing here builds it back into a shader.
+            const rtsr::RTSR_HASH content = rtsr::ComputeBytecodeHash(text.data(), text.size());
+            entry = Json{{"file", std::string(SHADER_FOLDER) + "/" + file},
+                         {"importable", false},
+                         {"contentHash", HashText(content)},
+                         {"language", source->Language},
+                         {"diagnostic", source->Source.Diagnostic}};
+            ++result.Originals;
+          }
+        }
+        original = originals.emplace(hash, std::move(entry)).first;
+        ++m_Done;
+      }
+      if (!original->second.is_null()) {
+        shader.Row[original->second.is_object() ? "original" : "originalFailure"] =
+            original->second;
+      }
+    }
+  }
+
   // One disassembly per bytecode, which the rows of its entry points share like
   // the bytecode file. It comes before the sources because it is the quicker
   // of the two.
   if (request.Disassembly) {
-    // A bytecode that was not written is not disassembled, but the total
-    // counts it.
-    const auto written =
-        std::count_if(bytecodes.begin(), bytecodes.end(),
-                      [](const auto& bytecode) { return !bytecode.second.is_null(); });
-    m_Done += hashes.size() - static_cast<size_t>(written);
+    m_Done += unwritten;
 
     // How the manifest describes the file, or a string that says why there is
     // none.
@@ -877,6 +983,12 @@ void RtsrShaderExportJob::Export(const Request& request, Result& result) {
   // Small, and already owned, so they are written after a cancel too. They
   // describe only what was written.
   Json context{{"file", CONTEXT_FILE}};
+  context["originalSources"] =
+      result.Originals != 0
+          ? Json{{"included", true}, {"folder", SHADER_FOLDER}, {"files", result.Originals}}
+          : Absent(result.OriginalFailures != 0 ? ORIGINAL_FAILED
+                   : !originalsLooked           ? ORIGINAL_NOT_REACHED
+                                                : NO_ORIGINAL);
   context["sources"] =
       request.Sources
           ? Json{{"included", true}, {"folder", SHADER_FOLDER}, {"files", result.Sources}}

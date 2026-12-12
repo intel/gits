@@ -9,14 +9,26 @@
 #include "rtsr/ui/rtsrShaderSourceCache.h"
 #include "rtsr/toolchain/rtsrShaderToolchain.h"
 #include "rtsr/ui/rtsrEvents.h"
+#include "rtsr/ui/rtsrLabels.h"
 #include "baseContext.h"
 
 #include <cstdio>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace gits::gui {
 
 namespace {
+
+using LB = RtsrLabels;
+
+// How long the record of a shader's compilation may get on screen. Some
+// shaders are compiled with pages of options, and the note stands above the
+// text it is about.
+constexpr size_t MAX_OPTIONS_TEXT = 600;
 
 // 16 bytes a line: the offset, two groups of eight bytes and the printable
 // characters among them, the layout most hex viewers use.
@@ -52,9 +64,85 @@ std::string HexDump(const std::vector<uint8_t>& bytes) {
   return text;
 }
 
-rtsr::ShaderSource SourceFor(RtsrShaderSourceCache::View view,
-                             const rtsr::SessionStore::ShaderBlob& blob,
-                             const std::filesystem::path& playerPath) {
+// What a shader records of how it was compiled, as one piece of text of a
+// bounded length.
+std::string OptionsText(const std::vector<std::string>& options, rtsr::RTSR_BYTECODE_TYPE type) {
+  // DXIL records the arguments of a command line. They follow each other as
+  // they do there, one with a space in it in quotes. A SPIR-V module records
+  // processing steps, which are phrases and are set apart.
+  const bool arguments = type == rtsr::RTSR_BYTECODE_TYPE_DXIL;
+  const std::string_view separator = arguments ? " " : "; ";
+  std::string text;
+  size_t shown = 0;
+  for (const std::string& option : options) {
+    const bool quoted = arguments && (option.empty() || option.find(' ') != std::string::npos);
+    const size_t size = option.size() + (quoted ? 2 : 0);
+    if (shown != 0 && text.size() + separator.size() + size > MAX_OPTIONS_TEXT) {
+      break;
+    }
+    if (shown != 0) {
+      text += separator;
+    }
+    text += quoted ? '"' + option + '"' : option;
+    ++shown;
+  }
+  // The first one alone can be too long: DXC records the whole command line of
+  // a SPIR-V module as one step.
+  const bool cut = text.size() > MAX_OPTIONS_TEXT;
+  if (cut) {
+    size_t end = MAX_OPTIONS_TEXT;
+    // Not inside a UTF-8 sequence.
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) {
+      --end;
+    }
+    text.resize(end);
+  }
+  // What says how many are left out begins with the dots of a text cut short.
+  if (shown < options.size()) {
+    char more[64];
+    std::snprintf(more, sizeof(more), LB::SOURCE_ORIGINAL_OPTIONS_MORE, options.size() - shown);
+    if (!cut) {
+      text += ' ';
+    }
+    text += more;
+  } else if (cut) {
+    text += "...";
+  }
+  return text;
+}
+
+// The text of the original view with its note: what the toolchain says of the
+// text, then the files it is made of and what the shader records of how it was
+// compiled.
+rtsr::ShaderSource OriginalView(rtsr::OriginalSource original, rtsr::RTSR_BYTECODE_TYPE type) {
+  rtsr::ShaderSource source = std::move(original.Source);
+  // A source that could not be read says why, and nothing else.
+  if (source.Text.empty()) {
+    return source;
+  }
+  if (original.Files.size() > 1) {
+    char files[96];
+    std::snprintf(files, sizeof(files), LB::SOURCE_ORIGINAL_FILES, original.Files.size());
+    source.Diagnostic += '\n';
+    source.Diagnostic += files;
+  } else if (!original.Files.empty() && !original.Files.front().empty()) {
+    source.Diagnostic += '\n';
+    source.Diagnostic += LB::SOURCE_ORIGINAL_FILE;
+    source.Diagnostic += ' ' + original.Files.front();
+  }
+  if (!original.Options.empty()) {
+    source.Diagnostic += '\n';
+    source.Diagnostic += LB::SOURCE_ORIGINAL_OPTIONS;
+    source.Diagnostic += ' ' + OptionsText(original.Options, type);
+  }
+  return source;
+}
+
+// Empty when the shader has no text of the view, which only the original
+// source can be.
+std::optional<rtsr::ShaderSource> SourceFor(RtsrShaderSourceCache::View view,
+                                            const rtsr::SessionStore::ShaderBlob& blob,
+                                            const std::filesystem::path& playerPath) {
   switch (view) {
   case RtsrShaderSourceCache::View::Disassembly:
     return rtsr::Disassemble(blob, playerPath);
@@ -62,11 +150,18 @@ rtsr::ShaderSource SourceFor(RtsrShaderSourceCache::View view,
     return rtsr::Decompile(blob, playerPath);
   case RtsrShaderSourceCache::View::Hex:
     if (blob.Bytecode.empty()) {
-      return {rtsr::SourceKind::Disassembly, {}, "The shader bytecode is empty."};
+      return rtsr::ShaderSource{rtsr::SourceKind::Disassembly, {}, "The shader bytecode is empty."};
     }
-    return {rtsr::SourceKind::Disassembly, HexDump(blob.Bytecode), {}};
+    return rtsr::ShaderSource{rtsr::SourceKind::Disassembly, HexDump(blob.Bytecode), {}};
+  case RtsrShaderSourceCache::View::Original: {
+    std::optional<rtsr::OriginalSource> original = rtsr::ReadOriginalSource(blob, playerPath);
+    if (!original.has_value()) {
+      return std::nullopt;
+    }
+    return OriginalView(std::move(*original), blob.BytecodeType);
   }
-  return {rtsr::SourceKind::Disassembly, {}, "Unknown shader view."};
+  }
+  return rtsr::ShaderSource{rtsr::SourceKind::Disassembly, {}, "Unknown shader view."};
 }
 
 } // namespace
@@ -110,6 +205,10 @@ RtsrShaderSourceCache::Entry RtsrShaderSourceCache::Request(rtsr::RTSR_HASH hash
                                    rtsr::SourceKind::Disassembly,
                                    {},
                                    "The shader bytecode is no longer in this session."})};
+    // Without the bytecode nothing says that the shader carried its source.
+    if (view == View::Original) {
+      entry = {State::Absent, nullptr};
+    }
     m_Entries.emplace(std::move(key), entry);
     return entry;
   }
@@ -142,8 +241,13 @@ void RtsrShaderSourceCache::Run() {
     }
 
     // No cache or store lock is held while third-party code runs.
-    auto source = std::make_shared<const rtsr::ShaderSource>(
-        SourceFor(work.Shader.View, work.Blob, work.PlayerPath));
+    std::optional<rtsr::ShaderSource> source =
+        SourceFor(work.Shader.View, work.Blob, work.PlayerPath);
+    Entry entry{State::Absent, nullptr};
+    if (source.has_value()) {
+      entry.State = source->Text.empty() ? State::Failed : State::Ready;
+      entry.Source = std::make_shared<const rtsr::ShaderSource>(std::move(*source));
+    }
     {
       std::lock_guard<std::mutex> lock(m_Mutex);
       if (m_Stopping) {
@@ -152,8 +256,7 @@ void RtsrShaderSourceCache::Run() {
       if (work.Generation != m_Generation) {
         continue;
       }
-      m_Entries.at(work.Shader) =
-          Entry{source->Text.empty() ? State::Failed : State::Ready, std::move(source)};
+      m_Entries.at(work.Shader) = std::move(entry);
     }
 
     // A late notification is harmless: it carries no result, and rendering

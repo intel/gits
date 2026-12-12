@@ -70,6 +70,11 @@ bool WriteFile(const std::filesystem::path& path, const std::string& text);
 // its language, disassembly by the type of bytecode it was disassembled from.
 const char* SourceExtension(rtsr::SourceKind kind, rtsr::RTSR_BYTECODE_TYPE type);
 
+// The extension, with its dot, of the file that holds the source a shader was
+// compiled from, by the kind of that source. It tells the file from the source
+// reconstructed from the same shader.
+const char* OriginalSourceExtension(rtsr::SourceKind kind);
+
 // UTF-8, which is what JSON and Markdown are written in and what ImGui shows.
 std::string PathText(const std::filesystem::path& path);
 

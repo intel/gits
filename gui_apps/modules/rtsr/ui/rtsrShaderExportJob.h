@@ -27,9 +27,10 @@ namespace gits::gui {
 // Writes the bytecode of a run's shaders to a folder and, when asked, its
 // disassembly and the source reconstructed from it, with a manifest that
 // describes every file and binding and, when asked, the run's pipeline states,
-// timings and origin. One export at a time, on its own thread, from owned
-// copies: it outlives the session they were taken from and never touches the
-// store, Studio or a widget.
+// timings and origin. The source a shader was compiled from is written with
+// the bytecode of every shader that carries it. One export at a time, on its
+// own thread, from owned copies: it outlives the session they were taken from
+// and never touches the store, Studio or a widget.
 class RtsrShaderExportJob {
 public:
   enum class Scope {
@@ -82,6 +83,12 @@ public:
     // Shaders whose bytecode was written, and those whose bytecode was not.
     size_t Exported{};
     size_t Failed{};
+    // Files written with the source that shaders were compiled from, and
+    // bytecodes whose source is there and was not written: it could not be
+    // read or written, or it is larger than the text an import reads. Both
+    // stay zero when no shader carries its source.
+    size_t Originals{};
+    size_t OriginalFailures{};
     // Source files written, and shaders whose source could not be
     // reconstructed. Both stay zero unless sources were asked for.
     size_t Sources{};

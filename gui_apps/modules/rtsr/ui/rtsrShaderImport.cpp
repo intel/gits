@@ -166,7 +166,8 @@ ImportedFile FileOf(const Value& name, const std::filesystem::path& folder) {
 
 // The files the manifest has named so far. A file belongs to one shader, with
 // one exception: the rows of one bytecode, which differ in the entry point,
-// name the same bytecode file and the same disassembly.
+// name the same bytecode file, the same original source and the same
+// disassembly.
 class NamedFiles {
 public:
   // Takes note that the value at where names the file as this form of the
@@ -212,7 +213,7 @@ private:
 
   // By name in lower case.
   std::map<std::string, Use> m_Uses;
-  // The bytecode file and the disassembly of each bytecode, by that name.
+  // The files that the rows of each bytecode share, by that name.
   std::map<std::pair<rtsr::RTSR_HASH, ShaderForm>, std::string> m_Shared;
 };
 
@@ -249,6 +250,16 @@ ImportedShader ReadShader(const Value& row,
     Refuse(bytecodeHash.Where(), "is not the `hash` of the shader, which it is in an export.");
   }
   files.Claim(shader.Bytecode, ShaderForm::Bytecode, shader.Hash, bytecode["file"].Where());
+
+  // The source the shader was compiled from, where the export found it.
+  if (row.Has("original")) {
+    const Value original = row["original"];
+    ImportedFile file = FileOf(original["file"], folder);
+    file.ContentHash = original["contentHash"].Read(HashFromText, "a hash");
+    file.Importable = original["importable"].Flag();
+    files.Claim(file, ShaderForm::Original, shader.Hash, original["file"].Where());
+    shader.Original = std::move(file);
+  }
 
   if (row.Has("disassembly")) {
     const Value disassembly = row["disassembly"];
@@ -421,6 +432,7 @@ ImportedFileState ReadImportedText(const ImportedFile& file) {
 
 ShaderEdit ClassifyShader(const ImportedShader& shader,
                           const ImportedFileState& bytecode,
+                          const ImportedFileState* original,
                           const ImportedFileState* disassembly,
                           const ImportedFileState* source) {
   using Kind = ImportedFileState::Kind;
@@ -432,6 +444,7 @@ ShaderEdit ClassifyShader(const ImportedShader& shader,
   // The order the forms are looked at and named in.
   const FormFile forms[] = {
       {ShaderForm::Bytecode, &shader.Bytecode, &bytecode},
+      {ShaderForm::Original, shader.Original.has_value() ? &*shader.Original : nullptr, original},
       {ShaderForm::Disassembly, shader.Disassembly.has_value() ? &*shader.Disassembly : nullptr,
        disassembly},
       {ShaderForm::Source, shader.Source.has_value() ? &*shader.Source : nullptr, source}};
@@ -475,6 +488,12 @@ ShaderEdit ClassifyShader(const ImportedShader& shader,
   if (changed->Form == ShaderForm::Bytecode) {
     edit.Reason = "The bytecode file differs from the export. A shader is edited as its source "
                   "or its disassembly.";
+    return edit;
+  }
+  // Whatever the manifest says of it: nothing here builds it back.
+  if (changed->Form == ShaderForm::Original) {
+    edit.Reason = "The original source differs from the export. It is there for reference only: "
+                  "a shader is edited as its reconstructed source or its disassembly.";
     return edit;
   }
   if (!changed->File->Importable) {

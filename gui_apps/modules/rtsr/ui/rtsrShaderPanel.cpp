@@ -64,8 +64,18 @@ std::string PrettyJson(const std::string& text) {
 
 using SourceView = RtsrShaderSourceCache::View;
 
+// Whether a shader of this bytecode type can carry the source it was compiled
+// from in a form that is read here.
+bool MayCarrySource(rtsr::RTSR_BYTECODE_TYPE type) {
+  return type == rtsr::RTSR_BYTECODE_TYPE_DXIL || type == rtsr::RTSR_BYTECODE_TYPE_SPIRV;
+}
+
 // The views a shader of this bytecode type can be shown in, its default first.
-std::span<const SourceView> SourceViewsFor(rtsr::RTSR_BYTECODE_TYPE type) {
+// A shader that carries its source has that as a view of its own, before the
+// reconstructed source it stands in for.
+std::span<const SourceView> SourceViewsFor(rtsr::RTSR_BYTECODE_TYPE type, bool original) {
+  static constexpr SourceView WITH_ORIGINAL[] = {SourceView::Disassembly, SourceView::Original,
+                                                 SourceView::Reconstructed, SourceView::Hex};
   static constexpr SourceView RECONSTRUCTABLE[] = {SourceView::Disassembly,
                                                    SourceView::Reconstructed, SourceView::Hex};
   static constexpr SourceView DISASSEMBLY_ONLY[] = {SourceView::Disassembly, SourceView::Hex};
@@ -73,6 +83,9 @@ std::span<const SourceView> SourceViewsFor(rtsr::RTSR_BYTECODE_TYPE type) {
   switch (type) {
   case rtsr::RTSR_BYTECODE_TYPE_DXIL:
   case rtsr::RTSR_BYTECODE_TYPE_SPIRV:
+    if (original) {
+      return WITH_ORIGINAL;
+    }
     return RECONSTRUCTABLE;
   case rtsr::RTSR_BYTECODE_TYPE_DXBC:
     return DISASSEMBLY_ONLY;
@@ -81,7 +94,10 @@ std::span<const SourceView> SourceViewsFor(rtsr::RTSR_BYTECODE_TYPE type) {
   }
 }
 
-const char* SourceViewText(rtsr::RTSR_BYTECODE_TYPE type, SourceView view) {
+// original is the kind of the shader's original source, which names that view.
+const char* SourceViewText(rtsr::RTSR_BYTECODE_TYPE type,
+                           SourceView view,
+                           rtsr::SourceKind original) {
   switch (view) {
   case SourceView::Disassembly:
     return type == rtsr::RTSR_BYTECODE_TYPE_SPIRV  ? LB::SOURCE_VIEW_SPIRV
@@ -91,6 +107,10 @@ const char* SourceViewText(rtsr::RTSR_BYTECODE_TYPE type, SourceView view) {
     return type == rtsr::RTSR_BYTECODE_TYPE_SPIRV ? LB::SOURCE_VIEW_GLSL : LB::SOURCE_VIEW_HLSL;
   case SourceView::Hex:
     return LB::SOURCE_VIEW_HEX;
+  case SourceView::Original:
+    return original == rtsr::SourceKind::Hlsl   ? LB::SOURCE_VIEW_HLSL_ORIGINAL
+           : original == rtsr::SourceKind::Glsl ? LB::SOURCE_VIEW_GLSL_ORIGINAL
+                                                : LB::SOURCE_VIEW_ORIGINAL;
   }
   return LB::UNKNOWN;
 }
@@ -111,7 +131,14 @@ const char* SourceFilter(rtsr::SourceKind kind, rtsr::RTSR_BYTECODE_TYPE type) {
 
 // The view that shows a text form of a shader.
 SourceView ViewOf(ShaderForm form) {
-  return form == ShaderForm::Source ? SourceView::Reconstructed : SourceView::Disassembly;
+  switch (form) {
+  case ShaderForm::Source:
+    return SourceView::Reconstructed;
+  case ShaderForm::Original:
+    return SourceView::Original;
+  default:
+    return SourceView::Disassembly;
+  }
 }
 
 } // namespace
@@ -299,6 +326,7 @@ void RtsrShaderPanel::ClearSession() {
   // A checked folder stays, for the next run. What was applied from it went
   // with this one.
   m_ImportedTexts.clear();
+  m_OriginalPicked.reset();
   ++m_Run;
   m_Import.ApplySummary.clear();
   m_Import.Report = m_Import.CheckReport;
@@ -767,6 +795,12 @@ void RtsrShaderPanel::RenderExportProgress() {
                   result->Failed);
     m_ExportSummary += " ";
     m_ExportSummary += counts;
+    if (result->Originals + result->OriginalFailures != 0) {
+      std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_ORIGINALS, result->Originals,
+                    result->OriginalFailures);
+      m_ExportSummary += " ";
+      m_ExportSummary += counts;
+    }
     if (result->Disassemblies + result->DisassemblyFailures != 0) {
       std::snprintf(counts, sizeof(counts), LB::EXPORT_SUMMARY_DISASSEMBLY, result->Disassemblies,
                     result->DisassemblyFailures);
@@ -1052,6 +1086,12 @@ void RtsrShaderPanel::TakeImportResults() {
       }
     }
     m_ImportedTexts[key] = ImportedText{std::move(stage.Text), notice, true};
+    // The original source was picked on the stage before this text came, so
+    // the pick does not hold against it.
+    if (m_OriginalPicked.has_value() && m_OriginalPicked->Pipeline == key.Pipeline &&
+        m_OriginalPicked->Stage == key.Stage) {
+      m_OriginalPicked.reset();
+    }
   }
 }
 
@@ -1330,12 +1370,47 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
               ShaderModelText(shader.D3DShaderVersion).c_str(), LB::COLUMN_BYTES,
               shader.BytecodeSize);
 
-  const auto views = SourceViewsFor(shader.BytecodeType);
-  SourceView view = views.front();
+  // The source the shader was compiled from is asked for first: whether the
+  // shader carries it decides which views there are.
+  using SourceState = RtsrShaderSourceCache::State;
+  RtsrShaderSourceCache::Entry original{SourceState::Absent, nullptr};
+  if (MayCarrySource(shader.BytecodeType)) {
+    original =
+        m_SourceCache.Request(shader.BytecodeHash, shader.EntrypointName, SourceView::Original);
+  }
+  const bool originalReady = original.State == SourceState::Ready;
+  // A source that is there and could not be read is a view as well, which says
+  // why.
+  const bool originalListed = originalReady || original.State == SourceState::Failed;
+  const rtsr::SourceKind originalKind =
+      originalListed ? original.Source->Kind : rtsr::SourceKind::Text;
+
+  const auto views = SourceViewsFor(shader.BytecodeType, originalListed);
+  SourceView chosen = views.front();
   const auto chosenView = m_SourceViews.find(shader.BytecodeType);
-  if (chosenView != m_SourceViews.end() &&
-      std::find(views.begin(), views.end(), chosenView->second) != views.end()) {
-    view = chosenView->second;
+  if (chosenView != m_SourceViews.end()) {
+    chosen = chosenView->second;
+  }
+  // The original source stands in for the reconstructed one while it is
+  // preferred, and the reconstructed one for it on a shader without it. A
+  // stage whose reconstruction has a draft, or text of an import that waits
+  // to become one, shows the reconstruction instead: that text is what was
+  // edited there, and it can be what the stage runs. Only picking the
+  // original source on that very stage shows it there.
+  const ShaderDraftKey reconstruction{*m_Selected, shader.Stage, SourceView::Reconstructed};
+  const ShaderDraftKey originalKey{*m_Selected, shader.Stage, SourceView::Original};
+  const bool keepsReconstruction =
+      (m_Drafts.contains(reconstruction) || m_ImportedTexts.contains(reconstruction)) &&
+      m_OriginalPicked != originalKey;
+  SourceView view = chosen;
+  if (chosen == SourceView::Reconstructed && m_PreferOriginal && originalReady &&
+      !keepsReconstruction) {
+    view = SourceView::Original;
+  } else if (chosen == SourceView::Original && (!originalListed || keepsReconstruction)) {
+    view = SourceView::Reconstructed;
+  }
+  if (std::find(views.begin(), views.end(), view) == views.end()) {
+    view = views.front();
   }
 
   // A view is marked while its own draft differs from the text it started
@@ -1348,8 +1423,8 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
   };
   // The ### ids keep each item's ImGui id stable while the edited marker comes
   // and goes.
-  const auto viewText = [&shader](SourceView item, bool marked) {
-    std::string text = SourceViewText(shader.BytecodeType, item);
+  const auto viewText = [&shader, originalKind](SourceView item, bool marked) {
+    std::string text = SourceViewText(shader.BytecodeType, item, originalKind);
     if (marked) {
       text += LB::SOURCE_VIEW_EDITED;
     }
@@ -1370,6 +1445,18 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
           viewText(item, edited(item)) + "###" + std::to_string(static_cast<int>(item));
       if (ImGui::Selectable(label.c_str(), item == view)) {
         m_SourceViews[shader.BytecodeType] = item;
+        // Which of the two sources is picked on a shader that has both is what
+        // the next such shader shows.
+        if (item == SourceView::Original) {
+          m_PreferOriginal = true;
+          m_OriginalPicked = originalKey;
+        } else {
+          m_OriginalPicked.reset();
+          if (item == SourceView::Reconstructed && originalReady) {
+            m_PreferOriginal = false;
+          }
+        }
+        chosen = item;
         view = item;
       }
     }
@@ -1377,19 +1464,36 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
   }
   gits::ImGuiHelper::AddTooltip(LB::SOURCE_VIEW_HINT);
 
+  // The other views of a shader that carries its source say so.
+  const auto originalNotice = [&view, originalReady] {
+    if (originalReady && view != SourceView::Original) {
+      ImGui::TextWrapped("%s", LB::SOURCE_ORIGINAL_AVAILABLE);
+    }
+  };
+
+  // Until it is known whether the shader carries its source, no reconstruction
+  // is started that the original source may be about to stand in for.
+  const bool awaitsOriginal = original.State == SourceState::Pending &&
+                              view == SourceView::Reconstructed && !keepsReconstruction &&
+                              (chosen == SourceView::Original || m_PreferOriginal);
+
   const ShaderDraftKey key{*m_Selected, shader.Stage, view};
-  const auto entry = m_SourceCache.Request(shader.BytecodeHash, shader.EntrypointName, view);
-  if (entry.State == RtsrShaderSourceCache::State::Pending) {
+  const auto entry = awaitsOriginal || view == SourceView::Original
+                         ? original
+                         : m_SourceCache.Request(shader.BytecodeHash, shader.EntrypointName, view);
+  if (entry.State == SourceState::Pending) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGuiHelper::Colors::CRITICAL);
     ImGui::TextUnformatted(LB::SOURCE_PENDING);
     ImGui::PopStyleColor();
+    originalNotice();
     return;
   }
-  if (entry.State == RtsrShaderSourceCache::State::Failed) {
+  if (entry.State == SourceState::Failed) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGuiHelper::Colors::FAILURE);
     ImGui::TextUnformatted(LB::SOURCE_FAILED);
     ImGui::TextWrapped("%s", entry.Source->Diagnostic.c_str());
     ImGui::PopStyleColor();
+    originalNotice();
     return;
   }
 
@@ -1419,6 +1523,7 @@ void RtsrShaderPanel::RenderShader(const rtsr::PipelineRecord& pipeline,
   if (!entry.Source->Diagnostic.empty()) {
     ImGui::TextWrapped("%s", entry.Source->Diagnostic.c_str());
   }
+  originalNotice();
 
   // The draft of the stage's other view may have been applied from there, and
   // its result changes what the one on screen can do.

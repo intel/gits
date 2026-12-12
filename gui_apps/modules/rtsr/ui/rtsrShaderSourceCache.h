@@ -31,19 +31,26 @@ public:
   enum class State {
     Pending,
     Ready,
-    Failed
+    Failed,
+    // The shader has no text of the view. Only the original source can be
+    // absent: the other views are made from the bytecode, which is always
+    // there.
+    Absent
   };
 
-  // How a shader is shown: its bytecode as disassembly or as raw bytes, or the
-  // source reconstructed from it.
+  // How a shader is shown: its bytecode as disassembly or as raw bytes, the
+  // source reconstructed from it, or the source it was compiled from, which
+  // only a shader that carries it has.
   enum class View {
     Disassembly,
     Reconstructed,
-    Hex
+    Hex,
+    Original
   };
 
   struct Entry {
     RtsrShaderSourceCache::State State{State::Pending};
+    // Null while pending and when absent.
     std::shared_ptr<const rtsr::ShaderSource> Source;
   };
 

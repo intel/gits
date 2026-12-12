@@ -72,14 +72,34 @@ struct RtsrLabels {
   static constexpr const char* SOURCE_VIEW_HINT =
       "Disassembly and raw bytes show the bytecode as the application passed it.\n"
       "Reconstructed source is decompiled from it.\n"
-      "The source and the disassembly of DXIL and SPIR-V can be edited. Each keeps its own\n"
-      "edits, and the one applied last is what the pipeline runs.";
+      "Original source is what the shader was compiled from. It is listed for a shader that\n"
+      "carries it as debug information, and cannot be edited. It is shown in place of the\n"
+      "reconstructed source until that is edited.\n"
+      "The reconstructed source and the disassembly of DXIL and SPIR-V can be edited. Each\n"
+      "keeps its own edits, and the one applied last is what the pipeline runs.";
   static constexpr const char* SOURCE_VIEW_DXIL = "DXIL (disassembly)";
   static constexpr const char* SOURCE_VIEW_SPIRV = "SPIR-V (disassembly)";
   static constexpr const char* SOURCE_VIEW_DXBC = "DXBC (disassembly)";
   static constexpr const char* SOURCE_VIEW_HLSL = "HLSL (reconstructed)";
   static constexpr const char* SOURCE_VIEW_GLSL = "GLSL (reconstructed)";
   static constexpr const char* SOURCE_VIEW_HEX = "Raw bytes (hex)";
+  // The original source by its language; the last one is for a language the
+  // editor does not highlight.
+  static constexpr const char* SOURCE_VIEW_HLSL_ORIGINAL = "HLSL (original)";
+  static constexpr const char* SOURCE_VIEW_GLSL_ORIGINAL = "GLSL (original)";
+  static constexpr const char* SOURCE_VIEW_ORIGINAL = "Source (original)";
+  // Shown in the other views of a shader that carries its source.
+  static constexpr const char* SOURCE_ORIGINAL_AVAILABLE =
+      "This shader carries the source it was compiled from: see its original view.";
+  // What the original view says of its text. The first is followed by the name
+  // of the file, the second takes the number of files, the third is followed
+  // by what the shader records of its compilation, and the last takes the
+  // number of records that are left out.
+  static constexpr const char* SOURCE_ORIGINAL_FILE = "File:";
+  static constexpr const char* SOURCE_ORIGINAL_FILES =
+      "Files: %zu, each after a comment line that names it.";
+  static constexpr const char* SOURCE_ORIGINAL_OPTIONS = "Compiled with:";
+  static constexpr const char* SOURCE_ORIGINAL_OPTIONS_MORE = "... and %zu more";
   static constexpr const char* SOURCE_VIEW_EDITED = " (edited)";
   static constexpr const char* SOURCE_EDITABLE = "Editable";
   static constexpr const char* SOURCE_READ_ONLY = "Read-only";
@@ -226,7 +246,8 @@ struct RtsrLabels {
   static constexpr const char* EXPORT_FOLDER_HINT = "Pick the folder to export into";
   static constexpr const char* EXPORT_SOURCES = "Also reconstruct source (HLSL, GLSL)";
   static constexpr const char* EXPORT_SOURCES_HINT =
-      "The bytecode of every shader is always written. Tick to also decompile each shader to\n"
+      "The bytecode of every shader is always written, and so is the source a shader was\n"
+      "compiled from, for a shader that carries it. Tick to also decompile each shader to\n"
       "HLSL or GLSL. Decompiling is the slow part of an export, and DXBC cannot be decompiled.";
   static constexpr const char* EXPORT_DISASSEMBLY = "Also write disassembly";
   static constexpr const char* EXPORT_DISASSEMBLY_HINT =
@@ -249,6 +270,8 @@ struct RtsrLabels {
   static constexpr const char* CANCEL = ICON_MDI_CLOSE " Cancel";
   static constexpr const char* EXPORT_PROGRESS = "Exporting %zu of %zu files";
   static constexpr const char* EXPORT_SUMMARY = "%zu pipelines: %zu shaders exported, %zu failed.";
+  static constexpr const char* EXPORT_SUMMARY_ORIGINALS =
+      "%zu original sources written, %zu failed.";
   static constexpr const char* EXPORT_SUMMARY_DISASSEMBLY = "%zu disassembled, %zu failed.";
   static constexpr const char* EXPORT_SUMMARY_SOURCES = "%zu sources reconstructed, %zu failed.";
   static constexpr const char* EXPORT_SUCCEEDED = "Export finished.";

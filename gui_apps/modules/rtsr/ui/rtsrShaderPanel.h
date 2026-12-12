@@ -38,8 +38,9 @@ namespace gits::gui {
 // the shaders and serialized state of the selected one. A shader is shown as the
 // disassembly of its bytecode unless another view is chosen. Reconstructed
 // source and the disassembly of DXIL and SPIR-V are editable while their client
-// session is live. The shaders of a run are exported to a folder from here,
-// and the ones edited in such a folder are imported into a live run.
+// session is live. A shader that carries the source it was compiled from shows
+// that as well, for reading. The shaders of a run are exported to a folder from
+// here, and the ones edited in such a folder are imported into a live run.
 class RtsrShaderPanel {
 public:
   explicit RtsrShaderPanel(RtsrModule& module);
@@ -304,6 +305,17 @@ private:
   // A type without an entry shows its default view. Kept for the life of the
   // panel, so a new run starts from the previous choices.
   std::map<rtsr::RTSR_BYTECODE_TYPE, RtsrShaderSourceCache::View> m_SourceViews;
+  // Whether a shader that carries the source it was compiled from shows that
+  // where the reconstructed source is the chosen view. It does until the
+  // reconstruction is picked for such a shader, and again once the original
+  // source is picked. A stage whose reconstruction has a draft, or text of an
+  // import that waits to become one, shows the reconstruction either way. Kept
+  // like the views.
+  bool m_PreferOriginal{true};
+  // The stage on which the original source was last picked, until another
+  // view is picked. The original source is shown there even over such a
+  // reconstruction; the stages that only inherit the choice show theirs.
+  std::optional<ShaderDraftKey> m_OriginalPicked;
 
   // Set while the source file dialog is open.
   std::optional<ShaderFileTarget> m_FileTarget;
