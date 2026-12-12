@@ -35,7 +35,7 @@ void StudioApp::CreateUI() {
 
   context.ResetBasePaths();
 
-  mainWindow = std::make_shared<MainWindow>();
+  mainWindow = std::make_shared<MainWindow>(m_LogPanel);
   context.TheMainWindow = mainWindow;
 
   auto& playHead = context.PlayHeadState;

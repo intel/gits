@@ -278,7 +278,7 @@ void CapturePanel::CaptureStream() {
   const auto status = context.SetStatusMessage("Capturing stream...");
   const auto preparationFailed = [&] {
     context.AppendStatusMessage(status, "setup failed. See the application log.");
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);
   };
 
   context.SetGITSLogText("");

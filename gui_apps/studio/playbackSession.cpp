@@ -109,17 +109,9 @@ void PlaybackSession::Launch() {
              : !m_Supported  ? Labels::Status::UNSUPPORTED_STREAM
                              : Labels::Status::NON_INTERACTIVE_MODE;
   try {
-    gui_actions::PlaybackStreamAsync(
-        m_Stream, *m_Configuration,
-        [output = m_Output](bool success) { output->Result = success ? 1 : 2; },
-        [output = m_Output](const std::string& text) {
-          std::lock_guard<std::mutex> lock(output->Mutex);
-          output->Log += text;
-          constexpr size_t maxBufferedLog = 1024 * 1024;
-          if (output->Log.size() > maxBufferedLog) {
-            output->Log.erase(0, output->Log.size() - maxBufferedLog);
-          }
-        });
+    gui_actions::PlaybackStreamAsync(m_Stream, *m_Configuration, [output = m_Output](bool success) {
+      output->Result = success ? 1 : 2;
+    });
   } catch (const std::exception& error) {
     m_Status = std::string(Labels::Status::PLAYER_FAILED_PREFIX) + error.what();
     m_Output->Result = 2;
@@ -127,16 +119,6 @@ void PlaybackSession::Launch() {
 }
 
 void PlaybackSession::Update() {
-  if (m_Output) {
-    std::string log;
-    {
-      std::lock_guard<std::mutex> lock(m_Output->Mutex);
-      log.swap(m_Output->Log);
-    }
-    if (!log.empty()) {
-      BaseContext::GetBaseInstance().AddGITSLogText(log);
-    }
-  }
   if (m_Connection) {
     m_Frame = m_Connection->Control.GetLastFrame();
   }

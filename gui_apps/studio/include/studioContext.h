@@ -52,8 +52,6 @@ public:
 
   BaseConfig* GetBaseConfiguration() override;
 
-  void UpdatePalette();
-
   std::shared_ptr<MainWindow> TheMainWindow;
 
   void ToogleLiveStreamMode();

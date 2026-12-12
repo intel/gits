@@ -24,7 +24,6 @@ enum class SideBarItem {
   API_TRACE,
   LABEL_LOG,
   LOG,
-  APP_LOG,
   COUNT
 };
 

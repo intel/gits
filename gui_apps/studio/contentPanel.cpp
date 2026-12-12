@@ -29,8 +29,7 @@ static const auto& SIDE_BAR() {
       {SideBarItem::METADATA, {"Metadata", "Show the stream metadata"}},
       {SideBarItem::API_TRACE, {"API Trace", "Show api trace"}},
       {SideBarItem::LABEL_LOG, {.label = "Log", .tooltip = "Show logs", .type = ItemType::Label}},
-      {SideBarItem::LOG, {"GITS Log", "Show the GITS log"}},
-      {SideBarItem::APP_LOG, {"Studio Log", "Show studio log"}}};
+      {SideBarItem::LOG, {"Messages", "Show log messages"}}};
   return items;
 }
 static const auto& SIDE_BAR_VEC() {
@@ -41,8 +40,8 @@ static const auto& SIDE_BAR_VEC() {
 } // namespace
 
 namespace gits::gui {
-ContentPanel::ContentPanel()
-    : m_BtnsSideBar(SIDE_BAR(), false, true, true), m_MetaDataPanel(), m_TracePanel() {
+ContentPanel::ContentPanel(BasePanel& logPanel)
+    : m_BtnsSideBar(SIDE_BAR(), false, true, true), m_LogPanel(logPanel) {
   auto& registry = ModuleRegistry::GetInstance();
   registry.CreateModules();
 
@@ -112,12 +111,7 @@ void ContentPanel::Render() {
         break;
       case SideBarItem::LOG:
         ImGui::BeginChild("gitsLogArea", ImVec2(area.x, area.y), true);
-        context.RenderGITSLogEditor();
-        ImGui::EndChild();
-        break;
-      case SideBarItem::APP_LOG:
-        ImGui::BeginChild("LauncherLogArea", ImVec2(area.x, area.y), true);
-        context.RenderLogEditor();
+        m_LogPanel.Render();
         ImGui::EndChild();
         break;
       default:
@@ -159,9 +153,6 @@ void ContentPanel::ShowSidebarPanel(SideBarItem panel) {
   case SideBarItem::LOG:
     canNavigate = true;
     break;
-  case SideBarItem::APP_LOG:
-    canNavigate = true;
-    break;
   case SideBarItem::LABEL_STREAM:
   case SideBarItem::LABEL_LOG:
   case SideBarItem::COUNT:
@@ -186,12 +177,11 @@ void ContentPanel::StudioEventCallback(const Event& e) {
     m_BtnsSideBar.SetVisible(SideBarItem::LABEL_STREAM, isStreamMode);
     m_BtnsSideBar.SetVisible(SideBarItem::METADATA, isStreamMode);
     m_BtnsSideBar.SetVisible(SideBarItem::API_TRACE, isStreamMode);
-    m_BtnsSideBar.SetVisible(SideBarItem::LOG, isStreamMode);
 
     if (!isStreamMode) {
       if (m_BtnsSideBar.HasSelection()) {
         if (!m_BtnsSideBar.IsVisible(m_BtnsSideBar.Selected())) {
-          m_BtnsSideBar.SelectEntry(SideBarItem::APP_LOG);
+          m_BtnsSideBar.SelectEntry(SideBarItem::LOG);
         }
       }
     }
@@ -203,11 +193,9 @@ void ContentPanel::AppEventCallback(const Event& e) {
   const AppEvent& appEvent = static_cast<const AppEvent&>(e);
   bool deselectModules = false;
 
-  if (appEvent.EventType == AppEvent::Type::ShowGITSLog) {
+  if (appEvent.EventType == AppEvent::Type::ShowGITSLog ||
+      appEvent.EventType == AppEvent::Type::ShowAppLog) {
     m_BtnsSideBar.SelectEntry(SideBarItem::LOG);
-    deselectModules = true;
-  } else if (appEvent.EventType == AppEvent::Type::ShowAppLog) {
-    m_BtnsSideBar.SelectEntry(SideBarItem::APP_LOG);
     deselectModules = true;
   }
 

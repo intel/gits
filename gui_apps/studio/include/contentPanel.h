@@ -20,7 +20,7 @@ namespace gits::gui {
 
 class ContentPanel : public BasePanel {
 public:
-  ContentPanel();
+  explicit ContentPanel(BasePanel& logPanel);
   ~ContentPanel();
   void Render() override;
 
@@ -28,6 +28,7 @@ public:
 
 private:
   ImGuiHelper::TabGroup<SideBarItem> m_BtnsSideBar;
+  BasePanel& m_LogPanel;
   MetaDataPanel m_MetaDataPanel;
   TracePanel m_TracePanel;
 

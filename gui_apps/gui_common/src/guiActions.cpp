@@ -333,7 +333,9 @@ std::optional<PathEvent> FileDialogs() {
     DetectBasePaths();
     context.SendAllPathsSetEvents();
   } else if (key.Path == Path::GITS_LOG) {
-    EventBus::GetInstance().publish(PathEvent(key.Path, key.GitsAction, path));
+    if (!context.SaveLogToFile(path)) {
+      LOG_ERROR << "Could not export log to " << path;
+    }
   } else if (key.Path == Path::CONFIG_EXPORT) {
     EventBus::GetInstance().publish(PathEvent(key.Path, key.GitsAction, path));
   } else {

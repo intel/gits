@@ -20,7 +20,7 @@
 #include <algorithm>
 
 namespace gits::gui {
-MainWindow::MainWindow() : m_StreamPanel(), m_LiveWorkloadPanel(), m_ContentPanel() {
+MainWindow::MainWindow(BasePanel& logPanel) : m_ContentPanel(logPanel) {
   EventBus::GetInstance().subscribe<PathEvent>(
       std::bind(&MainWindow::PathCallback, this, std::placeholders::_1));
 }
@@ -156,7 +156,6 @@ void MainWindow::RenderMainMenu() {
         if (ImGui::MenuItem(MnuLbl::SWITCH_THEME)) {
           configuration->Theme.CycleTheme();
           configuration->Theme.ApplyTheme();
-          context.UpdatePalette();
           EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ThemeChanged);
         }
       }

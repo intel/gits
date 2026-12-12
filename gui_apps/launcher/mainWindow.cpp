@@ -215,8 +215,8 @@ void RenderPlaceholder() {
 } // namespace
 
 namespace gits::gui {
-MainWindow::MainWindow() {
-  contentPanel = std::make_unique<ContentPanel>();
+MainWindow::MainWindow(BasePanel& logPanel) {
+  contentPanel = std::make_unique<ContentPanel>(logPanel);
   playbackPanel = std::make_unique<PlaybackPanel>();
   capturePanel = std::make_unique<CapturePanel>();
   tabsToolBar = std::make_unique<ImGuiHelper::TabGroup<GitsAction>>(Labels::MODE_BUTTONS());
@@ -396,7 +396,6 @@ void MainWindow::HelpMenu() {
       if (ImGui::MenuItem(MnuLbl::SWITCH_THEME)) {
         configuration->Theme.CycleTheme();
         configuration->Theme.ApplyTheme();
-        context.UpdatePalette();
         EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ThemeChanged);
       }
     }
@@ -843,8 +842,6 @@ void MainWindow::PathCallback(const Event& e) {
                                                 : "Failed to read stream metadata.");
       EventBus::GetInstance().publish(ContextEvent::Type::MetadataLoaded, eventMode);
     }
-  } else if (pathEvent.EventType == PathEvent::Type::GITS_LOG) {
-    context.SaveGITSLogToFile(pathEvent.CustomPath.value());
   } else if (pathEvent.EventType == PathEvent::Type::CONFIG_EXPORT) {
     auto& configStr = context.ConfigurationForAction(eventMode).ModifiedGitsConfigurationStr;
     auto& filePath = pathEvent.CustomPath.value();

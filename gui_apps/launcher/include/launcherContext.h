@@ -59,7 +59,6 @@ public:
     STATS,
     LABEL_LOG,
     LOG,
-    APP_LOG,
     COUNT
   };
 

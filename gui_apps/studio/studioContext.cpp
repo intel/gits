@@ -41,7 +41,7 @@
 
 namespace gits::gui {
 
-StudioContext::StudioContext() {
+StudioContext::StudioContext() : BaseContext("Studio") {
   StudioConfiguration = nullptr;
   m_LiveMode = false;
 

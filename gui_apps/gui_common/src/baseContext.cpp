@@ -55,6 +55,52 @@
 #include <yaml-cpp/node/node.h>
 
 namespace {
+thread_local const std::string* g_ModuleSource = nullptr;
+
+class ModuleAppender final : public plog::IAppender {
+public:
+  explicit ModuleAppender(std::string source) : m_Source(std::move(source)) {}
+  void write(const plog::Record& record) override {
+    struct SourceScope {
+      const std::string* Previous;
+      ~SourceScope() {
+        g_ModuleSource = Previous;
+      }
+    } scope{std::exchange(g_ModuleSource, &m_Source)};
+    plog::get()->write(record);
+  }
+
+private:
+  std::string m_Source;
+};
+
+class UiAppender final : public plog::IAppender {
+public:
+  UiAppender(gits::gui::UiLogQueue& queue, std::string source)
+      : m_Queue(queue), m_Source(std::move(source)) {}
+  void write(const plog::Record& record) override {
+#ifdef _WIN32
+    auto message = plog::util::toNarrow(record.getMessage(), CP_UTF8);
+#else
+    std::string message = record.getMessage();
+#endif
+    std::istringstream lines(std::move(message));
+    std::string line;
+    do {
+      std::getline(lines, line);
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      m_Queue.Append({record.getSeverity(), g_ModuleSource ? *g_ModuleSource : m_Source, line,
+                      gits::gui::UiLogTime(record.getTime())});
+    } while (lines.peek() != std::char_traits<char>::eof());
+  }
+
+private:
+  gits::gui::UiLogQueue& m_Queue;
+  std::string m_Source;
+};
+
 std::string CurrentStatusTimestamp() {
   const auto now = std::chrono::system_clock::now();
   const auto nowTime = std::chrono::system_clock::to_time_t(now);
@@ -136,7 +182,7 @@ static bool g_BaseConfigValidityFlag = false;
 static bool g_ModifiedConfigValidityFlag = false;
 } // namespace
 
-BaseContext::BaseContext()
+BaseContext::BaseContext(std::string appName)
     : CaptureGitsConfig(g_BaseConfigValidityFlag, g_ModifiedConfigValidityFlag),
       PlaybackGitsConfig(g_BaseConfigValidityFlag, g_ModifiedConfigValidityFlag),
       SubcaptureGitsConfig(g_BaseConfigValidityFlag, g_ModifiedConfigValidityFlag) {
@@ -146,84 +192,8 @@ BaseContext::BaseContext()
     throw std::logic_error("Attempted to create more than one BaseContext instance.");
   }
 
-  const auto logConfig =
-      TextEditorWidget::Config{.ShowToolbar = true,
-                               .ToolBarItems = {TextEditorWidget::TOOL_BAR_ITEMS::EXPORT,
-                                                TextEditorWidget::TOOL_BAR_ITEMS::SEND_BY_EMAIL}};
-
-  GITSLogEditor = std::make_unique<TextEditorWidget>("GITSLogEditor");
-  GITSLogEditor->SetConfig(logConfig);
-  GITSLogEditor->GetEditor().SetReadOnly(true);
-  GITSLogEditor->GetEditor().SetShowWhitespaces(false);
-  GITSLogEditor->GetEditor().SetTabSize(4);
-  const auto gitsLogOnExportCallback = [](std::filesystem::path logPath) {
-    auto& baseContext = BaseContext::GetBaseInstance();
-    switch (baseContext.SelectedAction) {
-    case GitsAction::CAPTURE:
-      logPath = baseContext.GetPathSafe(Path::OUTPUT_STREAM, GitsAction::CAPTURE);
-      break;
-    case GitsAction::PLAYBACK:
-      logPath = baseContext.GetPathSafe(Path::INPUT_STREAM, GitsAction::PLAYBACK);
-      break;
-    case GitsAction::SUBCAPTURE:
-      logPath = baseContext.GetPathSafe(Path::INPUT_STREAM, GitsAction::SUBCAPTURE);
-      break;
-    }
-    if (!logPath.empty()) {
-      logPath = logPath.parent_path();
-      auto timestamp = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-      std::stringstream ss;
-      ss << "gits_log_" << std::put_time(std::localtime(&timestamp), "%Y-%m-%d_%H-%M-%S") << ".txt";
-      logPath /= ss.str();
-    }
-    gui_actions::ShowFileDialog(
-        FileDialogKey{.Path = Path::GITS_LOG, .GitsAction = baseContext.SelectedAction}, logPath);
-  };
-  GITSLogEditor->SetExportCallback(gitsLogOnExportCallback);
-  GITSLogEditor->SetSendByEmailCallback([](const std::string& logText) {
-    gui_actions::SendLogByEmail(
-        Labels::EMAIL_LOG_RECIPIENT, Labels::EMAIL_GITS_LOG_SUBJECT,
-        gui_actions::CreateEmailBodyWithLog(Labels::EMAIL_GITS_LOG_BODY_HEADER, logText));
-  });
-
-  LogEditor = std::make_unique<TextEditorWidget>("LogEditor");
-  LogEditor->SetConfig(logConfig);
-  LogEditor->GetEditor().SetReadOnly(true);
-  LogEditor->GetEditor().SetShowWhitespaces(false);
-  LogEditor->GetEditor().SetTabSize(4);
-  const auto launcherLogOnExportCallback = [](std::filesystem::path logPath) {
-    auto& baseContext = BaseContext::GetBaseInstance();
-    switch (baseContext.SelectedAction) {
-    case GitsAction::CAPTURE:
-      logPath = baseContext.GetPathSafe(Path::OUTPUT_STREAM, GitsAction::CAPTURE);
-      break;
-    case GitsAction::PLAYBACK:
-      logPath = baseContext.GetPathSafe(Path::INPUT_STREAM, GitsAction::PLAYBACK);
-      break;
-    case GitsAction::SUBCAPTURE:
-      logPath = baseContext.GetPathSafe(Path::INPUT_STREAM, GitsAction::SUBCAPTURE);
-      break;
-    }
-    if (!logPath.empty()) {
-      logPath = logPath.parent_path();
-      auto timestamp = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-      std::stringstream ss;
-      ss << "launcher_log_" << std::put_time(std::localtime(&timestamp), "%Y-%m-%d_%H-%M-%S")
-         << ".txt";
-      logPath /= ss.str();
-    }
-    gui_actions::ShowFileDialog(
-        FileDialogKey{.Path = Path::GITS_LOG, .GitsAction = baseContext.SelectedAction}, logPath);
-  };
-  LogEditor->SetExportCallback(launcherLogOnExportCallback);
-  LogEditor->SetSendByEmailCallback([](const std::string& logText) {
-    gui_actions::SendLogByEmail(
-        Labels::EMAIL_LOG_RECIPIENT, Labels::EMAIL_LAUNCHER_LOG_SUBJECT,
-        gui_actions::CreateEmailBodyWithLog(Labels::EMAIL_LAUNCHER_LOG_BODY_HEADER, logText));
-  });
-
-  LogAppender = std::make_unique<TextEditorAppender>(LogEditor.get());
-  plog::get()->addAppender(LogAppender.get());
+  m_LogAppenders.push_back(std::make_shared<UiAppender>(m_LogQueue, std::move(appName)));
+  plog::get()->addAppender(m_LogAppenders.back().get());
 }
 
 BaseConfig* BaseContext::GetBaseConfiguration() {
@@ -523,45 +493,43 @@ Api BaseContext::GetStreamAPI() {
 }
 
 void BaseContext::SetGITSLogText(std::string text) {
-  GITSLogEditor->SetText(text);
+  std::lock_guard lock(m_RunLogMutex);
+  m_RunLog = std::move(text);
 }
 
 std::string BaseContext::GetGITSLogText() const {
-  return GITSLogEditor->GetText();
-}
-
-bool BaseContext::HasGITSLogToRender() const {
-  return GITSLogEditor->HasTextToRender();
+  std::lock_guard lock(m_RunLogMutex);
+  return m_RunLog;
 }
 
 void BaseContext::AddGITSLogText(std::string msg) {
-  if (msg.empty()) {
-    return;
-  }
-  if (msg == "\n") {
-    return;
-  }
-
-  size_t offsetFront = msg.front() == '\n' ? 1 : 0;
-  size_t offsetBack = msg.back() == '\n' ? 1 : 0;
-  if (offsetFront + offsetBack == 0) {
-    GITSLogEditor->AppendText(msg, false);
-  } else {
-    GITSLogEditor->AppendText(msg.substr(offsetFront, msg.size() - offsetFront - offsetBack),
-                              false);
-  }
+  std::lock_guard lock(m_RunLogMutex);
+  m_RunLog += msg;
 }
 
-bool BaseContext::SaveGITSLogToFile(const std::filesystem::path& filePath) const {
-  return GITSLogEditor->SaveToFile(filePath);
+plog::IAppender* BaseContext::ModuleLogAppender(std::string source) {
+  m_LogAppenders.push_back(std::make_shared<ModuleAppender>(std::move(source)));
+  return m_LogAppenders.back().get();
 }
 
-void BaseContext::RenderGITSLogEditor() {
-  GITSLogEditor->Render();
+void BaseContext::AddExternalLogLine(const std::string& source, std::string line) {
+  m_LogQueue.Append(ExternalLogEntry(source, std::move(line)));
 }
 
-void BaseContext::RenderLogEditor() {
-  LogEditor->Render();
+bool BaseContext::SaveLogToFile(const std::filesystem::path& filePath) const {
+  std::ofstream output(filePath);
+  output << m_ExportText;
+  output.close();
+  return output.good();
+}
+
+std::vector<UiLogEntry> BaseContext::DrainLogEntries() {
+  return m_LogQueue.Drain();
+}
+
+void BaseContext::ExportLog(std::string text) {
+  m_ExportText = std::move(text);
+  gui_actions::ShowFileDialog({.Path = Path::GITS_LOG, .GitsAction = SelectedAction});
 }
 
 void BaseContext::UpdateConfigDelta(std::optional<GitsAction> gitsAction) {
@@ -601,15 +569,6 @@ void BaseContext::UpdateInMemoryConfig(std::optional<GitsAction> gitsAction) {
   UpdateConfigDelta(action);
   EventBus::GetInstance().publish<ContextEvent>(
       {ContextEvent::Type::InMemoryConfigurationChanged, action});
-}
-
-void BaseContext::UpdatePalette() {
-  if (LogEditor) {
-    LogEditor->UpdatePalette();
-  }
-  if (GITSLogEditor) {
-    GITSLogEditor->UpdatePalette();
-  }
 }
 
 void BaseContext::SendAllPathsSetEvents() {

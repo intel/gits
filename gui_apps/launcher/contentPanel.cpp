@@ -22,8 +22,7 @@ namespace gits::gui {
 
 typedef LauncherContext::SideBarItem SideBarItem;
 
-ContentPanel::ContentPanel()
-    : m_OptionsPanel(), m_YAMLPanel(), m_MetaDataPanel(), m_ResourceDumpPanel() {
+ContentPanel::ContentPanel(BasePanel& logPanel) : m_LogPanel(logPanel) {
 
   EventBus::GetInstance().subscribe<ActionEvent>(
       std::bind(&ContentPanel::CaptureActionCallback, this, std::placeholders::_1),
@@ -77,12 +76,7 @@ void ContentPanel::Render() {
         break;
       case SideBarItem::LOG:
         ImGui::BeginChild("gitsLogArea", ImVec2(area.x, area.y), true);
-        context.RenderGITSLogEditor();
-        ImGui::EndChild();
-        break;
-      case SideBarItem::APP_LOG:
-        ImGui::BeginChild("LauncherLogArea", ImVec2(area.x, area.y), true);
-        context.RenderLogEditor();
+        m_LogPanel.Render();
         ImGui::EndChild();
         break;
       case SideBarItem::STATS:
@@ -115,17 +109,11 @@ void ContentPanel::Render() {
 }
 
 void ContentPanel::RenderSimple() {
-  auto& context = LauncherContext::GetInstance();
-
   m_OptionsPanel.RenderSimple();
-
-  if (!context.HasGITSLogToRender()) {
-    return;
-  }
 
   ImVec2 logAreaSize = ImGui::GetContentRegionAvail();
   ImGui::BeginChild("ExecutionLogSimple", logAreaSize, true);
-  context.RenderGITSLogEditor();
+  m_LogPanel.Render();
   ImGui::EndChild();
 }
 
@@ -156,18 +144,23 @@ void ContentPanel::CaptureActionCallback(const Event& e) {
     auto logPath = capture_actions::FindLatestRecorderLog(logDirectory);
 
     if (logPath.empty()) {
-      context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+      context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);
       return;
     }
 
     std::ifstream file(logPath);
     if (!file.is_open()) {
-      context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::APP_LOG);
+      context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);
       return;
     }
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     file.close();
     baseContext.AddGITSLogText(content);
+    std::istringstream lines(content);
+    const auto source = baseContext.GetPathSafe(Path::CAPTURE_TARGET).filename().string();
+    for (std::string line; std::getline(lines, line);) {
+      baseContext.AddExternalLogLine(source, std::move(line));
+    }
     context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);
 
     const auto& streamDirectory = capture_actions::GetStreamDirectoryFromLog(content);

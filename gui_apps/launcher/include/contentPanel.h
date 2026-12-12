@@ -20,9 +20,8 @@ namespace gits::gui {
 
 class ContentPanel : public BasePanel {
 public:
-  ContentPanel();
+  explicit ContentPanel(BasePanel& logPanel);
   ~ContentPanel() override;
-  using BasePanel::BasePanel; // boiler-plate constructors be gone!
 
   float WidthColumn1(bool resetSize = false);
   void Render() override;
@@ -35,6 +34,7 @@ private:
   void CaptureActionCallback(const Event& e);
 
   OptionsPanel m_OptionsPanel;
+  BasePanel& m_LogPanel;
   YAMLPanel m_YAMLPanel;
   MetaDataPanel m_MetaDataPanel;
   ResourceDumpPanel m_ResourceDumpPanel;

@@ -177,8 +177,7 @@ static const auto& SIDE_BAR() {
       {SideBarItem::RESOURCE_DUMP,
        {.label = "Resource Dump", .tooltip = "Show the resource dump config"}},
       {SideBarItem::LABEL_LOG, {.label = "Log", .tooltip = "Show logs", .type = ItemType::Label}},
-      {SideBarItem::LOG, {"GITS Log", "Show the GITS output"}},
-      {SideBarItem::APP_LOG, {"Launcher Log", "Show the launcher log"}},
+      {SideBarItem::LOG, {"Messages", "Show log messages"}},
   };
   return items;
 }

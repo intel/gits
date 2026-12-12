@@ -124,7 +124,7 @@ void LauncherContext::ChangeMode(GitsAction gitsAction) {
   EventBus::GetInstance().publish<AppEvent>(AppEvent::Type::ModeChanged);
 }
 
-LauncherContext::LauncherContext() : BtnsSideBar(nullptr) {
+LauncherContext::LauncherContext() : BaseContext("Launcher"), BtnsSideBar(nullptr) {
 #ifdef _WIN32
   IsAdminMode = IsElevated();
 #endif

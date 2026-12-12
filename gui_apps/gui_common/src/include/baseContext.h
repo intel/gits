@@ -34,6 +34,7 @@
 #include "metaDataActions.h"
 #include "imGuiHelper.h"
 #include "textEditorWidget.h"
+#include "uiLog.h"
 
 #include "baseConfig.h"
 #include "log.h"
@@ -41,7 +42,6 @@
 namespace gits::gui {
 
 typedef gits::ImGuiHelper::TextEditorWidget TextEditorWidget;
-typedef gits::ImGuiHelper::TextEditorAppender TextEditorAppender;
 
 class MainWindow;
 
@@ -103,9 +103,10 @@ public:
 
   void SetGITSLogText(std::string text);
   std::string GetGITSLogText() const;
-  bool HasGITSLogToRender() const;
   void AddGITSLogText(std::string msg);
-  bool SaveGITSLogToFile(const std::filesystem::path& filePath) const;
+  void AddExternalLogLine(const std::string& source, std::string line);
+  plog::IAppender* ModuleLogAppender(std::string source);
+  bool SaveLogToFile(const std::filesystem::path& filePath) const;
 
   using StatusId = std::uint64_t;
   StatusId SetStatusMessage(std::string message);
@@ -113,10 +114,9 @@ public:
   std::string GetStatusMessage() const;
   void ClearStatusMessage();
 
-  void RenderGITSLogEditor();
-  void RenderLogEditor();
+  std::vector<UiLogEntry> DrainLogEntries();
+  void ExportLog(std::string text);
 
-  void UpdatePalette();
   void SendAllPathsSetEvents();
 
   GitsActionConfiguration& ConfigurationForAction(std::optional<GitsAction> action = std::nullopt);
@@ -142,14 +142,16 @@ public:
   std::atomic<std::chrono::steady_clock::duration::rep> CaptureQuietPeriodStartTick = 0;
 
 protected:
-  BaseContext();
+  explicit BaseContext(std::string appName = "GITS");
 
 private:
   static BaseContext* Instance;
 
-  std::unique_ptr<gits::ImGuiHelper::TextEditorWidget> LogEditor;
-  std::unique_ptr<gits::ImGuiHelper::TextEditorWidget> GITSLogEditor;
-  std::unique_ptr<TextEditorAppender> LogAppender;
+  UiLogQueue m_LogQueue;
+  std::vector<std::shared_ptr<plog::IAppender>> m_LogAppenders;
+  std::string m_ExportText;
+  mutable std::mutex m_RunLogMutex;
+  std::string m_RunLog;
 
   void UpdateConfigDelta(std::optional<GitsAction> action = std::nullopt);
 

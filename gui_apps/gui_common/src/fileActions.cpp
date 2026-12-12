@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "fileActions.h"
+#include "baseContext.h"
 
 #include <iostream>
 #include <vector>
@@ -48,6 +49,35 @@ public:
 };
 
 namespace {
+class ProcessLogLines {
+public:
+  explicit ProcessLogLines(const fs::path& executable) : m_Source(executable.filename().string()) {}
+
+  void Append(std::string_view chunk) {
+    size_t end;
+    while ((end = chunk.find('\n')) != std::string_view::npos) {
+      m_Line.append(chunk.substr(0, end));
+      Emit();
+      chunk.remove_prefix(end + 1);
+    }
+    m_Line.append(chunk);
+  }
+
+  void Finish() {
+    if (!m_Line.empty()) {
+      Emit();
+    }
+  }
+
+private:
+  void Emit() {
+    gits::gui::BaseContext::GetBaseInstance().AddExternalLogLine(m_Source, std::move(m_Line));
+    m_Line.clear();
+  }
+  std::string m_Source;
+  std::string m_Line;
+};
+
 #ifdef _WIN32
 bool LaunchExecutableWindows(
     const fs::path& executablePath,
@@ -116,13 +146,18 @@ bool LaunchExecutableWindows(
   // Read output
   char buffer[4096];
   DWORD bytesRead = 0;
+  ProcessLogLines lines(executablePath);
   while (ReadFile(hStdOutRead, buffer, sizeof(buffer) - 1, &bytesRead, nullptr) && bytesRead > 0) {
     if (bytesRead >= sizeof(buffer)) {
       break;
     }
     const std::string msg(buffer, bytesRead);
-    ProcessOutputLogger::log(msg, onOutput);
+    lines.Append(msg);
+    if (onOutput) {
+      onOutput(msg);
+    }
   }
+  lines.Finish();
   bool success = true;
   if (waitForCompletion) {
     DWORD exitCode = 0;
@@ -143,7 +178,7 @@ bool LaunchExecutableUnix(const fs::path& executablePath,
                           std::function<void(const std::string&)> onOutput,
                           const std::unordered_map<std::string, std::string>& environmentOverrides,
                           std::function<void(uint32_t)> onStarted = nullptr) {
-  const bool captureOutput = static_cast<bool>(onOutput);
+  const bool captureOutput = waitForCompletion || static_cast<bool>(onOutput);
   std::string execPathStr = executablePath.string();
   std::vector<char*> args;
   args.push_back(const_cast<char*>(execPathStr.c_str()));
@@ -196,11 +231,15 @@ bool LaunchExecutableUnix(const fs::path& executablePath,
       close(pipefd[1]); // close write end
       char buffer[4096];
       ssize_t bytesRead;
+      ProcessLogLines lines(executablePath);
       while ((bytesRead = read(pipefd[0], buffer, sizeof(buffer) - 1)) > 0) {
-        buffer[bytesRead] = '\0';
-
-        ProcessOutputLogger::log(std::string(buffer), onOutput);
+        const std::string chunk(buffer, bytesRead);
+        lines.Append(chunk);
+        if (onOutput) {
+          onOutput(chunk);
+        }
       }
+      lines.Finish();
       close(pipefd[0]);
     }
 

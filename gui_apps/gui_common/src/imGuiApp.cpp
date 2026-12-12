@@ -51,7 +51,6 @@ bool ImGuiApp::Initialize(std::string appName, const wchar_t* windowTitle) {
   m_AppConfig->UIScale = 1.0f;
 
   auto& context = BaseContext::GetBaseInstance();
-  context.UpdatePalette();
   ImGuiHelper::UpdateUIScaling(m_AppConfig->UIScale);
   auto idx = m_AppConfig->Theme.CurrentThemeIdx;
   m_AppConfig->Theme.SetThemeByIdx(idx);

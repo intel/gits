@@ -14,6 +14,7 @@
 
 #include "baseEventBus.h"
 #include "baseConfig.h"
+#include "logPanel.h"
 #include "vkWindow.h"
 #include "windowEvents.h"
 
@@ -47,6 +48,7 @@ private: // this need to be overridden by derived class
   virtual void DestroyUI(){};
 
 protected:
+  LogPanel m_LogPanel;
   int m_argc;
   char** m_argv;
   bool m_ShouldQuit = false;

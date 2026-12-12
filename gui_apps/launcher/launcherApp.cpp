@@ -43,7 +43,7 @@ void LauncherApp::CreateUI() {
   context.BtnsSideBar = new ImGuiHelper::TabGroup<LauncherContext::SideBarItem>(Labels::SIDE_BAR(),
                                                                                 false, true, true);
 
-  context.TheMainWindow = std::make_shared<MainWindow>();
+  context.TheMainWindow = std::make_shared<MainWindow>(m_LogPanel);
   mainWindow = context.TheMainWindow;
 
   // Initialize panels and UI in the desired startup state

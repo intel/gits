@@ -92,7 +92,6 @@ ModuleContext StudioModuleContext() {
   context.ImGui = ImGui::GetCurrentContext();
   ImGui::GetAllocatorFunctions(&context.ImGuiAlloc, &context.ImGuiFree,
                                &context.ImGuiAllocUserData);
-  context.LogAppender = plog::get();
   context.LogLevel = StudioLogLevel();
   context.Events = &EventBus::GetInstance();
   context.Base = &BaseContext::GetBaseInstance();
@@ -162,7 +161,7 @@ void ModuleRegistry::LoadModules() {
       LOG_INFO << "ModuleRegistry: No Modules directory found";
       return;
     }
-    const auto context = StudioModuleContext();
+    auto context = StudioModuleContext();
     for (const auto& directory : std::filesystem::directory_iterator(root)) {
       const auto path = directory.path() / "module.dll";
       if (!std::filesystem::is_regular_file(path, status)) {
@@ -185,6 +184,7 @@ void ModuleRegistry::LoadModules() {
       }
       try {
         ModuleRegistration registration;
+        context.LogAppender = context.Base->ModuleLogAppender(directory.path().filename().string());
         entryPoint(&context, &registration);
         if (registration.Id == nullptr || *registration.Id == '\0') {
           LOG_ERROR << "ModuleRegistry: " << path << " has no module id";

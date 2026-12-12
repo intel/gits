@@ -21,7 +21,7 @@ namespace gits::gui {
 
 class MainWindow : BasePanel {
 public:
-  MainWindow();
+  explicit MainWindow(BasePanel& logPanel);
 
   ~MainWindow();
 

@@ -45,8 +45,6 @@ private:
   };
   struct Output {
     std::atomic<int> Result{0};
-    std::mutex Mutex;
-    std::string Log;
   };
 
   void Launch();

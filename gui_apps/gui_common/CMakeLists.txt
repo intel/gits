@@ -20,6 +20,7 @@ set(IMGUI_APP_CPP_FILES
   ${GUI_COMMON_SOURCE_DIR}/contextHelper.cpp
   ${GUI_COMMON_SOURCE_DIR}/configOptions.cpp
   ${GUI_COMMON_SOURCE_DIR}/imGuiApp.cpp
+  ${GUI_COMMON_SOURCE_DIR}/uiLog.cpp
   ${GUI_COMMON_SOURCE_DIR}/vkWindow.cpp
   ${GUI_COMMON_SOURCE_DIR}/vulkanLoader.cpp
   ${GUI_COMMON_SOURCE_DIR}/yamlUtils.cpp
@@ -36,6 +37,7 @@ set(IMGUI_APP_HEADER_FILES
   ${GUI_COMMON_HEADER_DIR}/contextHelper.h
   ${GUI_COMMON_HEADER_DIR}/configOptions.h
   ${GUI_COMMON_HEADER_DIR}/imGuiApp.h
+  ${GUI_COMMON_HEADER_DIR}/uiLog.h
   ${GUI_COMMON_HEADER_DIR}/vkWindow.h
   ${GUI_COMMON_HEADER_DIR}/vulkanFunctions.inl
   ${GUI_COMMON_HEADER_DIR}/vulkanLoader.h
@@ -48,11 +50,13 @@ source_group("ImGui App/Header Files" FILES ${IMGUI_APP_HEADER_FILES})
 set(SHARED_PANELS_CPP_FILES
   ${GUI_COMMON_SOURCE_DIR}/metaDataPanel.cpp
   ${GUI_COMMON_SOURCE_DIR}/statusBar.cpp
+  ${GUI_COMMON_SOURCE_DIR}/logPanel.cpp
 )
 
 set(SHARED_PANELS_HEADER_FILES
   ${GUI_COMMON_HEADER_DIR}/metaDataPanel.h
   ${GUI_COMMON_HEADER_DIR}/statusBar.h
+  ${GUI_COMMON_HEADER_DIR}/logPanel.h
 )
 source_group("Shadred Panels/Source Files" FILES ${SHARED_PANELS_CPP_FILES})
 source_group("Shadred Panels/Header Files" FILES ${SHARED_PANELS_HEADER_FILES})
