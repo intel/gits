@@ -11,12 +11,21 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
+#include <vector>
 
-// Tests which values of kernel arguments the player translates the addresses in, and when it
-// stops at a partition of a device into sub-devices, without an OpenCL driver. The addresses
-// are made up; nothing reads through them.
+// Tests which values of kernel arguments the player translates the addresses in, when it
+// stops at a partition of a device into sub-devices, and when the objects it replays end,
+// without an OpenCL driver. The addresses are made up; nothing reads through them.
 
 namespace gits::opencl {
+
+std::vector<GITSKey> g_Released;
+
+// The player forgets the memory of an object here; the test notes which objects ended.
+void ObjectReleased(GITSKey key) {
+  g_Released.push_back(key);
+}
 
 namespace {
 
@@ -106,6 +115,55 @@ void TestSubDevices() {
             SubDevicesMismatch(CL_SUCCESS, 4, CL_SUCCESS, std::nullopt).empty());
 }
 
+HandleArgument<cl_mem> Created(uintptr_t address, GITSKey key) {
+  HandleArgument<cl_mem> arg;
+  arg.Value = reinterpret_cast<cl_mem>(address);
+  arg.Key = key;
+  ReferenceCountService::Get().Create(key);
+  HandleMapService::Get().SetHandle(key, arg.Value);
+  return arg;
+}
+
+bool HasHandle(GITSKey key) {
+  try {
+    HandleMapService::Get().GetHandle<cl_mem>(key);
+    return true;
+  } catch (const std::runtime_error&) {
+    return false;
+  }
+}
+
+// An image made of a buffer, or of a sub-buffer, keeps what it is made of until its own last
+// reference is released, so later commands with the image still find the buffer.
+void TestImageKeepsItsBuffer() {
+  const auto buffer = Created(0x1000, 701);
+  const auto image = Created(0x2000, 702);
+  ImageDescArgument desc;
+  desc.MemObjectKey = buffer.Key;
+  HoldParent(image, desc);
+  ReleaseHandle(buffer);
+  Check("a buffer released before its image keeps its handle",
+        g_Released.empty() && HasHandle(701));
+  ReleaseHandle(image);
+  Check("the last release of the image ends both",
+        g_Released == std::vector<GITSKey>{702, 701} && !HasHandle(701) && !HasHandle(702));
+
+  g_Released.clear();
+  const auto chainBuffer = Created(0x3000, 703);
+  const auto chainSub = Created(0x4000, 704);
+  const auto chainImage = Created(0x5000, 705);
+  HoldParent(chainSub, chainBuffer);
+  desc.MemObjectKey = chainSub.Key;
+  HoldParent(chainImage, desc);
+  ReleaseHandle(chainBuffer);
+  ReleaseHandle(chainSub);
+  Check("an image of a sub-buffer keeps the sub-buffer and its buffer",
+        g_Released.empty() && HasHandle(703) && HasHandle(704));
+  ReleaseHandle(chainImage);
+  Check("the last release of the image ends all three",
+        g_Released == std::vector<GITSKey>{705, 704, 703} && !HasHandle(703) && !HasHandle(704));
+}
+
 } // namespace
 } // namespace gits::opencl
 
@@ -113,6 +171,7 @@ int main() {
   using namespace gits::opencl;
   TestKernelArgValues();
   TestSubDevices();
+  TestImageKeepsItsBuffer();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

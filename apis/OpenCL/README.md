@@ -349,7 +349,7 @@ it is by default. Otherwise it forwards the calls and records nothing.
   stream has after that is a new object with a new key. That includes an object the driver
   keeps for its own use and returns from a query later, such as the program of a kernel. A
   sub-buffer keeps its buffer, so it counts as one more reference to the buffer until its own
-  last reference is released. The
+  last reference is released; so does an image made of a buffer or of another image. The
   wrappers hold no lock while the driver runs, because the driver may call back into the
   application; a mapping is removed only while it still holds the key of the object that
   ended, so that the object another thread created at the address meanwhile keeps its own.

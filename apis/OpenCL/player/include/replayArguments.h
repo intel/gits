@@ -459,8 +459,15 @@ void HoldParent(const HandleArgument<T>& arg, const HandleArgument<ParentT>& par
   }
 }
 
-// The object of a clRelease* command that succeeded, and the parent it may have held the
-// last reference to.
+// An image made of a buffer or of another image holds a reference to it, as a sub-buffer does.
+inline void HoldParent(const HandleArgument<cl_mem>& image, const ImageDescArgument& desc) {
+  if (image.Key != 0 && image.Value != nullptr && desc.MemObjectKey != 0) {
+    ReferenceCountService::Get().HoldParent(image.Key, desc.MemObjectKey);
+  }
+}
+
+// The object of a clRelease* command that succeeded, and the parents it may have held the
+// last reference to, each to the next, as an image of a sub-buffer holds the sub-buffer.
 template <typename T>
 void ReleaseHandle(const HandleArgument<T>& arg) {
   auto& counts = ReferenceCountService::Get();
@@ -469,8 +476,10 @@ void ReleaseHandle(const HandleArgument<T>& arg) {
   }
   ObjectReleased(arg.Key);
   HandleMapService::Get().RemoveKey<T>(arg.Key);
-  if (const GITSKey parent = counts.ReleaseParent(arg.Key); parent != 0) {
+  for (GITSKey parent = counts.ReleaseParent(arg.Key); parent != 0;
+       parent = counts.ReleaseParent(parent)) {
     ObjectReleased(parent);
+    HandleMapService::Get().RemoveKey<T>(parent);
   }
 }
 

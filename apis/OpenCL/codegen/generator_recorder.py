@@ -420,6 +420,9 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
         if argument.kind == ArgumentKind.CUSTOM:
             if metadata.handles:
                 before.append(f'UpdateHandle(manager, {member});')
+            if metadata.argument == 'ImageDescArgument':
+                # An image made of a buffer or of another image holds it, as a sub-buffer does.
+                after_success.append(f'HoldParent(command.{member_name(RETURN)}, {member});')
             if metadata.external_handles:
                 # The latest export before the command is found by the key of the command.
                 if succeeded is None or waits:

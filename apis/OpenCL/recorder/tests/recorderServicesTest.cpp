@@ -206,6 +206,52 @@ void TestHostPtrObjects() {
   ReleaseHandle(subBuffer);
   Check("the last release of the sub-buffer forgets the memory",
         !kept.Find(601) && !kept.Find(602));
+
+  // An image holds what it is made of, as a sub-buffer does, also a sub-buffer that holds its
+  // buffer in turn.
+  auto& handleMap = HandleMapService::Get();
+  auto& counts = ReferenceCountService::Get();
+  const auto imageBuffer = Object<cl_mem>(0x7600, 603);
+  const auto image = Object<cl_mem>(0x7700, 604);
+  Create(imageBuffer);
+  Create(image);
+  ImageDescArgument desc;
+  desc.Value.buffer = imageBuffer.Value;
+  desc.MemObjectKey = 603;
+  HoldParent(image, desc);
+  kept.Created(603, 0x30000, 100, 1);
+  kept.Derived(604, 603, 0);
+  Check("a buffer released before its image keeps its memory and its mapping",
+        !ReleaseHandle(imageBuffer) && kept.Find(604).has_value() &&
+            handleMap.TryGetKey(imageBuffer.Value) == 603);
+  Check("the last release of the image forgets both",
+        ReleaseHandle(image) && !kept.Find(603) && !kept.Find(604) &&
+            handleMap.TryGetKey(imageBuffer.Value) == 0 && !counts.IsCounted(603));
+
+  const auto chainBuffer = Object<cl_mem>(0x7800, 605);
+  const auto chainSub = Object<cl_mem>(0x7900, 606);
+  const auto chainImage = Object<cl_mem>(0x7a00, 607);
+  Create(chainBuffer);
+  Create(chainSub);
+  Create(chainImage);
+  HoldParent(chainSub, chainBuffer);
+  ImageDescArgument subDesc;
+  subDesc.Value.buffer = chainSub.Value;
+  subDesc.MemObjectKey = 606;
+  HoldParent(chainImage, subDesc);
+  kept.Created(605, 0x40000, 100, 1);
+  kept.Derived(606, 605, 0);
+  kept.Derived(607, 606, 0);
+  ReleaseHandle(chainBuffer);
+  ReleaseHandle(chainSub);
+  Check("an image of a sub-buffer keeps the sub-buffer and its buffer",
+        kept.Find(607).has_value() && handleMap.TryGetKey(chainBuffer.Value) == 605 &&
+            handleMap.TryGetKey(chainSub.Value) == 606);
+  Check("the last release of the image forgets all three",
+        ReleaseHandle(chainImage) && !kept.Find(605) && !kept.Find(607) &&
+            handleMap.TryGetKey(chainBuffer.Value) == 0 &&
+            handleMap.TryGetKey(chainSub.Value) == 0 && !counts.IsCounted(605) &&
+            !counts.IsCounted(606));
 }
 
 void TestHostPtrFollowedObjects() {
@@ -1355,6 +1401,30 @@ void TestUsmMemoryOfMemObjects() {
   Check("the last release of a followed object forgets its memory",
         !kept.Find(603) && !kept.Find(604) && again != 0);
   service.Freed(address, again);
+
+  // An image of a followed buffer keeps the memory followed after the buffer is released, until
+  // its own last release.
+  const auto imageBuffer = Object<cl_mem>(0x7800, 606);
+  const auto image = Object<cl_mem>(0x7900, 607);
+  Create(imageBuffer);
+  Create(image);
+  ImageDescArgument desc;
+  desc.Value.buffer = imageBuffer.Value;
+  desc.MemObjectKey = 606;
+  HoldParent(image, desc);
+  kept.Created(606, {imageBuffer.Value, address, memory.size(),
+                     service.AllocatedForMemObject(address, memory.size(), 606), std::nullopt});
+  kept.Derived(607, 606, 0);
+  ReleaseHandle(imageBuffer);
+  memory[PAGE + 2] = 5;
+  const auto written = service.CaptureAt(address, true);
+  Check("what the host writes after the buffer of an image is released is recorded",
+        Regions(written) == Spans{{PAGE, PAGE}} && written[0].MemObject == 606);
+  ReleaseHandle(image);
+  const uint64_t afterImage = service.AllocatedForMemObject(address, memory.size(), 608);
+  Check("the last release of the image forgets the memory",
+        !kept.Find(606) && !kept.Find(607) && afterImage != 0);
+  service.Freed(address, afterImage);
 }
 
 // With host writes only, the memory of a memory object has no copy, which the limit of 0 bytes

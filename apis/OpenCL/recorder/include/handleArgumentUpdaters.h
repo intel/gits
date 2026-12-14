@@ -269,11 +269,21 @@ void HoldParent(const HandleArgument<T>& arg, const HandleArgument<ParentT>& par
   HandleMapService::Get().SetHandle(parent.Key, parent.Value);
 }
 
+// An image made of a buffer or of another image holds a reference to it, as a sub-buffer does.
+inline void HoldParent(const HandleArgument<cl_mem>& image, const ImageDescArgument& desc) {
+  if (image.Key == 0 || desc.MemObjectKey == 0) {
+    return;
+  }
+  ReferenceCountService::Get().HoldParent(image.Key, desc.MemObjectKey);
+  HandleMapService::Get().SetHandle(desc.MemObjectKey, desc.Value.buffer);
+}
+
 // The object of a clRelease* command that succeeded: the application holds one reference
 // less. With its last reference the object ceases to exist for the application, and the
 // mapping of its handle is removed: the driver may use the address for a new object. So
-// is the mapping of a parent the object held the last reference to. `arg` has its key
-// already. Returns whether that was the last reference.
+// is the mapping of a parent the object held the last reference to, and of its parent in
+// turn, as an image of a sub-buffer holds the sub-buffer. `arg` has its key already.
+// Returns whether that was the last reference.
 template <typename T>
 bool ReleaseHandle(const HandleArgument<T>& arg) {
   auto& counts = ReferenceCountService::Get();
@@ -283,19 +293,18 @@ bool ReleaseHandle(const HandleArgument<T>& arg) {
   auto& handleMap = HandleMapService::Get();
   handleMap.RemoveHandle(arg.Value, arg.Key);
   handleMap.RemoveKey<T>(arg.Key);
-  const GITSKey parent = counts.ReleaseParent(arg.Key);
-  if (parent != 0) {
-    handleMap.RemoveKey<T>(parent);
-  }
-  if constexpr (std::is_same_v<T, cl_mem>) {
-    for (const GITSKey released : {arg.Key, parent}) {
-      if (released == 0) {
-        continue;
-      }
-      if (const auto forgotten = HostPtrObjectService::Get().Released(released)) {
+  const auto forget = [](GITSKey key) {
+    if constexpr (std::is_same_v<T, cl_mem>) {
+      if (const auto forgotten = HostPtrObjectService::Get().Released(key)) {
         UsmMemoryService::Get().Freed(forgotten->Address, forgotten->Allocation);
       }
     }
+  };
+  forget(arg.Key);
+  for (GITSKey parent = counts.ReleaseParent(arg.Key); parent != 0;
+       parent = counts.ReleaseParent(parent)) {
+    handleMap.RemoveKey<T>(parent);
+    forget(parent);
   }
   return true;
 }

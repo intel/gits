@@ -29,9 +29,9 @@ namespace gits::opencl {
 // keys. How many references the application holds to any other object is not known, so
 // such an object is never reported as gone.
 //
-// A sub-buffer keeps the buffer it was created from: the driver releases the buffer only
-// after its sub-buffers. Each sub-buffer is counted as one reference to its buffer, from
-// its creation until its own last reference is released.
+// A sub-buffer keeps the buffer it was created from, and an image the buffer or image it was
+// made of: the driver releases the parent only after them. Each is counted as one reference
+// to its parent, from its creation until its own last reference is released.
 class ReferenceCountService {
 public:
   // Constructed by the first call that asks for it and never destroyed: other threads may

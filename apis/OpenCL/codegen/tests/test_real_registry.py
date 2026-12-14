@@ -445,6 +445,23 @@ class RealRegistryTest(unittest.TestCase):
         self.assertEqual(replay.call_arguments[3], 'InputPointer(command.m_buffer_create_info)')
         self.assertIn('HoldParent(command.m_Return, command.m_buffer);', replay.after_success)
 
+    def test_an_image_holds_a_reference_to_what_it_is_made_of(self):
+        runners = (CODEGEN_DIR.parent / 'player' / 'commandRunnersCustom.cpp').read_text()
+        for name, desc in (('clCreateImage', 'image_desc'),
+                           ('clCreateImageWithProperties', 'image_desc'),
+                           ('clCreateImageWithPropertiesINTEL', 'imageDesc')):
+            with self.subTest(name):
+                command, capture = self.registry.command(name), self.capture[name]
+                expected = f'HoldParent(command.m_Return, command.m_{desc});'
+                self.assertIn(expected, wrapper_capture(command, capture).after_success)
+                self.assertIn(name, CUSTOM_RUNNER_COMMANDS)
+                start = runners.index(f'void {name}Runner::Run() {{')
+                runner = runners[start:runners.index('\n}\n', start)]
+                self.assertIn(f'UpdateCreatedHandle(command.m_Return);\n    {expected}\n', runner)
+        command, capture = self.registry.command('clCreateImage2D'), self.capture['clCreateImage2D']
+        self.assertFalse(any('HoldParent' in line
+                             for line in wrapper_capture(command, capture).after_success))
+
     def test_memory_of_the_host_a_wrapper_copies_is_checked_before(self):
         expected = {
             'clEnqueueWriteBuffer': 'CheckHostMemory("clEnqueueWriteBuffer", "ptr", '

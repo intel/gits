@@ -595,6 +595,7 @@ void clCreateImageRunner::Run() {
         InputPointer(command.m_image_desc), InputPointer(command.m_host_ptr),
         OutputPointer(command.m_errcode_ret, 1));
     UpdateCreatedHandle(command.m_Return);
+    HoldParent(command.m_Return, command.m_image_desc);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -620,6 +621,7 @@ void clCreateImageWithPropertiesRunner::Run() {
             InputPointer(command.m_image_format), InputPointer(command.m_image_desc),
             InputPointer(command.m_host_ptr), OutputPointer(command.m_errcode_ret, 1));
     UpdateCreatedHandle(command.m_Return);
+    HoldParent(command.m_Return, command.m_image_desc);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
@@ -645,6 +647,7 @@ void clCreateImageWithPropertiesINTELRunner::Run() {
             InputPointer(command.m_imageFormat), InputPointer(command.m_imageDesc),
             InputPointer(command.m_hostPtr), OutputPointer(command.m_errcode_ret, 1));
     UpdateCreatedHandle(command.m_Return);
+    HoldParent(command.m_Return, command.m_imageDesc);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
