@@ -49,6 +49,27 @@ public:
       const D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO* pDesc, UINT DescCount) = 0;
 };
 
+// Interfaces declared by Agility SDK 1.621 but not by the Agility SDK GITS is built with. They
+// promote the linear algebra preview methods, ConvertLinearAlgebraMatrix directly follows the
+// ID3D12GraphicsCommandList12 methods, unlike in ID3D12GraphicsCommandListPreview.
+
+struct DECLSPEC_UUID("6d12206e-d404-44f7-9d86-5495f87c6f3f")
+    DECLSPEC_NOVTABLE ID3D12GraphicsCommandList13Sdk621 : public ID3D12GraphicsCommandList12 {
+public:
+  virtual void STDMETHODCALLTYPE ConvertLinearAlgebraMatrix(
+      const D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO* pDesc, UINT DescCount) = 0;
+};
+
+struct DECLSPEC_UUID("42f64b44-6264-4a04-b644-34ff8d280c1a") DECLSPEC_NOVTABLE ID3D12Device17Sdk621
+    : public ID3D12Device16 {
+public:
+  virtual void STDMETHODCALLTYPE GetLinearAlgebraMatrixConversionDestinationInfo(
+      D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO* pDesc) = 0;
+
+  virtual HRESULT STDMETHODCALLTYPE SetDefaultPrecompiledShaderCacheSession(
+      ID3D12ShaderCacheSession1* pSession, D3D12_SHADER_CACHE_SESSION_SUBOBJECT_FLAGS Flags) = 0;
+};
+
 // Return true if commandList, which implements ID3D12GraphicsCommandListPreview, has the Agility SDK
 // 1.720 and 1.721 preview layout. Those SDKs do not declare ID3D12GraphicsCommandList12, the later
 // layout derives from it. The runtime that owns the command list decides, a process may load

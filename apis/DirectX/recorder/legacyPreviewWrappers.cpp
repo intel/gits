@@ -118,6 +118,85 @@ void ID3D12DevicePreviewSdk717Wrapper::GetLinearAlgebraMatrixConversionDestinati
   }
 }
 
+void ID3D12GraphicsCommandList13Sdk621Wrapper::ConvertLinearAlgebraMatrix(
+    const D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_INFO* pDesc, UINT DescCount) {
+
+  auto& manager = CaptureManager::Get();
+  if (auto atTopOfStack = AtTopOfStackLocal()) {
+
+    ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand command(
+        GetCurrentThreadId(), reinterpret_cast<ID3D12GraphicsCommandListPreview*>(this), pDesc,
+        DescCount);
+
+    UpdateInterface(command.m_Object, this);
+
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+
+    command.Key = manager.CreateCommandKey();
+    if (!command.Skip) {
+      reinterpret_cast<ID3D12GraphicsCommandList13Sdk621*>(command.m_Object.Value)
+          ->ConvertLinearAlgebraMatrix(command.m_pDesc.Value, command.m_DescCount.Value);
+    }
+
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+  } else {
+    GetWrappedObject<ID3D12GraphicsCommandList13Sdk621>()->ConvertLinearAlgebraMatrix(pDesc,
+                                                                                      DescCount);
+  }
+}
+
+void ID3D12Device17Sdk621Wrapper::GetLinearAlgebraMatrixConversionDestinationInfo(
+    D3D12_LINEAR_ALGEBRA_MATRIX_CONVERSION_DEST_INFO* pDesc) {
+
+  auto& manager = CaptureManager::Get();
+  if (auto atTopOfStack = AtTopOfStackLocal()) {
+
+    ID3D12DevicePreviewGetLinearAlgebraMatrixConversionDestinationInfoCommand command(
+        GetCurrentThreadId(), reinterpret_cast<ID3D12DevicePreview*>(this), pDesc);
+
+    UpdateInterface(command.m_Object, this);
+
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+
+    command.Key = manager.CreateCommandKey();
+    if (!command.Skip) {
+      reinterpret_cast<ID3D12Device17Sdk621*>(command.m_Object.Value)
+          ->GetLinearAlgebraMatrixConversionDestinationInfo(command.m_pDesc.Value);
+    }
+
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+  } else {
+    GetWrappedObject<ID3D12Device17Sdk621>()->GetLinearAlgebraMatrixConversionDestinationInfo(
+        pDesc);
+  }
+}
+
+HRESULT ID3D12Device17Sdk621Wrapper::SetDefaultPrecompiledShaderCacheSession(
+    ID3D12ShaderCacheSession1* pSession, D3D12_SHADER_CACHE_SESSION_SUBOBJECT_FLAGS Flags) {
+  static bool logged = false;
+  if (!logged) {
+    LOG_ERROR << "ID3D12Device17::SetDefaultPrecompiledShaderCacheSession not handled!";
+    logged = true;
+  }
+  ID3D12ShaderCacheSession1* session = pSession;
+  if (pSession) {
+    IUnknownWrapper* wrapper{};
+    HRESULT hr = pSession->QueryInterface(IID_IUnknownWrapper, reinterpret_cast<void**>(&wrapper));
+    GITS_ASSERT(hr == S_OK);
+    session = wrapper->GetWrappedObject<ID3D12ShaderCacheSession1>();
+  }
+  return GetWrappedObject<ID3D12Device17Sdk621>()->SetDefaultPrecompiledShaderCacheSession(session,
+                                                                                           Flags);
+}
+
 namespace {
 
 template <typename WrapperT>
@@ -151,6 +230,10 @@ bool WrapLegacyPreview(REFIID riid, void** object) {
     WrapLegacyPreviewT<ID3D12GraphicsCommandListPreviewSdk717Wrapper>(riid, object);
   } else if (riid == __uuidof(ID3D12DevicePreviewSdk717)) {
     WrapLegacyPreviewT<ID3D12DevicePreviewSdk717Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12GraphicsCommandList13Sdk621)) {
+    WrapLegacyPreviewT<ID3D12GraphicsCommandList13Sdk621Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12Device17Sdk621)) {
+    WrapLegacyPreviewT<ID3D12Device17Sdk621Wrapper>(riid, object);
   } else {
     return false;
   }
@@ -167,6 +250,10 @@ bool WrapLegacyPreviewNoStore(REFIID riid, void** object) {
     WrapLegacyPreviewNoStoreT<ID3D12GraphicsCommandListPreviewSdk717Wrapper>(riid, object);
   } else if (riid == __uuidof(ID3D12DevicePreviewSdk717)) {
     WrapLegacyPreviewNoStoreT<ID3D12DevicePreviewSdk717Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12GraphicsCommandList13Sdk621)) {
+    WrapLegacyPreviewNoStoreT<ID3D12GraphicsCommandList13Sdk621Wrapper>(riid, object);
+  } else if (riid == __uuidof(ID3D12Device17Sdk621)) {
+    WrapLegacyPreviewNoStoreT<ID3D12Device17Sdk621Wrapper>(riid, object);
   } else {
     return false;
   }
