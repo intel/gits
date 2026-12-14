@@ -10,24 +10,36 @@
 
 #include "layerAuto.h"
 
+#include <functional>
+
 namespace gits {
 namespace DirectX {
 
 class PipelineStateDumpLayer;
 
-// Makes the DispatchRays calls dumped by the pipeline state dump layer run with instrumented
-// shaders. The pipeline state dump layer has to see the shader tables of a command as they are
-// in the stream, while the shader identifiers in them can be replaced only in the copies
-// patched for the replay. So this layer has to be handled after the layers that make the
-// copies.
+// Makes the DispatchRays calls and the ExecuteIndirect calls that dispatch rays dumped by the
+// pipeline state dump layer run with instrumented shaders. The pipeline state dump layer has to
+// see the shader tables of a command as they are in the stream, while the shader identifiers in
+// them can be replaced only in the copies patched for the replay. So this layer has to be
+// handled after the layers that make the copies.
 class PipelineStateInstrumentationLayer : public Layer {
 public:
+  // Returns the DispatchRays arguments of an ExecuteIndirect call with the shader tables
+  // replaced by the copies patched for the replay, null if there are none. The arguments are in
+  // the argument buffer, so unlike the ones of DispatchRays they are not a part of the command.
+  using ExecuteIndirectDispatchRaysGetter =
+      std::function<const D3D12_DISPATCH_RAYS_DESC*(CommandKey callKey)>;
+
   explicit PipelineStateInstrumentationLayer(PipelineStateDumpLayer& pipelineStateDumpLayer);
 
+  void SetExecuteIndirectDispatchRaysGetter(ExecuteIndirectDispatchRaysGetter getter);
+
   void Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& c) override;
+  void Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) override;
 
 private:
   PipelineStateDumpLayer& m_PipelineStateDumpLayer;
+  ExecuteIndirectDispatchRaysGetter m_ExecuteIndirectDispatchRaysGetter;
 };
 
 } // namespace DirectX

@@ -1326,6 +1326,7 @@ void GpuPatchLayer::Post(ID3D12DeviceCreateCommandSignatureCommand& c) {
 }
 
 void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
+  m_ExecuteIndirectPatchedDispatchRays.reset();
   if (c.Skip) {
     return;
   }
@@ -1517,6 +1518,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
           GetPatchBufferIndex(c.m_Object.Key, c.m_Object.Value, GetDispatchRaysPatchSize(desc));
       PatchDispatchRays(commandList, patchedDesc, raytracingPatchBufferIndex, mappingBufferIndex,
                         c.Key);
+      m_ExecuteIndirectPatchedDispatchRays = ExecuteIndirectPatchedDispatchRays{c.Key, patchedDesc};
       raytracingPatches.push_back(
           RaytracingAddressMapping{desc.RayGenerationShaderRecord.StartAddress,
                                    patchedDesc.RayGenerationShaderRecord.StartAddress});
@@ -1612,6 +1614,15 @@ void GpuPatchLayer::Post(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
     return;
   }
   c.m_ArgumentBufferOffset.Value = m_ExecuteIndirectLastArgumentBufferOffset;
+}
+
+const D3D12_DISPATCH_RAYS_DESC* GpuPatchLayer::GetExecuteIndirectPatchedDispatchRays(
+    CommandKey callKey) const {
+  if (!m_ExecuteIndirectPatchedDispatchRays ||
+      m_ExecuteIndirectPatchedDispatchRays->CallKey != callKey) {
+    return nullptr;
+  }
+  return &m_ExecuteIndirectPatchedDispatchRays->Desc;
 }
 
 void GpuPatchLayer::Post(ID3D12DeviceCreatePlacedResourceCommand& c) {

@@ -39,6 +39,39 @@ void DumpConstant(std::ofstream& stream, UINT value) {
          << std::setfill(' ');
 }
 
+void DumpShaderTableRange(std::ofstream& stream,
+                          const ExecuteIndirectState& state,
+                          const char* name,
+                          D3D12_GPU_VIRTUAL_ADDRESS startAddress,
+                          UINT64 sizeInBytes,
+                          std::optional<UINT64> strideInBytes = std::nullopt) {
+  stream << "\t" << name << " ";
+  DumpCaptureGpuAddress(stream, state.GpuAddressService, startAddress);
+  if (startAddress) {
+    stream << " size " << sizeInBytes;
+    if (strideInBytes) {
+      stream << " stride " << *strideInBytes;
+    }
+  }
+  stream << "\n";
+}
+
+bool HasSameShaderTables(const D3D12_DISPATCH_RAYS_DESC& first,
+                         const D3D12_DISPATCH_RAYS_DESC& second) {
+  auto same = [](const D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE& a,
+                 const D3D12_GPU_VIRTUAL_ADDRESS_RANGE_AND_STRIDE& b) {
+    return a.StartAddress == b.StartAddress && a.SizeInBytes == b.SizeInBytes &&
+           a.StrideInBytes == b.StrideInBytes;
+  };
+  return first.RayGenerationShaderRecord.StartAddress ==
+             second.RayGenerationShaderRecord.StartAddress &&
+         first.RayGenerationShaderRecord.SizeInBytes ==
+             second.RayGenerationShaderRecord.SizeInBytes &&
+         same(first.MissShaderTable, second.MissShaderTable) &&
+         same(first.HitGroupTable, second.HitGroupTable) &&
+         same(first.CallableShaderTable, second.CallableShaderTable);
+}
+
 void DumpCommandSignature(std::ofstream& stream, const ExecuteIndirectCommandSignature& signature) {
   const D3D12_COMMAND_SIGNATURE_DESC& desc = *signature.Desc->Value;
   stream << "CommandSignature O" << signature.Key << " ByteStride " << desc.ByteStride
@@ -144,6 +177,29 @@ bool DumpCommandArguments(std::ofstream& stream,
       }
       stream << "\tDispatchMesh(" << args.ThreadGroupCountX << ", " << args.ThreadGroupCountY
              << ", " << args.ThreadGroupCountZ << ")\n";
+      break;
+    }
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS: {
+      D3D12_DISPATCH_RAYS_DESC args{};
+      if (!read(args)) {
+        return false;
+      }
+      stream << "\tDispatchRays(" << args.Width << ", " << args.Height << ", " << args.Depth
+             << ")\n";
+      DumpShaderTableRange(stream, state, "RayGenerationShaderRecord",
+                           args.RayGenerationShaderRecord.StartAddress,
+                           args.RayGenerationShaderRecord.SizeInBytes);
+      DumpShaderTableRange(stream, state, "MissShaderTable", args.MissShaderTable.StartAddress,
+                           args.MissShaderTable.SizeInBytes, args.MissShaderTable.StrideInBytes);
+      DumpShaderTableRange(stream, state, "HitGroupTable", args.HitGroupTable.StartAddress,
+                           args.HitGroupTable.SizeInBytes, args.HitGroupTable.StrideInBytes);
+      DumpShaderTableRange(
+          stream, state, "CallableShaderTable", args.CallableShaderTable.StartAddress,
+          args.CallableShaderTable.SizeInBytes, args.CallableShaderTable.StrideInBytes);
+      // Records are dumped only for the shader tables the stream holds for the command.
+      if (state.DispatchRays && !HasSameShaderTables(args, *state.DispatchRays)) {
+        stream << "\tShader tables differ from the dumped ones\n";
+      }
       break;
     }
     case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: {

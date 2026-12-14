@@ -21,6 +21,7 @@
 
 #include <d3d12.h>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <set>
 #include <array>
@@ -86,6 +87,10 @@ public:
   void Post(ID3D12Device4CreateReservedResource1Command& command) override;
   void Post(ID3D12Device10CreateReservedResource2Command& command) override;
   void Post(ID3D12GraphicsCommandListResourceBarrierCommand& command) override;
+
+  // Returns the DispatchRays arguments of an ExecuteIndirect call with the shader tables
+  // replaced by the copies patched for the replay. Null unless it is the call patched last.
+  const D3D12_DISPATCH_RAYS_DESC* GetExecuteIndirectPatchedDispatchRays(CommandKey callKey) const;
 
 private:
   void Initialize(ID3D12GraphicsCommandList* commandList);
@@ -224,6 +229,12 @@ private:
   std::unordered_map<ObjectKey, std::unique_ptr<PointerArgument<D3D12_COMMAND_SIGNATURE_DESC>>>
       m_CommandSignatures;
   std::unordered_map<CommandKey, D3D12_DISPATCH_RAYS_DESC> m_ExecuteIndirectDispatchRays;
+  struct ExecuteIndirectPatchedDispatchRays {
+    CommandKey CallKey{};
+    D3D12_DISPATCH_RAYS_DESC Desc{};
+  };
+  // Of the ExecuteIndirect call patched last
+  std::optional<ExecuteIndirectPatchedDispatchRays> m_ExecuteIndirectPatchedDispatchRays;
   std::unordered_map<CommandKey, std::vector<D3D12_GPU_VIRTUAL_ADDRESS>>
       m_InstancesArraysOfPointers;
 

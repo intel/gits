@@ -144,7 +144,11 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
         dumpDir + L"/execute_indirect_" + keyToWStr(m_ExecuteIndirect->Key) + L".txt";
     std::ofstream stream(dumpName);
     DumpExecuteIndirect(stream, *m_ExecuteIndirect);
-    DumpState(stream);
+    if (m_DispatchRays.has_value()) {
+      DumpDispatchRaysState(stream);
+    } else {
+      DumpState(stream);
+    }
   } else if (m_DispatchRays.has_value()) {
     std::wstring dumpName = dumpDir + L"/dispatch_rays_" + keyToWStr(m_DispatchRays->Key) + L".txt";
     std::ofstream stream(dumpName);

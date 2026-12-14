@@ -12,6 +12,7 @@
 #include "configurationLib.h"
 #include "replayCustomizationLayer.h"
 #include "gpuPatchLayer.h"
+#include "pipelineStateInstrumentationLayer.h"
 #include "multithreadedShaderCompilationResolveLayer.h"
 #include "multithreadedShaderCompilationScheduleLayer.h"
 #include "dstorage/directStorageLayer.h"
@@ -107,7 +108,16 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   if (Configurator::Get().common.player.execute) {
     replayCustomizationLayer = std::make_unique<ReplayCustomizationLayer>(playerManager);
     if (cfg.player.patchGpuBuffers) {
-      gpuPatchLayer = std::make_unique<GpuPatchLayer>(playerManager);
+      auto layer = std::make_unique<GpuPatchLayer>(playerManager);
+      if (pipelineStateInstrumentationLayer) {
+        // Shader tables of ExecuteIndirect are known only to the layer that patches them. Both
+        // layers are released together.
+        static_cast<PipelineStateInstrumentationLayer*>(pipelineStateInstrumentationLayer)
+            ->SetExecuteIndirectDispatchRaysGetter([gpuPatch = layer.get()](CommandKey callKey) {
+              return gpuPatch->GetExecuteIndirectPatchedDispatchRays(callKey);
+            });
+      }
+      gpuPatchLayer = std::move(layer);
     }
     directStorageLayer = std::make_unique<DirectStorageLayer>();
     debugHelperLayer = std::make_unique<DebugHelperLayer>();

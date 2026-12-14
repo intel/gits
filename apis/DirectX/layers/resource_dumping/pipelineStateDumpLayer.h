@@ -23,6 +23,7 @@
 #include "capturePlayerDescriptorHandleService.h"
 
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -138,6 +139,11 @@ public:
   // PipelineStateInstrumentationLayer once the shader tables of the command are replaced by the
   // copies patched for the replay.
   void BeginDispatchRaysInstrumentation(ID3D12GraphicsCommandList4DispatchRaysCommand& c);
+  // Does the same for a dumped ExecuteIndirect that dispatches rays.
+  // desc - DispatchRays arguments of the command with the shader tables replaced by the copies
+  // patched for the replay, null if there are none
+  void BeginExecuteIndirectInstrumentation(ID3D12GraphicsCommandListExecuteIndirectCommand& c,
+                                           const D3D12_DISPATCH_RAYS_DESC* desc);
 
 private:
   GraphicsPipelineState* GetGraphicsState(ObjectKey commandListKey) {
@@ -173,12 +179,13 @@ private:
     ObjectKey SamplerHeapKey{};
   };
 
-  // A dumped DispatchRays waiting for its shader tables to be patched for the replay
+  // A dumped DispatchRays, or ExecuteIndirect that dispatches rays, waiting for its shader tables
+  // to be patched for the replay
   struct PendingDispatchRays {
     CommandKey Key{};
     // The state dumped for the command
     ComputePipelineState* State{};
-    // The command as it is in the stream
+    // DispatchRays arguments of the command as they are in the stream
     D3D12_DISPATCH_RAYS_DESC StreamDesc{};
   };
 
@@ -195,17 +202,35 @@ private:
   // Returns the accesses of the command recorded with instrumented shaders, if any
   std::shared_ptr<ShaderAccesses> EndInstrumentation(ID3D12GraphicsCommandList* commandList,
                                                      ObjectKey commandListKey);
+  // desc - DispatchRays arguments of the pending command as they are replayed
+  void BeginPendingDispatchRaysInstrumentation(ID3D12GraphicsCommandList* commandList,
+                                               ObjectKey commandListKey,
+                                               CommandKey key,
+                                               bool skip,
+                                               const char* commandName,
+                                               const D3D12_DISPATCH_RAYS_DESC* desc);
+  // Logs and returns the reason the shaders of a command are not instrumented
+  std::shared_ptr<ShaderAccesses> GetNotInstrumented(const char* commandName,
+                                                     CommandKey key,
+                                                     const std::string& error);
   template <typename Command, typename State>
   void AddBuffer(Command& c, State initialState, ObjectKey heapKey = {});
   std::shared_ptr<ExecuteIndirectArguments> StageExecuteIndirectArguments(
       ID3D12GraphicsCommandListExecuteIndirectCommand& c, unsigned byteStride);
-  ShaderTable StageShaderTable(ID3D12GraphicsCommandList4DispatchRaysCommand& c,
+  // desc - DispatchRays arguments the stream holds for the command, null if there are none
+  DispatchRaysState StageExecuteIndirectDispatchRays(
+      ID3D12GraphicsCommandListExecuteIndirectCommand& c, const D3D12_DISPATCH_RAYS_DESC* desc);
+  // bufferKey, bufferOffset - location of the shader table, looked up by the address if not set
+  ShaderTable StageShaderTable(ID3D12GraphicsCommandList* commandList,
+                               CommandKey key,
+                               const char* commandName,
                                const char* name,
                                D3D12_GPU_VIRTUAL_ADDRESS startAddress,
                                UINT64 sizeInBytes,
                                UINT64 strideInBytes,
-                               ObjectKey bufferKey,
-                               unsigned bufferOffset);
+                               ObjectKey bufferKey = {},
+                               UINT64 bufferOffset = 0);
+  void LoadExecuteIndirectDispatchRays();
 
 private:
   DescriptorHeapTracker m_DescriptorService;
@@ -230,6 +255,9 @@ private:
   StateObjectTracker m_StateObjectTracker;
 
   std::unordered_map<ObjectKey, ExecuteIndirectCommandSignature> m_CommandSignatures;
+  // DispatchRays arguments of ExecuteIndirect calls, which are in argument buffers and so are
+  // recorded along with the stream. One per call, as for the replay.
+  std::unordered_map<CommandKey, D3D12_DISPATCH_RAYS_DESC> m_ExecuteIndirectDispatchRays;
   std::unordered_set<ObjectKey> m_BufferKeys;
   ResourceStateTracker m_ResourceStateTracker;
   CapturePlayerGpuAddressService m_GpuAddressService;

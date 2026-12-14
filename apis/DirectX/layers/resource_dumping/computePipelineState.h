@@ -56,6 +56,7 @@ public:
     m_StateObject = std::move(stateObject);
     m_StateObjectBindingsValid = false;
   }
+  // Set also for ExecuteIndirect that dispatches rays
   void DispatchRays(const DispatchRaysState& dispatchRays) {
     m_DispatchRays = dispatchRays;
   }

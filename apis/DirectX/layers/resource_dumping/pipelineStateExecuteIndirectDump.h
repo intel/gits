@@ -46,6 +46,9 @@ struct ExecuteIndirectState {
   UINT64 CountBufferOffset{};
   // Empty if the buffers could not be read back.
   std::shared_ptr<ExecuteIndirectArguments> Arguments;
+  // DispatchRays arguments the stream holds for the command, whose shader tables are dumped.
+  // Empty if the command does not dispatch rays or the stream does not hold them.
+  std::optional<D3D12_DISPATCH_RAYS_DESC> DispatchRays;
   CapturePlayerGpuAddressService* GpuAddressService{};
 };
 

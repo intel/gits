@@ -52,6 +52,9 @@ struct DispatchRaysState {
   ShaderTable MissShaderTable;
   ShaderTable HitGroupTable;
   ShaderTable CallableShaderTable;
+  // Not set if the rays are dispatched by ExecuteIndirect and the stream does not hold the
+  // arguments of the command.
+  bool ShaderTablesAvailable{true};
   // Shader records hold values from the stream, which these translate.
   CapturePlayerGpuAddressService* GpuAddressService{};
   CapturePlayerDescriptorHandleService* DescriptorHandleService{};

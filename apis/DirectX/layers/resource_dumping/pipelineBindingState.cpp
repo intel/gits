@@ -735,7 +735,6 @@ void PipelineBindingState::DumpShaderResourceView(std::ofstream& stream,
            << desc.TextureCubeArray.NumCubes << ", " << desc.TextureCubeArray.ResourceMinLODClamp;
     break;
   case D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE:
-    stream << desc.RaytracingAccelerationStructure.Location;
     break;
   }
   stream << "}";

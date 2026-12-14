@@ -12,6 +12,7 @@
 #include "log.h"
 #include "to_string/toStr.h"
 
+#include <fstream>
 #include <wrl/client.h>
 
 namespace gits {
@@ -35,6 +36,30 @@ PipelineStateDumpLayer::PipelineStateDumpLayer()
         std::make_unique<PipelineStateInstrumentation>(m_DescriptorHeaps, m_RootSignatures);
   }
   m_GpuAddressService.EnablePlayerAddressLookup();
+  LoadExecuteIndirectDispatchRays();
+}
+
+void PipelineStateDumpLayer::LoadExecuteIndirectDispatchRays() {
+  std::ifstream stream(Configurator::Get().common.player.streamDir /
+                       "executeIndirectRaytracing.txt");
+  while (true) {
+    CommandKey callKey{};
+    D3D12_DISPATCH_RAYS_DESC desc{};
+    stream >> callKey;
+    if (!stream) {
+      break;
+    }
+    stream >> desc.RayGenerationShaderRecord.StartAddress >>
+        desc.RayGenerationShaderRecord.SizeInBytes;
+    stream >> desc.MissShaderTable.StartAddress >> desc.MissShaderTable.SizeInBytes >>
+        desc.MissShaderTable.StrideInBytes;
+    stream >> desc.HitGroupTable.StartAddress >> desc.HitGroupTable.SizeInBytes >>
+        desc.HitGroupTable.StrideInBytes;
+    stream >> desc.CallableShaderTable.StartAddress >> desc.CallableShaderTable.SizeInBytes >>
+        desc.CallableShaderTable.StrideInBytes;
+    stream >> desc.Width >> desc.Height >> desc.Depth;
+    m_ExecuteIndirectDispatchRays[callKey] = desc;
+  }
 }
 
 PipelineStateDumpLayer::~PipelineStateDumpLayer() {
@@ -715,6 +740,8 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& 
     return;
   }
   const D3D12_DISPATCH_RAYS_DESC& desc = *c.m_pDesc.Value;
+  ID3D12GraphicsCommandList* commandList = c.m_Object.Value;
+  const char* commandName = "DispatchRays";
 
   DispatchRaysState dispatchRays{};
   dispatchRays.Key = c.Key;
@@ -722,20 +749,23 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& 
   dispatchRays.Height = desc.Height;
   dispatchRays.Depth = desc.Depth;
   dispatchRays.RayGenerationShaderRecord = StageShaderTable(
-      c, "ray generation shader record", desc.RayGenerationShaderRecord.StartAddress,
-      desc.RayGenerationShaderRecord.SizeInBytes, desc.RayGenerationShaderRecord.SizeInBytes,
-      c.m_pDesc.RayGenerationShaderRecordKey, c.m_pDesc.RayGenerationShaderRecordOffset);
-  dispatchRays.MissShaderTable =
-      StageShaderTable(c, "miss shader table", desc.MissShaderTable.StartAddress,
-                       desc.MissShaderTable.SizeInBytes, desc.MissShaderTable.StrideInBytes,
-                       c.m_pDesc.MissShaderTableKey, c.m_pDesc.MissShaderTableOffset);
+      commandList, c.Key, commandName, "ray generation shader record",
+      desc.RayGenerationShaderRecord.StartAddress, desc.RayGenerationShaderRecord.SizeInBytes,
+      desc.RayGenerationShaderRecord.SizeInBytes, c.m_pDesc.RayGenerationShaderRecordKey,
+      c.m_pDesc.RayGenerationShaderRecordOffset);
+  dispatchRays.MissShaderTable = StageShaderTable(
+      commandList, c.Key, commandName, "miss shader table", desc.MissShaderTable.StartAddress,
+      desc.MissShaderTable.SizeInBytes, desc.MissShaderTable.StrideInBytes,
+      c.m_pDesc.MissShaderTableKey, c.m_pDesc.MissShaderTableOffset);
   dispatchRays.HitGroupTable = StageShaderTable(
-      c, "hit group table", desc.HitGroupTable.StartAddress, desc.HitGroupTable.SizeInBytes,
-      desc.HitGroupTable.StrideInBytes, c.m_pDesc.HitGroupTableKey, c.m_pDesc.HitGroupTableOffset);
+      commandList, c.Key, commandName, "hit group table", desc.HitGroupTable.StartAddress,
+      desc.HitGroupTable.SizeInBytes, desc.HitGroupTable.StrideInBytes, c.m_pDesc.HitGroupTableKey,
+      c.m_pDesc.HitGroupTableOffset);
   dispatchRays.CallableShaderTable =
-      StageShaderTable(c, "callable shader table", desc.CallableShaderTable.StartAddress,
-                       desc.CallableShaderTable.SizeInBytes, desc.CallableShaderTable.StrideInBytes,
-                       c.m_pDesc.CallableShaderTableKey, c.m_pDesc.CallableShaderTableOffset);
+      StageShaderTable(commandList, c.Key, commandName, "callable shader table",
+                       desc.CallableShaderTable.StartAddress, desc.CallableShaderTable.SizeInBytes,
+                       desc.CallableShaderTable.StrideInBytes, c.m_pDesc.CallableShaderTableKey,
+                       c.m_pDesc.CallableShaderTableOffset);
   dispatchRays.GpuAddressService = &m_GpuAddressService;
   dispatchRays.DescriptorHandleService = &m_DescriptorHandleService;
   dispatchRays.StateObjects = &m_StateObjectTracker;
@@ -754,16 +784,50 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& 
 
 void PipelineStateDumpLayer::BeginDispatchRaysInstrumentation(
     ID3D12GraphicsCommandList4DispatchRaysCommand& c) {
-  auto it = m_PendingDispatchRays.find(c.m_Object.Key);
-  if (it == m_PendingDispatchRays.end() || it->second.Key != c.Key) {
-    return;
-  }
-  if (!m_Instrumentation || c.Skip || !c.m_Object.Value || !c.m_pDesc.Value) {
-    m_PendingDispatchRays.erase(it);
+  BeginPendingDispatchRaysInstrumentation(c.m_Object.Value, c.m_Object.Key, c.Key, c.Skip,
+                                          "DispatchRays", c.m_pDesc.Value);
+}
+
+void PipelineStateDumpLayer::BeginExecuteIndirectInstrumentation(
+    ID3D12GraphicsCommandListExecuteIndirectCommand& c, const D3D12_DISPATCH_RAYS_DESC* desc) {
+  BeginPendingDispatchRaysInstrumentation(c.m_Object.Value, c.m_Object.Key, c.Key, c.Skip,
+                                          "ExecuteIndirect", desc);
+}
+
+std::shared_ptr<ShaderAccesses> PipelineStateDumpLayer::GetNotInstrumented(
+    const char* commandName, CommandKey key, const std::string& error) {
+  auto accesses = std::make_shared<ShaderAccesses>();
+  accesses->Error = error;
+  LOG_WARNING << "PipelineStateDump: shaders of " << commandName << " call " << keyToStr(key)
+              << " not instrumented - " << accesses->Error;
+  return accesses;
+}
+
+void PipelineStateDumpLayer::BeginPendingDispatchRaysInstrumentation(
+    ID3D12GraphicsCommandList* commandList,
+    ObjectKey commandListKey,
+    CommandKey key,
+    bool skip,
+    const char* commandName,
+    const D3D12_DISPATCH_RAYS_DESC* desc) {
+  auto it = m_PendingDispatchRays.find(commandListKey);
+  if (it == m_PendingDispatchRays.end() || it->second.Key != key) {
     return;
   }
   ComputePipelineState* state = it->second.State;
-  const CommandListObjects& objects = m_CommandListObjects[c.m_Object.Key];
+  const D3D12_DISPATCH_RAYS_DESC streamDesc = it->second.StreamDesc;
+  m_PendingDispatchRays.erase(it);
+  if (!m_Instrumentation || skip || !commandList) {
+    return;
+  }
+  if (!desc) {
+    state->SetShaderAccesses(GetNotInstrumented(
+        commandName, key,
+        "shader tables of the command are not replaced by copies patched for the replay, their "
+        "shader identifiers can't be replaced"));
+    return;
+  }
+  const CommandListObjects& objects = m_CommandListObjects[commandListKey];
 
   PipelineStateInstrumentation::Pipeline pipeline{};
   pipeline.Compute = true;
@@ -777,15 +841,13 @@ void PipelineStateDumpLayer::BeginDispatchRaysInstrumentation(
   pipeline.SamplerHeapKey = objects.SamplerHeapKey;
 
   PipelineStateInstrumentation::Command command = m_Instrumentation->BeginDispatchRays(
-      c.m_Object.Value, pipeline, *c.m_pDesc.Value, it->second.StreamDesc,
-      m_StateObjectTracker.GetExportNames());
+      commandList, pipeline, *desc, streamDesc, m_StateObjectTracker.GetExportNames());
   if (!command.Accesses->Error.empty()) {
-    LOG_WARNING << "PipelineStateDump: shaders of DispatchRays call " << keyToStr(c.Key)
+    LOG_WARNING << "PipelineStateDump: shaders of " << commandName << " call " << keyToStr(key)
                 << " not instrumented - " << command.Accesses->Error;
   }
   state->SetShaderAccesses(command.Accesses);
-  m_InstrumentedCommands[c.m_Object.Key] = std::move(command);
-  m_PendingDispatchRays.erase(it);
+  m_InstrumentedCommands[commandListKey] = std::move(command);
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList4DispatchRaysCommand& c) {
@@ -793,14 +855,15 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList4DispatchRaysCommand&
   m_PendingDispatchRays.erase(c.m_Object.Key);
 }
 
-ShaderTable PipelineStateDumpLayer::StageShaderTable(
-    ID3D12GraphicsCommandList4DispatchRaysCommand& c,
-    const char* name,
-    D3D12_GPU_VIRTUAL_ADDRESS startAddress,
-    UINT64 sizeInBytes,
-    UINT64 strideInBytes,
-    ObjectKey bufferKey,
-    unsigned bufferOffset) {
+ShaderTable PipelineStateDumpLayer::StageShaderTable(ID3D12GraphicsCommandList* commandList,
+                                                     CommandKey key,
+                                                     const char* commandName,
+                                                     const char* name,
+                                                     D3D12_GPU_VIRTUAL_ADDRESS startAddress,
+                                                     UINT64 sizeInBytes,
+                                                     UINT64 strideInBytes,
+                                                     ObjectKey bufferKey,
+                                                     UINT64 bufferOffset) {
   ShaderTable table{};
   table.StartAddress = startAddress;
   table.BufferKey = bufferKey;
@@ -808,16 +871,22 @@ ShaderTable PipelineStateDumpLayer::StageShaderTable(
   table.SizeInBytes = sizeInBytes;
   table.StrideInBytes = strideInBytes;
 
-  ID3D12GraphicsCommandList* commandList = c.m_Object.Value;
-  if (!startAddress || !sizeInBytes || !commandList) {
-    // Nothing to read back, also when the stream is replayed without execution.
+  if (!startAddress) {
     return table;
   }
   CapturePlayerGpuAddressService::ResourceInfo* info =
       m_GpuAddressService.GetResourceInfoByCaptureAddress(startAddress);
+  if (info && !table.BufferKey) {
+    table.BufferKey = info->Key;
+    table.BufferOffset = startAddress - info->CaptureStart;
+  }
+  if (!sizeInBytes || !commandList) {
+    // Nothing to read back, also when the stream is replayed without execution.
+    return table;
+  }
   if (!info || !info->Resource || !m_BufferKeys.contains(info->Key)) {
-    LOG_WARNING << "PipelineStateDump: unknown buffer of " << name << " of DispatchRays call "
-                << keyToStr(c.Key) << ", shader records not dumped";
+    LOG_WARNING << "PipelineStateDump: unknown buffer of " << name << " of " << commandName
+                << " call " << keyToStr(key) << ", shader records not dumped";
     return table;
   }
 
@@ -831,10 +900,45 @@ ShaderTable PipelineStateDumpLayer::StageShaderTable(
   table.Content = m_BufferReadback.StageShaderTable(
       commandList, info->Resource, startAddress - info->CaptureStart, sizeInBytes, bufferState);
   if (!table.Content) {
-    LOG_WARNING << "PipelineStateDump: buffer range of " << name << " of DispatchRays call "
-                << keyToStr(c.Key) << " is not supported, shader records not dumped";
+    LOG_WARNING << "PipelineStateDump: buffer range of " << name << " of " << commandName
+                << " call " << keyToStr(key) << " is not supported, shader records not dumped";
   }
   return table;
+}
+
+DispatchRaysState PipelineStateDumpLayer::StageExecuteIndirectDispatchRays(
+    ID3D12GraphicsCommandListExecuteIndirectCommand& c, const D3D12_DISPATCH_RAYS_DESC* desc) {
+  DispatchRaysState dispatchRays{};
+  dispatchRays.Key = c.Key;
+  dispatchRays.GpuAddressService = &m_GpuAddressService;
+  dispatchRays.DescriptorHandleService = &m_DescriptorHandleService;
+  dispatchRays.StateObjects = &m_StateObjectTracker;
+  dispatchRays.RootSignatures = &m_RootSignatures;
+  if (!desc) {
+    dispatchRays.ShaderTablesAvailable = false;
+    return dispatchRays;
+  }
+  ID3D12GraphicsCommandList* commandList = c.m_Object.Value;
+  const char* commandName = "ExecuteIndirect";
+
+  dispatchRays.Width = desc->Width;
+  dispatchRays.Height = desc->Height;
+  dispatchRays.Depth = desc->Depth;
+  dispatchRays.RayGenerationShaderRecord = StageShaderTable(
+      commandList, c.Key, commandName, "ray generation shader record",
+      desc->RayGenerationShaderRecord.StartAddress, desc->RayGenerationShaderRecord.SizeInBytes,
+      desc->RayGenerationShaderRecord.SizeInBytes);
+  dispatchRays.MissShaderTable = StageShaderTable(
+      commandList, c.Key, commandName, "miss shader table", desc->MissShaderTable.StartAddress,
+      desc->MissShaderTable.SizeInBytes, desc->MissShaderTable.StrideInBytes);
+  dispatchRays.HitGroupTable = StageShaderTable(
+      commandList, c.Key, commandName, "hit group table", desc->HitGroupTable.StartAddress,
+      desc->HitGroupTable.SizeInBytes, desc->HitGroupTable.StrideInBytes);
+  dispatchRays.CallableShaderTable = StageShaderTable(
+      commandList, c.Key, commandName, "callable shader table",
+      desc->CallableShaderTable.StartAddress, desc->CallableShaderTable.SizeInBytes,
+      desc->CallableShaderTable.StrideInBytes);
+  return dispatchRays;
 }
 
 // Handled before the call, as the GPU patch layer replaces the argument buffer of the command.
@@ -854,6 +958,7 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
 
   bool graphics = false;
   bool compute = false;
+  bool raytracing = false;
   for (unsigned i = 0; i < desc.NumArgumentDescs; ++i) {
     switch (desc.pArgumentDescs[i].Type) {
     case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW:
@@ -864,15 +969,32 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
     case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH:
       compute = true;
       break;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS:
+      raytracing = true;
+      break;
     default:
       break;
     }
   }
-  if (!graphics && !compute) {
+  if (!graphics && !compute && !raytracing) {
     LOG_WARNING << "PipelineStateDump: ExecuteIndirect call " << keyToStr(c.Key)
-                << " is neither a draw nor a dispatch (DispatchRays is not supported), pipeline "
-                   "state not dumped";
+                << " is neither a draw nor a dispatch, pipeline state not dumped";
     return;
+  }
+
+  // The arguments of DispatchRays are in the argument buffer, the ones recorded along with the
+  // stream tell which shader tables to read back.
+  const D3D12_DISPATCH_RAYS_DESC* dispatchRaysDesc{};
+  if (raytracing) {
+    auto itDispatchRays = m_ExecuteIndirectDispatchRays.find(c.Key);
+    if (itDispatchRays != m_ExecuteIndirectDispatchRays.end()) {
+      dispatchRaysDesc = &itDispatchRays->second;
+    } else {
+      LOG_WARNING << "PipelineStateDump: DispatchRays arguments of ExecuteIndirect call "
+                  << keyToStr(c.Key)
+                  << " not found in executeIndirectRaytracing.txt of the stream, shader tables "
+                     "not dumped";
+    }
   }
 
   ExecuteIndirectState executeIndirect{};
@@ -884,11 +1006,15 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
   executeIndirect.CountBufferKey = c.m_pCountBuffer.Key;
   executeIndirect.CountBufferOffset = c.m_CountBufferOffset.Value;
   executeIndirect.Arguments = StageExecuteIndirectArguments(c, desc.ByteStride);
+  if (dispatchRaysDesc) {
+    executeIndirect.DispatchRays = *dispatchRaysDesc;
+  }
   executeIndirect.GpuAddressService = &m_GpuAddressService;
 
   // Arguments other than draws and dispatches either change root arguments, which ties the
   // command signature to the root signature, or make the GPU patch layer set its own pipeline
-  // state before the call.
+  // state before the call. DispatchRays is of the latter, its shaders are instrumented once the
+  // GPU patch layer is done.
   std::shared_ptr<ShaderAccesses> unsupported;
   if (m_Instrumentation && c.m_Object.Value) {
     for (unsigned i = 0; i < desc.NumArgumentDescs; ++i) {
@@ -896,7 +1022,8 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
       if (type != D3D12_INDIRECT_ARGUMENT_TYPE_DRAW &&
           type != D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED &&
           type != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH &&
-          type != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH) {
+          type != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH &&
+          type != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS) {
         unsupported = std::make_shared<ShaderAccesses>();
         unsupported->Error =
             "ExecuteIndirect with arguments other than draws and dispatches is not supported";
@@ -918,6 +1045,21 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
     } else {
       state->SetShaderAccesses(unsupported);
     }
+  } else if (raytracing) {
+    ComputePipelineState* state = GetComputeState(c.m_Object.Key);
+    m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
+    state->ExecuteIndirect(executeIndirect);
+    state->DispatchRays(StageExecuteIndirectDispatchRays(c, dispatchRaysDesc));
+    if (!instrument) {
+      state->SetShaderAccesses(unsupported);
+    } else if (dispatchRaysDesc) {
+      // The shaders are instrumented once the layers handled after this one replace the shader
+      // tables by the copies patched for the replay.
+      m_PendingDispatchRays[c.m_Object.Key] = PendingDispatchRays{c.Key, state, *dispatchRaysDesc};
+    } else {
+      state->SetShaderAccesses(GetNotInstrumented("ExecuteIndirect", c.Key,
+                                                  "shader tables of the command are not known"));
+    }
   } else {
     ComputePipelineState* state = GetComputeState(c.m_Object.Key);
     m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
@@ -933,6 +1075,7 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
   EndInstrumentation(c.m_Object.Value, c.m_Object.Key);
+  m_PendingDispatchRays.erase(c.m_Object.Key);
 }
 
 std::shared_ptr<ExecuteIndirectArguments> PipelineStateDumpLayer::StageExecuteIndirectArguments(

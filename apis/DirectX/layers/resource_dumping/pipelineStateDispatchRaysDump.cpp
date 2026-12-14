@@ -287,8 +287,12 @@ void DumpShaderTable(std::ofstream& stream,
     stream << " NULL\n";
     return;
   }
-  stream << " O" << table.BufferKey << " offset " << table.BufferOffset << " size "
-         << table.SizeInBytes;
+  if (table.BufferKey) {
+    stream << " O" << table.BufferKey << " offset " << table.BufferOffset;
+  } else {
+    stream << " address 0x" << std::hex << table.StartAddress << std::dec << " NOT FOUND";
+  }
+  stream << " size " << table.SizeInBytes;
   if (hasStride) {
     stream << " stride " << table.StrideInBytes;
   }
@@ -330,6 +334,10 @@ void DumpShaderTables(std::ofstream& stream,
                       PipelineBindingState& bindingState,
                       const PipelineShaderBindings* usedBindings,
                       const ShaderAccesses* accesses) {
+  if (!state.ShaderTablesAvailable) {
+    stream << "Shader tables not available\n";
+    return;
+  }
   DumpContext context{state, stateObject, {}, bindingState, usedBindings};
   if (accesses && accesses->IsAvailable()) {
     context.Accesses = accesses;
