@@ -107,6 +107,7 @@ void PipelineStateDumpLayer::Post(IUnknownReleaseCommand& c) {
       if (auto stateObject = m_StateObjectTracker.GetStateObject(c.m_Object.Key)) {
         m_Instrumentation->DestroyStateObject(stateObject->Key);
       }
+      m_Instrumentation->ResetCommandList(c.m_Object.Key);
     }
     m_StateObjectTracker.DestroyInterface(c.m_Object.Key);
     m_BufferKeys.erase(c.m_Object.Key);
@@ -540,6 +541,9 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
   m_GraphicsPipelineStates.erase(c.m_Object.Key);
   m_InstrumentedCommands.erase(c.m_Object.Key);
   m_PendingDispatchRays.erase(c.m_Object.Key);
+  if (m_Instrumentation) {
+    m_Instrumentation->ResetCommandList(c.m_Object.Key);
+  }
   SetInitialPipelineState(c.m_Object.Key, c.m_pInitialState.Key, c.m_pInitialState.Value);
 }
 
@@ -649,7 +653,8 @@ void PipelineStateDumpLayer::BeginInstrumentation(ID3D12GraphicsCommandList* com
   pipeline.ResourceHeapKey = objects.ResourceHeapKey;
   pipeline.SamplerHeapKey = objects.SamplerHeapKey;
 
-  PipelineStateInstrumentation::Command command = m_Instrumentation->Begin(commandList, pipeline);
+  PipelineStateInstrumentation::Command command =
+      m_Instrumentation->Begin(commandList, commandListKey, pipeline);
   if (!command.Accesses->Error.empty()) {
     LOG_WARNING << "PipelineStateDump: shaders of a command on command list O"
                 << keyToStr(commandListKey) << " not instrumented - " << command.Accesses->Error;
@@ -840,8 +845,9 @@ void PipelineStateDumpLayer::BeginPendingDispatchRaysInstrumentation(
   pipeline.ResourceHeapKey = objects.ResourceHeapKey;
   pipeline.SamplerHeapKey = objects.SamplerHeapKey;
 
-  PipelineStateInstrumentation::Command command = m_Instrumentation->BeginDispatchRays(
-      commandList, pipeline, *desc, streamDesc, m_StateObjectTracker.GetExportNames());
+  PipelineStateInstrumentation::Command command =
+      m_Instrumentation->BeginDispatchRays(commandList, commandListKey, pipeline, *desc, streamDesc,
+                                           m_StateObjectTracker.GetExportNames());
   if (!command.Accesses->Error.empty()) {
     LOG_WARNING << "PipelineStateDump: shaders of " << commandName << " call " << keyToStr(key)
                 << " not instrumented - " << command.Accesses->Error;

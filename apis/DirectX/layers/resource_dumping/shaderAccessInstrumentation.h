@@ -149,6 +149,8 @@ public:
   // Content of the buffer. Filled by the dumping thread, valid only when Ready is set.
   std::atomic<bool> Ready{};
   std::vector<uint32_t> Data;
+  // Keeps the content counted in the memory budget of the instrumentation until it is released
+  std::shared_ptr<void> Reservation;
 };
 
 struct InstrumentedShader {

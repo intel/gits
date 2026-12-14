@@ -17,6 +17,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -29,6 +30,9 @@ namespace DirectX {
 // descriptors they access into a buffer. The pipeline state or the state object and the root
 // signature of the command are replaced only for the command, with ones created for the
 // instrumented shaders.
+// The commands of a command list record into one buffer, which is read back and cleared after
+// each of them. What they record is kept in memory until the commands are dumped, so commands
+// are instrumented only as long as it fits a memory budget.
 class PipelineStateInstrumentation {
 public:
   // Pipeline state or state object, root signature and bindings a command is recorded with
@@ -81,8 +85,13 @@ public:
   void AddRootSignature(ObjectKey key, ID3D12RootSignature* rootSignature);
   // Releases the state objects with instrumented shaders created for a state object
   void DestroyStateObject(ObjectKey key);
+  // Has to be called when a command list is reset or destroyed, as the commands recorded next
+  // can't record into the buffer of the ones recorded so far
+  void ResetCommandList(ObjectKey commandListKey);
   // Makes the command recorded next into the command list run with instrumented shaders
-  Command Begin(ID3D12GraphicsCommandList* commandList, const Pipeline& pipeline);
+  Command Begin(ID3D12GraphicsCommandList* commandList,
+                ObjectKey commandListKey,
+                const Pipeline& pipeline);
   // Does the same for DispatchRays. Has to be called once the shader tables of the command are
   // replaced by the copies patched for the replay, as the shader identifiers in them are
   // replaced.
@@ -90,6 +99,7 @@ public:
   // streamDesc - the command as it is in the stream
   // exportNames - names of the exports the shader tables can refer to
   Command BeginDispatchRays(ID3D12GraphicsCommandList* commandList,
+                            ObjectKey commandListKey,
                             const Pipeline& pipeline,
                             const D3D12_DISPATCH_RAYS_DESC& desc,
                             const D3D12_DISPATCH_RAYS_DESC& streamDesc,
@@ -115,6 +125,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> Object;
     std::string Error;
   };
+  // The buffer the commands of a command list record into, one after another
+  struct CommandListBuffer {
+    Microsoft::WRL::ComPtr<ID3D12Resource> Object;
+    UINT64 Size{};
+  };
 
   bool GetStageShaders(const Pipeline& pipeline, StageShaders& shaders, std::string& error) const;
   // Assigns locations in the buffer to the registers and the descriptor heaps shaders can access
@@ -135,9 +150,22 @@ private:
                                         const InstrumentedShaders& shaders,
                                         const ShaderAccesses& accesses,
                                         ID3D12RootSignature* rootSignature);
+  // Tells if what the command records fits the memory budget, sets the error if it does not
+  bool FitsMemoryBudget(ShaderAccesses& accesses);
+  // Returns the buffer of the command list for the command to record into, an empty pointer
+  // with the error set if it can't be created
+  Microsoft::WRL::ComPtr<ID3D12Resource> AcquireBuffer(ID3D12Device* device,
+                                                       ObjectKey commandListKey,
+                                                       ShaderAccesses& accesses);
+  // Zeroes what a command recorded into the buffer
+  void ClearBuffer(ID3D12GraphicsCommandList* commandList,
+                   ID3D12Resource* buffer,
+                   UINT64 size) const;
   // Returns an empty pointer with the error set if the buffer can't be created
   Microsoft::WRL::ComPtr<ID3D12Resource> CreateBuffer(ID3D12Device* device,
-                                                      unsigned size,
+                                                      UINT64 size,
+                                                      D3D12_RESOURCE_FLAGS flags,
+                                                      D3D12_RESOURCE_STATES state,
                                                       std::string& error) const;
   unsigned GetDescriptorHeapSize(ObjectKey heapKey) const;
 
@@ -153,6 +181,15 @@ private:
   // By the keys of the pipeline state and the root signature and the configuration of shaders
   std::unordered_map<std::string, PipelineState> m_PipelineStates;
   StateObjectInstrumentation m_StateObjects;
+  // By command list, for the commands recorded since it is reset
+  std::unordered_map<ObjectKey, CommandListBuffer> m_CommandListBuffers;
+  // Never written, the buffers are cleared by copying from it
+  Microsoft::WRL::ComPtr<ID3D12Resource> m_ZeroBuffer;
+  // Size of what the commands not dumped yet record. Shared with their accesses, which are
+  // released by the dumping thread and may outlive the instrumentation.
+  std::shared_ptr<std::atomic<UINT64>> m_PendingSize;
+  // Limit of the pending size, set with the first command
+  UINT64 m_MemoryBudget{};
 };
 
 } // namespace DirectX

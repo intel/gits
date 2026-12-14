@@ -188,6 +188,8 @@ void PipelineStateBufferReadback::ReadShaderAccesses(ShaderAccessesDumpInfo& inf
   info.Accesses->Data.resize(info.Size / sizeof(uint32_t));
   std::memcpy(info.Accesses->Data.data(), data, info.Accesses->Data.size() * sizeof(uint32_t));
   info.StagingBuffer->Unmap(0, nullptr);
+  // Not kept along with the content until all the commands of the execution are read back
+  info.StagingBuffer.Reset();
   info.Accesses->Ready = true;
 }
 

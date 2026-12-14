@@ -989,7 +989,9 @@ Configuration:
                   descriptors of unbounded ranges, dynamically indexed arrays and directly indexed descriptor heaps
                   they access. Needs DXIL shaders and Windows Developer Mode. A state object is created again
                   with instrumented shaders for the dispatch rays that use it, which takes as long as its
-                  creation
+                  creation. What the shaders record is kept in memory until the commands are dumped, up to a
+                  half of the available memory. Commands beyond that are dumped without the accessed
+                  descriptors, dump fewer commands at a time to get them
           - Name: RaytracingDump
             Type: Group
             Options:
