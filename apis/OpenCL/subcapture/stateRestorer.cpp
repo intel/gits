@@ -268,7 +268,8 @@ size_t ImageInfo(cl_mem image, cl_image_info name, GITSKey key) {
   return value;
 }
 
-// None for an image whose contents are not its own, such as an image of a buffer.
+// None for a memory object that is no image. An image of a buffer the application holds gets no
+// contents of its own (ContentsOwners); one of a released buffer gets them as the image.
 std::optional<ImageRegion> WholeImage(cl_mem image, cl_mem_object_type type, GITSKey key) {
   cl_uint mipLevels{};
   if (g_DispatchTable.clGetImageInfo.load(std::memory_order_acquire)(
@@ -286,6 +287,7 @@ std::optional<ImageRegion> WholeImage(cl_mem image, cl_mem_object_type type, GIT
   const size_t arraySize = std::max<size_t>(ImageInfo(image, CL_IMAGE_ARRAY_SIZE, key), 1);
   switch (type) {
   case CL_MEM_OBJECT_IMAGE1D:
+  case CL_MEM_OBJECT_IMAGE1D_BUFFER:
     whole.Region[0] = width;
     break;
   case CL_MEM_OBJECT_IMAGE1D_ARRAY:
