@@ -51,7 +51,6 @@ private:
   void LoadXefg();
 
   PlayerManager& m_Manager;
-  bool m_UseAddressPinning{};
   std::filesystem::path m_DllOverridesDirectory;
   const std::string m_DllOverridesRelativePath = "D3D12\\overrides\\D3D12";
   bool m_AgilitySdkLoaded{};

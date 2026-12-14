@@ -18,8 +18,6 @@ namespace gits {
 namespace DirectX {
 DllOverrideUseLayer::DllOverrideUseLayer(PlayerManager& manager, bool skipXess)
     : Layer("DllOverrideUse"), m_Manager(manager), m_SkipXess(skipXess) {
-  m_UseAddressPinning =
-      Configurator::Get().directx.player.addressPinning == AddressPinningMode::USE;
   m_DllOverridesDirectory =
       Configurator::Get().common.player.applicationPath.parent_path() / m_DllOverridesRelativePath;
   try {
@@ -55,7 +53,7 @@ void DllOverrideUseLayer::Pre(DllContainerMetaCommand& c) {
   }
 
   if (Configurator::Get().directx.player.enableAgilitySDKDllAppOverride && !m_AgilitySdkLoaded &&
-      !m_UseAddressPinning && wcscmp(c.m_dllName.Value, L"D3D12Core.dll") == 0) {
+      wcscmp(c.m_dllName.Value, L"D3D12Core.dll") == 0) {
     LOG_INFO << "Agility SDK - Applying app override";
     if (m_Manager.LoadAgilitySdk(m_DllOverridesRelativePath)) {
       m_AgilitySdkLoaded = true;

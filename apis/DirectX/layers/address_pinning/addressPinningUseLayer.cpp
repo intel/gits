@@ -27,7 +27,9 @@ void AddressPinningUseLayer::Pre(D3D12CreateDeviceCommand& command) {
   }
 
   HRESULT hr = D3D12GetInterface(CLSID_D3D12Tools, IID_PPV_ARGS(&m_D3d12Tools));
-  GITS_ASSERT(hr == S_OK);
+  GITS_ASSERT(hr == S_OK, "Address pinning - The D3D12 runtime doesn't support ID3D12Tools1. If "
+                          "the Agility SDK captured from the app is used, replay without "
+                          "EnableAgilitySDKDllAppOverride.");
   hr = m_D3d12Tools->ReserveGPUVARangesAtCreate(m_AddressRanges.data(),
                                                 static_cast<UINT>(m_AddressRanges.size()));
   GITS_ASSERT(hr == S_OK);
@@ -40,7 +42,9 @@ void AddressPinningUseLayer::Post(D3D12CreateDeviceCommand& command) {
 
   ID3D12Device* device = static_cast<ID3D12Device*>(*command.m_ppDevice.Value);
   HRESULT hr = device->QueryInterface(IID_PPV_ARGS(&m_DeviceTools));
-  GITS_ASSERT(hr == S_OK);
+  GITS_ASSERT(hr == S_OK, "Address pinning - The D3D12 device doesn't support "
+                          "ID3D12DeviceTools. If the Agility SDK captured from the app is used, "
+                          "replay without EnableAgilitySDKDllAppOverride.");
 }
 
 void AddressPinningUseLayer::Pre(ID3D12DeviceCreateHeapCommand& command) {
