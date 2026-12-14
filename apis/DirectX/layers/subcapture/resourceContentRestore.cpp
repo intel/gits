@@ -281,6 +281,8 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
   HRESULT hr = m_Device->CreateCommittedResource(&heapPropertiesReadback, D3D12_HEAP_FLAG_NONE,
                                                  &resourceDesc, D3D12_RESOURCE_STATE_COPY_DEST,
                                                  nullptr, IID_PPV_ARGS(&readbackResource));
+  GITS_ASSERT(hr != E_OUTOFMEMORY,
+              "Subcapture - Out of GPU memory while restoring resource contents.");
   GITS_ASSERT(hr == S_OK);
 
   for (unsigned resourceIndex = 0; resourceIndex < resourcesCount; ++resourceIndex) {
@@ -333,7 +335,10 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
     CopySourceBarrier(state, true);
   }
 
-  m_CommandList->Close();
+  hr = m_CommandList->Close();
+  GITS_ASSERT(hr != E_OUTOFMEMORY,
+              "Subcapture - Out of GPU memory while restoring resource contents.");
+  GITS_ASSERT(hr == S_OK);
 
   ID3D12CommandList* commandLists[] = {m_CommandList};
   m_CommandQueue->ExecuteCommandLists(1, commandLists);
