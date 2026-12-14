@@ -81,21 +81,31 @@ void ResourcePlacementPlayback::CalculateResourcePlacement(ID3D12Device* device)
 void ResourcePlacementPlayback::CalculateResourcePlacement(
     ID3D12Device* device, ObjectKey heapKey, std::vector<ResourcePlacementShiftInfo>& infos) {
 
-  unsigned sizeChanged = 0;
+  bool placementChanged = false;
   for (ResourcePlacementShiftInfo& info : infos) {
     D3D12_RESOURCE_ALLOCATION_INFO allocInfo = device->GetResourceAllocationInfo(0, 1, &info.Desc);
+    // A small alignment supported at capture may be unsupported here, in which case the query
+    // fails and the resource must be placed with the default alignment.
+    if (allocInfo.SizeInBytes == UINT64_MAX && info.Desc.Alignment) {
+      D3D12_RESOURCE_DESC desc = info.Desc;
+      desc.Alignment = 0;
+      allocInfo = device->GetResourceAllocationInfo(0, 1, &desc);
+    }
     if (allocInfo.SizeInBytes == UINT64_MAX) {
       LOG_ERROR << "Portability - GetResourceAllocationInfo failed for resource O" << info.Key;
       continue;
     }
     if (allocInfo.SizeInBytes > info.Size) {
       info.Increment = allocInfo.SizeInBytes - info.Size;
-      info.Alignment = allocInfo.Alignment;
-      ++sizeChanged;
+      placementChanged = true;
+    }
+    info.Alignment = allocInfo.Alignment;
+    if (GetAlignedOffset(info.Alignment, info.Offset) != info.Offset) {
+      placementChanged = true;
     }
   }
 
-  if (!sizeChanged) {
+  if (!placementChanged) {
     return;
   }
 
@@ -109,6 +119,14 @@ void ResourcePlacementPlayback::CalculateResourcePlacement(
 
   for (unsigned infoIndex = 0; infoIndex < infos.size(); ++infoIndex) {
     ResourcePlacementShiftInfo& currentInfo = infos[infoIndex];
+
+    UINT64 offset = currentInfo.Offset + currentInfo.Shift;
+    UINT64 alignmentShift = GetAlignedOffset(currentInfo.Alignment, offset) - offset;
+    if (alignmentShift) {
+      for (auto it = infos.begin() + infoIndex; it != infos.end(); ++it) {
+        it->Shift += alignmentShift;
+      }
+    }
 
     if (!currentInfo.Increment) {
       continue;
