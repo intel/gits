@@ -59,6 +59,9 @@ void GraphicsPipelineState::IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndex
 
 void GraphicsPipelineState::IASetVertexBuffers(
     ID3D12GraphicsCommandListIASetVertexBuffersCommand& c) {
+  if (!c.m_pViews.Value) {
+    return;
+  }
   for (unsigned i = 0; i < c.m_NumViews.Value; ++i) {
     VertexBuffer& vertexBuffer = m_VertexBuffers[c.m_StartSlot.Value + i];
     vertexBuffer.Key = c.m_pViews.BufferLocationKeys[i];
