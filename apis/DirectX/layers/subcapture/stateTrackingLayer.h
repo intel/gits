@@ -239,6 +239,7 @@ public:
   void Post(ID3D12GraphicsCommandList12ClearBoundRenderTargetViewsCommand& Command) override;
   void Post(ID3D12GraphicsCommandList12ClearTextureSubresourcesCommand& Command) override;
   void Post(ID3D12GraphicsCommandList12FillBuffersCommand& Command) override;
+  void Post(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& Command) override;
   void Post(ID3D12SDKConfiguration1CreateDeviceFactoryCommand& Command) override;
   void Post(ID3D12DeviceFactoryCreateDeviceCommand& Command) override;
   void Post(ID3D12DeviceFactoryGetConfigurationInterfaceCommand& c) override;

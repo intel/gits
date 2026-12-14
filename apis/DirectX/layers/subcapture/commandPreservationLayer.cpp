@@ -286,6 +286,28 @@ void CommandPreservationLayer::Post(ID3D12GraphicsCommandList2WriteBufferImmedia
   }
 }
 
+void CommandPreservationLayer::Pre(
+    ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) {
+  if (c.m_pDesc.Value) {
+    for (unsigned i = 0; i < c.m_DescCount.Value; ++i) {
+      m_CaptureGpuAddresses.push_back(c.m_pDesc.Value[i].DataDesc.DestVA);
+      m_CaptureGpuAddresses.push_back(c.m_pDesc.Value[i].DataDesc.SrcVA);
+    }
+  }
+}
+
+void CommandPreservationLayer::Post(
+    ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) {
+  if (c.m_pDesc.Value) {
+    unsigned index = 0;
+    for (unsigned i = 0; i < c.m_DescCount.Value; ++i) {
+      c.m_pDesc.Value[i].DataDesc.DestVA = m_CaptureGpuAddresses[index++];
+      c.m_pDesc.Value[i].DataDesc.SrcVA = m_CaptureGpuAddresses[index++];
+    }
+    m_CaptureGpuAddresses.clear();
+  }
+}
+
 void CommandPreservationLayer::Pre(ID3D12DeviceCreateShaderResourceViewCommand& c) {
   if (c.m_pDesc.Value &&
       c.m_pDesc.Value->ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE) {

@@ -3421,6 +3421,19 @@ void StateTrackingLayer::Post(ID3D12GraphicsCommandList12FillBuffersCommand& c) 
   state->Commands.push_back(command);
 }
 
+void StateTrackingLayer::Post(
+    ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) {
+  if (m_StateRestored) {
+    return;
+  }
+  m_ResourceUsageTrackingService.CommandListResourceUsage(c.m_Object.Key, c.m_pDesc.DestKey);
+  CommandListCommand* command = new CommandListCommand(c.GetId(), c.Key, c.m_Object.Key);
+  command->CommandSerializer.reset(
+      new ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixSerializer(c));
+  CommandListState* state = static_cast<CommandListState*>(m_StateService.GetState(c.m_Object.Key));
+  state->Commands.push_back(command);
+}
+
 void StateTrackingLayer::Post(ID3D12SDKConfiguration1CreateDeviceFactoryCommand& c) {
   if (m_StateRestored) {
     return;

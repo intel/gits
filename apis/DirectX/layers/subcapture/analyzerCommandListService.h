@@ -148,6 +148,7 @@ private:
   void CommandAnalysis(ID3D12GraphicsCommandList12ResolveQueryDataAsyncCommand& c);
   void CommandAnalysis(ID3D12GraphicsCommandList12ClearTextureSubresourcesCommand& c);
   void CommandAnalysis(ID3D12GraphicsCommandList12FillBuffersCommand& c);
+  void CommandAnalysis(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c);
 
 private:
   AnalyzerService& m_AnalyzerService;

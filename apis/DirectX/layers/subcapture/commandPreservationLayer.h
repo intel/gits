@@ -42,6 +42,8 @@ public:
   void Post(ID3D12GraphicsCommandListSOSetTargetsCommand& c) override;
   void Pre(ID3D12GraphicsCommandList2WriteBufferImmediateCommand& c) override;
   void Post(ID3D12GraphicsCommandList2WriteBufferImmediateCommand& c) override;
+  void Pre(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) override;
+  void Post(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) override;
   void Pre(ID3D12DeviceCreateShaderResourceViewCommand& c) override;
   void Post(ID3D12DeviceCreateShaderResourceViewCommand& c) override;
   void Pre(ID3D12Device15TryCreateShaderResourceViewCommand& c) override;

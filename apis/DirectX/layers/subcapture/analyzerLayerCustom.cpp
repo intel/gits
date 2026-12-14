@@ -1121,6 +1121,16 @@ void AnalyzerLayer::Post(ID3D12GraphicsCommandList12FillBuffersCommand& c) {
   }
 }
 
+void AnalyzerLayer::Post(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) {
+  if (m_AnalyzerService.AfterRange()) {
+    return;
+  }
+  m_AnalyzerService.CommandListCommand(c.m_Object.Key);
+  if (m_Optimize) {
+    m_CommandListService.Command(c);
+  }
+}
+
 void AnalyzerLayer::Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& c) {
   if (m_AnalyzerService.AfterRange()) {
     return;

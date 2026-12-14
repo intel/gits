@@ -100,6 +100,7 @@ custom = [
     'ID3D12GraphicsCommandList12ResolveQueryDataAsync',
     'ID3D12GraphicsCommandList12ClearTextureSubresources',
     'ID3D12GraphicsCommandList12FillBuffers',
+    'ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrix',
     'ID3D12CommandListGpuCopyDescriptorsCopyDescriptors',
     'ID3D12GraphicsCommandListSetDescriptorHeaps',
     'ID3D12GraphicsCommandListClearState',

@@ -306,6 +306,11 @@ void AnalyzerCommandListService::CommandListRestore(ObjectKey commandListKey) {
     case CommandId::ID_ID3D12GRAPHICSCOMMANDLIST12_FILLBUFFERS:
       CommandAnalysis(static_cast<ID3D12GraphicsCommandList12FillBuffersCommand&>(*storedCommand));
       break;
+    case CommandId::ID_ID3D12GRAPHICSCOMMANDLISTPREVIEW_CONVERTLINEARALGEBRAMATRIX:
+      CommandAnalysis(
+          static_cast<ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand&>(
+              *storedCommand));
+      break;
     }
   }
   m_CommandsByCommandList.erase(itCommandList);
@@ -1303,6 +1308,16 @@ void AnalyzerCommandListService::CommandAnalysis(
 
 void AnalyzerCommandListService::CommandAnalysis(ID3D12GraphicsCommandList12FillBuffersCommand& c) {
   for (ObjectKey key : c.m_pFillDescs.ResourceKeys) {
+    AddObjectForRestore(key);
+  }
+}
+
+void AnalyzerCommandListService::CommandAnalysis(
+    ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c) {
+  for (ObjectKey key : c.m_pDesc.DestKey) {
+    AddObjectForRestore(key);
+  }
+  for (ObjectKey key : c.m_pDesc.SourceKey) {
     AddObjectForRestore(key);
   }
 }
