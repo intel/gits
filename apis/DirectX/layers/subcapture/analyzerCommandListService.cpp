@@ -36,6 +36,7 @@ std::set<CommandKey>& AnalyzerCommandListService::GetTlases() {
   if (m_DispatchRays && m_TlasBuildKeys.empty()) {
     m_RaytracingService.GetTlases(m_TlasBuildKeys);
   }
+  m_TlasBuildKeys.insert(m_BoundTlasBuildKeys.begin(), m_BoundTlasBuildKeys.end());
   return m_TlasBuildKeys;
 }
 
@@ -43,6 +44,28 @@ void AnalyzerCommandListService::AddPrebuildInfoForRestore(CommandKey buildKey) 
   const auto prebuildIt = m_PrebuildInfoKeysByBuild.find(buildKey);
   if (prebuildIt != m_PrebuildInfoKeysByBuild.end()) {
     m_PrebuildInfosForRestore.insert(prebuildIt->second);
+  }
+}
+
+void AnalyzerCommandListService::AddDescriptorForRestore(DescriptorState& state) {
+  AddObjectForRestore(state.ResourceKey);
+  AddObjectForRestore(state.AuxiliaryResourceKey);
+  if (state.Id != DescriptorState::D3D12_SHADERRESOURCEVIEW) {
+    return;
+  }
+  auto& srv = static_cast<D3D12ShaderResourceViewState&>(state);
+  if (srv.IsDesc &&
+      srv.Desc.ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE) {
+    AddTlasForRestore(srv.ResourceKey, srv.RaytracingLocationOffset);
+  }
+}
+
+void AnalyzerCommandListService::AddTlasForRestore(ObjectKey accelerationStructureKey,
+                                                   UINT64 offset) {
+  CommandKey tlasBuildKey = m_RaytracingService.FindTlas(
+      m_RaytracingService.GetAccelerationStructureId(accelerationStructureKey, offset));
+  if (tlasBuildKey) {
+    m_BoundTlasBuildKeys.insert(tlasBuildKey);
   }
 }
 
@@ -350,8 +373,7 @@ void AnalyzerCommandListService::CopyDescriptors(ID3D12DeviceCopyDescriptorsSimp
       DescriptorState* state = m_DescriptorService.GetDescriptorState(
           c.m_SrcDescriptorRangeStart.InterfaceKey, c.m_SrcDescriptorRangeStart.Index + i);
       if (state) {
-        AddObjectForRestore(state->ResourceKey);
-        AddObjectForRestore(state->AuxiliaryResourceKey);
+        AddDescriptorForRestore(*state);
       }
       m_Descriptors.insert(
           {c.m_SrcDescriptorRangeStart.InterfaceKey, c.m_SrcDescriptorRangeStart.Index + i});
@@ -372,8 +394,7 @@ void AnalyzerCommandListService::CopyDescriptors(ID3D12DeviceCopyDescriptorsComm
             m_DescriptorService.GetDescriptorState(c.m_pSrcDescriptorRangeStarts.InterfaceKeys[i],
                                                    c.m_pSrcDescriptorRangeStarts.Indexes[i] + j);
         if (state) {
-          AddObjectForRestore(state->ResourceKey);
-          AddObjectForRestore(state->AuxiliaryResourceKey);
+          AddDescriptorForRestore(*state);
         }
         m_Descriptors.insert({c.m_pSrcDescriptorRangeStarts.InterfaceKeys[i],
                               c.m_pSrcDescriptorRangeStarts.Indexes[i] + j});
@@ -411,8 +432,7 @@ void AnalyzerCommandListService::SetBindlessDescriptors(ObjectKey rootSignatureK
   for (unsigned index : Indexes) {
     DescriptorState* state = m_DescriptorService.GetDescriptorState(descriptorHeapKey, index);
     if (state) {
-      AddObjectForRestore(state->ResourceKey);
-      AddObjectForRestore(state->AuxiliaryResourceKey);
+      AddDescriptorForRestore(*state);
     }
     m_Descriptors.insert({descriptorHeapKey, index});
   }
@@ -579,8 +599,7 @@ void AnalyzerCommandListService::CommandAnalysis(
     DescriptorState* state =
         m_DescriptorService.GetDescriptorState(c.m_BaseDescriptor.InterfaceKey, index);
     if (state) {
-      AddObjectForRestore(state->ResourceKey);
-      AddObjectForRestore(state->AuxiliaryResourceKey);
+      AddDescriptorForRestore(*state);
     }
     m_Descriptors.insert({c.m_BaseDescriptor.InterfaceKey, index});
   }
@@ -603,8 +622,7 @@ void AnalyzerCommandListService::CommandAnalysis(
     DescriptorState* state =
         m_DescriptorService.GetDescriptorState(c.m_BaseDescriptor.InterfaceKey, index);
     if (state) {
-      AddObjectForRestore(state->ResourceKey);
-      AddObjectForRestore(state->AuxiliaryResourceKey);
+      AddDescriptorForRestore(*state);
     }
     m_Descriptors.insert({c.m_BaseDescriptor.InterfaceKey, index});
   }
@@ -636,6 +654,7 @@ void AnalyzerCommandListService::CommandAnalysis(
 void AnalyzerCommandListService::CommandAnalysis(
     ID3D12GraphicsCommandListSetGraphicsRootShaderResourceViewCommand& c) {
   AddObjectForRestore(c.m_BufferLocation.InterfaceKey);
+  AddTlasForRestore(c.m_BufferLocation.InterfaceKey, c.m_BufferLocation.Offset);
 }
 
 void AnalyzerCommandListService::CommandAnalysis(

@@ -151,6 +151,9 @@ private:
   void CommandAnalysis(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand& c);
 
 private:
+  void AddDescriptorForRestore(DescriptorState& state);
+  void AddTlasForRestore(ObjectKey accelerationStructureKey, UINT64 offset);
+
   AnalyzerService& m_AnalyzerService;
   DescriptorService& m_DescriptorService;
   DescriptorRootSignatureService& m_RootSignatureService;
@@ -186,6 +189,7 @@ private:
 
   bool m_RestoreTlases{};
   std::set<CommandKey> m_TlasBuildKeys;
+  std::set<CommandKey> m_BoundTlasBuildKeys;
   std::map<AnalyzerRaytracingService::KeyOffset, CommandKey> m_TlasesBeforeRange;
 
   RaytracingBuildInputsMap<CommandKey> m_PrebuildInfoKeysByInputs;
