@@ -66,6 +66,7 @@ void AnalyzerService::CommandListCommand(ObjectKey commandListKey) {
     return;
   }
   if (m_InRange) {
+    commandListKey = GetLegacyPreviewObject(commandListKey);
     auto it = m_CommandListsReset.find(commandListKey);
     if (it == m_CommandListsReset.end()) {
       m_CommandListsForRestore.insert(commandListKey);
@@ -296,6 +297,15 @@ void AnalyzerService::AddParent(ObjectKey key, ObjectKey parentKey) {
   if (key && parentKey) {
     m_ParentKeys[key].push_back(parentKey);
   }
+}
+
+void AnalyzerService::AddLegacyPreviewInterface(ObjectKey interfaceKey, ObjectKey objectKey) {
+  m_LegacyPreviewObjects[interfaceKey] = objectKey;
+}
+
+ObjectKey AnalyzerService::GetLegacyPreviewObject(ObjectKey interfaceKey) {
+  auto it = m_LegacyPreviewObjects.find(interfaceKey);
+  return it != m_LegacyPreviewObjects.end() ? it->second : interfaceKey;
 }
 
 void AnalyzerService::ClearReadyExecutables() {

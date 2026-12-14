@@ -13,6 +13,7 @@
 #include "commandSerializersCustom.h"
 #include "configurationLib.h"
 #include "keyUtils.h"
+#include "legacyPreviewInterfaces.h"
 #include "nvapi.h"
 #include "log.h"
 
@@ -244,7 +245,8 @@ void StateTrackingLayer::Post(IUnknownQueryInterfaceCommand& c) {
     m_StateService.StoreState(state);
   } else if ((riid == __uuidof(IDStorageCustomDecompressionQueue)) ||
              (riid == __uuidof(IDStorageCustomDecompressionQueue1)) ||
-             (riid == IID_ID3D12CommandListGpuCopyDescriptors)) {
+             (riid == IID_ID3D12CommandListGpuCopyDescriptors) ||
+             (IsLegacyPreview(riid) && c.m_ppvObject.Key != c.m_Object.Key)) {
     ObjectState* state = new ObjectState();
     state->ParentKey = c.m_Object.Key;
     state->LinkedLifetimeKey = c.m_Object.Key;
@@ -3426,11 +3428,18 @@ void StateTrackingLayer::Post(
   if (m_StateRestored) {
     return;
   }
-  m_ResourceUsageTrackingService.CommandListResourceUsage(c.m_Object.Key, c.m_pDesc.DestKey);
-  CommandListCommand* command = new CommandListCommand(c.GetId(), c.Key, c.m_Object.Key);
+  ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand convert(c);
+  ObjectState* interfaceState = m_StateService.GetState(c.m_Object.Key);
+  GITS_ASSERT(interfaceState);
+  if (interfaceState->CreationCommand->GetId() == CommandId::ID_IUNKNOWN_QUERYINTERFACE) {
+    convert.m_Object.Key = interfaceState->ParentKey;
+  }
+  ObjectKey commandListKey = convert.m_Object.Key;
+  m_ResourceUsageTrackingService.CommandListResourceUsage(commandListKey, c.m_pDesc.DestKey);
+  CommandListCommand* command = new CommandListCommand(c.GetId(), c.Key, commandListKey);
   command->CommandSerializer.reset(
-      new ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixSerializer(c));
-  CommandListState* state = static_cast<CommandListState*>(m_StateService.GetState(c.m_Object.Key));
+      new ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixSerializer(convert));
+  CommandListState* state = static_cast<CommandListState*>(m_StateService.GetState(commandListKey));
   state->Commands.push_back(command);
 }
 

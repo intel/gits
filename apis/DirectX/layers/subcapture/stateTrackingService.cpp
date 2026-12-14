@@ -11,6 +11,7 @@
 #include "commandsAuto.h"
 #include "commandSerializersCustom.h"
 #include "commandSerializersFactory.h"
+#include "legacyPreviewInterfaces.h"
 #include "log.h"
 
 #include "subcaptureRecorder.h"
@@ -655,7 +656,8 @@ void StateTrackingService::RestoreQueryInterface(ObjectState* state) {
           std::make_unique<ID3D12StateObjectPropertiesGetShaderIdentifierCommand>(c));
     }
   } else if (command->m_riid.Value == __uuidof(IDStorageCustomDecompressionQueue) ||
-             command->m_riid.Value == __uuidof(IDStorageCustomDecompressionQueue1)) {
+             command->m_riid.Value == __uuidof(IDStorageCustomDecompressionQueue1) ||
+             IsLegacyPreview(command->m_riid.Value)) {
     m_Recorder.Record(*createCommandSerializer(state->CreationCommand.get()));
   }
 }

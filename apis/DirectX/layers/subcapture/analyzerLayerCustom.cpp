@@ -8,6 +8,7 @@
 
 #include "analyzerLayerAuto.h"
 #include "arguments.h"
+#include "legacyPreviewInterfaces.h"
 #include "log.h"
 #include "configurationLib.h"
 
@@ -852,6 +853,10 @@ void AnalyzerLayer::Post(IUnknownQueryInterfaceCommand& c) {
     return;
   }
   m_AnalyzerService.NotifyObject(c.m_Object.Key);
+  if (c.m_Result.Value == S_OK && IsLegacyPreview(c.m_riid.Value) &&
+      c.m_ppvObject.Key != c.m_Object.Key) {
+    m_AnalyzerService.AddLegacyPreviewInterface(c.m_ppvObject.Key, c.m_Object.Key);
+  }
 }
 
 void AnalyzerLayer::Post(IUnknownAddRefCommand& c) {
@@ -1125,9 +1130,12 @@ void AnalyzerLayer::Post(ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMat
   if (m_AnalyzerService.AfterRange()) {
     return;
   }
+  m_AnalyzerService.NotifyObject(c.m_Object.Key);
   m_AnalyzerService.CommandListCommand(c.m_Object.Key);
   if (m_Optimize) {
-    m_CommandListService.Command(c);
+    ID3D12GraphicsCommandListPreviewConvertLinearAlgebraMatrixCommand convert(c);
+    convert.m_Object.Key = m_AnalyzerService.GetLegacyPreviewObject(c.m_Object.Key);
+    m_CommandListService.Command(convert);
   }
 }
 

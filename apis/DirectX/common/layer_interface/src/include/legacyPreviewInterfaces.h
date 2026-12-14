@@ -83,5 +83,15 @@ inline bool IsGraphicsCommandListPreviewSdk720(IUnknown* commandList) {
   return false;
 }
 
+// The recorder wraps objects queried for these interfaces separately, the wrapper may get its own
+// object key.
+inline bool IsLegacyPreview(REFIID riid) {
+  return riid == __uuidof(ID3D12GraphicsCommandListPreviewSdk717) ||
+         riid == __uuidof(ID3D12GraphicsCommandListPreviewSdk720) ||
+         riid == __uuidof(ID3D12DevicePreviewSdk717) ||
+         riid == __uuidof(ID3D12GraphicsCommandList13Sdk621) ||
+         riid == __uuidof(ID3D12Device17Sdk621);
+}
+
 } // namespace DirectX
 } // namespace gits

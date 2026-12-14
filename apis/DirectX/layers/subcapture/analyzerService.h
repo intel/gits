@@ -88,6 +88,8 @@ public:
   void CreateDeviceExtensionContext(INTC_D3D12_CreateDeviceExtensionContext2Command& c);
 
   void AddParent(ObjectKey key, ObjectKey parentKey);
+  void AddLegacyPreviewInterface(ObjectKey interfaceKey, ObjectKey objectKey);
+  ObjectKey GetLegacyPreviewObject(ObjectKey interfaceKey);
 
 private:
   void FindParents(ObjectKey key, std::set<ObjectKey>& objectKeys);
@@ -103,6 +105,7 @@ private:
   bool m_Optimize{};
 
   std::unordered_map<ObjectKey, std::vector<ObjectKey>> m_ParentKeys;
+  std::unordered_map<ObjectKey, ObjectKey> m_LegacyPreviewObjects;
 
   struct ExecuteCommandListCommand : public GpuExecutionTracker::Executable {
     std::vector<ObjectKey> CommandListKeys;
