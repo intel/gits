@@ -107,6 +107,58 @@ std::string GetErrors(IDxcOperationResult* result) {
   return ToSingleLine(errors.Get());
 }
 
+bool HasContainerPart(const D3D12_SHADER_BYTECODE& bytecode, const char* fourCC) {
+  // Container: fourcc, digest, version, size, part count and the offsets of the parts. A part
+  // starts with its fourcc and size.
+  constexpr size_t partCountOffset = 28;
+  constexpr size_t partOffsetsOffset = 32;
+  const uint8_t* data = static_cast<const uint8_t*>(bytecode.pShaderBytecode);
+  const size_t size = bytecode.BytecodeLength;
+  if (!data || size < partOffsetsOffset || std::memcmp(data, "DXBC", 4) != 0) {
+    return false;
+  }
+  uint32_t partCount{};
+  std::memcpy(&partCount, data + partCountOffset, sizeof(partCount));
+  for (uint32_t i = 0; i < partCount; ++i) {
+    const size_t entry = partOffsetsOffset + static_cast<size_t>(i) * sizeof(uint32_t);
+    if (entry + sizeof(uint32_t) > size) {
+      return false;
+    }
+    uint32_t partOffset{};
+    std::memcpy(&partOffset, data + entry, sizeof(partOffset));
+    if (static_cast<size_t>(partOffset) + 4 > size) {
+      return false;
+    }
+    if (std::memcmp(data + partOffset, fourCC, 4) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The instrumentation pass adds its buffer to a root signature embedded in the shader, in a
+// register space the validator rejects as reserved. The embedded root signature is not needed,
+// as the pipeline state with instrumented shaders is created with a root signature object.
+bool RemoveEmbeddedRootSignature(Microsoft::WRL::ComPtr<IDxcBlob>& container, std::string& error) {
+  // The builder holds the container it loads, so it is not shared between shaders
+  Microsoft::WRL::ComPtr<IDxcContainerBuilder> builder;
+  Microsoft::WRL::ComPtr<IDxcOperationResult> result;
+  Microsoft::WRL::ComPtr<IDxcBlob> stripped;
+  HRESULT status = E_FAIL;
+  if (FAILED(CreateDxcInstance(CLSID_DxcContainerBuilder, IID_PPV_ARGS(&builder))) || !builder ||
+      FAILED(builder->Load(container.Get())) ||
+      FAILED(builder->RemovePart(DXC_PART_ROOT_SIGNATURE)) ||
+      FAILED(builder->SerializeContainer(&result)) || !result ||
+      FAILED(result->GetStatus(&status)) || FAILED(status) ||
+      FAILED(result->GetResult(&stripped)) || !stripped) {
+    error =
+        "removal of the root signature embedded in the shader failed " + GetErrors(result.Get());
+    return false;
+  }
+  container = stripped;
+  return true;
+}
+
 // The instrumentation pass crashes on a resource access of a function that is not a shader,
 // which a library has if such a function is not inlined into its shaders.
 bool CanInstrumentLibrary(DxcInstances& dxc,
@@ -168,6 +220,12 @@ std::shared_ptr<const InstrumentedShader> Instrument(const D3D12_SHADER_BYTECODE
     shader->Error = "creation of the shader blob failed";
     return shader;
   }
+  // A library has no root signature part
+  Microsoft::WRL::ComPtr<IDxcBlob> input = source;
+  if (!library && HasContainerPart(bytecode, "RTS0") &&
+      !RemoveEmbeddedRootSignature(input, shader->Error)) {
+    return shader;
+  }
 
   // The pass does not update the shader flags for the buffer it adds, they are collected again
   // by finalizing the module.
@@ -177,7 +235,7 @@ std::shared_ptr<const InstrumentedShader> Instrument(const D3D12_SHADER_BYTECODE
   Microsoft::WRL::ComPtr<IDxcBlob> module;
   Microsoft::WRL::ComPtr<IDxcBlobEncoding> passOutput;
   HRESULT hr = dxc->Optimizer->RunOptimizer(
-      source.Get(), options, static_cast<UINT32>(std::size(options)), &module, &passOutput);
+      input.Get(), options, static_cast<UINT32>(std::size(options)), &module, &passOutput);
   if (FAILED(hr) || !module) {
     shader->Error = "instrumentation pass failed " + ToSingleLine(passOutput.Get());
     return shader;
@@ -512,32 +570,7 @@ std::string ShaderAccesses::ToString(const ShaderAccess& access, bool anyShaderR
 }
 
 bool IsDxilShader(const D3D12_SHADER_BYTECODE& bytecode) {
-  // Container: fourcc, digest, version, size, part count and the offsets of the parts. A part
-  // starts with its fourcc and size.
-  constexpr size_t partCountOffset = 28;
-  constexpr size_t partOffsetsOffset = 32;
-  const uint8_t* data = static_cast<const uint8_t*>(bytecode.pShaderBytecode);
-  const size_t size = bytecode.BytecodeLength;
-  if (!data || size < partOffsetsOffset || std::memcmp(data, "DXBC", 4) != 0) {
-    return false;
-  }
-  uint32_t partCount{};
-  std::memcpy(&partCount, data + partCountOffset, sizeof(partCount));
-  for (uint32_t i = 0; i < partCount; ++i) {
-    const size_t entry = partOffsetsOffset + static_cast<size_t>(i) * sizeof(uint32_t);
-    if (entry + sizeof(uint32_t) > size) {
-      return false;
-    }
-    uint32_t partOffset{};
-    std::memcpy(&partOffset, data + entry, sizeof(partOffset));
-    if (static_cast<size_t>(partOffset) + 4 > size) {
-      return false;
-    }
-    if (std::memcmp(data + partOffset, "DXIL", 4) == 0) {
-      return true;
-    }
-  }
-  return false;
+  return HasContainerPart(bytecode, "DXIL");
 }
 
 namespace {
