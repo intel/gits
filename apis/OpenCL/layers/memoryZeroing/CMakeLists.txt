@@ -22,4 +22,4 @@ target_link_libraries(OpenCL_memory_zeroing
   PRIVATE OpenCL_dispatch log
 )
 
-set_target_properties(OpenCL_memory_zeroing PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_memory_zeroing PROPERTIES FOLDER OpenCL/OpenCL_layers)

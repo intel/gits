@@ -80,7 +80,7 @@ target_link_libraries(OpenCL_blocking_call_service_test PRIVATE
   OpenCL_services
   log
 )
-set_target_properties(OpenCL_blocking_call_service_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_blocking_call_service_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
 
 # Checks when the player frees the memory of the commands of a queue, without an OpenCL driver.
 add_executable(OpenCL_host_memory_service_test
@@ -94,7 +94,7 @@ target_link_libraries(OpenCL_host_memory_service_test PRIVATE
   OpenCL_services
   log
 )
-set_target_properties(OpenCL_host_memory_service_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_host_memory_service_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
 
 # Checks which values of kernel arguments the player translates the addresses in, and when it
 # stops at a partition of a device into sub-devices, without an OpenCL driver.
@@ -107,7 +107,7 @@ target_link_libraries(OpenCL_replay_arguments_test PRIVATE
   OpenCL_services
   log
 )
-set_target_properties(OpenCL_replay_arguments_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_replay_arguments_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
 
 # Checks which platform of the replay each platform of a stream is replayed on without
 # OpenCL.Player.PlatformOverride, without an OpenCL driver.
@@ -116,7 +116,7 @@ add_executable(OpenCL_platform_choice_test
 )
 target_include_directories(OpenCL_platform_choice_test PRIVATE include)
 target_link_libraries(OpenCL_platform_choice_test PRIVATE OpenCL_layer_interface)
-set_target_properties(OpenCL_platform_choice_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_platform_choice_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
 
 # Checks what the player gives the driver with OpenCL.Player.ProgramSubstitution, and when it
 # stops, without an OpenCL driver.
@@ -129,7 +129,7 @@ target_link_libraries(OpenCL_program_substitution_test PRIVATE
   OpenCL_layer_interface
   log
 )
-set_target_properties(OpenCL_program_substitution_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_program_substitution_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
 
 # Checks what the player enqueues in the place of a command a layer skipped, without an OpenCL
 # driver.
@@ -142,4 +142,4 @@ target_link_libraries(OpenCL_skipped_command_test PRIVATE
   OpenCL_layer_interface
   OpenCL_dispatch
 )
-set_target_properties(OpenCL_skipped_command_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_skipped_command_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

@@ -57,7 +57,7 @@ set_target_properties(OpenCL_launch_override PROPERTIES FOLDER Plugins/OpenCL)
 # non-zero.
 add_executable(OpenCL_launch_override_layer_test tests/launchOverrideLayerTest.cpp)
 target_link_libraries(OpenCL_launch_override_layer_test PRIVATE OpenCL_launch_override_layer log)
-set_target_properties(OpenCL_launch_override_layer_test PROPERTIES FOLDER Plugins/OpenCL)
+set_target_properties(OpenCL_launch_override_layer_test PROPERTIES FOLDER Plugins/OpenCL/OpenCL_tests)
 
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenCL_launch_override>

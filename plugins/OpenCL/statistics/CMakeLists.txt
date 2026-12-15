@@ -57,7 +57,7 @@ set_target_properties(OpenCL_statistics PROPERTIES FOLDER Plugins/OpenCL)
 # OpenCL driver. Run the executable; it prints failures and exits non-zero.
 add_executable(OpenCL_statistics_layer_test tests/statisticsLayerTest.cpp)
 target_link_libraries(OpenCL_statistics_layer_test PRIVATE OpenCL_statistics_layer log)
-set_target_properties(OpenCL_statistics_layer_test PROPERTIES FOLDER Plugins/OpenCL)
+set_target_properties(OpenCL_statistics_layer_test PROPERTIES FOLDER Plugins/OpenCL/OpenCL_tests)
 
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenCL_statistics> DESTINATION Plugins/OpenCL/statistics OPTIONAL)

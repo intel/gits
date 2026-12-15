@@ -51,7 +51,7 @@ PRIVATE
   xxhash
 )
 
-set_target_properties(OpenCL_layer_interface PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_layer_interface PROPERTIES FOLDER OpenCL/OpenCL_common)
 
 # Checks the layout of the commands in a stream. It needs no OpenCL driver.
 add_executable(OpenCL_command_coders_test
@@ -60,4 +60,4 @@ add_executable(OpenCL_command_coders_test
   tests/commandCodersTest.h
 )
 target_link_libraries(OpenCL_command_coders_test PRIVATE OpenCL_layer_interface)
-set_target_properties(OpenCL_command_coders_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_command_coders_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

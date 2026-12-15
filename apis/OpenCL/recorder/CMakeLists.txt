@@ -86,7 +86,7 @@ target_link_libraries(OpenCL_recorder_services_test PRIVATE
   tbb
   xxhash
 )
-set_target_properties(OpenCL_recorder_services_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_recorder_services_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
 
 # Calls the recorder's wrappers with fake functions of a driver and the trace on, without a
 # stream, and checks that arguments the driver refuses reach it and that exported handles keep
@@ -111,4 +111,4 @@ add_custom_command(TARGET OpenCL_recorder_wrappers_test POST_BUILD
     $<TARGET_FILE_DIR:OpenCL_recorder_wrappers_test>
   COMMAND_EXPAND_LISTS
 )
-set_target_properties(OpenCL_recorder_wrappers_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_recorder_wrappers_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

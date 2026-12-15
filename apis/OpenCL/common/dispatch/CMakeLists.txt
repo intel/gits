@@ -29,4 +29,4 @@ add_library(OpenCL_dispatch OBJECT
 add_dependencies(OpenCL_dispatch OpenCL_codegen)
 target_include_directories(OpenCL_dispatch PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(OpenCL_dispatch PUBLIC OpenCL_types PRIVATE log)
-set_target_properties(OpenCL_dispatch PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_dispatch PROPERTIES FOLDER OpenCL/OpenCL_common)

@@ -34,7 +34,7 @@ target_link_libraries(OpenCL_trace
   PRIVATE configuration
 )
 
-set_target_properties(OpenCL_trace PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_trace PROPERTIES FOLDER OpenCL/OpenCL_layers)
 
 # Checks how the trace prints values the registry names, without an OpenCL driver. Run the
 # executable; it prints failures and exits non-zero.
@@ -42,4 +42,4 @@ add_executable(OpenCL_print_arguments_test tests/printArgumentsTest.cpp)
 target_include_directories(OpenCL_print_arguments_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(OpenCL_print_arguments_test PRIVATE OpenCL_layer_interface fastOutput common)
 add_dependencies(OpenCL_print_arguments_test OpenCL_codegen)
-set_target_properties(OpenCL_print_arguments_test PROPERTIES FOLDER OpenCL)
+set_target_properties(OpenCL_print_arguments_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

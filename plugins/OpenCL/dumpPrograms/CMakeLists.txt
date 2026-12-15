@@ -57,7 +57,7 @@ set_target_properties(OpenCL_dump_programs PROPERTIES FOLDER Plugins/OpenCL)
 # non-zero.
 add_executable(OpenCL_dump_programs_layer_test tests/dumpProgramsLayerTest.cpp)
 target_link_libraries(OpenCL_dump_programs_layer_test PRIVATE OpenCL_dump_programs_layer log)
-set_target_properties(OpenCL_dump_programs_layer_test PROPERTIES FOLDER Plugins/OpenCL)
+set_target_properties(OpenCL_dump_programs_layer_test PROPERTIES FOLDER Plugins/OpenCL/OpenCL_tests)
 
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenCL_dump_programs>
