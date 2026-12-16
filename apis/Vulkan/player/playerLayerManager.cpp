@@ -21,9 +21,40 @@
 #include "logVkErrorLayerAuto.h"
 #include "hudLayer.h"
 #include "multithreadedObjectCreationLayer.h"
+#include "streamHeader.h"
+#include "platform.h"
+#include "tools_lite.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#ifdef GITS_PLATFORM_WINDOWS
+#include <Windows.h>
+#endif
 
 namespace gits {
 namespace vulkan {
+
+namespace {
+
+std::string TrimExeExtension(std::string name) {
+  constexpr std::string_view ext = ".exe";
+  if (name.size() > ext.size() &&
+      std::equal(ext.rbegin(), ext.rend(), name.rbegin(), [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) ==
+               std::tolower(static_cast<unsigned char>(b));
+      })) {
+    name.resize(name.size() - ext.size());
+  }
+  return name;
+}
+
+} // namespace
 
 void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService& pluginService) {
 
@@ -107,6 +138,36 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   // DirectX. Optimize only decides whether the recording pass restores just the
   // objects the analysis marked as needed or every live object.
   const bool subcaptureAnalysis = subcaptureActive && !AnalyzerResults::IsAnalysis();
+
+  // Same requirement as DirectX subcapture: driver behavior can depend on the
+  // process image name, so the player must be renamed to the captured app.
+  if (subcaptureActive) {
+#ifdef GITS_PLATFORM_WINDOWS
+    std::vector<wchar_t> moduleFilename(MAX_PATH + 1, L'\0');
+    GetModuleFileNameW(nullptr, moduleFilename.data(), static_cast<DWORD>(moduleFilename.size()));
+    const std::string exeName =
+        to_string(std::filesystem::path(moduleFilename.data()).filename().u8string());
+#else
+    const std::string exeName = std::filesystem::read_symlink("/proc/self/exe").filename().string();
+#endif
+    std::string expectedName = stream::StreamHeader::Get().GetApplicationName();
+    // Older Linux streams may lack original_app/app; CustomName is then required.
+    if (expectedName.empty()) {
+      expectedName = cfg.common.player.executableNameOverride.customName;
+    }
+    if (expectedName.empty()) {
+      LOG_ERROR << "Subcapture - Stream metadata has no application name. Set "
+                   "Common.Player.ExecutableNameOverride.Enabled and "
+                   "Common.Player.ExecutableNameOverride.CustomName.";
+      exit(EXIT_FAILURE);
+    }
+    if (TrimExeExtension(exeName) != TrimExeExtension(expectedName)) {
+      LOG_ERROR << "Subcapture - Executable name \"" << exeName
+                << "\" does not match the expected application name \"" << expectedName
+                << "\". Set Common.Player.ExecutableNameOverride.Enabled.";
+      exit(EXIT_FAILURE);
+    }
+  }
 
   std::unique_ptr<Layer> multithreadedObjectCreationLayer;
   if (execute && cfg.vulkan.player.multithreadedShaderCompilation) {
