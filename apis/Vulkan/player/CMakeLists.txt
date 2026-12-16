@@ -21,6 +21,8 @@ set(PLAYER_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/replayCustomizationLayer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/multithreadedObjectCreationLayer.h
   ${CMAKE_CURRENT_SOURCE_DIR}/multithreadedObjectCreationLayer.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/remapSwapchainImagesLayer.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/remapSwapchainImagesLayer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/handleArgumentUpdaters.h
   ${CMAKE_CURRENT_SOURCE_DIR}/handleResolver.h
   ${CMAKE_CURRENT_SOURCE_DIR}/handleArgumentUpdatersPlayerAuto.h
@@ -49,6 +51,8 @@ set(SERVICES_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/validationLayerService.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/swapchainImageSyncService.h
   ${CMAKE_CURRENT_SOURCE_DIR}/swapchainImageSyncService.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/remapSwapchainImagesService.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/remapSwapchainImagesService.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/fencePendingSignalService.h
   ${CMAKE_CURRENT_SOURCE_DIR}/fencePendingSignalService.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/eventPendingSignalService.h

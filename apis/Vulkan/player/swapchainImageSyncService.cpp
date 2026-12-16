@@ -126,6 +126,12 @@ void SwapchainImageSyncService::HandleAcquireNextImage(vkAcquireNextImageKHRComm
     return;
   }
 
+  auto& remapService = m_Manager.GetRemapSwapchainImagesService();
+  if (remapService.IsTracked(command.m_swapchain.Value)) {
+    remapService.AcquireNextImage(command);
+    return;
+  }
+
   // Normal rendering: call the driver, then rewind if the indices diverge.
   auto& dt = m_Manager.GetDeviceDispatchTable(device);
   command.m_Return.Value = dt.vkAcquireNextImageKHR(
@@ -182,6 +188,12 @@ void SwapchainImageSyncService::HandleAcquireNextImage2(vkAcquireNextImage2KHRCo
     }
     command.m_Return.Value = AcquireFake(device, queue, acquireInfo->semaphore, acquireInfo->fence,
                                          recordedIndex, command.m_pImageIndex.Value);
+    return;
+  }
+
+  auto& remapService = m_Manager.GetRemapSwapchainImagesService();
+  if (remapService.IsTracked(acquireInfo->swapchain)) {
+    remapService.AcquireNextImage2(command);
     return;
   }
 

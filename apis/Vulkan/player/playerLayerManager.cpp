@@ -12,6 +12,8 @@
 #include "pluginService.h"
 #include "replayCustomizationLayer.h"
 #include "portabilityLayer.h"
+#include "remapSwapchainImagesLayer.h"
+#include "remapSwapchainImagesService.h"
 #include "log.h"
 #include "subcaptureLayer.h"
 #include "recordingLayerAuto.h"
@@ -67,6 +69,10 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   std::unique_ptr<Layer> replayCustomizationLayer;
   if (execute) {
     replayCustomizationLayer = std::make_unique<ReplayCustomizationLayer>(playerManager);
+  }
+  std::unique_ptr<Layer> remapSwapchainImagesLayer;
+  if (execute && RemapSwapchainImagesService::IsEnabled()) {
+    remapSwapchainImagesLayer = std::make_unique<RemapSwapchainImagesLayer>(playerManager);
   }
   std::unique_ptr<Layer> logVkErrorLayer = std::make_unique<LogVkErrorLayer>();
 
@@ -215,6 +221,8 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   if (traceCfg.enabled && traceCfg.print.preCalls) {
     enablePreLayer(traceLayer);
   }
+  // The remap patches the present after trace prints it, before the HUD and screenshots read it.
+  enablePreLayer(remapSwapchainImagesLayer);
   if (screenshotLayer) {
     m_PreLayers.push_back(screenshotLayer);
   }
@@ -244,6 +252,12 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
 
   enablePostLayer(portabilityLayer);
   enablePostLayer(logVkErrorLayer);
+  // Screenshots and the remap undo their present patches, in reverse Pre order, before later
+  // layers read the recorded present.
+  if (screenshotLayer) {
+    m_PostLayers.push_back(screenshotLayer);
+  }
+  enablePostLayer(remapSwapchainImagesLayer);
   // The resources dump restores the submission fences and semaphore signals it deferred, which
   // the replay customization tracks.
   if (resourcesDumpLayer) {
@@ -252,9 +266,6 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   enablePostLayer(replayCustomizationLayer);
   if (traceCfg.enabled && traceCfg.print.postCalls) {
     enablePostLayer(traceLayer);
-  }
-  if (screenshotLayer) {
-    m_PostLayers.push_back(screenshotLayer);
   }
   // AnalyzerLayer must run before SubcaptureLayer in the post order: the latter
   // advances the frame counter and dumps the analysis file at range end, so the
@@ -271,6 +282,7 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
 
   retainLayer(std::move(portabilityLayer));
   retainLayer(std::move(replayCustomizationLayer));
+  retainLayer(std::move(remapSwapchainImagesLayer));
   retainLayer(std::move(multithreadedObjectCreationLayer));
   retainLayer(std::move(logVkErrorLayer));
   retainLayer(std::move(traceLayer));

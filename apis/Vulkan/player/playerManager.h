@@ -26,6 +26,7 @@
 #include <memory>
 #include <shared_mutex>
 #include "swapchainImageSyncService.h"
+#include "remapSwapchainImagesService.h"
 #include <unordered_map>
 
 namespace gits {
@@ -141,6 +142,10 @@ public:
     return m_SwapchainImageSyncService;
   }
 
+  RemapSwapchainImagesService& GetRemapSwapchainImagesService() {
+    return m_RemapSwapchainImagesService;
+  }
+
   FencePendingSignalService& GetFencePendingSignalService() {
     return m_FencePendingSignalService;
   }
@@ -186,6 +191,7 @@ private:
   MapTrackingService m_MapTrackingService;
   DescriptorUpdateTemplateService m_DescriptorUpdateTemplateService;
   SwapchainImageSyncService m_SwapchainImageSyncService;
+  RemapSwapchainImagesService m_RemapSwapchainImagesService{*this};
   FencePendingSignalService m_FencePendingSignalService;
   EventPendingSignalService m_EventPendingSignalService;
   RestoreContentService m_RestoreContentService{*this};

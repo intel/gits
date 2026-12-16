@@ -30,6 +30,8 @@ class PlayerManager;
 //    "rewound" by presenting and re-acquiring until the indices agree, matching
 //    the behaviour of the old Vulkan backend's vkAcquireNextImageKHR_WRAPRUN.
 //
+//  - Swapchains remapped by RemapSwapchainImagesService skip the rewinds.
+//
 // The service also tracks the first VkQueue obtained per VkDevice so that the
 // offscreen fake-submit and the rewind-present can always find a queue without
 // requiring callers to supply one explicitly.

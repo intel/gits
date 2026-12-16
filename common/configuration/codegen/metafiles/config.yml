@@ -1408,6 +1408,14 @@ Configuration:
             Description:
               Vulkan specific option. Changes the number of maximum allowed Vulkan
               swapchain rewinds (defaults to 100).
+          - Name: remapSwapchainImages
+            Type: bool
+            Default: true
+            DefaultsPerPlatform:
+              - win32: false
+            Description:
+              Vulkan specific option. Replaces swapchain rewinds with copying player-owned
+              images into the acquired swapchain images.
           - Name: ResourcesDump
             Type: Group
             Options:
