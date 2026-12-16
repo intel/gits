@@ -23,4 +23,4 @@ target_link_libraries(OpenGL_resource_dumping
   PUBLIC OpenGL_layer_interface OpenGL_utils
   PRIVATE stb_implementation log common_interface OpenGL_platform OpenGL_services
 )
-set_target_properties(OpenGL_resource_dumping PROPERTIES FOLDER OpenGL)
+set_target_properties(OpenGL_resource_dumping PROPERTIES FOLDER OpenGL/OpenGL_layers)

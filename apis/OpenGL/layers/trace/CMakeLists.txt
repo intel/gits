@@ -28,4 +28,4 @@ target_link_libraries(OpenGL_trace
   PUBLIC OpenGL_layer_interface fastOutput common_interface
   PRIVATE OpenGL_utils
 )
-set_target_properties(OpenGL_trace PROPERTIES FOLDER OpenGL)
+set_target_properties(OpenGL_trace PROPERTIES FOLDER OpenGL/OpenGL_layers)

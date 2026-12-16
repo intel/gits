@@ -46,7 +46,7 @@ add_executable(OpenGL_benchmark_service_test
   cpuFrameBenchmarkService.cpp
 )
 target_link_libraries(OpenGL_benchmark_service_test PRIVATE plugin_utils)
-set_target_properties(OpenGL_benchmark_service_test PROPERTIES FOLDER Plugins/OpenGL)
+set_target_properties(OpenGL_benchmark_service_test PROPERTIES FOLDER Plugins/OpenGL/OpenGL_tests)
 
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenGL_benchmark> DESTINATION Plugins/OpenGL/benchmark OPTIONAL)

@@ -114,7 +114,7 @@ target_include_directories(OpenGL_recorder_page_runs_test PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-set_target_properties(OpenGL_recorder_page_runs_test PROPERTIES FOLDER OpenGL)
+set_target_properties(OpenGL_recorder_page_runs_test PROPERTIES FOLDER OpenGL/OpenGL_tests)
 
 if(WIN32)
   # Host-only gate for the page-protected shadows of persistent maps, run like the one above.
@@ -126,5 +126,5 @@ if(WIN32)
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
   target_link_libraries(OpenGL_recorder_watched_shadow_test PRIVATE log)
-  set_target_properties(OpenGL_recorder_watched_shadow_test PROPERTIES FOLDER OpenGL)
+  set_target_properties(OpenGL_recorder_watched_shadow_test PROPERTIES FOLDER OpenGL/OpenGL_tests)
 endif()
