@@ -15,6 +15,12 @@
 #include <sstream>
 #include <filesystem>
 
+#if defined GITS_PLATFORM_LINUX
+#include <unistd.h>
+#include <fstream>
+#include <optional>
+#endif
+
 #if defined GITS_ARCH_X86
 #define GITS_ARCH_STR "x86"
 #elif defined GITS_ARCH_X64
@@ -946,11 +952,71 @@ void gather_diagnostic_info(nlohmann::ordered_json& properties) {
   properties["diag"]["gits"]["os"] = "Windows";
 }
 
-#elif defined GITS_PLATFORM_X11
+#elif defined GITS_PLATFORM_LINUX
 
-#include <unistd.h>
+namespace {
+
+std::optional<uint64_t> ReadLinuxTotalPhysicalMemoryBytes() {
+  std::ifstream meminfo("/proc/meminfo");
+  if (!meminfo) {
+    return std::nullopt;
+  }
+
+  std::string line;
+  while (std::getline(meminfo, line)) {
+    if (line.rfind("MemTotal:", 0) != 0) {
+      continue;
+    }
+    std::istringstream iss(line);
+    std::string key;
+    std::string unit;
+    uint64_t valueKb = 0;
+    if (iss >> key >> valueKb >> unit) {
+      return valueKb * 1024ull;
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+} // namespace
 
 void gather_diagnostic_info(nlohmann::ordered_json& properties) {
+  {
+    std::error_code error;
+    auto exePath = std::filesystem::read_symlink("/proc/self/exe", error);
+    if (!error) {
+      try {
+        auto exePathStr = exePath.string();
+        if (std::filesystem::exists(exePath)) {
+          auto exeName = exePath.filename().string();
+          properties["diag"]["app"]["name"] = exeName;
+          properties["diag"]["app"]["path"] = exePathStr;
+          properties["diag"]["original_app"]["name"] = exeName;
+        } else {
+          LOG_ERROR << "Diagnostics: Executable path does not exist: " << exePathStr;
+          properties["diag"]["app"]["name"] = "<unknown>";
+          properties["diag"]["app"]["path"] = "<unknown>";
+          properties["diag"]["original_app"]["name"] = "<unknown>";
+        }
+      } catch (std::exception& e) {
+        LOG_ERROR << "Diagnostics: Exception when processing executable path: " << e.what();
+        properties["diag"]["app"]["name"] = "<unknown>";
+        properties["diag"]["app"]["path"] = "<unknown>";
+        properties["diag"]["original_app"]["name"] = "<unknown>";
+      }
+    } else {
+      LOG_ERROR << "Diagnostics: Failed to read /proc/self/exe: " << error.message();
+      properties["diag"]["app"]["name"] = "<unknown>";
+      properties["diag"]["app"]["path"] = "<unknown>";
+      properties["diag"]["original_app"]["name"] = "<unknown>";
+    }
+  }
+
+  if (auto totalMemoryBytes = ReadLinuxTotalPhysicalMemoryBytes()) {
+    properties["diag"]["system"]["TotalPhysicalMemory"] = std::to_string(*totalMemoryBytes);
+  }
+
   auto my_pid = std::to_string(getpid());
   if (Configurator::Get().common.recorder.extendedDiagnosticInfo) {
     properties["diag"]["gits"]["uname"] =

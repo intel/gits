@@ -28,15 +28,30 @@
 #include <cctype>
 #include <iostream>
 #include <fstream>
+#include <sstream>
 #include <iomanip>
 
 namespace gits {
 
 void CheckSystemMemoryCompatibility() {
-#ifdef GITS_PLATFORM_WINDOWS
-  // Read the total physical memory recorded during capture from stream metadata.
-  // This value comes from WMI Win32_ComputerSystem and is stored as a string.
-  std::string property("diag.os_specific.Win32_ComputerSystem.TotalPhysicalMemory");
+  // Capture metadata key follows the recording OS (diag.gits.os), not the player build.
+  // Windows streams keep the WMI layout; Linux streams use diag.system.
+  std::string property;
+  auto captureOsOpt = stream::StreamHeader::Get().FindProperty("diag.gits.os");
+  if (captureOsOpt && captureOsOpt->is_string()) {
+    const auto captureOs = captureOsOpt->get<std::string>();
+    if (captureOs == "Windows") {
+      property = "diag.os_specific.Win32_ComputerSystem.TotalPhysicalMemory";
+    } else if (captureOs == "Linux") {
+      property = "diag.system.TotalPhysicalMemory";
+    }
+  }
+  if (property.empty()) {
+    LOG_TRACE
+        << "Stream metadata does not contain capture OS; skipping memory compatibility check.";
+    return;
+  }
+
   auto capturedMemoryOpt = stream::StreamHeader::Get().FindProperty(property);
   if (!capturedMemoryOpt) {
     LOG_TRACE << "Stream metadata does not contain capture machine memory info.";
@@ -52,15 +67,44 @@ void CheckSystemMemoryCompatibility() {
     return;
   }
 
-  // Query the current (replay) machine's physical memory.
+  uint64_t replayMemoryBytes = 0;
+#ifdef GITS_PLATFORM_WINDOWS
   MEMORYSTATUSEX memStatus{};
   memStatus.dwLength = sizeof(memStatus);
   if (!GlobalMemoryStatusEx(&memStatus)) {
     LOG_TRACE << "Failed to query replay machine memory info.";
     return;
   }
-
-  uint64_t replayMemoryBytes = memStatus.ullTotalPhys;
+  replayMemoryBytes = memStatus.ullTotalPhys;
+#else
+  std::ifstream meminfo("/proc/meminfo");
+  if (!meminfo) {
+    LOG_TRACE << "Failed to query replay machine memory info.";
+    return;
+  }
+  std::string line;
+  bool found = false;
+  while (std::getline(meminfo, line)) {
+    if (line.rfind("MemTotal:", 0) != 0) {
+      continue;
+    }
+    std::istringstream iss(line);
+    std::string key;
+    std::string unit;
+    uint64_t valueKb = 0;
+    if (!(iss >> key >> valueKb >> unit)) {
+      LOG_TRACE << "Failed to query replay machine memory info.";
+      return;
+    }
+    replayMemoryBytes = valueKb * 1024ull;
+    found = true;
+    break;
+  }
+  if (!found) {
+    LOG_TRACE << "Failed to query replay machine memory info.";
+    return;
+  }
+#endif
 
   auto toGB = [](uint64_t bytes) {
     return static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
@@ -76,7 +120,6 @@ void CheckSystemMemoryCompatibility() {
                 << " GB) than the capture machine (" << toGB(capturedMemoryBytes)
                 << " GB). This may cause out-of-memory errors or degraded performance.";
   }
-#endif
 }
 
 bool g_InitializedForPlay{};
