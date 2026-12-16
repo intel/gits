@@ -9,6 +9,7 @@
 # ===================== end_copyright_notice ==============================
 
 from generator_helpers import generate_file, get_define
+from generator_coders import get_union_selector_types, _selection_labels
 import sys
 import re
 
@@ -169,7 +170,55 @@ def print_inline_struct(writer, access, nested_members):
             writer.add_text(', ')
     writer.add_text('}')
 
-def print_members(name, members, bitmasks, is_union=False):
+def print_member(writer, member, memberVal, bitmasks):
+    accessName = member_name(member)
+    bitmask = bitmasks.get(member.base_type)
+
+    if accessName == 'pNext' and member.is_void and member.is_pointer:
+        writer.add_statement(f'PrintPNext(stream, {memberVal})')
+    elif (member.is_union and member.selector and not member.is_pointer
+          and not member.fixed_array_size):
+        writer.add_statement(
+            f'Print{member.base_type}(stream, {memberVal}, value.{member.selector})')
+    elif member.is_inline_struct:
+        access = memberVal if accessName else 'value'
+        print_inline_struct(writer, access, member.nested_members)
+    elif bitmask is not None:
+        if member.is_pointer:
+            length = '1'
+            if member.length:
+                length = f'value.{member.length}'
+            writer.add_statement(f'Print{bitmask.flag_name}(stream, {length}, {memberVal})')
+        else:
+            writer.add_statement(f'Print{bitmask.flag_name}(stream, {memberVal})')
+    elif member.base_type == 'char' and member.is_pointer:
+        writer.add_statement(f'PrintString(stream, {memberVal})')
+    elif member.base_type == 'char' and member.is_pointer_to_pointer:
+        writer.add_statement(f'PrintStringArray(stream, value.{member.length}, {memberVal})')
+    elif len(member.fixed_array_size) == 1 and not is_pointer_to_array(member):
+        writer.add_statement(f'PrintStaticArray(stream, {memberVal})')
+    elif len(member.fixed_array_size) == 2 and not is_pointer_to_array(member):
+        writer.add_statement(f'PrintStatic2DArray(stream, {memberVal})')
+    elif member.length != '' and is_printable_pointer(member):
+        writer.add_statement(
+            f'PrintArray(stream, {get_array_len_expr(member)}, {memberVal})')
+    elif member.length != '':
+        len_expr = get_array_len_expr(member)
+        writer.add_code(
+            f'  if ({len_expr} > 0) {{\n'
+            f'    {print_value(memberVal, member)};\n'
+            f'  }}\n'
+            f'  else {{\n'
+            f'    PrintText(stream, "nullptr");\n'
+            f'  }}\n'
+        )
+    elif member.bitfield is not None:
+        writer.add_statement(
+            print_value(f'static_cast<{member.base_type}>({memberVal})', member))
+    else:
+        writer.add_statement(print_value(memberVal, member))
+
+def print_members(name, members, bitmasks):
     global bitmasks_dict
     if not bitmasks_dict:
         bitmasks_dict = {b.flag_name: b for b in bitmasks}
@@ -179,56 +228,37 @@ def print_members(name, members, bitmasks, is_union=False):
     for i, member in enumerate(members):
         accessName = member_name(member)
         memberVal = f'value.{accessName}' if accessName else 'value'
-
-        bitmask = bitmasks_dict.get(member.base_type)
-
-        if accessName == 'pNext' and member.is_void and member.is_pointer:
-            writer.add_statement('PrintPNext(stream, value.pNext)')
-        elif is_union and (member.is_pointer or member.is_pointer_to_pointer
-                           or member.is_triple_pointer):
-            # The active member is unknown, dereferencing an inactive pointer would read garbage.
-            writer.add_statement(f'PrintValue(stream, {memberVal})')
-        elif member.is_inline_struct:
-            access = memberVal if accessName else 'value'
-            print_inline_struct(writer, access, member.nested_members)
-        elif bitmask is not None:
-            if member.is_pointer:
-                length = '1'
-                if member.length:
-                    length = f'value.{member.length}'
-                writer.add_statement(f'Print{bitmask.flag_name}(stream, {length}, {memberVal})')
-            else:
-                writer.add_statement(f'Print{bitmask.flag_name}(stream, {memberVal})')
-        elif member.base_type == 'char' and member.is_pointer:
-            writer.add_statement(f'PrintString(stream, {memberVal})')
-        elif member.base_type == 'char' and member.is_pointer_to_pointer:
-            writer.add_statement(f'PrintStringArray(stream, value.{member.length}, {memberVal})')
-        elif len(member.fixed_array_size) == 1 and not is_pointer_to_array(member):
-            writer.add_statement(f'PrintStaticArray(stream, {memberVal})')
-        elif len(member.fixed_array_size) == 2 and not is_pointer_to_array(member):
-            writer.add_statement(f'PrintStatic2DArray(stream, {memberVal})')
-        elif member.length != '' and is_printable_pointer(member):
-            writer.add_statement(
-                f'PrintArray(stream, {get_array_len_expr(member)}, {memberVal})')
-        elif member.length != '':
-            len_expr = get_array_len_expr(member)
-            writer.add_code(
-                f'  if ({len_expr} > 0) {{\n'
-                f'    {print_value(memberVal, member)};\n'
-                f'  }}\n'
-                f'  else {{\n'
-                f'    PrintText(stream, "nullptr");\n'
-                f'  }}\n'
-            )
-        elif member.bitfield is not None:
-            writer.add_statement(
-                print_value(f'static_cast<{member.base_type}>({memberVal})', member))
-        else:
-            writer.add_statement(print_value(memberVal, member))
+        print_member(writer, member, memberVal, bitmasks_dict)
         if i != len(members) - 1:
             writer.add_text(', ')
     writer.add_text('}')
     return writer.get_code()
+
+def print_union_selected_switch(union, bitmasks):
+    """switch (selector) body: print only the arm matching vk.xml selection labels."""
+    global bitmasks_dict
+    if not bitmasks_dict:
+        bitmasks_dict = {b.flag_name: b for b in bitmasks}
+
+    code = ''
+    for member in union.members:
+        labels = _selection_labels(member)
+        if not labels:
+            continue
+        accessName = member_name(member)
+        memberVal = f'value.{accessName}'
+        for label in labels:
+            code += f'    case {label}:\n'
+        writer = StatementWriter()
+        writer.add_text(f'{accessName}=')
+        print_member(writer, member, memberVal, bitmasks_dict)
+        for line in writer.get_code().splitlines():
+            # StatementWriter indents with two spaces; indent four more to nest under the case.
+            code += f'    {line}\n' if line.strip() else '\n'
+        code += '      break;\n'
+    code += '    default:\n'
+    code += '      break;\n'
+    return code
 
 def print_pnext_struct(structure):
     value = f'*reinterpret_cast<const {structure.name}*>(pNext)'
@@ -239,8 +269,25 @@ def print_pnext_struct(structure):
 def print_struct_members(struct, bitmasks):
     return print_members(struct.name, struct.members, bitmasks)
 
-def print_union_members(union, bitmasks):
-    return print_members(union.name, union.members, bitmasks, is_union=True)
+def print_union_all_arms(union, bitmasks):
+    """No-selector overload: dump every arm; pointers as addresses."""
+    global bitmasks_dict
+    if not bitmasks_dict:
+        bitmasks_dict = {b.flag_name: b for b in bitmasks}
+
+    writer = StatementWriter()
+    writer.add_text(f'{union.name}{{')
+    for i, member in enumerate(union.members):
+        memberVal = f'value.{member_name(member)}'
+        if member.is_pointer or member.is_pointer_to_pointer or member.is_triple_pointer:
+            # The active member is unknown, dereferencing an inactive pointer would read garbage.
+            writer.add_statement(f'PrintValue(stream, {memberVal})')
+        else:
+            print_member(writer, member, memberVal, bitmasks_dict)
+        if i != len(union.members) - 1:
+            writer.add_text(', ')
+    writer.add_text('}')
+    return writer.get_code()
 
 def generate_trace_files(context, out_path):
     generic_print_types.update(
@@ -267,17 +314,21 @@ def generate_trace_files(context, out_path):
       'VkSubmitInfo',
       'VkShaderModuleCreateInfo'
     ]
+    union_selector_types = get_union_selector_types(context['structures'], context['unions'])
+    # Named printers for no-selector unions (all-arms dump). Selector unions use Print(..., selector).
     named_print_types.update(
         {structure.name for structure in context['structures']
          if structure.name not in structs_with_custom_print}
-        | {union.name for union in context['unions']}
+        | {union.name for union in context['unions'] if union.name not in union_selector_types}
         | {enum.name for enum in context['enums']}
     )
     additional_context = {
         'print_struct_members': print_struct_members,
-        'print_union_members': print_union_members,
+        'print_union_all_arms': print_union_all_arms,
+        'print_union_selected_switch': print_union_selected_switch,
         'print_pnext_struct': print_pnext_struct,
         'structs_with_custom_print': structs_with_custom_print,
+        'get_union_selector_types': get_union_selector_types,
         'get_define': get_define,
     }
     files_to_generate = [
