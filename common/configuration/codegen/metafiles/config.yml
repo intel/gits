@@ -568,7 +568,7 @@ Configuration:
             ConfigName: InstallationPath
           - Name: dumpPath
             Type: std::filesystem::path
-            Default: "{install_path}/dump/stream-%p%"
+            Default: "{install_path}/dump/%n%_%p%"
             DefaultsPerPlatform:
               - win32: "{install_path}\\dump\\%n%_%p%"
             ConfigName: dumpDirectoryPath

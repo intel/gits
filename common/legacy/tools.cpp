@@ -17,10 +17,17 @@
 #include "xxhash.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <string>
 
 #ifdef GITS_PLATFORM_WINDOWS
 #include <Windows.h>
+#endif
+
+#ifdef GITS_PLATFORM_LINUX
+#include <unistd.h>
+extern char* program_invocation_name;
 #endif
 
 namespace gits {
@@ -93,7 +100,64 @@ std::string GetWindowsProcessName(int processID) {
 #endif
 
 #ifdef GITS_PLATFORM_LINUX
+namespace {
+std::string LinuxCmdlineArgv0(pid_t processID) {
+  std::ifstream file("/proc/" + std::to_string(processID) + "/cmdline", std::ios::binary);
+  if (!file) {
+    return {};
+  }
+  std::string cmdline((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  return cmdline.substr(0, cmdline.find('\0'));
+}
+
+std::string BasenameAfter(const std::string& path, char separator) {
+  const auto pos = path.find_last_of(separator);
+  return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+} // namespace
+
 std::string GetLinuxProcessName(pid_t processID) {
+  std::string argv0;
+  if (processID == getpid() && program_invocation_name != nullptr &&
+      program_invocation_name[0] != '\0') {
+    argv0 = program_invocation_name;
+  } else {
+    argv0 = LinuxCmdlineArgv0(processID);
+  }
+
+  if (!argv0.empty()) {
+    if (argv0.find('/') != std::string::npos) {
+      // Prefer /proc/<pid>/exe when it is a prefix of argv0 (argv[0] may include args).
+      std::error_code error;
+      const auto exePath = std::filesystem::weakly_canonical(
+          std::filesystem::path("/proc") / std::to_string(processID) / "exe", error);
+      if (!error) {
+        const auto exeStr = exePath.string();
+        // Exact match, or exe path followed by an argument separator (not a longer name).
+        if (!exeStr.empty() && argv0.compare(0, exeStr.size(), exeStr) == 0 &&
+            (argv0.size() == exeStr.size() || argv0[exeStr.size()] == ' ' ||
+             argv0[exeStr.size()] == '\t')) {
+          return exePath.filename().string();
+        }
+      }
+      return BasenameAfter(argv0, '/');
+    }
+    if (argv0.find('\\') != std::string::npos) {
+      return BasenameAfter(argv0, '\\');
+    }
+    return argv0;
+  }
+
+  std::error_code error;
+  const auto exePath =
+      std::filesystem::read_symlink("/proc/" + std::to_string(processID) + "/exe", error);
+  if (!error) {
+    const auto name = exePath.filename().string();
+    if (!name.empty()) {
+      return name;
+    }
+  }
+
   std::string processName;
   std::ifstream file("/proc/" + std::to_string(processID) + "/comm");
   file >> processName;
