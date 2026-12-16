@@ -22,24 +22,27 @@ namespace gits {
 namespace vulkan {
 
 TraceLayerGroup::TraceLayerGroup() {
-  std::filesystem::path outputTracePath = Configurator::Get().common.player.outputTracePath;
-
-  if (!outputTracePath.empty() && !std::filesystem::exists(outputTracePath)) {
-    std::filesystem::create_directory(outputTracePath);
-  }
-
-  if (outputTracePath.empty()) {
-    outputTracePath = std::filesystem::current_path();
-  }
-
   std::filesystem::path filepath;
   if (Configurator::IsPlayer()) {
+    // OutputTracePath is a player option.
+    std::filesystem::path outputTracePath = Configurator::Get().common.player.outputTracePath;
+    if (!outputTracePath.empty() && !std::filesystem::exists(outputTracePath)) {
+      std::filesystem::create_directory(outputTracePath);
+    }
+    if (outputTracePath.empty()) {
+      outputTracePath = std::filesystem::current_path();
+    }
     const std::string streamDir = Configurator::Get().common.player.streamDir.filename().string();
     filepath = outputTracePath / streamDir;
   } else {
+    // Recorder: same directory as gits_<pid>.log (next to gits_config.yml).
+    std::filesystem::path logDir = std::filesystem::current_path();
+    if (!Configurator::Get().configFilePath.empty()) {
+      logDir = std::filesystem::path(Configurator::Get().configFilePath).parent_path();
+    }
     std::filesystem::path appName = stream::StreamHeader::Get().GetApplicationName();
     appName.replace_extension();
-    filepath = outputTracePath / appName;
+    filepath = logDir / appName;
   }
 
   const auto& configCommon = Configurator::Get().common;
