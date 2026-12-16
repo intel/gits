@@ -983,33 +983,32 @@ std::optional<uint64_t> ReadLinuxTotalPhysicalMemoryBytes() {
 
 void gather_diagnostic_info(nlohmann::ordered_json& properties) {
   {
+    auto originalAppName = GetLinuxProcessName(getpid());
+    properties["diag"]["original_app"]["name"] =
+        originalAppName.empty() ? "<unknown>" : originalAppName;
+
     std::error_code error;
     auto exePath = std::filesystem::read_symlink("/proc/self/exe", error);
     if (!error) {
       try {
         auto exePathStr = exePath.string();
         if (std::filesystem::exists(exePath)) {
-          auto exeName = exePath.filename().string();
-          properties["diag"]["app"]["name"] = exeName;
+          properties["diag"]["app"]["name"] = exePath.filename().string();
           properties["diag"]["app"]["path"] = exePathStr;
-          properties["diag"]["original_app"]["name"] = exeName;
         } else {
           LOG_ERROR << "Diagnostics: Executable path does not exist: " << exePathStr;
           properties["diag"]["app"]["name"] = "<unknown>";
           properties["diag"]["app"]["path"] = "<unknown>";
-          properties["diag"]["original_app"]["name"] = "<unknown>";
         }
       } catch (std::exception& e) {
         LOG_ERROR << "Diagnostics: Exception when processing executable path: " << e.what();
         properties["diag"]["app"]["name"] = "<unknown>";
         properties["diag"]["app"]["path"] = "<unknown>";
-        properties["diag"]["original_app"]["name"] = "<unknown>";
       }
     } else {
       LOG_ERROR << "Diagnostics: Failed to read /proc/self/exe: " << error.message();
       properties["diag"]["app"]["name"] = "<unknown>";
       properties["diag"]["app"]["path"] = "<unknown>";
-      properties["diag"]["original_app"]["name"] = "<unknown>";
     }
   }
 
