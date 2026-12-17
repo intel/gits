@@ -18,7 +18,7 @@ namespace gits {
 namespace vulkan {
 
 void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
-                                     stream::OrderingRecorder& recorder,
+                                     stream::OrderingRecorder* recorder,
                                      PluginService& pluginService) {
   const auto& cfg = Configurator::Get();
   const auto& traceCfg = cfg.common.shared.trace;
@@ -59,10 +59,10 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   }
 
   std::unique_ptr<Layer> encoderLayer;
-  if (cfg.common.recorder.enabled) {
-    m_CaptureCustomizationLayerGroup =
-        std::make_unique<CaptureCustomizationLayerGroup>(captureManager, recorder, screenshotLayer);
-    encoderLayer = std::make_unique<EncoderLayer>(recorder);
+  if (recorder != nullptr) {
+    m_CaptureCustomizationLayerGroup = std::make_unique<CaptureCustomizationLayerGroup>(
+        captureManager, *recorder, screenshotLayer);
+    encoderLayer = std::make_unique<EncoderLayer>(*recorder);
   }
 
   if (m_CaptureCustomizationLayerGroup) {

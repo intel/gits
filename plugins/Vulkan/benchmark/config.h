@@ -18,6 +18,8 @@ struct BenchmarkConfig {
   // Number of leading presents excluded from the average-FPS summary (warm-up).
   unsigned WarmupFrames{3};
   bool IsCapture{};
+  // Under the recorder, whether it records a stream.
+  bool IsRecording{};
 };
 
 } // namespace vulkan

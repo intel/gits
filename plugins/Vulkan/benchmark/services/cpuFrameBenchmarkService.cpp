@@ -20,7 +20,8 @@ CpuFrameBenchmarkService::CpuFrameBenchmarkService(const BenchmarkConfig& cfg,
       m_MsgBus(msgBus),
       m_Writer("Vulkan", BenchmarkWriter::Table::Frames, cfg.Output, msgBus) {
   if (cfg.IsCapture) {
-    m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED},
+    const TopicId resultsTopic = cfg.IsRecording ? TOPIC_STREAM_SAVED : TOPIC_PROGRAM_EXIT;
+    m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_RECORDER, resultsTopic},
                                           [this](Topic t, const MessagePtr& m) { WriteResults(); });
   } else {
     m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},

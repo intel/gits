@@ -7,9 +7,12 @@
 // ===================== end_copyright_notice ==============================
 
 #include "statisticsService.h"
+#include "log.h"
 #include "yaml-cpp/yaml.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 
 namespace gits {
 namespace vulkan {
@@ -17,7 +20,8 @@ namespace vulkan {
 StatisticsService::StatisticsService(const StatisticsConfig& cfg, gits::MessageBus& msgBus)
     : m_Cfg(cfg), m_MsgBus(msgBus), m_Writer("Vulkan", msgBus) {
   if (cfg.IsCapture) {
-    m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED},
+    const TopicId resultsTopic = cfg.IsRecording ? TOPIC_STREAM_SAVED : TOPIC_PROGRAM_EXIT;
+    m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_RECORDER, resultsTopic},
                                           [this](Topic t, const MessagePtr& m) { WriteResults(); });
   } else {
     m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
@@ -87,6 +91,16 @@ void StatisticsService::WriteResults() {
   summary.FramesNum = m_FramesNum;
   summary.CallsNum = m_CallsNum;
   summary.StateInitCallsNum = m_StateInitCallsNum;
+  // The recorder creates the dump directory only when it records a stream.
+  const std::filesystem::path path(m_Cfg.Output);
+  if (path.has_parent_path()) {
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) {
+      LOG_WARNING << "StatisticsService - failed to create directory "
+                  << path.parent_path().string() << ": " << error.message();
+    }
+  }
   m_Writer.Write(m_Cfg.Output, summary, apiCalls);
 }
 

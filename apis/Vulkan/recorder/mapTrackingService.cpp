@@ -30,7 +30,7 @@ namespace {
 struct sigaction g_PreviousSigsegv = {};
 bool g_PreviousSigsegvValid = false;
 // Cleared on teardown, after which every fault goes to the previous handler.
-std::atomic<bool> g_MapTrackingActive{false};
+std::atomic<gits::vulkan::MapTrackingService*> g_MapTrackingService{nullptr};
 
 void SigsegvHandler(int sig, siginfo_t* si, void* context);
 
@@ -90,9 +90,9 @@ void SigsegvHandler(int sig, siginfo_t* si, void* context) {
   const int savedErrno = errno;
   // Shadowed map pages are PROT_NONE or PROT_READ, so tracked accesses always fault with
   // SEGV_ACCERR. Anything else (including SIGSEGV sent by kill) belongs to the previous handler.
-  if (si->si_code != SEGV_ACCERR || !g_MapTrackingActive.load(std::memory_order_acquire) ||
-      !gits::vulkan::CaptureManager::Get().GetMapTrackingService().HandleAddress(
-          si->si_addr, IsWriteFault(context))) {
+  gits::vulkan::MapTrackingService* service = g_MapTrackingService.load(std::memory_order_acquire);
+  if (si->si_code != SEGV_ACCERR || service == nullptr ||
+      !service->HandleAddress(si->si_addr, IsWriteFault(context))) {
     ForwardToPreviousHandler(sig, si, context);
   }
   errno = savedErrno;
@@ -155,7 +155,7 @@ void ForEachPageRun(
 
 namespace {
 // Cleared on teardown, after which every access violation goes to the next handler.
-std::atomic<bool> g_MapTrackingActive{false};
+std::atomic<gits::vulkan::MapTrackingService*> g_MapTrackingService{nullptr};
 PVOID g_ExceptionHandler = nullptr;
 // Set while GuardedMemcpy runs under m_Mutex, so its faults reach its own __except.
 thread_local bool g_InGuardedMemcpy = false;
@@ -163,14 +163,13 @@ thread_local bool g_InGuardedMemcpy = false;
 LONG CALLBACK MapTrackingExceptionHandler(EXCEPTION_POINTERS* exceptionInfo) {
   const EXCEPTION_RECORD& record = *exceptionInfo->ExceptionRecord;
   // Stale shadow pages are PAGE_NOACCESS, so tracked accesses always raise an access violation.
+  gits::vulkan::MapTrackingService* service = g_MapTrackingService.load(std::memory_order_acquire);
   if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < 2 ||
-      g_InGuardedMemcpy || !g_MapTrackingActive.load(std::memory_order_acquire)) {
+      g_InGuardedMemcpy || service == nullptr) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
   void* address = reinterpret_cast<void*>(record.ExceptionInformation[1]);
-  return gits::vulkan::CaptureManager::Get().GetMapTrackingService().HandleAddress(address)
-             ? EXCEPTION_CONTINUE_EXECUTION
-             : EXCEPTION_CONTINUE_SEARCH;
+  return service->HandleAddress(address) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 
 // Replaces the value at `shadow` with `desired` unless it no longer equals `expected`, which
@@ -271,17 +270,17 @@ MapTrackingService::MapTrackingService(CaptureManager& manager, stream::Ordering
   m_PageDeviceData.resize(m_PageSize);
   g_ExceptionHandler = AddVectoredExceptionHandler(1, MapTrackingExceptionHandler);
   GITS_ASSERT(g_ExceptionHandler != nullptr, "Adding the mapped memory exception handler failed.");
-  g_MapTrackingActive.store(true, std::memory_order_release);
+  g_MapTrackingService.store(this, std::memory_order_release);
 #else
   m_PageSize = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
   InstallSigsegvHandler();
-  g_MapTrackingActive.store(true, std::memory_order_release);
+  g_MapTrackingService.store(this, std::memory_order_release);
 #endif
 }
 
 MapTrackingService::~MapTrackingService() {
 #ifdef GITS_PLATFORM_LINUX
-  g_MapTrackingActive.store(false, std::memory_order_release);
+  g_MapTrackingService.store(nullptr, std::memory_order_release);
   std::lock_guard<std::mutex> lock(m_Mutex);
   // The app may keep using its mapped pointers after recording ends, so tracked mappings are made
   // accessible again and shadows are not released.
@@ -318,7 +317,7 @@ MapTrackingService::~MapTrackingService() {
     }
   }
   m_TrackedMappings.clear();
-  g_MapTrackingActive.store(false, std::memory_order_release);
+  g_MapTrackingService.store(nullptr, std::memory_order_release);
   RemoveVectoredExceptionHandler(g_ExceptionHandler);
   g_ExceptionHandler = nullptr;
 #endif

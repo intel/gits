@@ -32,7 +32,12 @@ public:
   static void Cleanup();
   void Shutdown();
 
+  // While recording is disabled, the keys of the commands that only the layers see come from a
+  // separate counter, as stream::RecordingSession opens the stream when it is constructed.
   GITSKey CreateCommandKey() {
+    if (m_Recorder == nullptr) {
+      return m_LayerCommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
     return stream::RecordingSession::Get().CreateCommandKey();
   }
 
@@ -163,8 +168,10 @@ public:
 
   PFN_vkVoidFunction GetFunctionWrapper(const char* name);
 
+  // Only while recording.
   MapTrackingService& GetMapTrackingService() {
-    return m_MapTrackingService;
+    GITS_ASSERT(m_MapTrackingService != nullptr);
+    return *m_MapTrackingService;
   }
 
 private:
@@ -173,6 +180,9 @@ private:
 
 private:
   static CaptureManager* m_Instance;
+  // Null while recording is disabled.
+  stream::OrderingRecorder* m_Recorder{};
+  alignas(64) std::atomic<GITSKey> m_LayerCommandKey{0};
   CaptureLayerManager m_LayerManager;
 
   //std::atomic<uint32_t> m_RecursionDepth{0};
@@ -188,8 +198,7 @@ private:
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;
   PluginService m_PluginService;
 
-  MapTrackingService m_MapTrackingService{*this,
-                                          stream::RecordingSession::Get().GetOrderingRecorder()};
+  std::unique_ptr<MapTrackingService> m_MapTrackingService;
 };
 
 class RecursionGuard : public gits::noncopyable {

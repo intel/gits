@@ -26,8 +26,9 @@ class PluginService;
 
 class CaptureLayerManager : public gits::noncopyable {
 public:
+  // `recorder` is null while recording is disabled; the capture layers are not loaded then.
   void LoadLayers(CaptureManager& captureManager,
-                  stream::OrderingRecorder& recorder,
+                  stream::OrderingRecorder* recorder,
                   PluginService& pluginService);
   // Destroys dispatch-table consumers while CaptureManager still owns valid
   // tables. Idempotent and required before member destruction reverses order.

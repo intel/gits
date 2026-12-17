@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "captureManager.h"
+#include "configurator.h"
 #include "gits.h"
 #include "log.h"
 #include "wrappersAuto.h"
@@ -27,24 +28,32 @@ CaptureManager& CaptureManager::Get() {
 
 void CaptureManager::Cleanup() {
   if (m_Instance) {
+    stream::OrderingRecorder* recorder = m_Instance->m_Recorder;
     delete m_Instance;
     m_Instance = nullptr;
-    stream::RecordingSession::Get().GetOrderingRecorder().Close();
+    if (recorder != nullptr) {
+      recorder->Close();
+    }
   }
 }
 
 CaptureManager::CaptureManager() {
-  stream::OrderingRecorder& recorder = stream::RecordingSession::Get().GetOrderingRecorder();
-
-  stream::RecordingSession::Get().SetHostWritePublisher(
-      [this] { m_MapTrackingService.SnapshotExportedMapped(); });
+  if (Configurator::Get().common.recorder.enabled) {
+    stream::RecordingSession& session = stream::RecordingSession::Get();
+    m_Recorder = &session.GetOrderingRecorder();
+    m_MapTrackingService = std::make_unique<MapTrackingService>(*this, *m_Recorder);
+    session.SetHostWritePublisher([this] { m_MapTrackingService->SnapshotExportedMapped(); });
+  }
 
   m_DispatchTablesHolder = std::make_unique<DispatchTablesHolder>(
       m_GlobalDispatchTable, m_InstanceDispatchTable, m_DeviceDispatchTable, m_DispatchTablesMutex);
 
   m_PluginService.SetDispatchTablesHolder(m_DispatchTablesHolder.get());
   m_PluginService.LoadPlugins();
-  m_LayerManager.LoadLayers(*this, recorder, m_PluginService);
+  m_LayerManager.LoadLayers(*this, m_Recorder, m_PluginService);
+  if (m_Recorder == nullptr) {
+    LOG_INFO << "No stream is recorded. Vulkan calls run only the enabled recorder layers.";
+  }
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
                               [](Topic, const MessagePtr&) {
                                 if (m_Instance != nullptr) {
@@ -54,7 +63,9 @@ CaptureManager::CaptureManager() {
 }
 
 CaptureManager::~CaptureManager() {
-  stream::RecordingSession::Get().SetHostWritePublisher({});
+  if (m_Recorder != nullptr) {
+    stream::RecordingSession::Get().SetHostWritePublisher({});
+  }
   Shutdown();
 }
 

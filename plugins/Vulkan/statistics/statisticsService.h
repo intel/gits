@@ -21,6 +21,8 @@ namespace vulkan {
 struct StatisticsConfig {
   std::string Output;
   bool IsCapture{};
+  // Under the recorder, whether it records a stream.
+  bool IsRecording{};
 };
 
 class StatisticsService {

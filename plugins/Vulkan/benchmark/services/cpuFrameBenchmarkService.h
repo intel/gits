@@ -22,7 +22,8 @@ namespace vulkan {
 // Measures per-frame (present-to-present) CPU frame times and writes them to a
 // .csv file. The average FPS is computed over a steady-state window that
 // excludes the first WarmupFrames presents. Results are flushed when the stream
-// is saved (capture) or when the player exits (playback), via the MessageBus.
+// is saved (capture), when the recorder exits without recording a stream, or
+// when the player exits (playback), via the MessageBus.
 // The recorder counts presents; the player counts the frame ends of the stream,
 // which in a stream with several APIs the API that presents records, so that
 // the benchmark plugins of all of them write the same frames (BenchmarkWriter).
