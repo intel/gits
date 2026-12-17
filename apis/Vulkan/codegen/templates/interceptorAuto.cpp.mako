@@ -204,9 +204,9 @@ VK_INTERCEPTOR_EXPORT VKAPI_ATTR ${command.return_type} VKAPI_CALL ${command.nam
     ${param.full_type}${',' if not loop.last else ''}
   % endfor
   ) {
-  auto ${command.name}Wrapper = reinterpret_cast<PFN_${command.name}>(
+  static const auto ${command.name}Function = reinterpret_cast<PFN_${command.name}>(
       g_RecorderWrapper->GetFunctionWrapper("${command.name}"));
-  if (${command.name}Wrapper == nullptr) {
+  if (${command.name}Function == nullptr) {
     % if command.return_type == 'void':
     return;
     % elif command.return_type == 'PFN_vkVoidFunction':
@@ -215,7 +215,7 @@ VK_INTERCEPTOR_EXPORT VKAPI_ATTR ${command.return_type} VKAPI_CALL ${command.nam
     return VK_ERROR_INITIALIZATION_FAILED;
     % endif
   }
-  ${'return ' if command.return_type != 'void' else ''}${command.name}Wrapper(
+  ${'return ' if command.return_type != 'void' else ''}${command.name}Function(
     % for param in command.params:
       ${param.name}${',' if not loop.last else ''}
     % endfor
