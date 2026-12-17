@@ -76,13 +76,16 @@ ${command.return_type} ${command.name}Wrapper(
 	  ${param.name}${',' if not loop.last else ''}
 	  % endfor
 	  );
+    const bool mapsHandles = manager.MapsHandles();
 
-	% if compiles_shaders:
-	std::unique_lock<std::mutex> lock(g_Mutex);
-	% elif is_create_or_allocate or is_destroy_or_free:
-	std::lock_guard<std::mutex> lock(g_Mutex);
+	% if compiles_shaders or is_create_or_allocate or is_destroy_or_free:
+	std::unique_lock<std::mutex> lock(g_Mutex, std::defer_lock);
+	if (mapsHandles) {
+	  lock.lock();
+	}
 	% endif
 
+	if (mapsHandles) {
 	% for param in command.params:
 	% if param.is_handle:
 	% if param.name == destroy_target_name:
@@ -103,13 +106,16 @@ ${command.return_type} ${command.name}Wrapper(
 	% endif
 	% endif
 	% endfor
+	}
 
 	for (Layer* layer : manager.GetPreLayers()) {
 	  layer->Pre(command);
 	}
 
 	% if compiles_shaders:
-	lock.unlock();
+	if (mapsHandles) {
+	  lock.unlock();
+	}
 	% else:
 	command.m_Key = manager.CreateCommandKey();
 	% endif
@@ -121,11 +127,14 @@ ${command.return_type} ${command.name}Wrapper(
       );
     }
 	% if compiles_shaders:
-	lock.lock();
+	if (mapsHandles) {
+	  lock.lock();
+	}
 	// Taken after the call so a long compile does not hold back every later command's recording.
 	command.m_Key = manager.CreateCommandKey();
 	% endif
 
+	if (mapsHandles) {
 	% for param in command.params:
 	% if param.is_handle_output:
 	% if command.return_type != 'void':
@@ -162,6 +171,7 @@ ${command.return_type} ${command.name}Wrapper(
 	% endif
 	% endif
 	% endfor
+	}
 
 	% if command.return_type != 'void':
 	command.m_Return.Value = result;
@@ -188,13 +198,15 @@ ${command.return_type} ${command.name}Wrapper(
 	// old state-tracking entry.  See HandleMapService::RemoveHandle for the
 	// full rationale.
 	% if destroy_target.is_pointer:
-	if (command.m_${destroy_target.name}.Value) {
+	if (mapsHandles && command.m_${destroy_target.name}.Value) {
 	  for (uint32_t i = 0; i < command.m_${destroy_target.name}.Size; ++i) {
 	    HandleMapService::Get().RemoveHandle(command.m_${destroy_target.name}.Value[i]);
 	  }
 	}
 	% else:
-	HandleMapService::Get().RemoveHandle(command.m_${destroy_target.name}.Value);
+	if (mapsHandles) {
+	  HandleMapService::Get().RemoveHandle(command.m_${destroy_target.name}.Value);
+	}
 	% endif
 	% endif
 	% endif

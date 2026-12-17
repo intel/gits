@@ -26,6 +26,12 @@ public:
     return m_Name;
   }
 
+  // Whether the layer reads the keys of handle arguments. Unless a layer does, the wrappers do
+  // not map handles to keys and the handle keys in the commands are 0.
+  virtual bool UsesHandleKeys() const {
+    return true;
+  }
+
   virtual void Pre(StateRestoreBeginCommand& command) {}
   virtual void Post(StateRestoreBeginCommand& command) {}
 

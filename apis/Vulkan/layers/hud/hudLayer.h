@@ -31,6 +31,10 @@ public:
 
   static PFN_vkVoidFunction ImGuiVulkanLoader(const char* functionName, void* userData);
 
+  bool UsesHandleKeys() const override {
+    return false;
+  }
+
   void Pre(vkQueuePresentKHRCommand& command) override;
   void Pre(vkDestroyDeviceCommand& command) override;
 

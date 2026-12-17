@@ -45,9 +45,14 @@ public:
   bool WrapsCalls() const {
     return m_WrapsCalls;
   }
+  // Whether the wrappers map handles to keys: while recording or when a layer reads the keys.
+  bool MapsHandles() const {
+    return m_MapsHandles;
+  }
 
 private:
   bool m_WrapsCalls{};
+  bool m_MapsHandles{};
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;

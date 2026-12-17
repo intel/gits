@@ -119,6 +119,11 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   const auto needsCalls = [errorLogLayer](const Layer* layer) { return layer != errorLogLayer; };
   m_WrapsCalls =
       std::ranges::any_of(m_PreLayers, needsCalls) || std::ranges::any_of(m_PostLayers, needsCalls);
+  const auto readsKeys = [errorLogLayer](const Layer* layer) {
+    return layer != errorLogLayer && layer->UsesHandleKeys();
+  };
+  m_MapsHandles = recorder != nullptr || std::ranges::any_of(m_PreLayers, readsKeys) ||
+                  std::ranges::any_of(m_PostLayers, readsKeys);
 }
 
 void CaptureLayerManager::Shutdown() {

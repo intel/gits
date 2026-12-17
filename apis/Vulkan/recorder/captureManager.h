@@ -157,6 +157,10 @@ public:
     return m_LayerManager.WrapsCalls();
   }
 
+  bool MapsHandles() const {
+    return m_LayerManager.MapsHandles();
+  }
+
   uint32_t IncrementRecursionDepth() {
     return ++m_RecursionDepth;
   }

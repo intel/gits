@@ -27,6 +27,10 @@ public:
   StatisticsLayer(const StatisticsLayer&) = delete;
   StatisticsLayer& operator=(const StatisticsLayer&) = delete;
 
+  bool UsesHandleKeys() const override {
+    return false;
+  }
+
   void Post(StateRestoreBeginCommand& c) override;
   void Post(StateRestoreEndCommand& c) override;
   void Post(MarkerUInt64Command& c) override;

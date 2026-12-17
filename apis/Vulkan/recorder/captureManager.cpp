@@ -57,7 +57,8 @@ CaptureManager::CaptureManager() {
   if (!WrapsCalls()) {
     LOG_INFO << "No stream is recorded. Vulkan device calls go directly to the driver.";
   } else if (m_Recorder == nullptr) {
-    LOG_INFO << "No stream is recorded. Vulkan calls run only the enabled recorder layers.";
+    LOG_INFO << "No stream is recorded. Vulkan calls run only the enabled recorder layers"
+             << (MapsHandles() ? "." : ", which do not need handle keys.");
   }
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
                               [](Topic, const MessagePtr&) {

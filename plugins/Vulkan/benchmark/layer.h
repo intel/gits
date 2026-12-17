@@ -21,6 +21,10 @@ public:
   BenchmarkLayer(const BenchmarkConfig& cfg, gits::MessageBus& msgBus);
   ~BenchmarkLayer() = default;
 
+  bool UsesHandleKeys() const override {
+    return false;
+  }
+
   void Pre(vkCreateInstanceCommand& command) override;
   void Post(vkQueuePresentKHRCommand& command) override;
 
