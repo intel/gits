@@ -117,8 +117,8 @@ vkGetDeviceProcAddrGITSLayer(VkDevice device, const char* pName) {
   // Only expose entry points that the rest of the chain actually provides.
   if (g_NextGetDeviceProcAddr != nullptr) {
     PFN_vkVoidFunction nextFunction = g_NextGetDeviceProcAddr(device, pName);
-    if (nextFunction == nullptr) {
-      return nullptr;
+    if (nextFunction == nullptr || !g_RecorderWrapper->WrapsCommand(pName)) {
+      return nextFunction;
     }
     PFN_vkVoidFunction wrapper = g_RecorderWrapper->GetFunctionWrapper(pName);
     if (wrapper != nullptr) {
@@ -148,8 +148,8 @@ vkGetInstanceProcAddrGITSLayer(VkInstance instance, const char* pName) {
   // Only expose entry points that the rest of the chain actually provides.
   if (g_NextGetInstanceProcAddr != nullptr && instance != VK_NULL_HANDLE) {
     PFN_vkVoidFunction nextFunction = g_NextGetInstanceProcAddr(instance, pName);
-    if (nextFunction == nullptr) {
-      return nullptr;
+    if (nextFunction == nullptr || !g_RecorderWrapper->WrapsCommand(pName)) {
+      return nextFunction;
     }
     PFN_vkVoidFunction wrapper = g_RecorderWrapper->GetFunctionWrapper(pName);
     if (wrapper != nullptr) {

@@ -36,6 +36,14 @@ PFN_vkVoidFunction RecorderWrapper::GetFunctionWrapper(const char* name) {
   return CaptureManager::Get().GetFunctionWrapper(name);
 }
 
+bool RecorderWrapper::WrapsCommand(const char* name) {
+  return CaptureManager::Get().WrapsCommand(name);
+}
+
+PFN_vkVoidFunction RecorderWrapper::GetDeviceDispatchFunction(const char* name) {
+  return CaptureManager::Get().GetDeviceDispatchFunction(name);
+}
+
 } // namespace vulkan
 } // namespace gits
 

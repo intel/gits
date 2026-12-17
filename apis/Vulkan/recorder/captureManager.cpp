@@ -12,6 +12,9 @@
 #include "log.h"
 #include "wrappersAuto.h"
 
+#include <cstring>
+#include <string_view>
+
 namespace gits {
 namespace vulkan {
 
@@ -51,7 +54,9 @@ CaptureManager::CaptureManager() {
   m_PluginService.SetDispatchTablesHolder(m_DispatchTablesHolder.get());
   m_PluginService.LoadPlugins();
   m_LayerManager.LoadLayers(*this, m_Recorder, m_PluginService);
-  if (m_Recorder == nullptr) {
+  if (!WrapsCalls()) {
+    LOG_INFO << "No stream is recorded. Vulkan device calls go directly to the driver.";
+  } else if (m_Recorder == nullptr) {
     LOG_INFO << "No stream is recorded. Vulkan calls run only the enabled recorder layers.";
   }
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
@@ -116,6 +121,21 @@ PFN_vkVoidFunction CaptureManager::GetFunctionWrapper(const char* name) {
     return it->second;
   }
   return nullptr;
+}
+
+bool CaptureManager::WrapsCommand(const char* name) const {
+  // vkDestroyDevice removes the device that the instance-level vkCreateDevice registered.
+  if (WrapsCalls() || std::strcmp(name, "vkDestroyDevice") == 0) {
+    return true;
+  }
+  const std::string_view command(name);
+  bool deviceLevel = g_DeviceDispatchFunctions.contains(command);
+  return !deviceLevel;
+}
+
+PFN_vkVoidFunction CaptureManager::GetDeviceDispatchFunction(const char* name) const {
+  auto it = g_DeviceDispatchFunctions.find(name);
+  return it != g_DeviceDispatchFunctions.end() ? it->second : nullptr;
 }
 
 } // namespace vulkan

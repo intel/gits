@@ -218,6 +218,20 @@ ${command.return_type} ${command.name}Wrapper(
   return result;
   % endif
 }
+% if command.dispatch_level == 'device':
+
+${command.return_type} ${command.name}Dispatch(
+  % for param in command.params:
+	${param.full_type}${',' if not loop.last else ''}
+	% endfor
+	) {
+  ${'return ' if command.return_type != 'void' else ''}CaptureManager::Get().GetDeviceDispatchTable(${command.params[0].name}).${command.name}(
+		% for param in command.params:
+		${param.name}${',' if not loop.last else ''}
+		% endfor
+		);
+}
+% endif
 % if define:
 #endif
 % endif

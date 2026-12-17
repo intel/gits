@@ -65,6 +65,10 @@ place of the real loader and records the application's calls.
 Learn more about the configuration file options
 [here](../../configuration/VulkanAuto.md).
 
+With `Common.Recorder.Enabled` set to `false` and no trace, screenshots, HUD or plugin enabled,
+the application calls the device-level functions of the driver directly, so GITS does not log
+their failed `VkResult` values.
+
 ## Physical device feature suppression
 
 `Vulkan.Shared.SuppressPhysicalDeviceFeatures` accepts a list of feature selectors. An

@@ -153,6 +153,10 @@ public:
     return m_LayerManager.GetPostLayers();
   }
 
+  bool WrapsCalls() const {
+    return m_LayerManager.WrapsCalls();
+  }
+
   uint32_t IncrementRecursionDepth() {
     return ++m_RecursionDepth;
   }
@@ -167,6 +171,12 @@ public:
   void LoadDeviceFunctions(void* dispatchKey, VkDevice device);
 
   PFN_vkVoidFunction GetFunctionWrapper(const char* name);
+  // Whether the application gets the wrapper of the command instead of the driver function: always
+  // while a layer needs the calls, otherwise only for the instance-level commands.
+  bool WrapsCommand(const char* name) const;
+  // Calls the driver through the dispatch table of the device that owns the first parameter,
+  // without recording. Null if the command is not device-level.
+  PFN_vkVoidFunction GetDeviceDispatchFunction(const char* name) const;
 
   // Only while recording.
   MapTrackingService& GetMapTrackingService() {

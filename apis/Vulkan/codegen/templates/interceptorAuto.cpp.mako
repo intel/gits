@@ -63,6 +63,20 @@ void Initialize() {
   });
 }
 
+// The function that an exported command calls: its wrapper, or the function of the Vulkan library
+// if GITS does not wrap the command.
+PFN_vkVoidFunction GetFunction(const char* name) {
+  if (g_RecorderWrapper->WrapsCommand(name)) {
+    return g_RecorderWrapper->GetFunctionWrapper(name);
+  }
+  if (void* function = dl::load_symbol(g_VulkanLibHandler->Get(), name)) {
+    return reinterpret_cast<PFN_vkVoidFunction>(function);
+  }
+  // A vkGetInstanceProcAddr result may only be called with children of that instance, so a
+  // command that the Vulkan library does not export goes through the device of each call.
+  return g_RecorderWrapper->GetDeviceDispatchFunction(name);
+}
+
 VK_INTERCEPTOR_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo* pCreateInfo,
                                                 const VkAllocationCallbacks* pAllocator,
                                                 VkInstance* pInstance) {
@@ -111,8 +125,8 @@ VK_INTERCEPTOR_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAd
   // this device.  Otherwise GITS would hand out a wrapper that dispatches to a
   // null driver pointer, crashing the app when it calls the returned function.
   PFN_vkVoidFunction driverFunction = g_vkGetDeviceProcAddr(device, pName);
-  if (driverFunction == nullptr) {
-    return nullptr;
+  if (driverFunction == nullptr || !g_RecorderWrapper->WrapsCommand(pName)) {
+    return driverFunction;
   }
   PFN_vkVoidFunction wrapper = g_RecorderWrapper->GetFunctionWrapper(pName);
   if (wrapper != nullptr) {
@@ -142,8 +156,8 @@ vkGetInstanceProcAddr(VkInstance instance, const char* pName) {
   // extension the app did not enable) would make the app call into a null driver
   // dispatch slot and crash on first use.
   PFN_vkVoidFunction driverFunction = g_vkGetInstanceProcAddr(instance, pName);
-  if (driverFunction == nullptr) {
-    return nullptr;
+  if (driverFunction == nullptr || !g_RecorderWrapper->WrapsCommand(pName)) {
+    return driverFunction;
   }
   PFN_vkVoidFunction wrapper = g_RecorderWrapper->GetFunctionWrapper(pName);
   if (wrapper != nullptr) {
@@ -205,7 +219,7 @@ VK_INTERCEPTOR_EXPORT VKAPI_ATTR ${command.return_type} VKAPI_CALL ${command.nam
   % endfor
   ) {
   static const auto ${command.name}Function = reinterpret_cast<PFN_${command.name}>(
-      g_RecorderWrapper->GetFunctionWrapper("${command.name}"));
+      GetFunction("${command.name}"));
   if (${command.name}Function == nullptr) {
     % if command.return_type == 'void':
     return;

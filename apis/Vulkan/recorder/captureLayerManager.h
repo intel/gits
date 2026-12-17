@@ -40,8 +40,14 @@ public:
   std::vector<Layer*>& GetPostLayers() {
     return m_PostLayers;
   }
+  // False when no layer needs the calls but LogVkErrorLayer, so the application may call the
+  // driver directly.
+  bool WrapsCalls() const {
+    return m_WrapsCalls;
+  }
 
 private:
+  bool m_WrapsCalls{};
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;

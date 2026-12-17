@@ -14,6 +14,8 @@
 #include "logVkErrorLayerAuto.h"
 #include "hudLayer.h"
 
+#include <algorithm>
+
 namespace gits {
 namespace vulkan {
 
@@ -100,6 +102,7 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   // i.e. VirtualSwapchainCaptureLayer needs to be placed after the encoder layer.
   enablePostLayer(encoderLayer);
 
+  const Layer* errorLogLayer = logVkErrorLayer.get();
   retainLayer(std::move(logVkErrorLayer));
   retainLayer(std::move(traceLayer));
   retainLayer(std::move(hudLayer));
@@ -112,6 +115,10 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
       m_PostLayers.push_back(layer);
     }
   }
+
+  const auto needsCalls = [errorLogLayer](const Layer* layer) { return layer != errorLogLayer; };
+  m_WrapsCalls =
+      std::ranges::any_of(m_PreLayers, needsCalls) || std::ranges::any_of(m_PostLayers, needsCalls);
 }
 
 void CaptureLayerManager::Shutdown() {

@@ -22,6 +22,8 @@ public:
   void LoadDeviceLevelFunctions(PFN_vkGetDeviceProcAddr getProcAddr, VkDevice device) override;
   void LoadDeviceLevelFunctions(void* dispatchKey, VkDevice device) override;
   PFN_vkVoidFunction GetFunctionWrapper(const char* name) override;
+  bool WrapsCommand(const char* name) override;
+  PFN_vkVoidFunction GetDeviceDispatchFunction(const char* name) override;
 };
 
 } // namespace vulkan

@@ -22,6 +22,12 @@ public:
   virtual void LoadDeviceLevelFunctions(PFN_vkGetDeviceProcAddr getProcAddr, VkDevice device) = 0;
   virtual void LoadDeviceLevelFunctions(void* dispatchKey, VkDevice device) = 0;
   virtual PFN_vkVoidFunction GetFunctionWrapper(const char* name) = 0;
+  // False for a device-level command when neither recording nor a layer needs the calls, so the
+  // application may call the driver function directly.
+  virtual bool WrapsCommand(const char* name) = 0;
+  // Calls the driver through the dispatch table of the device that owns the first parameter,
+  // without recording. Null if the command is not device-level.
+  virtual PFN_vkVoidFunction GetDeviceDispatchFunction(const char* name) = 0;
 };
 
 } // namespace vulkan
