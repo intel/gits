@@ -16,6 +16,7 @@ ${header}
 #include "statisticsService.h"
 
 #include <string>
+#include <vector>
 
 namespace gits {
 namespace vulkan {
@@ -51,6 +52,17 @@ public:
   %endfor
 
 private:
+  // The index of each command in GetCommandNames: the commands of the API in their order, then the
+  // meta commands, then the internal commands.
+  enum CommandIndex : unsigned {
+    CREATE_WINDOW_META = ${len(commands)},
+    MAPPED_DATA_META,
+    UPDATE_WINDOW_META,
+    RESTORE_CONTENT_MANIFEST,
+    RESTORE_CONTENT_DATA,
+  };
+  static std::vector<std::string> GetCommandNames();
+
   StatisticsService m_StatisticsService;
 };
 

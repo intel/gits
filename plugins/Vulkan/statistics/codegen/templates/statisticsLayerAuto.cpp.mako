@@ -12,13 +12,26 @@ ${header}
 namespace gits {
 namespace vulkan {
 
+std::vector<std::string> StatisticsLayer::GetCommandNames() {
+  return {
+%for command in commands:
+      "${command.name}",
+%endfor
+      "CreateWindowMeta",
+      "MappedDataMeta",
+      "UpdateWindowMeta",
+      "RestoreContentManifest",
+      "RestoreContentData",
+  };
+}
+
 %for command in commands:
 <% define = get_define(command.platform) %>\
 % if define:
 #ifdef ${define}
 % endif
 void StatisticsLayer::Post(${command.name}Command& command) {
-  m_StatisticsService.Command("${command.name}");
+  m_StatisticsService.Command(${loop.index});
 % if command.name == 'vkQueuePresentKHR':
   m_StatisticsService.Present();
 % endif
