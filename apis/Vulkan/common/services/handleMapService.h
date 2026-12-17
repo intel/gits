@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <mutex>
+#include <shared_mutex>
 
 namespace gits {
 namespace vulkan {
@@ -46,13 +47,13 @@ public:
 
   template <typename T>
   void SetKey(T handle, GITSKey key) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    std::unique_lock lock(m_Mutex);
     SetKeyLocked(HandleTypeIndex<T>(), reinterpret_cast<uint64_t>(handle), key);
   }
 
   template <typename T>
   GITSKey GetKey(T handle) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    std::shared_lock lock(m_Mutex);
     return GetKeyLocked(HandleTypeIndex<T>(), reinterpret_cast<uint64_t>(handle));
   }
 
@@ -74,7 +75,11 @@ public:
     if (!handle) {
       return 0;
     }
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    if (GITSKey key = TryGetKey(handle)) {
+      return key;
+    }
+    // A miss records its one-shot warning, which needs the exclusive lock.
+    std::unique_lock lock(m_Mutex);
     return GetKeyLenientLocked(HandleTypeIndex<T>(), reinterpret_cast<uint64_t>(handle));
   }
 
@@ -88,7 +93,7 @@ public:
 
   template <typename T>
   bool HasKey(T handle) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    std::shared_lock lock(m_Mutex);
     const auto& bucket = m_ByType[HandleTypeIndex<T>()];
     return bucket.HandleToKey.find(reinterpret_cast<uint64_t>(handle)) != bucket.HandleToKey.end();
   }
@@ -97,7 +102,7 @@ public:
   // Use instead of GetKey when the handle may not be registered.
   template <typename T>
   GITSKey TryGetKey(T handle) {
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    std::shared_lock lock(m_Mutex);
     const auto& bucket = m_ByType[HandleTypeIndex<T>()];
     auto it = bucket.HandleToKey.find(reinterpret_cast<uint64_t>(handle));
     return it != bucket.HandleToKey.end() ? it->second : 0;
@@ -117,7 +122,7 @@ public:
     if (!handle) {
       return;
     }
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    std::unique_lock lock(m_Mutex);
     RemoveHandleLocked(HandleTypeIndex<T>(), reinterpret_cast<uint64_t>(handle));
   }
 
@@ -152,7 +157,8 @@ private:
   GITSKey GetKeyLenientLocked(std::size_t typeIndex, uint64_t handle);
   void RemoveHandleLocked(std::size_t typeIndex, uint64_t handle);
 
-  std::mutex m_Mutex;
+  // Lookups, which every intercepted call makes from any application thread, share it.
+  std::shared_mutex m_Mutex;
   std::array<HandleBucket, kHandleTypeCount> m_ByType;
   std::unordered_map<GITSKey, uint64_t> m_KeyToHandle;
   // Dedup set for the type-erased GetKeyLenient(uint64_t) overload, which has no

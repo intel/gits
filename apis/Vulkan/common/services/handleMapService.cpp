@@ -111,7 +111,7 @@ GITSKey HandleMapService::GetKeyLenient(uint64_t handle) {
   if (!handle) {
     return 0;
   }
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::unique_lock lock(m_Mutex);
   // The concrete object type is unknown here, so scan every bucket.  Only rare
   // debug-label/tag paths take this route (see header).
   for (auto& bucket : m_ByType) {
@@ -130,12 +130,12 @@ GITSKey HandleMapService::GetKeyLenient(uint64_t handle) {
 }
 
 void HandleMapService::SetHandle(GITSKey key, uint64_t handle) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::unique_lock lock(m_Mutex);
   m_KeyToHandle[key] = handle;
 }
 
 uint64_t HandleMapService::GetHandle(GITSKey key) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::shared_lock lock(m_Mutex);
   auto it = m_KeyToHandle.find(key);
   if (it == m_KeyToHandle.end()) {
     // Naming the key matters - a subcapture that forgot to restore one object dies here with no
@@ -149,7 +149,7 @@ uint64_t HandleMapService::GetHandle(GITSKey key) {
 }
 
 uint64_t HandleMapService::TryGetHandle(GITSKey key) {
-  std::lock_guard<std::mutex> lock(m_Mutex);
+  std::shared_lock lock(m_Mutex);
   auto it = m_KeyToHandle.find(key);
   return it != m_KeyToHandle.end() ? it->second : 0;
 }
