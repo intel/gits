@@ -49,6 +49,7 @@ public:
                                  ShaderIdentifier playerIdentifier,
                                  LPWSTR exportName,
                                  uint64_t patchMask);
+  ShaderIdentifier RemoveCaptureShaderIdentifier(CommandKey commandKey);
   bool GetMappings(std::vector<ShaderIdentifierMapping>& mappings);
   std::wstring GetExportNameByCaptureIdentifier(ShaderIdentifier identifier) {
     std::lock_guard<std::mutex> lock(m_Mutex);

@@ -57,6 +57,18 @@ void CapturePlayerShaderIdentifierService::AddPlayerShaderIdentifier(
   }
 }
 
+CapturePlayerShaderIdentifierService::ShaderIdentifier CapturePlayerShaderIdentifierService::
+    RemoveCaptureShaderIdentifier(CommandKey commandKey) {
+  std::lock_guard<std::mutex> lock(m_Mutex);
+
+  auto itByCommandKey = m_ShaderIdentifiersByCommandKey.find(commandKey);
+  GITS_ASSERT(itByCommandKey != m_ShaderIdentifiersByCommandKey.end());
+
+  ShaderIdentifier captureIdentifier = itByCommandKey->second;
+  m_ShaderIdentifiersByCommandKey.erase(itByCommandKey);
+  return captureIdentifier;
+}
+
 bool CapturePlayerShaderIdentifierService::GetMappings(
     std::vector<ShaderIdentifierMapping>& mappings) {
   mappings.resize(m_ShaderIdentifiers.size());

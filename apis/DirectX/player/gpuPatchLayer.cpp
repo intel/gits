@@ -10,6 +10,7 @@
 #include "arguments.h"
 #include "playerManager.h"
 #include "resourceStateEnhanced.h"
+#include "to_string/toStr.h"
 #include "log.h"
 #include "messageBus.h"
 
@@ -131,6 +132,14 @@ void GpuPatchLayer::Pre(ID3D12StateObjectPropertiesGetShaderIdentifierCommand& c
 
 void GpuPatchLayer::Post(ID3D12StateObjectPropertiesGetShaderIdentifierCommand& c) {
   if (c.Skip) {
+    return;
+  }
+  if (!c.m_Result.Value) {
+    CapturePlayerShaderIdentifierService::ShaderIdentifier captureIdentifier =
+        m_ShaderIdentifierService.RemoveCaptureShaderIdentifier(c.Key);
+    GITS_ASSERT(captureIdentifier == CapturePlayerShaderIdentifierService::ShaderIdentifier{},
+                keyToStr(c.Key) + " GetShaderIdentifier returned null for export " +
+                    toStr(c.m_pExportName.Value) + " which had an identifier during capture");
     return;
   }
   CapturePlayerShaderIdentifierService::ShaderIdentifier shaderIdentifier;
