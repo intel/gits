@@ -102,6 +102,9 @@ private:
   void AddMappingBuffer(ID3D12GraphicsCommandList* commandList);
   void CreateMappingBufferObjects(ID3D12Device* device, unsigned mappingBufferIndex);
   unsigned GetMappingBufferIndex(ObjectKey commandListKey, ID3D12GraphicsCommandList* commandList);
+  unsigned PrepareMappingBuffers(ObjectKey commandListKey,
+                                 ID3D12GraphicsCommandList* commandList,
+                                 bool raytracing);
   unsigned GetPatchBufferIndex(ObjectKey commandListKey,
                                ID3D12GraphicsCommandList* commandList,
                                size_t size);
@@ -201,6 +204,11 @@ private:
   };
   std::vector<FenceInfo> m_MappingFences;
   std::unordered_map<ObjectKey, unsigned> m_CurrentMappingsByCommandList;
+  struct CopiedMappings {
+    bool GpuAddresses{};
+    bool Raytracing{};
+  };
+  std::unordered_map<ObjectKey, CopiedMappings> m_CopiedMappingsByCommandList;
 
   std::vector<PatchBufferInfo> m_PatchBufferInfos;
   std::unordered_map<ObjectKey, std::vector<unsigned>> m_CurrentPatchBuffersByCommandList;

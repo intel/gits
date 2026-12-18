@@ -66,6 +66,7 @@ void GpuPatchLayer::Pre(IUnknownReleaseCommand& c) {
       m_MappingFences[mappingsIt->second].WaitingForExecute = false;
       m_CurrentMappingsByCommandList.erase(mappingsIt);
     }
+    m_CopiedMappingsByCommandList.erase(c.m_Object.Key);
 
     const auto patchBuffersIt = m_CurrentPatchBuffersByCommandList.find(c.m_Object.Key);
     if (patchBuffersIt != m_CurrentPatchBuffersByCommandList.end()) {
@@ -189,11 +190,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
       std::make_shared<GitsWorkloadMessage>(
           commandList, "GITS_BuildRaytracingAccelerationStructure-Patch", c.m_Object.Key));
 
-  unsigned mappingBufferIndex = GetMappingBufferIndex(c.m_Object.Key, c.m_Object.Value);
-  commandList->CopyResource(m_GpuAddressBuffers[mappingBufferIndex].Get(),
-                            m_GpuAddressStagingBuffers[mappingBufferIndex].Get());
-  commandList->CopyResource(m_MappingCountBuffers[mappingBufferIndex].Get(),
-                            m_MappingCountStagingBuffers[mappingBufferIndex].Get());
+  unsigned mappingBufferIndex = PrepareMappingBuffers(c.m_Object.Key, commandList, false);
 
   ObjectKey instanceDescsKey = c.m_pDesc.InputKeys[0];
   ID3D12Resource* instanceDescs = m_ResourceByKey[instanceDescsKey];
@@ -207,15 +204,6 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
     unsigned patchBufferIndex = GetPatchBufferIndex(c.m_Object.Key, c.m_Object.Value, size);
 
     {
-      {
-        D3D12_RESOURCE_BARRIER patchBufferBarrier{};
-        patchBufferBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        patchBufferBarrier.Transition.pResource = m_PatchBuffers[patchBufferIndex].Get();
-        patchBufferBarrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        patchBufferBarrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        commandList->ResourceBarrier(1, &patchBufferBarrier);
-      }
-
       D3D12_RESOURCE_STATES expectedState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
       D3D12_RESOURCE_DESC desc = instanceDescs->GetDesc();
       if (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) {
@@ -355,16 +343,10 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
     c.m_pDesc.Value->Inputs.InstanceDescs = patchBufferAddress;
 
     {
-      D3D12_RESOURCE_BARRIER barrier{};
-      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      barrier.Transition.pResource = m_PatchBuffers[patchBufferIndex].Get();
-      barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-      barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-      commandList->ResourceBarrier(1, &barrier);
-
       commandList->CopyBufferRegion(m_PatchBuffers[patchBufferIndex].Get(), 0,
                                     m_InstancesAopStagingBuffers[instancesAoPBufferIndex], 0, size);
 
+      D3D12_RESOURCE_BARRIER barrier{};
       barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
       barrier.Transition.pResource = m_PatchBuffers[patchBufferIndex].Get();
       barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -411,17 +393,16 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
 
       commandList->CopyResource(m_InstancesAopPatchOffsetsBuffers[patchBufferIndex],
                                 m_InstancesAopPatchOffsetsStagingBuffers[patchBufferIndex]);
+      {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = m_InstancesAopPatchOffsetsBuffers[patchBufferIndex];
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        commandList->ResourceBarrier(1, &barrier);
+      }
 
       {
-        {
-          D3D12_RESOURCE_BARRIER barrier{};
-          barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-          barrier.Transition.pResource = m_InstancesAopPatchBuffers[patchBufferIndex];
-          barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-          barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-          commandList->ResourceBarrier(1, &barrier);
-        }
-
         D3D12_RESOURCE_STATES expectedState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         D3D12_RESOURCE_DESC desc = instanceInfo.resource->GetDesc();
         if (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) {
@@ -507,19 +488,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& c) {
   unsigned patchBufferIndex = GetPatchBufferIndex(c.m_Object.Key, c.m_Object.Value,
                                                   GetDispatchRaysPatchSize(*c.m_pDesc.Value));
 
-  unsigned mappingBufferIndex = GetMappingBufferIndex(c.m_Object.Key, c.m_Object.Value);
-  if (!m_UseAddressPinning) {
-    commandList->CopyResource(m_GpuAddressBuffers[mappingBufferIndex].Get(),
-                              m_GpuAddressStagingBuffers[mappingBufferIndex].Get());
-  }
-  commandList->CopyResource(m_ShaderIdentifierBuffers[mappingBufferIndex].Get(),
-                            m_ShaderIdentifierStagingBuffers[mappingBufferIndex].Get());
-  commandList->CopyResource(m_ViewDescriptorBuffers[mappingBufferIndex].Get(),
-                            m_ViewDescriptorStagingBuffers[mappingBufferIndex].Get());
-  commandList->CopyResource(m_SampleDescriptorBuffers[mappingBufferIndex].Get(),
-                            m_SampleDescriptorStagingBuffers[mappingBufferIndex].Get());
-  commandList->CopyResource(m_MappingCountBuffers[mappingBufferIndex].Get(),
-                            m_MappingCountStagingBuffers[mappingBufferIndex].Get());
+  unsigned mappingBufferIndex = PrepareMappingBuffers(c.m_Object.Key, commandList, true);
 
   PatchDispatchRays(c.m_Object.Value, *c.m_pDesc.Value, patchBufferIndex, mappingBufferIndex,
                     c.Key);
@@ -540,6 +509,8 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
   D3D12_GPU_VIRTUAL_ADDRESS patchBufferAddress =
       m_PatchBuffers[patchBufferIndex]->GetGPUVirtualAddress();
   unsigned patchBufferOffset = 0;
+  // The patch buffer is promoted to COPY_DEST by the first copy and is in UNORDERED_ACCESS after
+  bool patchBufferCopied = false;
 
   auto patchBindingTable = [&](D3D12_GPU_VIRTUAL_ADDRESS& startAddress, UINT64 sizeInBytes,
                                UINT64 strideInBytes,
@@ -559,7 +530,7 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
     unsigned count = sizeInBytes / strideInBytes;
 
     {
-      {
+      if (patchBufferCopied) {
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         barrier.Transition.pResource = m_PatchBuffers[patchBufferIndex].Get();
@@ -567,6 +538,7 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
         commandList->ResourceBarrier(1, &barrier);
       }
+      patchBufferCopied = true;
 
       D3D12_RESOURCE_STATES expectedState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
       D3D12_RESOURCE_DESC desc = info->Resource->GetDesc();
@@ -607,7 +579,6 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
         m_ViewDescriptorBuffers[mappingBufferIndex]->GetGPUVirtualAddress(),
         m_SampleDescriptorBuffers[mappingBufferIndex]->GetGPUVirtualAddress(),
         m_MappingCountBuffers[mappingBufferIndex]->GetGPUVirtualAddress(), !m_UseAddressPinning);
-
     m_DumpService.DumpBindingTable(
         commandList, m_PatchBuffers[patchBufferIndex].Get(), patchBufferOffset, sizeInBytes, stride,
         BarrierState(D3D12_RESOURCE_STATE_UNORDERED_ACCESS), callKey, bindingTableType, false);
@@ -780,6 +751,7 @@ void GpuPatchLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
   if (c.Skip) {
     return;
   }
+  m_CopiedMappingsByCommandList.erase(c.m_Object.Key);
   m_CommandListService.Reset(c.m_Object.Key, c.m_pInitialState.Value);
 }
 
@@ -1217,6 +1189,7 @@ void GpuPatchLayer::Post(ID3D12CommandQueueExecuteCommandListsCommand& c) {
       m_MappingFences[mappingBufferIndex].WaitingForExecute = false;
       m_CurrentMappingsByCommandList.erase(itMappings);
     }
+    m_CopiedMappingsByCommandList.erase(key);
 
     auto itCurrentBuffers = m_CurrentPatchBuffersByCommandList.find(key);
     if (itCurrentBuffers != m_CurrentPatchBuffersByCommandList.end()) {
@@ -1380,38 +1353,9 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
 
   unsigned patchBufferIndex = GetPatchBufferIndex(c.m_Object.Key, c.m_Object.Value, size);
 
-  unsigned mappingBufferIndex{};
-  if (m_CurrentMappingsByCommandList.find(c.m_Object.Key) == m_CurrentMappingsByCommandList.end()) {
-    mappingBufferIndex = GetMappingBufferIndex(c.m_Object.Key, c.m_Object.Value);
-    if (!m_UseAddressPinning) {
-      commandList->CopyResource(m_GpuAddressBuffers[mappingBufferIndex].Get(),
-                                m_GpuAddressStagingBuffers[mappingBufferIndex].Get());
-    }
-    commandList->CopyResource(m_MappingCountBuffers[mappingBufferIndex].Get(),
-                              m_MappingCountStagingBuffers[mappingBufferIndex].Get());
-  } else {
-    mappingBufferIndex = GetMappingBufferIndex(c.m_Object.Key, c.m_Object.Value);
-  }
-
-  if (raytracing) {
-    commandList->CopyResource(m_ShaderIdentifierBuffers[mappingBufferIndex].Get(),
-                              m_ShaderIdentifierStagingBuffers[mappingBufferIndex].Get());
-    commandList->CopyResource(m_ViewDescriptorBuffers[mappingBufferIndex].Get(),
-                              m_ViewDescriptorStagingBuffers[mappingBufferIndex].Get());
-    commandList->CopyResource(m_SampleDescriptorBuffers[mappingBufferIndex].Get(),
-                              m_SampleDescriptorStagingBuffers[mappingBufferIndex].Get());
-  }
+  unsigned mappingBufferIndex = PrepareMappingBuffers(c.m_Object.Key, commandList, raytracing);
 
   {
-    {
-      D3D12_RESOURCE_BARRIER barrier{};
-      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      barrier.Transition.pResource = m_PatchBuffers[patchBufferIndex].Get();
-      barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-      barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-      commandList->ResourceBarrier(1, &barrier);
-    }
-
     BarrierState argumentBufferState =
         GetAdjustedCurrentState(m_ResourceStateTracker, m_AddressService, commandList,
                                 c.m_pArgumentBuffer.Value, c.m_ArgumentBufferOffset.Value,
@@ -1438,15 +1382,6 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
   c.m_ArgumentBufferOffset.Value = 0;
 
   if (c.m_pCountBuffer.Value) {
-    {
-      D3D12_RESOURCE_BARRIER barrier{};
-      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      barrier.Transition.pResource = m_ExecuteIndirectCountBuffers[patchBufferIndex].Get();
-      barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-      barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-      commandList->ResourceBarrier(1, &barrier);
-    }
-
     BarrierState countBufferState = GetAdjustedCurrentState(
         m_ResourceStateTracker, m_AddressService, commandList, c.m_pCountBuffer.Value,
         c.m_CountBufferOffset.Value, c.m_pCountBuffer.Key, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
@@ -1458,14 +1393,6 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
     commandList->CopyBufferRegion(m_ExecuteIndirectCountBuffers[patchBufferIndex].Get(), 0,
                                   c.m_pCountBuffer.Value, c.m_CountBufferOffset.Value, size);
 
-    {
-      D3D12_RESOURCE_BARRIER barrier{};
-      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      barrier.Transition.pResource = m_ExecuteIndirectCountBuffers[patchBufferIndex].Get();
-      barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-      barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-      commandList->ResourceBarrier(1, &barrier);
-    }
     countBufferStateEnhanced.RevertState();
 
   } else {
@@ -1475,19 +1402,8 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
     memcpy(data, &c.m_MaxCommandCount.Value, sizeof(unsigned));
     m_ExecuteIndirectCountStagingBuffers[patchBufferIndex]->Unmap(0, nullptr);
 
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = m_ExecuteIndirectCountBuffers[patchBufferIndex].Get();
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-    commandList->ResourceBarrier(1, &barrier);
-
     commandList->CopyResource(m_ExecuteIndirectCountBuffers[patchBufferIndex].Get(),
                               m_ExecuteIndirectCountStagingBuffers[patchBufferIndex].Get());
-
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    commandList->ResourceBarrier(1, &barrier);
   }
 
   std::vector<unsigned> patchOffsets;
@@ -1544,12 +1460,24 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
   }
 
   {
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = m_ExecuteIndirectRaytracingPatchBuffers[patchBufferIndex].Get();
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    commandList->ResourceBarrier(1, &barrier);
+    D3D12_RESOURCE_BARRIER barriers[3]{};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = m_ExecuteIndirectCountBuffers[patchBufferIndex].Get();
+    barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition.pResource = m_PatchOffsetsBuffers[patchBufferIndex].Get();
+    barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    barriers[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[2].Transition.pResource =
+        m_ExecuteIndirectRaytracingPatchBuffers[patchBufferIndex].Get();
+    barriers[2].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barriers[2].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    commandList->ResourceBarrier(raytracingPatches.empty() ? 2 : 3, barriers);
   }
 
   {
@@ -1845,6 +1773,54 @@ unsigned GpuPatchLayer::GetMappingBufferIndex(ObjectKey commandListKey,
   m_MappingFences[newIndex].WaitingForExecute = true;
 
   return newIndex;
+}
+
+unsigned GpuPatchLayer::PrepareMappingBuffers(ObjectKey commandListKey,
+                                              ID3D12GraphicsCommandList* commandList,
+                                              bool raytracing) {
+  unsigned mappingBufferIndex = GetMappingBufferIndex(commandListKey, commandList);
+  CopiedMappings& copied = m_CopiedMappingsByCommandList[commandListKey];
+
+  // Mapping buffers are promoted to COPY_DEST by the copy and decay to COMMON after execution
+  std::vector<D3D12_RESOURCE_BARRIER> barriers;
+  auto copy = [&](ID3D12Resource* buffer, ID3D12Resource* stagingBuffer,
+                  D3D12_RESOURCE_STATES state) {
+    commandList->CopyResource(buffer, stagingBuffer);
+    D3D12_RESOURCE_BARRIER& barrier = barriers.emplace_back();
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = buffer;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barrier.Transition.StateAfter = state;
+  };
+
+  if (!copied.GpuAddresses) {
+    if (!m_UseAddressPinning) {
+      copy(m_GpuAddressBuffers[mappingBufferIndex].Get(),
+           m_GpuAddressStagingBuffers[mappingBufferIndex].Get(),
+           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
+    copy(m_MappingCountBuffers[mappingBufferIndex].Get(),
+         m_MappingCountStagingBuffers[mappingBufferIndex].Get(),
+         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    copied.GpuAddresses = true;
+  }
+  if (raytracing && !copied.Raytracing) {
+    copy(m_ShaderIdentifierBuffers[mappingBufferIndex].Get(),
+         m_ShaderIdentifierStagingBuffers[mappingBufferIndex].Get(),
+         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    copy(m_ViewDescriptorBuffers[mappingBufferIndex].Get(),
+         m_ViewDescriptorStagingBuffers[mappingBufferIndex].Get(),
+         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    copy(m_SampleDescriptorBuffers[mappingBufferIndex].Get(),
+         m_SampleDescriptorStagingBuffers[mappingBufferIndex].Get(),
+         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    copied.Raytracing = true;
+  }
+
+  if (!barriers.empty()) {
+    commandList->ResourceBarrier(barriers.size(), barriers.data());
+  }
+  return mappingBufferIndex;
 }
 
 unsigned GpuPatchLayer::GetPatchBufferIndex(ObjectKey commandListKey,
