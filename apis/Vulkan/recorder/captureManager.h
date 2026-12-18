@@ -35,9 +35,13 @@ public:
   void Shutdown();
 
   // While recording is disabled, the keys of the commands that only the layers see come from a
-  // separate counter, as stream::RecordingSession opens the stream when it is constructed.
+  // separate counter, as stream::RecordingSession opens the stream when it is constructed. When no
+  // layer reads them either, the keys are 0.
   GITSKey CreateCommandKey() {
     if (m_Recorder == nullptr) {
+      if (!m_LayerManager.CreatesCommandKeys()) {
+        return 0;
+      }
       return m_LayerCommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
     }
     return stream::RecordingSession::Get().CreateCommandKey();

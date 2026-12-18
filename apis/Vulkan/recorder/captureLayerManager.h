@@ -49,10 +49,15 @@ public:
   bool MapsHandles() const {
     return m_MapsHandles;
   }
+  // Whether the commands get keys: while recording or when a layer reads them.
+  bool CreatesCommandKeys() const {
+    return m_CreatesCommandKeys;
+  }
 
 private:
   bool m_WrapsCalls{};
   bool m_MapsHandles{};
+  bool m_CreatesCommandKeys{};
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;

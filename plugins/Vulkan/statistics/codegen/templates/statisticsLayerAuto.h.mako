@@ -31,6 +31,9 @@ public:
   bool UsesHandleKeys() const override {
     return false;
   }
+  bool UsesCommandKeys() const override {
+    return false;
+  }
 
   void Post(StateRestoreBeginCommand& c) override;
   void Post(StateRestoreEndCommand& c) override;

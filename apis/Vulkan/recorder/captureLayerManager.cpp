@@ -119,11 +119,18 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   const auto needsCalls = [errorLogLayer](const Layer* layer) { return layer != errorLogLayer; };
   m_WrapsCalls =
       std::ranges::any_of(m_PreLayers, needsCalls) || std::ranges::any_of(m_PostLayers, needsCalls);
-  const auto readsKeys = [errorLogLayer](const Layer* layer) {
+  const auto readsHandleKeys = [errorLogLayer](const Layer* layer) {
     return layer != errorLogLayer && layer->UsesHandleKeys();
   };
-  m_MapsHandles = recorder != nullptr || std::ranges::any_of(m_PreLayers, readsKeys) ||
-                  std::ranges::any_of(m_PostLayers, readsKeys);
+  m_MapsHandles = recorder != nullptr || std::ranges::any_of(m_PreLayers, readsHandleKeys) ||
+                  std::ranges::any_of(m_PostLayers, readsHandleKeys);
+  // LogVkErrorLayer prints the key of a failed command only if the command has one.
+  const auto readsCommandKeys = [errorLogLayer](const Layer* layer) {
+    return layer != errorLogLayer && layer->UsesCommandKeys();
+  };
+  m_CreatesCommandKeys = recorder != nullptr ||
+                         std::ranges::any_of(m_PreLayers, readsCommandKeys) ||
+                         std::ranges::any_of(m_PostLayers, readsCommandKeys);
 }
 
 void CaptureLayerManager::Shutdown() {

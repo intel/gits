@@ -15,6 +15,17 @@ ${header}
 namespace gits {
 namespace vulkan {
 
+// A command has the key 0 when no stream is recorded and no layer reads command keys.
+void LogVkErrorLayer::LogFailure(const char* commandName,
+                                 uint64_t commandKey,
+                                 VkResult result) const {
+  if (commandKey == 0) {
+    LOG_ERROR << commandName << " failed " << toStr(result);
+  } else {
+    LOG_ERROR << commandKey << " " << commandName << " failed " << toStr(result);
+  }
+}
+
 void LogVkErrorLayer::OnDeviceLost(const char* commandName, uint64_t commandKey) {
   if (!m_IsPlayer || m_DeviceLostHandled.exchange(true)) {
     return;
@@ -41,7 +52,7 @@ void LogVkErrorLayer::Pre(${command.name}Command& command) {
 
 void LogVkErrorLayer::Post(${command.name}Command& command) {
   if (IsFailure(command.m_Return.Value)) {
-    LOG_ERROR << command.m_Key << " ${command.name} failed " << toStr(command.m_Return.Value);
+    LogFailure("${command.name}", command.m_Key, command.m_Return.Value);
     if (command.m_Return.Value == VK_ERROR_DEVICE_LOST) {
       OnDeviceLost("${command.name}", command.m_Key);
     }

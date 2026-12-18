@@ -34,6 +34,10 @@ public:
   bool UsesHandleKeys() const override {
     return false;
   }
+  // Reads the key of a command only to tell commands that restore state, which only a stream has.
+  bool UsesCommandKeys() const override {
+    return false;
+  }
 
   void Pre(vkQueuePresentKHRCommand& command) override;
   void Pre(vkDestroyDeviceCommand& command) override;

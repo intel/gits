@@ -32,6 +32,12 @@ public:
     return true;
   }
 
+  // Whether the layer reads the keys of commands. While no stream is recorded and no layer reads
+  // them, the command keys are 0.
+  virtual bool UsesCommandKeys() const {
+    return true;
+  }
+
   virtual void Pre(StateRestoreBeginCommand& command) {}
   virtual void Post(StateRestoreBeginCommand& command) {}
 

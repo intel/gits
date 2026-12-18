@@ -57,8 +57,18 @@ CaptureManager::CaptureManager() {
   if (!WrapsCalls()) {
     LOG_INFO << "No stream is recorded. Vulkan device calls go directly to the driver.";
   } else if (m_Recorder == nullptr) {
+    const bool handleKeys = MapsHandles();
+    const bool commandKeys = m_LayerManager.CreatesCommandKeys();
+    const char* keysNotNeeded = ".";
+    if (!handleKeys && !commandKeys) {
+      keysNotNeeded = ", which need neither handle nor command keys.";
+    } else if (!handleKeys) {
+      keysNotNeeded = ", which do not need handle keys.";
+    } else if (!commandKeys) {
+      keysNotNeeded = ", which do not need command keys.";
+    }
     LOG_INFO << "No stream is recorded. Vulkan calls run only the enabled recorder layers"
-             << (MapsHandles() ? "." : ", which do not need handle keys.");
+             << keysNotNeeded;
   }
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
                               [](Topic, const MessagePtr&) {

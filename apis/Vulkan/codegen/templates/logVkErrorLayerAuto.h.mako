@@ -44,6 +44,7 @@ private:
     return static_cast<int32_t>(result) < 0 && (!m_IsPlayer || result != m_PreReturn);
   }
 
+  void LogFailure(const char* commandName, uint64_t commandKey, VkResult result) const;
   void OnDeviceLost(const char* commandName, uint64_t commandKey);
 
 private:
