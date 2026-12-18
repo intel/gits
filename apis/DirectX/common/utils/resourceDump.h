@@ -87,14 +87,19 @@ private:
   GpuExecutionTracker m_GpuExecutionTracker;
 
   struct ThreadInfo : public GpuExecutionTracker::Executable {
-    UINT64 FenceValue{};
+    ~ThreadInfo() override {
+      if (FenceEvent) {
+        CloseHandle(FenceEvent);
+      }
+    }
+    // Signaled by the command queue once it has executed the staged copies. A fence shared by
+    // the executions would be completed by a later one on another command queue, while this one
+    // still waits in its command queue.
+    Microsoft::WRL::ComPtr<ID3D12Fence> Fence;
+    HANDLE FenceEvent{};
     std::unique_ptr<std::thread> DumpThread{};
     std::vector<std::unique_ptr<DumpInfo>> DumpInfos;
   };
-
-  ID3D12Fence* m_Fence{};
-  HANDLE m_FenceEvent{};
-  UINT64 m_FenceValue{};
 
   ImageFormat m_Format{ImageFormat::JPEG};
   std::optional<std::pair<float, float>> m_TextureRescaleRange;
@@ -111,7 +116,7 @@ protected:
 
 private:
   void DumpStagedResources(ThreadInfo* threadInfo);
-  void InitFence(ID3D12DeviceChild* deviceChild);
+  void SignalFence(ID3D12CommandQueue* commandQueue, ThreadInfo& threadInfo);
   HRESULT RescaleTexture(const ::DirectX::Image& srcImage,
                          ::DirectX::ScratchImage& destScratchImage);
   DXGI_FORMAT GetDumpableFormat(DXGI_FORMAT format);

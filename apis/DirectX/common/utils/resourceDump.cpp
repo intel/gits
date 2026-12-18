@@ -281,16 +281,9 @@ void ResourceDump::ExecuteCommandLists(CommandKey key,
   }
 
   WaitUntilDumped();
-  InitFence(commandQueue);
-
-  ++m_FenceValue;
-  HRESULT hr = m_Fence->SetEventOnCompletion(m_FenceValue, m_FenceEvent);
-  GITS_ASSERT(hr == S_OK);
-  hr = commandQueue->Signal(m_Fence, m_FenceValue);
-  GITS_ASSERT(hr == S_OK);
 
   ThreadInfo* threadInfo = new ThreadInfo();
-  threadInfo->FenceValue = m_FenceValue;
+  SignalFence(commandQueue, *threadInfo);
   for (unsigned i = 0; i < commandListNum; ++i) {
     auto it = m_StagedResources.find(commandLists[i]);
     if (it != m_StagedResources.end()) {
@@ -358,8 +351,8 @@ void ResourceDump::DumpStagedResources(ThreadInfo* threadInfo) {
   } cleanup(threadInfo);
 
   do {
-    WaitForSingleObject(m_FenceEvent, 10000);
-  } while (m_Fence->GetCompletedValue() < threadInfo->FenceValue);
+    WaitForSingleObject(threadInfo->FenceEvent, 10000);
+  } while (threadInfo->Fence->GetCompletedValue() < 1);
 
   for (auto& dumpInfo : threadInfo->DumpInfos) {
     DumpStagedResource(*dumpInfo);
@@ -395,16 +388,18 @@ void ResourceDump::DumpStagedResource(DumpInfo& dumpInfo) {
   dumpInfo.StagingBuffer->Unmap(0, nullptr);
 }
 
-void ResourceDump::InitFence(ID3D12DeviceChild* deviceChild) {
-  if (!m_Fence) {
-    Microsoft::WRL::ComPtr<ID3D12Device> device;
-    HRESULT hr = deviceChild->GetDevice(IID_PPV_ARGS(&device));
-    GITS_ASSERT(hr == S_OK);
-    hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_Fence));
-    GITS_ASSERT(hr == S_OK);
-    m_FenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    GITS_ASSERT(m_FenceEvent);
-  }
+void ResourceDump::SignalFence(ID3D12CommandQueue* commandQueue, ThreadInfo& threadInfo) {
+  Microsoft::WRL::ComPtr<ID3D12Device> device;
+  HRESULT hr = commandQueue->GetDevice(IID_PPV_ARGS(&device));
+  GITS_ASSERT(hr == S_OK);
+  hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&threadInfo.Fence));
+  GITS_ASSERT(hr == S_OK);
+  threadInfo.FenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+  GITS_ASSERT(threadInfo.FenceEvent);
+  hr = threadInfo.Fence->SetEventOnCompletion(1, threadInfo.FenceEvent);
+  GITS_ASSERT(hr == S_OK);
+  hr = commandQueue->Signal(threadInfo.Fence.Get(), 1);
+  GITS_ASSERT(hr == S_OK);
 }
 
 void ResourceDump::DumpBuffer(DumpInfo& dumpInfo, void* data) {
