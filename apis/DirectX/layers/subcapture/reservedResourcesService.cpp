@@ -19,9 +19,24 @@
 #include <d3dx12.h>
 #include <wrl/client.h>
 #include <set>
+#include <string>
 
 namespace gits {
 namespace DirectX {
+
+namespace {
+
+unsigned GetPackedStartTile(const ReservedResourcesService::TiledResource& resource,
+                            unsigned subresource) {
+  const auto it = resource.PackedSubresourcesStartTiles.find(subresource);
+  GITS_ASSERT(it != resource.PackedSubresourcesStartTiles.end(),
+              "Subcapture - missing packed mip start tile for resource O" +
+                  std::to_string(resource.ResourceKey) + ", subresource " +
+                  std::to_string(subresource));
+  return it->second;
+}
+
+} // namespace
 
 void ReservedResourcesService::AddUpdateTileMappings(
     ID3D12CommandQueueUpdateTileMappingsCommand& c) {
@@ -135,7 +150,7 @@ void ReservedResourcesService::AddUpdateTileMappings(
     } else {
       unsigned startTile = 0;
       if (subresource.StartTileIndexInOverallResource == D3D12_PACKED_TILE) {
-        startTile = tiledResource->PackedSubresourcesStartTiles[coord.Subresource] + coord.X;
+        startTile = GetPackedStartTile(*tiledResource, coord.Subresource) + coord.X;
       } else {
         startTile = subresource.StartTileIndexInOverallResource +
                     coord.Z * (subresource.HeightInTiles * subresource.WidthInTiles) +
@@ -410,10 +425,6 @@ ReservedResourcesService::TiledResource* ReservedResourcesService::GetTiledResou
 void ReservedResourcesService::UpdateTileMappings(TiledResource& tiledResource,
                                                   ObjectKey commandQueueKey,
                                                   TileRegionsBySubresource* tileRegions) {
-  unsigned arraySize = tiledResource.Desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D
-                           ? tiledResource.Desc.DepthOrArraySize
-                           : 1;
-
   std::set<ObjectKey> heapKeys;
   for (Tile& tile : tiledResource.Tiles) {
     if (tile.HeapKey) {
@@ -436,24 +447,15 @@ void ReservedResourcesService::UpdateTileMappings(TiledResource& tiledResource,
     std::vector<unsigned> heapRangeOffsets;
     std::vector<unsigned> heapRangeSizes;
 
-    // non packed tiles
-    unsigned packedTileIndex = 0;
     for (unsigned tileIndex = 0; tileIndex < tiledResource.Tiles.size(); ++tileIndex) {
-
-      if (tileIndex % (tiledResource.Tiles.size() / arraySize) == 0) {
-        packedTileIndex = 0;
-      }
-
       Tile& tile = tiledResource.Tiles[tileIndex];
 
       if (tile.HeapKey == heapKey) {
         D3D12_TILED_RESOURCE_COORDINATE coord{};
         coord.Subresource = tile.SubresourceIndex;
         if (tile.Packed) {
-          coord.X = packedTileIndex;
-          coord.Y = 0;
-          coord.Z = 0;
-          ++packedTileIndex;
+          // X counts all tiles in the tail, including unmapped tiles and tiles on other heaps.
+          coord.X = tileIndex - GetPackedStartTile(tiledResource, tile.SubresourceIndex);
         } else {
           unsigned subresourceFirstTile =
               tiledResource.Subresources[tile.SubresourceIndex].StartTileIndexInOverallResource;
