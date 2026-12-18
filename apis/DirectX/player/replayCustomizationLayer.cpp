@@ -1132,14 +1132,22 @@ void ReplayCustomizationLayer::Pre(
 
 void ReplayCustomizationLayer::Pre(
     ID3D12Device5GetRaytracingAccelerationStructurePrebuildInfoCommand& c) {
-  if (c.Skip || m_UseAddressPinning) {
+  if (c.Skip || m_UseAddressPinning || !c.m_pDesc.Value) {
     return;
   }
   unsigned inputIndex = 0;
+  auto patchInput = [&](D3D12_GPU_VIRTUAL_ADDRESS& address) {
+    // Prebuild checks nullness, not buffer contents. Keep placeholders without a resource key.
+    ObjectKey key = c.m_pDesc.InputKeys[inputIndex];
+    if (key) {
+      address =
+          m_Manager.GetGpuAddressService().GetGpuAddress(key, c.m_pDesc.InputOffsets[inputIndex]);
+    }
+    ++inputIndex;
+  };
   if (c.m_pDesc.Value->Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
     // requires instances patching
     c.Skip = true;
-    ++inputIndex;
   } else if (c.m_pDesc.Value->Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL) {
     for (unsigned i = 0; i < c.m_pDesc.Value->NumDescs; ++i) {
       D3D12_RAYTRACING_GEOMETRY_DESC& desc = const_cast<D3D12_RAYTRACING_GEOMETRY_DESC&>(
@@ -1147,43 +1155,24 @@ void ReplayCustomizationLayer::Pre(
               ? c.m_pDesc.Value->pGeometryDescs[i]
               : *c.m_pDesc.Value->ppGeometryDescs[i]);
       if (desc.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES) {
-        desc.Triangles.Transform3x4 = m_Manager.GetGpuAddressService().GetGpuAddress(
-            c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-        ++inputIndex;
-        desc.Triangles.IndexBuffer = m_Manager.GetGpuAddressService().GetGpuAddress(
-            c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-        ++inputIndex;
-        desc.Triangles.VertexBuffer.StartAddress = m_Manager.GetGpuAddressService().GetGpuAddress(
-            c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-        ++inputIndex;
+        patchInput(desc.Triangles.Transform3x4);
+        patchInput(desc.Triangles.IndexBuffer);
+        patchInput(desc.Triangles.VertexBuffer.StartAddress);
       } else if (desc.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS) {
-        desc.AABBs.AABBs.StartAddress = m_Manager.GetGpuAddressService().GetGpuAddress(
-            c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-        ++inputIndex;
+        patchInput(desc.AABBs.AABBs.StartAddress);
       } else if (desc.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_OMM_TRIANGLES) {
         if (desc.OmmTriangles.pTriangles) {
           auto& triangles =
               *const_cast<D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC*>(desc.OmmTriangles.pTriangles);
-          triangles.Transform3x4 = m_Manager.GetGpuAddressService().GetGpuAddress(
-              c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-          ++inputIndex;
-          triangles.IndexBuffer = m_Manager.GetGpuAddressService().GetGpuAddress(
-              c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-          ++inputIndex;
-          triangles.VertexBuffer.StartAddress = m_Manager.GetGpuAddressService().GetGpuAddress(
-              c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-          ++inputIndex;
+          patchInput(triangles.Transform3x4);
+          patchInput(triangles.IndexBuffer);
+          patchInput(triangles.VertexBuffer.StartAddress);
         }
         if (desc.OmmTriangles.pOmmLinkage) {
           auto& ommLinkage = *const_cast<D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC*>(
               desc.OmmTriangles.pOmmLinkage);
-          ommLinkage.OpacityMicromapIndexBuffer.StartAddress =
-              m_Manager.GetGpuAddressService().GetGpuAddress(c.m_pDesc.InputKeys[inputIndex],
-                                                             c.m_pDesc.InputOffsets[inputIndex]);
-          ++inputIndex;
-          ommLinkage.OpacityMicromapArray = m_Manager.GetGpuAddressService().GetGpuAddress(
-              c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-          ++inputIndex;
+          patchInput(ommLinkage.OpacityMicromapIndexBuffer.StartAddress);
+          patchInput(ommLinkage.OpacityMicromapArray);
         }
       }
     }
@@ -1192,12 +1181,8 @@ void ReplayCustomizationLayer::Pre(
     if (c.m_pDesc.Value->pOpacityMicromapArrayDesc) {
       auto& ommDesc = *const_cast<D3D12_RAYTRACING_OPACITY_MICROMAP_ARRAY_DESC*>(
           c.m_pDesc.Value->pOpacityMicromapArrayDesc);
-      ommDesc.InputBuffer = m_Manager.GetGpuAddressService().GetGpuAddress(
-          c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-      ++inputIndex;
-      ommDesc.PerOmmDescs.StartAddress = m_Manager.GetGpuAddressService().GetGpuAddress(
-          c.m_pDesc.InputKeys[inputIndex], c.m_pDesc.InputOffsets[inputIndex]);
-      ++inputIndex;
+      patchInput(ommDesc.InputBuffer);
+      patchInput(ommDesc.PerOmmDescs.StartAddress);
     }
   }
 }

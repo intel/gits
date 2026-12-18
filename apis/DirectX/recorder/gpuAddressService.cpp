@@ -206,7 +206,15 @@ D3D12_GPU_VIRTUAL_ADDRESS GpuAddressService::GetHeapGPUVirtualAddress(ID3D12Heap
 
 GpuAddressService::GpuAddressInfo GpuAddressService::GetGpuAddressInfo(
     D3D12_GPU_VIRTUAL_ADDRESS gpuAddress, bool raytracingAS) const {
+  auto info = FindGpuAddressInfo(gpuAddress, raytracingAS);
+  if (gpuAddress && !info.ResourceKey) {
+    LOG_ERROR << "GpuAddressService: can't find resource for gpu address " << gpuAddress;
+  }
+  return info;
+}
 
+GpuAddressService::GpuAddressInfo GpuAddressService::FindGpuAddressInfo(
+    D3D12_GPU_VIRTUAL_ADDRESS gpuAddress, bool raytracingAS) const {
   if (!gpuAddress) {
     return GpuAddressInfo{};
   }
@@ -250,10 +258,6 @@ GpuAddressService::GpuAddressInfo GpuAddressService::GetGpuAddressInfo(
         heapInfo = info;
       }
     }
-  }
-
-  if (!resourceInfo && !heapInfo) {
-    LOG_ERROR << "GpuAddressService: can't find resource for gpu address " << gpuAddress;
   }
 
   GpuAddressInfo info{};

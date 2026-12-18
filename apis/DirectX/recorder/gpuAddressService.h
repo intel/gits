@@ -36,6 +36,7 @@ public:
                             bool raytracingAS);
   void CreateHeap(ObjectKey heapKey, ID3D12Heap* heap);
   GpuAddressInfo GetGpuAddressInfo(UINT64 gpuAddress, bool raytracingAS = false) const;
+  GpuAddressInfo FindGpuAddressInfo(UINT64 gpuAddress, bool raytracingAS = false) const;
   void DestroyInterface(ObjectKey interfaceKey);
 
 private:

@@ -910,9 +910,13 @@ void CaptureCustomizationLayer::FillDescriptorHeapBarriers(D3D12_BARRIER_GROUPs_
 
 void CaptureCustomizationLayer::Pre(
     ID3D12Device5GetRaytracingAccelerationStructurePrebuildInfoCommand& c) {
+  if (!c.m_pDesc.Value) {
+    return;
+  }
   auto resolveInputsGpuAddress = [&](D3D12_GPU_VIRTUAL_ADDRESS address) {
+    // Prebuild queries can use non-null placeholders before the buffers are allocated.
     GpuAddressService::GpuAddressInfo info =
-        m_Manager.GetGpuAddressService().GetGpuAddressInfo(address);
+        m_Manager.GetGpuAddressService().FindGpuAddressInfo(address);
     c.m_pDesc.InputKeys.push_back(info.ResourceKey);
     c.m_pDesc.InputOffsets.push_back(info.Offset);
   };
