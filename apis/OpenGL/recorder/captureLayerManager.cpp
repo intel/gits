@@ -27,10 +27,12 @@ CaptureLayerManager::CaptureLayerManager() = default;
 CaptureLayerManager::~CaptureLayerManager() = default;
 
 void CaptureLayerManager::LoadLayers() {
-  if (Configurator::Get().common.recorder.enabled) {
+  const bool isRecording = Configurator::Get().common.recorder.enabled;
+  if (isRecording) {
     LoadCaptureLayers();
   }
   LoadPluginLayers();
+  m_BuildsCommandArguments = opengl::BuildsCommandArguments(isRecording, m_PreLayers, m_PostLayers);
 }
 
 void CaptureLayerManager::LoadCaptureLayers() {

@@ -11,6 +11,7 @@
 #include "command.h"
 #include "commandSerializer.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -57,8 +58,24 @@ public:
   }
   virtual void Written(const stream::CommandSerializer& serializer) {}
 
+  // Whether the layer reads the arguments of commands, including the keys of their GL objects and
+  // handles, or only their ID, key, thread, m_Skip and m_Return. Asked once, when it is loaded.
+  // A layer returning false may skip a call and set its m_Return, but must not read or write any
+  // argument: its commands may have none, so output arrays, for example, cannot be filled.
+  virtual bool UsesCommandArguments() const {
+    return true;
+  }
+
 private:
   std::string m_Name;
 };
+
+// Whether the recorder builds the arguments of the commands it gives the layers of `layerLists`:
+// always while it records a stream, otherwise only if a layer uses them. Without them it keeps no
+// keys of GL objects and handles either.
+template <typename... LayerPtrs>
+bool BuildsCommandArguments(bool isRecording, const LayerPtrs&... layerLists) {
+  return isRecording || (std::ranges::any_of(layerLists, &LayerBase::UsesCommandArguments) || ...);
+}
 
 } // namespace gits::opengl

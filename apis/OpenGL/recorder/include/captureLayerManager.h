@@ -47,6 +47,10 @@ public:
   bool HasStreamObservers() const {
     return !m_StreamObservers.empty();
   }
+  // See BuildsCommandArguments() in layerBase.h.
+  bool BuildsCommandArguments() const {
+    return m_BuildsCommandArguments;
+  }
   void Written(const stream::CommandSerializer& serializer) override;
 
 private:
@@ -59,6 +63,7 @@ private:
   std::vector<Layer*> m_PostLayers;
   std::vector<Layer*> m_StreamObservers;
   bool m_HasPluginLayers{};
+  bool m_BuildsCommandArguments{true};
 };
 
 } // namespace gits::opengl

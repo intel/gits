@@ -19,6 +19,10 @@ class BenchmarkLayer : public Layer {
 public:
   BenchmarkLayer(const BenchmarkConfig& cfg, gits::MessageBus& msgBus);
 
+  bool UsesCommandArguments() const override {
+    return false;
+  }
+
   void Pre(wglCreateContextCommand& command) override;
   void Pre(wglCreateContextAttribsARBCommand& command) override;
   void Post(wglSwapBuffersCommand& command) override;

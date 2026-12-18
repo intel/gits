@@ -38,7 +38,10 @@ public:
     InitializeRealDriver();
     if (!RecordingEnabled()) {
       if (PluginLayersLoaded()) {
-        LOG_INFO << "No stream is recorded. OpenGL calls run only the recorder plugins.";
+        LOG_INFO << "No stream is recorded. OpenGL calls run only the recorder plugins"
+                 << (CaptureManager::Get().BuildsCommandArguments()
+                         ? "."
+                         : ", which do not need command arguments.");
       } else {
         LOG_INFO << "No stream is recorded. OpenGL calls go directly to the driver.";
       }

@@ -264,10 +264,18 @@ def registry_command(name: str, api: Api = Api.GL) -> Command:
 
 def wrapper_paths(body: str) -> dict[str, str]:
     """The plugin path, taken while recording is disabled, and the recording path of an enabled
-    command's wrapper."""
-    plugin_start = body.find('if (!guard.IsNested() && PluginLayersLoaded()) {')
+    command's wrapper. The plugin path without arguments is left out."""
+    plugin_start = body.find('Command command(CurrentThreadId()')
     recording_start = body.find('CaptureManager::Get().CreateCommandKey')
     return {'plugin': body[plugin_start:recording_start], 'recording': body[recording_start:]}
+
+
+def light_plugin_path(body: str) -> str:
+    """The plugin path of an enabled command's wrapper for plugin layers that use no command
+    arguments."""
+    start = body.find('if (!captureManager.BuildsCommandArguments()) {')
+    end = body.find('Command command(CurrentThreadId()', start)
+    return body[start:end]
 
 
 class ExistenceQueryWrapperTests(unittest.TestCase):
@@ -373,8 +381,10 @@ class LayerReplacedCallWrapperTests(unittest.TestCase):
             frozenset())
 
     def test_out_pointer_is_set_before_the_pre_layers(self) -> None:
-        # Both the recording path and the plugin path, taken while recording is disabled.
-        body = extract_wrapper_body(self.rendered, 'glGetIntegerv')
+        # Both the recording path and the plugin path with arguments, taken while recording is
+        # disabled.
+        body = ''.join(
+            wrapper_paths(extract_wrapper_body(self.rendered, 'glGetIntegerv')).values())
         pointers = [m.start() for m in
                     re.finditer(re.escape('command.m_data.Pointer = static_cast<GLint*>(data);'),
                                 body)]
@@ -396,11 +406,14 @@ class LayerReplacedCallWrapperTests(unittest.TestCase):
 
     def test_string_result_reaches_the_post_layers(self) -> None:
         body = extract_wrapper_body(self.rendered, 'glGetString')
-        assign = body.find('command.m_Return.Value = result;')
-        post = body.find('postLayer->Post(command);')
-        self.assertNotEqual(assign, -1, body)
-        self.assertLess(assign, post)
-        self.assertIn('return command.m_Return.Value;', body)
+        paths = {**wrapper_paths(body), 'light plugin': light_plugin_path(body)}
+        for name, path in paths.items():
+            with self.subTest(path=name):
+                assign = path.find('command.m_Return.Value = ')
+                post = path.find('postLayer->Post(command);')
+                self.assertNotEqual(assign, -1, path)
+                self.assertLess(assign, post)
+                self.assertIn('return command.m_Return.Value;', path)
 
 
 class NestedCallWrapperTests(unittest.TestCase):
@@ -422,8 +435,7 @@ class NestedCallWrapperTests(unittest.TestCase):
 
     def test_disabled_recording_runs_plugin_layers_under_a_plugin_key(self) -> None:
         plugins = self.body.find('if (!guard.IsNested() && PluginLayersLoaded()) {')
-        plugin_key = self.body.find(
-            'command.m_Key = CaptureManager::Get().CreatePluginCommandKey();')
+        plugin_key = self.body.find('CreatePluginCommandKey();')
         pre = self.body.find('preLayer->Pre(command);')
         post = self.body.find('postLayer->Post(command);')
         key = self.body.find('CaptureManager::Get().CreateCommandKey()')
@@ -432,6 +444,72 @@ class NestedCallWrapperTests(unittest.TestCase):
         self.assertLess(plugin_key, pre)
         self.assertLess(pre, post)
         self.assertLess(post, key)
+
+
+class LightPluginWrapperTests(unittest.TestCase):
+    """While recording is disabled and no plugin layer uses command arguments, the wrapper gives
+    the plugin layers a command without arguments, keeps no keys, and still lets a Pre layer skip
+    the call and the Post layers see the result the application gets."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        commands = [registry_command(name) for name in
+                    ('glIsTexture', 'glBindTexture', 'glGenTextures', 'glDeleteTextures')]
+        commands += [registry_command(name, Api.WGL) for name in
+                     ('wglCreateContext', 'wglDeleteContext', 'wglShareLists')]
+        rendered = render_commands(commands, frozenset(), with_handle_lifecycles=True)
+        cls.bodies = {}
+        cls.paths = {}
+        for name in (command.name for command in commands):
+            body = extract_wrapper_body(rendered, name)
+            plugins = body.find('if (!guard.IsNested() && PluginLayersLoaded()) {')
+            light = body.find('if (!captureManager.BuildsCommandArguments()) {')
+            full = body.find('Command command(CurrentThreadId()')
+            assert plugins < light < full, body
+            cls.bodies[name] = body
+            cls.paths[name] = light_plugin_path(body)
+
+    def test_recording_never_takes_the_light_path(self) -> None:
+        for name, body in self.bodies.items():
+            with self.subTest(command=name):
+                early = body.find('if (guard.IsNested() || !RecordingEnabled()) {')
+                early_end = body.find('\n  }\n', early)
+                light = body.find('BuildsCommandArguments()')
+                self.assertNotEqual(early, -1, body)
+                self.assertEqual(body.count('BuildsCommandArguments()'), 1, body)
+                self.assertLess(early, light)
+                self.assertLess(light, early_end)
+                self.assertIn('CreateCommandKey()', body[early_end:])
+
+    def test_command_has_no_arguments_and_keys(self) -> None:
+        for name, path in self.paths.items():
+            with self.subTest(command=name):
+                self.assertIn(f'{name}Command command;\n', path)
+                for text in ('Update', 'Capture(', 'ShareGroupService', 'ObjectNameMapService',
+                             'HandleMapService', 'ImplicitCreate', 'ConfirmExistenceQuery'):
+                    self.assertNotIn(text, path)
+
+    def test_layers_see_key_thread_skip_and_result(self) -> None:
+        path = self.paths['glIsTexture']
+        order = ['command.m_ThreadId = CurrentThreadId();',
+                 'command.m_Key = captureManager.CreatePluginCommandKey();',
+                 'preLayer->Pre(command);',
+                 'if (!command.m_Skip) {\n'
+                 '          command.m_Return.Value = realFunction(texture);\n'
+                 '        }',
+                 'postLayer->Post(command);',
+                 'return command.m_Return.Value;']
+        positions = [path.find(text) for text in order]
+        self.assertNotIn(-1, positions, path)
+        self.assertEqual(positions, sorted(positions), path)
+        self.assertNotIn('CaptureManager::Get()', path)
+
+    def test_void_call_is_skipped_by_a_pre_layer(self) -> None:
+        path = self.paths['glBindTexture']
+        skip = path.find('if (!command.m_Skip) {\n          realFunction(target, texture);')
+        self.assertNotEqual(skip, -1, path)
+        self.assertLess(path.find('preLayer->Pre(command);'), skip)
+        self.assertLess(skip, path.find('postLayer->Post(command);'))
 
 
 class MappedWritePublisherTests(unittest.TestCase):

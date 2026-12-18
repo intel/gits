@@ -255,6 +255,9 @@ public:
   bool HasPluginLayers() const {
     return m_LayerManager.HasPluginLayers();
   }
+  bool BuildsCommandArguments() const {
+    return m_LayerManager.BuildsCommandArguments();
+  }
 
 private:
   CaptureManager();

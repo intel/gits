@@ -432,6 +432,90 @@ void TestWrittenFrames() {
         written.Statistics["Statistics"]["FramesNum"].as<unsigned>() == 100);
 }
 
+// A layer that uses the arguments of commands, as layers do unless they say otherwise.
+class ArgumentsLayer : public Layer {
+public:
+  ArgumentsLayer() : Layer("Arguments") {}
+};
+
+void TestCommandArguments() {
+  MessageBus bus;
+  StatisticsLayer statistics(RecorderConfig(false), bus);
+  ArgumentsLayer arguments;
+  Check("the statistics use no command arguments", !statistics.UsesCommandArguments());
+  Check("commands have their arguments while recording",
+        BuildsCommandArguments(true, std::vector<Layer*>{&statistics}) &&
+            BuildsCommandArguments(true, std::vector<Layer*>{&arguments}));
+  Check("commands have no arguments while not recording if no layer uses them",
+        !BuildsCommandArguments(false, std::vector<Layer*>{}) &&
+            !BuildsCommandArguments(false, std::vector<Layer*>{&statistics}));
+  Check("commands have their arguments while not recording if a layer uses them",
+        BuildsCommandArguments(false, std::vector<Layer*>{&statistics, &arguments}));
+  Check("commands have their arguments while not recording if only a Post layer uses them",
+        BuildsCommandArguments(false, std::vector<Layer*>{&statistics},
+                               std::vector<Layer*>{&statistics, &arguments}));
+}
+
+// Gives `layer` a command with only its key, thread, m_Skip and m_Return, as the recorder does
+// while not recording if no layer uses command arguments.
+template <typename CommandT>
+void GiveWithoutArguments(Layer& layer, CommandT& command, uint64_t key) {
+  command.m_ThreadId = 1;
+  command.m_Key = key;
+  layer.Pre(command);
+  layer.Post(command);
+}
+
+void TestCommandsWithoutArguments() {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "gits_opengl_statistics_test";
+  std::error_code error;
+  std::filesystem::remove_all(dir, error);
+  std::filesystem::create_directories(dir);
+  StatisticsConfig config = RecorderConfig(false);
+  config.Output = (dir / "statistics.yml").string();
+  MessageBus bus;
+  Written written;
+  const unsigned id = bus.subscribe({PUBLISHER_PLUGIN, TOPIC_STATISTICS_WRITTEN},
+                                    [&written](Topic, const MessagePtr&) { ++written.WritesNum; });
+  {
+    StatisticsLayer layer(config, bus);
+    uint64_t key = 0;
+    const auto clear = [&layer, &key] {
+      glClearCommand command;
+      GiveWithoutArguments(layer, command, ++key);
+    };
+    const auto swap = [&layer, &key](int result, bool skip) {
+      wglSwapBuffersCommand command;
+      command.m_Skip = skip;
+      command.m_Return.Value = result;
+      GiveWithoutArguments(layer, command, ++key);
+    };
+    clear();
+    clear();
+    swap(1, false);
+    clear();
+    // Neither a failed nor a skipped swap ends a frame.
+    swap(0, false);
+    swap(1, true);
+    clear();
+    swap(1, false);
+    bus.publish({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT}, std::make_shared<Message>());
+  }
+  bus.unsubscribe(id);
+  if (written.WritesNum > 0) {
+    written.Statistics = YAML::LoadFile(config.Output);
+  }
+  std::filesystem::remove_all(dir, error);
+  Check("the statistics of commands without arguments are written once", written.WritesNum == 1);
+  Check("commands without arguments are counted by their ID",
+        Calls(written.Statistics) ==
+            std::vector<std::string>{"glClear 4 2 2 2", "wglSwapBuffers 4 2 1 3"});
+  const YAML::Node summary = written.Statistics["Statistics"];
+  Check("swaps without arguments end the frames",
+        summary["FramesNum"].as<unsigned>() == 2 && summary["CallsNum"].as<unsigned>() == 8);
+}
+
 } // namespace
 } // namespace gits::opengl
 
@@ -446,6 +530,8 @@ int main() {
   TestStreamContents(true);
   TestStreamContents(false);
   TestWrittenFrames();
+  TestCommandArguments();
+  TestCommandsWithoutArguments();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

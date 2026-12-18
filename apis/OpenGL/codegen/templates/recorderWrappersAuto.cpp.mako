@@ -365,14 +365,40 @@ ${ret} APIENTRY Wrapper_${cmd.name}(${param_decls}) {
   if (guard.IsNested() || !RecordingEnabled()) {
 % if cmd.enabled:
     if (!guard.IsNested() && PluginLayersLoaded()) {
+      CaptureManager& captureManager = CaptureManager::Get();
+      if (!captureManager.BuildsCommandArguments()) {
+        // No plugin layer reads the arguments, so none is copied and no key of a GL object or
+        // handle is kept.
+        ${cmd.name}Command command;
+        command.m_ThreadId = CurrentThreadId();
+        command.m_Key = captureManager.CreatePluginCommandKey();
+        for (Layer* preLayer : captureManager.GetPreLayers()) {
+          preLayer->Pre(command);
+        }
+        if (!command.m_Skip) {
+% if is_void:
+          realFunction(${param_names});
+% else:
+          command.m_Return.Value = realFunction(${param_names});
+% endif
+        }
+        for (Layer* postLayer : captureManager.GetPostLayers()) {
+          postLayer->Post(command);
+        }
+% if is_void:
+        return;
+% else:
+        return command.m_Return.Value;
+% endif
+      }
       // Only the plugin layers run. They see the arguments and the keys of the GL objects and
       // handles, without the output arrays other than new object names that recording collects.
       ${cmd.name}Command command(CurrentThreadId()${command_arguments(cmd)});
-      command.m_Key = CaptureManager::Get().CreatePluginCommandKey();
+      command.m_Key = captureManager.CreatePluginCommandKey();
 ${input_pointer_facts(cmd, '      ')}\
 ${input_keys(cmd, '      ')}\
 ${out_pointers(cmd, '      ')}\
-      for (Layer* preLayer : CaptureManager::Get().GetPreLayers()) {
+      for (Layer* preLayer : captureManager.GetPreLayers()) {
         preLayer->Pre(command);
       }
 ${implicit_create_checks(cmd, '      ')}\
@@ -387,7 +413,7 @@ ${implicit_create_confirmations(cmd, '      ')}\
 ${output_name_keys(cmd, '      ', capture=True)}\
 ${return_keys(cmd, '      ')}\
 ${lifecycle_updates(cmd, '      ')}\
-      for (Layer* postLayer : CaptureManager::Get().GetPostLayers()) {
+      for (Layer* postLayer : captureManager.GetPostLayers()) {
         postLayer->Post(command);
       }
 % if is_void:

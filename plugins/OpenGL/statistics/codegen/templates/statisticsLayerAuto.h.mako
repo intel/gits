@@ -28,6 +28,9 @@ public:
 
   bool ObservesStream() const override;
   void Written(const stream::CommandSerializer& serializer) override;
+  bool UsesCommandArguments() const override {
+    return false;
+  }
 
   void Post(MappedDataMetaCommand& command) override;
   void Post(WindowGeometryMetaCommand& command) override;
