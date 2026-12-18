@@ -85,6 +85,8 @@ set(PIPELINE_STATE_DUMP_SRC
   ${SRC_DIR}/pipelineStateBufferReadback.cpp
   ${SRC_DIR}/pipelineStateInstrumentationLayer.h
   ${SRC_DIR}/pipelineStateInstrumentationLayer.cpp
+  ${SRC_DIR}/pipelineStateInstrumentationService.h
+  ${SRC_DIR}/pipelineStateInstrumentationService.cpp
   ${SRC_DIR}/pipelineStateStreamDescDump.h
   ${SRC_DIR}/pipelineStateStreamDescDump.cpp
   ${SRC_DIR}/stateObjectDump.h

@@ -15,7 +15,7 @@
 namespace gits {
 namespace DirectX {
 
-class PipelineStateDumpLayer;
+class PipelineStateInstrumentationService;
 
 // Makes the DispatchRays and the ExecuteIndirect calls dumped by the pipeline state dump layer
 // run with instrumented shaders. The pipeline state dump layer has to see the shader tables and
@@ -31,7 +31,8 @@ public:
   using ExecuteIndirectDispatchRaysGetter =
       std::function<const D3D12_DISPATCH_RAYS_DESC*(CommandKey callKey)>;
 
-  explicit PipelineStateInstrumentationLayer(PipelineStateDumpLayer& pipelineStateDumpLayer);
+  explicit PipelineStateInstrumentationLayer(
+      PipelineStateInstrumentationService& instrumentationService);
 
   void SetExecuteIndirectDispatchRaysGetter(ExecuteIndirectDispatchRaysGetter getter);
 
@@ -39,7 +40,7 @@ public:
   void Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) override;
 
 private:
-  PipelineStateDumpLayer& m_PipelineStateDumpLayer;
+  PipelineStateInstrumentationService& m_InstrumentationService;
   ExecuteIndirectDispatchRaysGetter m_ExecuteIndirectDispatchRaysGetter;
 };
 

@@ -48,7 +48,8 @@ void ResourceDumpingLayerGroup::LoadLayers() {
   if (Configurator::Get().directx.features.pipelineStateDump.enabled) {
     auto pipelineStateDumpLayer = std::make_unique<PipelineStateDumpLayer>();
     if (Configurator::Get().directx.features.pipelineStateDump.instrumentShaders) {
-      AddLayer(std::make_unique<PipelineStateInstrumentationLayer>(*pipelineStateDumpLayer));
+      AddLayer(std::make_unique<PipelineStateInstrumentationLayer>(
+          pipelineStateDumpLayer->GetInstrumentationService()));
     }
     AddLayer(std::move(pipelineStateDumpLayer));
   }

@@ -39,7 +39,15 @@ bool IsGraphicsCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC& desc) {
 
 PipelineStateDumpLayer::PipelineStateDumpLayer()
     : Layer("PipelineStateDump"),
-      m_CommandKeys(Configurator::Get().directx.features.pipelineStateDump.commandKeys) {
+      m_CommandKeys(Configurator::Get().directx.features.pipelineStateDump.commandKeys),
+      m_InstrumentationService(
+          Configurator::Get().directx.features.pipelineStateDump.instrumentShaders,
+          m_RootSignatures,
+          m_GraphicsPipelineStateDescs,
+          m_ComputePipelineStateDescs,
+          m_PipelineStateDescs,
+          m_StateObjectTracker,
+          m_BufferReadback) {
   const std::filesystem::path& dumpDir =
       Configurator::Get().common.player.outputDir.empty()
           ? Configurator::Get().common.player.streamDir / "pipelineStates"
@@ -50,10 +58,6 @@ PipelineStateDumpLayer::PipelineStateDumpLayer()
   m_DumpDir = dumpDir;
   m_DumpOnlyUsedBindings =
       Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings;
-  if (Configurator::Get().directx.features.pipelineStateDump.instrumentShaders) {
-    m_Instrumentation =
-        std::make_unique<PipelineStateInstrumentation>(m_DescriptorHeaps, m_RootSignatures);
-  }
   m_GpuAddressService.EnablePlayerAddressLookup();
   LoadExecuteIndirectDispatchRays();
 }
@@ -122,18 +126,9 @@ void PipelineStateDumpLayer::Post(IUnknownReleaseCommand& c) {
     m_DescriptorService.DestroyObject(c.m_Object.Key);
     m_GpuAddressService.DestroyInterface(c.m_Object.Key);
     m_DescriptorHandleService.DestroyHeap(c.m_Object.Key);
-    if (m_Instrumentation) {
-      if (auto stateObject = m_StateObjectTracker.GetStateObject(c.m_Object.Key)) {
-        m_Instrumentation->DestroyStateObject(stateObject->Key);
-      }
-      m_Instrumentation->ResetCommandList(c.m_Object.Key);
-    }
+    m_InstrumentationService.DestroyInterface(c.m_Object.Key);
     m_StateObjectTracker.DestroyInterface(c.m_Object.Key);
     m_BufferKeys.erase(c.m_Object.Key);
-    m_CommandListObjects.erase(c.m_Object.Key);
-    m_InstrumentedCommands.erase(c.m_Object.Key);
-    m_PendingCommands.erase(c.m_Object.Key);
-    m_StreamCommandSignatures.erase(c.m_Object.Key);
   }
 }
 
@@ -143,15 +138,11 @@ void PipelineStateDumpLayer::Post(IUnknownQueryInterfaceCommand& c) {
 
 // Handled before the calls, as shader instrumentation can't be enabled once a device exists.
 void PipelineStateDumpLayer::Pre(D3D12CreateDeviceCommand& c) {
-  if (m_Instrumentation) {
-    m_Instrumentation->EnableShaderInstrumentation();
-  }
+  m_InstrumentationService.CreateDevice(c);
 }
 
 void PipelineStateDumpLayer::Pre(ID3D12DeviceFactoryCreateDeviceCommand& c) {
-  if (m_Instrumentation && c.m_Object.Value) {
-    m_Instrumentation->EnableShaderInstrumentation(c.m_Object.Value);
-  }
+  m_InstrumentationService.CreateDevice(c);
 }
 
 void PipelineStateDumpLayer::Post(ID3D12DeviceCreateGraphicsPipelineStateCommand& c) {
@@ -242,15 +233,11 @@ void PipelineStateDumpLayer::Post(ID3D12DeviceCreateRootSignatureCommand& c) {
          desc->NumStaticSamplers * sizeof(D3D12_STATIC_SAMPLER_DESC1));
   m_RootSignatures[c.m_ppvRootSignature.Key] = desc;
 
-  if (m_Instrumentation && !c.Skip && c.m_Result.Value == S_OK && c.m_ppvRootSignature.Value &&
-      *c.m_ppvRootSignature.Value) {
-    m_Instrumentation->AddRootSignature(
-        c.m_ppvRootSignature.Key, static_cast<ID3D12RootSignature*>(*c.m_ppvRootSignature.Value));
-  }
+  m_InstrumentationService.CreateRootSignature(c);
 }
 
 void PipelineStateDumpLayer::Post(ID3D12DeviceCreateDescriptorHeapCommand& c) {
-  m_DescriptorHeaps[c.m_ppvHeap.Key] = *c.m_pDescriptorHeapDesc.Value;
+  m_InstrumentationService.CreateDescriptorHeap(c);
 }
 
 // Handled before the call, which replaces the descriptor handle from the stream.
@@ -587,23 +574,12 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
   }
   m_ComputePipelineStates.erase(c.m_Object.Key);
   m_GraphicsPipelineStates.erase(c.m_Object.Key);
-  m_InstrumentedCommands.erase(c.m_Object.Key);
-  m_PendingCommands.erase(c.m_Object.Key);
-  m_StreamCommandSignatures.erase(c.m_Object.Key);
-  if (m_Instrumentation) {
-    m_Instrumentation->ResetCommandList(c.m_Object.Key);
-  }
-  SetInitialPipelineState(c.m_Object.Key, c.m_pInitialState.Key, c.m_pInitialState.Value);
+  m_InstrumentationService.Reset(c);
+  SetInitialPipelineState(c.m_Object.Key, c.m_pInitialState.Key);
 }
 
 void PipelineStateDumpLayer::SetInitialPipelineState(ObjectKey commandListKey,
-                                                     ObjectKey pipelineStateKey,
-                                                     ID3D12PipelineState* pipelineState) {
-  CommandListObjects& objects = m_CommandListObjects[commandListKey];
-  objects = CommandListObjects{};
-  objects.PipelineStateKey = pipelineStateKey;
-  objects.PipelineState = pipelineState;
-
+                                                     ObjectKey pipelineStateKey) {
   if (pipelineStateKey) {
     auto it = m_GraphicsPipelineStateDescs.find(pipelineStateKey);
     if (it != m_GraphicsPipelineStateDescs.end()) {
@@ -632,14 +608,12 @@ void PipelineStateDumpLayer::SetInitialPipelineState(ObjectKey commandListKey,
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListClearStateCommand& c) {
   GetGraphicsState(c.m_Object.Key)->Reset();
   GetComputeState(c.m_Object.Key)->Reset();
-  SetInitialPipelineState(c.m_Object.Key, c.m_pPipelineState.Key, c.m_pPipelineState.Value);
+  m_InstrumentationService.ClearState(c);
+  SetInitialPipelineState(c.m_Object.Key, c.m_pPipelineState.Key);
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) {
-  CommandListObjects& objects = m_CommandListObjects[c.m_Object.Key];
-  objects.PipelineStateKey = c.m_pPipelineState.Key;
-  objects.PipelineState = c.m_pPipelineState.Value;
-  objects.StateObject = nullptr;
+  m_InstrumentationService.SetPipelineState(c);
 
   GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
   ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
@@ -667,84 +641,19 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateComma
   }
 }
 
-template <typename State>
-void PipelineStateDumpLayer::BeginInstrumentation(
-    ID3D12GraphicsCommandList* commandList,
-    ObjectKey commandListKey,
-    const State& state,
-    bool compute,
-    const ExecuteIndirectCommandSignature* commandSignature) {
-  const CommandListObjects& objects = m_CommandListObjects[commandListKey];
-
-  PipelineStateInstrumentation::Pipeline pipeline{};
-  pipeline.Compute = compute;
-  pipeline.PipelineStateKey = objects.PipelineStateKey;
-  pipeline.PipelineState = objects.PipelineState;
-  if (compute) {
-    auto it = m_ComputePipelineStateDescs.find(objects.PipelineStateKey);
-    if (it != m_ComputePipelineStateDescs.end()) {
-      pipeline.ComputeDesc = it->second->Value;
-    }
-  } else {
-    auto it = m_GraphicsPipelineStateDescs.find(objects.PipelineStateKey);
-    if (it != m_GraphicsPipelineStateDescs.end()) {
-      pipeline.GraphicsDesc = it->second->Value;
-    }
-  }
-  if (!pipeline.ComputeDesc && !pipeline.GraphicsDesc) {
-    auto it = m_PipelineStateDescs.find(objects.PipelineStateKey);
-    if (it != m_PipelineStateDescs.end()) {
-      pipeline.StreamDesc = it->second->Value;
-    }
-  }
-  pipeline.RootSignatureKey = state.GetRootSignatureKey();
-  pipeline.RootSignature = compute ? objects.ComputeRootSignature : objects.GraphicsRootSignature;
-  pipeline.RootSignatureDesc = state.GetRootSignatureDesc();
-  pipeline.Bindings = &state.GetBindingState();
-  pipeline.ResourceHeapKey = objects.ResourceHeapKey;
-  pipeline.SamplerHeapKey = objects.SamplerHeapKey;
-  if (commandSignature) {
-    pipeline.CommandSignatureKey = commandSignature->Key;
-    pipeline.CommandSignatureDesc = commandSignature->Desc->Value;
-  }
-
-  PipelineStateInstrumentation::Command command =
-      m_Instrumentation->Begin(commandList, commandListKey, pipeline);
-  if (!command.Accesses->Error.empty()) {
-    LOG_WARNING << "PipelineStateDump: shaders of a command on command list O"
-                << keyToStr(commandListKey) << " not instrumented - " << command.Accesses->Error;
-  }
-  m_InstrumentedCommands[commandListKey] = std::move(command);
-}
-
-std::shared_ptr<ShaderAccesses> PipelineStateDumpLayer::EndInstrumentation(
-    ID3D12GraphicsCommandList* commandList,
-    ObjectKey commandListKey,
-    const PipelineBindingState* bindings) {
-  auto it = m_InstrumentedCommands.find(commandListKey);
-  if (it == m_InstrumentedCommands.end()) {
-    return {};
-  }
-  std::shared_ptr<ShaderAccesses> accesses = it->second.Accesses;
-  if (commandList) {
-    m_Instrumentation->End(commandList, it->second, m_BufferReadback, bindings);
-  }
-  m_InstrumentedCommands.erase(it);
-  return accesses;
-}
-
 // Instrumented shaders are set before the calls and the pipeline is set back after them.
 void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListDrawInstancedCommand& c) {
-  if (m_Instrumentation && !c.Skip && c.m_Object.Value && m_CommandKeys.Contains(c.Key)) {
-    BeginInstrumentation(c.m_Object.Value, c.m_Object.Key, *GetGraphicsState(c.m_Object.Key),
-                         false);
+  if (!c.Skip && m_CommandKeys.Contains(c.Key)) {
+    m_InstrumentationService.BeginDraw(c.m_Object.Value, c.m_Object.Key,
+                                       *GetGraphicsState(c.m_Object.Key));
   }
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawInstancedCommand& c) {
   if (m_CommandKeys.Contains(c.Key)) {
     GraphicsPipelineState* state = GetGraphicsState(c.m_Object.Key);
-    std::shared_ptr<ShaderAccesses> accesses = EndInstrumentation(c.m_Object.Value, c.m_Object.Key);
+    std::shared_ptr<ShaderAccesses> accesses =
+        m_InstrumentationService.End(c.m_Object.Value, c.m_Object.Key);
     m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
     state->DrawInstanced(c);
     state->SetShaderAccesses(std::move(accesses));
@@ -752,16 +661,17 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawInstancedCommand&
 }
 
 void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) {
-  if (m_Instrumentation && !c.Skip && c.m_Object.Value && m_CommandKeys.Contains(c.Key)) {
-    BeginInstrumentation(c.m_Object.Value, c.m_Object.Key, *GetGraphicsState(c.m_Object.Key),
-                         false);
+  if (!c.Skip && m_CommandKeys.Contains(c.Key)) {
+    m_InstrumentationService.BeginDraw(c.m_Object.Value, c.m_Object.Key,
+                                       *GetGraphicsState(c.m_Object.Key));
   }
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) {
   if (m_CommandKeys.Contains(c.Key)) {
     GraphicsPipelineState* state = GetGraphicsState(c.m_Object.Key);
-    std::shared_ptr<ShaderAccesses> accesses = EndInstrumentation(c.m_Object.Value, c.m_Object.Key);
+    std::shared_ptr<ShaderAccesses> accesses =
+        m_InstrumentationService.End(c.m_Object.Value, c.m_Object.Key);
     m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
     state->DrawIndexedInstanced(c);
     state->SetShaderAccesses(std::move(accesses));
@@ -769,15 +679,17 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawIndexedInstancedC
 }
 
 void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListDispatchCommand& c) {
-  if (m_Instrumentation && !c.Skip && c.m_Object.Value && m_CommandKeys.Contains(c.Key)) {
-    BeginInstrumentation(c.m_Object.Value, c.m_Object.Key, *GetComputeState(c.m_Object.Key), true);
+  if (!c.Skip && m_CommandKeys.Contains(c.Key)) {
+    m_InstrumentationService.BeginDispatch(c.m_Object.Value, c.m_Object.Key,
+                                           *GetComputeState(c.m_Object.Key));
   }
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDispatchCommand& c) {
   if (m_CommandKeys.Contains(c.Key)) {
     ComputePipelineState* state = GetComputeState(c.m_Object.Key);
-    std::shared_ptr<ShaderAccesses> accesses = EndInstrumentation(c.m_Object.Value, c.m_Object.Key);
+    std::shared_ptr<ShaderAccesses> accesses =
+        m_InstrumentationService.End(c.m_Object.Value, c.m_Object.Key);
     m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
     state->Dispatch(c);
     state->SetShaderAccesses(std::move(accesses));
@@ -785,11 +697,7 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDispatchCommand& c) {
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList4SetPipelineState1Command& c) {
-  // A state object replaces the pipeline state
-  CommandListObjects& objects = m_CommandListObjects[c.m_Object.Key];
-  objects.PipelineStateKey = ObjectKey{};
-  objects.PipelineState = nullptr;
-  objects.StateObject = c.m_pStateObject.Value;
+  m_InstrumentationService.SetPipelineState1(c);
 
   ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
   computeState->SetStateObject(c.m_pStateObject.Key,
@@ -839,109 +747,11 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandList4DispatchRaysCommand& 
 
   // The shaders are instrumented once the layers handled after this one replace the shader
   // tables by the copies patched for the replay.
-  if (m_Instrumentation && c.m_Object.Value) {
-    PendingCommand pending{};
-    pending.Key = c.Key;
-    pending.ComputeState = state;
-    pending.StreamDesc = desc;
-    m_PendingCommands[c.m_Object.Key] = pending;
-  }
-}
-
-void PipelineStateDumpLayer::BeginDispatchRaysInstrumentation(
-    ID3D12GraphicsCommandList4DispatchRaysCommand& c) {
-  BeginPendingInstrumentation(c.m_Object.Value, c.m_Object.Key, c.Key, c.Skip, "DispatchRays",
-                              c.m_pDesc.Value);
-}
-
-void PipelineStateDumpLayer::BeginExecuteIndirectInstrumentation(
-    ID3D12GraphicsCommandListExecuteIndirectCommand& c, const D3D12_DISPATCH_RAYS_DESC* desc) {
-  BeginPendingInstrumentation(c.m_Object.Value, c.m_Object.Key, c.Key, c.Skip, "ExecuteIndirect",
-                              desc);
-
-  // A command signature that sets root arguments is tied to a root signature, so the command is
-  // called with the one created for the root signature of instrumented shaders.
-  auto it = m_InstrumentedCommands.find(c.m_Object.Key);
-  if (it != m_InstrumentedCommands.end() && it->second.CommandSignature) {
-    m_StreamCommandSignatures[c.m_Object.Key] = c.m_pCommandSignature.Value;
-    c.m_pCommandSignature.Value = it->second.CommandSignature.Get();
-  }
-}
-
-std::shared_ptr<ShaderAccesses> PipelineStateDumpLayer::GetNotInstrumented(
-    const char* commandName, CommandKey key, const std::string& error) {
-  auto accesses = std::make_shared<ShaderAccesses>();
-  accesses->Error = error;
-  LOG_WARNING << "PipelineStateDump: shaders of " << commandName << " call " << keyToStr(key)
-              << " not instrumented - " << accesses->Error;
-  return accesses;
-}
-
-void PipelineStateDumpLayer::BeginPendingInstrumentation(ID3D12GraphicsCommandList* commandList,
-                                                         ObjectKey commandListKey,
-                                                         CommandKey key,
-                                                         bool skip,
-                                                         const char* commandName,
-                                                         const D3D12_DISPATCH_RAYS_DESC* desc) {
-  auto it = m_PendingCommands.find(commandListKey);
-  if (it == m_PendingCommands.end() || it->second.Key != key) {
-    return;
-  }
-  const PendingCommand pending = it->second;
-  m_PendingCommands.erase(it);
-  if (!m_Instrumentation || skip || !commandList) {
-    return;
-  }
-  if (pending.GraphicsState) {
-    BeginInstrumentation(commandList, commandListKey, *pending.GraphicsState, false,
-                         pending.CommandSignature);
-    pending.GraphicsState->SetShaderAccesses(m_InstrumentedCommands[commandListKey].Accesses);
-    return;
-  }
-  ComputePipelineState* state = pending.ComputeState;
-  if (!pending.StreamDesc) {
-    BeginInstrumentation(commandList, commandListKey, *state, true, pending.CommandSignature);
-    state->SetShaderAccesses(m_InstrumentedCommands[commandListKey].Accesses);
-    return;
-  }
-  if (!desc) {
-    state->SetShaderAccesses(GetNotInstrumented(
-        commandName, key,
-        "shader tables of the command are not replaced by copies patched for the replay, their "
-        "shader identifiers can't be replaced"));
-    return;
-  }
-  const CommandListObjects& objects = m_CommandListObjects[commandListKey];
-
-  PipelineStateInstrumentation::Pipeline pipeline{};
-  pipeline.Compute = true;
-  pipeline.TrackedStateObject = state->GetStateObject();
-  pipeline.StateObject = objects.StateObject;
-  pipeline.RootSignatureKey = state->GetRootSignatureKey();
-  pipeline.RootSignature = objects.ComputeRootSignature;
-  pipeline.RootSignatureDesc = state->GetRootSignatureDesc();
-  pipeline.Bindings = &state->GetBindingState();
-  pipeline.ResourceHeapKey = objects.ResourceHeapKey;
-  pipeline.SamplerHeapKey = objects.SamplerHeapKey;
-  if (pending.CommandSignature) {
-    pipeline.CommandSignatureKey = pending.CommandSignature->Key;
-    pipeline.CommandSignatureDesc = pending.CommandSignature->Desc->Value;
-  }
-
-  PipelineStateInstrumentation::Command command = m_Instrumentation->BeginDispatchRays(
-      commandList, commandListKey, pipeline, *desc, *pending.StreamDesc,
-      m_StateObjectTracker.GetExportNames());
-  if (!command.Accesses->Error.empty()) {
-    LOG_WARNING << "PipelineStateDump: shaders of " << commandName << " call " << keyToStr(key)
-                << " not instrumented - " << command.Accesses->Error;
-  }
-  state->SetShaderAccesses(command.Accesses);
-  m_InstrumentedCommands[commandListKey] = std::move(command);
+  m_InstrumentationService.DeferDispatchRays(c.m_Object.Value, c.m_Object.Key, c.Key, *state, desc);
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList4DispatchRaysCommand& c) {
-  EndInstrumentation(c.m_Object.Value, c.m_Object.Key);
-  m_PendingCommands.erase(c.m_Object.Key);
+  m_InstrumentationService.End(c.m_Object.Value, c.m_Object.Key);
 }
 
 ShaderTable PipelineStateDumpLayer::StageShaderTable(ID3D12GraphicsCommandList* commandList,
@@ -1103,48 +913,29 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
   // The shaders are instrumented once the layers handled after this one are done with the
   // command. The GPU patch layer replaces the argument buffer and the shader tables by the copies
   // patched for the replay, which it sets its own pipeline state to do.
-  const bool instrument = m_Instrumentation && c.m_Object.Value;
-  PendingCommand pending{};
-  pending.Key = c.Key;
-  pending.CommandSignature = &commandSignature;
-
   if (graphics) {
     GraphicsPipelineState* state = GetGraphicsState(c.m_Object.Key);
     m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
     state->ExecuteIndirect(executeIndirect);
-    pending.GraphicsState = state;
+    m_InstrumentationService.DeferExecuteIndirect(c.m_Object.Value, c.m_Object.Key, c.Key,
+                                                  commandSignature, *state);
   } else if (raytracing) {
     ComputePipelineState* state = GetComputeState(c.m_Object.Key);
     m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
     state->ExecuteIndirect(executeIndirect);
     state->DispatchRays(StageExecuteIndirectDispatchRays(c, dispatchRaysDesc));
-    if (!dispatchRaysDesc) {
-      if (instrument) {
-        state->SetShaderAccesses(GetNotInstrumented("ExecuteIndirect", c.Key,
-                                                    "shader tables of the command are not known"));
-      }
-      return;
-    }
-    pending.ComputeState = state;
-    pending.StreamDesc = *dispatchRaysDesc;
+    m_InstrumentationService.DeferExecuteIndirectDispatchRays(
+        c.m_Object.Value, c.m_Object.Key, c.Key, commandSignature, *state, dispatchRaysDesc);
   } else {
     ComputePipelineState* state = GetComputeState(c.m_Object.Key);
     m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
     state->ExecuteIndirect(executeIndirect);
-    pending.ComputeState = state;
-  }
-  if (instrument) {
-    m_PendingCommands[c.m_Object.Key] = pending;
+    m_InstrumentationService.DeferExecuteIndirect(c.m_Object.Value, c.m_Object.Key, c.Key,
+                                                  commandSignature, *state);
   }
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
-  auto itStream = m_StreamCommandSignatures.find(c.m_Object.Key);
-  if (itStream != m_StreamCommandSignatures.end()) {
-    c.m_pCommandSignature.Value = itStream->second;
-    m_StreamCommandSignatures.erase(itStream);
-  }
-
   // The command resets what its arguments set. Root arguments are set back accordingly, as
   // setting back the ones the command is recorded with would undo it.
   const PipelineBindingState* bindings{};
@@ -1161,8 +952,7 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListExecuteIndirectComman
       bindings = &state->GetBindingState();
     }
   }
-  EndInstrumentation(c.m_Object.Value, c.m_Object.Key, bindings);
-  m_PendingCommands.erase(c.m_Object.Key);
+  m_InstrumentationService.EndExecuteIndirect(c, bindings);
 }
 
 std::shared_ptr<ExecuteIndirectArguments> PipelineStateDumpLayer::StageExecuteIndirectArguments(
@@ -1317,21 +1107,7 @@ void PipelineStateDumpLayer::DumpReadyStates() {
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetDescriptorHeapsCommand& c) {
-  // All the previously set heaps are unset
-  CommandListObjects& objects = m_CommandListObjects[c.m_Object.Key];
-  objects.ResourceHeapKey = ObjectKey{};
-  objects.SamplerHeapKey = ObjectKey{};
-  for (ObjectKey heapKey : c.m_ppDescriptorHeaps.Keys) {
-    auto it = m_DescriptorHeaps.find(heapKey);
-    if (it == m_DescriptorHeaps.end()) {
-      continue;
-    }
-    if (it->second.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
-      objects.ResourceHeapKey = heapKey;
-    } else if (it->second.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
-      objects.SamplerHeapKey = heapKey;
-    }
-  }
+  m_InstrumentationService.SetDescriptorHeaps(c);
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPredicationCommand& c) {}
@@ -1382,7 +1158,7 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSOSetTargetsCommand& 
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetGraphicsRootSignatureCommand& c) {
-  m_CommandListObjects[c.m_Object.Key].GraphicsRootSignature = c.m_pRootSignature.Value;
+  m_InstrumentationService.SetGraphicsRootSignature(c);
 
   GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
   D3D12_ROOT_SIGNATURE_DESC2* desc{};
@@ -1430,7 +1206,7 @@ void PipelineStateDumpLayer::Post(
 }
 
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetComputeRootSignatureCommand& c) {
-  m_CommandListObjects[c.m_Object.Key].ComputeRootSignature = c.m_pRootSignature.Value;
+  m_InstrumentationService.SetComputeRootSignature(c);
 
   ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
   D3D12_ROOT_SIGNATURE_DESC2* desc{};
