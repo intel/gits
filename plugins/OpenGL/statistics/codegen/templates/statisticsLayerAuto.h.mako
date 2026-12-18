@@ -14,6 +14,9 @@ ${AUTO_GENERATED_HEADER}
 #include "messageBus.h"
 #include "statisticsService.h"
 
+#include <string>
+#include <vector>
+
 namespace gits::opengl {
 
 class StatisticsLayer : public Layer {
@@ -37,6 +40,18 @@ public:
 % endfor
 
 private:
+  // The index of each command in GetCommandNames: the commands of the API in their order, enabled
+  // or not, then the meta commands.
+  enum CommandIndex : unsigned {
+    MAPPED_DATA_META = ${len(commands)},
+    WINDOW_GEOMETRY_META,
+    CLIENT_ARRAYS_META,
+    UNIFORM_ARRAY_META,
+    MAPPED_TEXTURE_DATA_META,
+    PIXEL_FORMAT_META,
+  };
+  static std::vector<std::string> GetCommandNames();
+
   StatisticsService m_StatisticsService;
 };
 

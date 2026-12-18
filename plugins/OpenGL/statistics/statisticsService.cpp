@@ -13,11 +13,19 @@
 #include "yaml-cpp/yaml.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace gits::opengl {
 
-StatisticsService::StatisticsService(const StatisticsConfig& cfg, gits::MessageBus& msgBus)
-    : m_Cfg(cfg), m_MsgBus(msgBus), m_Writer("OpenGL", msgBus) {
+StatisticsService::StatisticsService(StatisticsConfig cfg,
+                                     gits::MessageBus& msgBus,
+                                     std::vector<std::string> commandNames)
+    : m_Cfg(std::move(cfg)),
+      m_MsgBus(msgBus),
+      m_Writer("OpenGL", msgBus),
+      m_CommandNames(std::move(commandNames)),
+      m_CallNums(m_CommandNames.size()),
+      m_FrameInfos(m_CommandNames.size()) {
   m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
                                         [this](Topic, const MessagePtr&) { WriteResults(); });
   m_FrameEndSubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_FRAME_END},
@@ -30,51 +38,73 @@ StatisticsService::~StatisticsService() {
 }
 
 void StatisticsService::Command(std::string_view name, GITSKey key) {
-  ++m_CallsNum;
-  if (key & STATE_RESTORE_KEY_MASK) {
-    ++m_StateInitCallsNum;
-  }
-  auto it = m_CallInfos.find(name);
-  if (it == m_CallInfos.end()) {
-    CallInfo info;
-    // A command first called after some frames was called zero times in each of them.
-    if (m_FramesNum > 0) {
-      info.MinFrameNum = 0;
+  if (m_Indices.empty()) {
+    for (unsigned i = 0; i < m_CommandNames.size(); ++i) {
+      m_Indices.emplace(m_CommandNames[i], i);
     }
-    it = m_CallInfos.emplace(std::string(name), info).first;
   }
-  ++it->second.Num;
-  ++it->second.CurrentFrameNum;
+  auto it = m_Indices.find(name);
+  if (it == m_Indices.end()) {
+    it = m_Indices.emplace(std::string(name), static_cast<unsigned>(m_CommandNames.size())).first;
+    m_CommandNames.emplace_back(name);
+    m_CallNums.push_back(0);
+    m_FrameInfos.emplace_back();
+  }
+  Command(it->second, key);
 }
 
 void StatisticsService::FrameEnd() {
-  ++m_FramesNum;
-  for (auto& [name, info] : m_CallInfos) {
-    if (info.CurrentFrameNum > 0) {
+  for (size_t i = 0; i < m_CallNums.size(); ++i) {
+    // Commands not called yet have no statistics.
+    const unsigned num = m_CallNums[i];
+    if (num == 0) {
+      continue;
+    }
+    FrameInfo& info = m_FrameInfos[i];
+    // A command first called after some frames was called zero times in each of them.
+    if (info.PreviousNum == 0 && m_FramesNum > 0) {
+      info.MinFrameNum = 0;
+    }
+    const unsigned frameNum = num - info.PreviousNum;
+    if (frameNum > 0) {
       ++info.FrameNum;
     }
-    info.MinFrameNum = std::min(info.MinFrameNum, info.CurrentFrameNum);
-    info.MaxFrameNum = std::max(info.MaxFrameNum, info.CurrentFrameNum);
-    info.CurrentFrameNum = 0;
+    info.MinFrameNum = std::min(info.MinFrameNum, frameNum);
+    info.MaxFrameNum = std::max(info.MaxFrameNum, frameNum);
+    info.PreviousNum = num;
   }
+  ++m_FramesNum;
 }
 
 void StatisticsService::WriteResults() {
+  std::vector<unsigned> called;
+  unsigned callsNum = 0;
+  for (unsigned i = 0; i < m_CallNums.size(); ++i) {
+    if (m_CallNums[i] > 0) {
+      called.push_back(i);
+      callsNum += m_CallNums[i];
+    }
+  }
+  std::ranges::sort(
+      called, [this](unsigned a, unsigned b) { return m_CommandNames[a] < m_CommandNames[b]; });
+
   YAML::Node apiCalls;
-  for (const auto& [name, info] : m_CallInfos) {
+  for (unsigned i : called) {
+    const FrameInfo& info = m_FrameInfos[i];
     YAML::Node call;
-    call["Name"] = name;
-    call["Num"] = info.Num;
+    call["Name"] = m_CommandNames[i];
+    call["Num"] = m_CallNums[i];
     call["FrNum"] = info.FrameNum;
-    call["MinPFr"] = info.MinFrameNum;
+    // A command first called after the last frame end was called zero times in each frame.
+    call["MinPFr"] = info.PreviousNum == 0 && m_FramesNum > 0 ? 0u : info.MinFrameNum;
     call["MaxPFr"] = info.MaxFrameNum;
     apiCalls.push_back(call);
   }
 
   StatisticsSummary summary;
-  summary.ApiFunctionsNum = static_cast<unsigned>(m_CallInfos.size());
+  summary.ApiFunctionsNum = static_cast<unsigned>(called.size());
   summary.FramesNum = m_FramesNum;
-  summary.CallsNum = m_CallsNum;
+  summary.CallsNum = callsNum;
   summary.StateInitCallsNum = m_StateInitCallsNum;
   m_Writer.Write(m_Cfg.Output, summary, apiCalls);
 }

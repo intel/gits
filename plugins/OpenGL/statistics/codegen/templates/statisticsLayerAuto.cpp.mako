@@ -12,10 +12,24 @@ ${AUTO_GENERATED_HEADER}
 
 namespace gits::opengl {
 
+std::vector<std::string> StatisticsLayer::GetCommandNames() {
+  return {
+% for cmd in commands:
+      "${cmd.name}",
+% endfor
+      "MappedDataMeta",
+      "WindowGeometryMeta",
+      "ClientArraysMeta",
+      "UniformArrayMeta",
+      "MappedTextureDataMeta",
+      "PixelFormatMeta",
+  };
+}
+
 % for cmd in commands:
 % if cmd.enabled:
 void StatisticsLayer::Post(${cmd.name}Command& command) {
-  m_StatisticsService.Command("${cmd.name}", command.m_Key);
+  m_StatisticsService.Command(${loop.index}, command.m_Key);
 }
 
 % endif
