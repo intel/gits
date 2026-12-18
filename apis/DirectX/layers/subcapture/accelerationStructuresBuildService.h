@@ -119,8 +119,6 @@ private:
     std::unique_ptr<PointerArgument<NVAPI_BUILD_RAYTRACING_OPACITY_MICROMAP_ARRAY_PARAMS>> Desc{};
   };
 
-  std::unordered_set<std::pair<ObjectKey, unsigned>, UnsignedPairHash> m_TlasesKeyOffsets;
-
   UINT64 m_MaxBuildScratchSpace{};
   ObjectKey m_DeviceKey{};
 
@@ -132,7 +130,6 @@ private:
   UINT64 m_RecordedFenceValue{};
 
   bool m_Restored{};
-  bool m_SerializeMode{};
   bool m_RestoreTlas{};
   bool m_Optimize{};
 

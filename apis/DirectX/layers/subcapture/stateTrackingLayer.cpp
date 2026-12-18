@@ -2208,7 +2208,6 @@ void StateTrackingLayer::Post(ID3D12CommandQueueExecuteCommandListsCommand& c) {
     m_CommandQueueService.AddExecuteCommandLists(c);
   } else {
     m_ResourceStateTrackingService.ExecuteCommandLists(c.m_ppCommandLists.Keys);
-    m_AccelerationStructuresSerializeService.ExecuteCommandLists(c);
     m_AccelerationStructuresBuildService.ExecuteCommandLists(c);
   }
   m_ResourceUsageTrackingService.ExecuteCommandLists(c.Key, c.m_Object.Key,

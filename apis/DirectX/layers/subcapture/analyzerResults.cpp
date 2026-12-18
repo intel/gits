@@ -30,6 +30,7 @@ AnalyzerResults::AnalyzerResults() {
     bool tlases = false;
     bool blases = false;
     bool prebuildInfos = false;
+    bool serializedAccelerationStructures = false;
     while (analysis >> str) {
       if (str == "COMMAND_QUEUE_COMMANDS") {
         commandLists = false;
@@ -49,6 +50,9 @@ AnalyzerResults::AnalyzerResults() {
       } else if (str == "PREBUILD_INFOS") {
         blases = false;
         prebuildInfos = true;
+      } else if (str == "SERIALIZED_ACCELERATION_STRUCTURES") {
+        prebuildInfos = false;
+        serializedAccelerationStructures = true;
       } else {
         if (commandLists) {
           ObjectKey key = std::stoull(str);
@@ -75,6 +79,9 @@ AnalyzerResults::AnalyzerResults() {
         } else if (prebuildInfos) {
           CommandKey key = std::stoull(str);
           m_PrebuildInfoCommandKeys.insert(key);
+        } else if (serializedAccelerationStructures) {
+          CommandKey key = std::stoull(str);
+          m_SerializedAccelerationStructures.insert(key);
         }
       }
     }
@@ -108,6 +115,10 @@ bool AnalyzerResults::RestoreBlas(CommandKey buildKey) {
     return true;
   }
   return m_Blases.contains(buildKey);
+}
+
+bool AnalyzerResults::SerializeAccelerationStructure(CommandKey buildKey) const {
+  return m_SerializedAccelerationStructures.contains(buildKey);
 }
 
 CommandKey AnalyzerResults::GetBlasSourceBuild(CommandKey buildKey) {

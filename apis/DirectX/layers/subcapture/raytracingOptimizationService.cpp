@@ -9,6 +9,7 @@
 #include "raytracingOptimizationService.h"
 #include "arguments.h"
 #include "log.h"
+#include "configurationLib.h"
 
 #include <tuple>
 
@@ -158,6 +159,7 @@ void RaytracingOptimizationService::NvapiBuildAccelerationStructureEx(
       }
     }
   }
+  command->Nvapi = true;
   m_CommandsByCommandList[c.m_pCommandList.Key].emplace_back(command);
 }
 
@@ -237,9 +239,26 @@ void RaytracingOptimizationService::StoreCommand(std::unique_ptr<RaytracingComma
 
 void RaytracingOptimizationService::Optimize(
     std::unordered_set<AnalyzerRaytracingService::KeyOffset, KeyOffsetHash>& ases) {
+  auto serializable = [](RaytracingCommand* command) {
+    for (; command; command = command->Source) {
+      if (command->Nvapi || !command->OmmLinkages.empty()) {
+        return false;
+      }
+    }
+    return true;
+  };
+  bool serializeMode =
+      Configurator::Get().common.player.subcapture.directx.serializeAccelerationStructures;
+  std::unordered_set<AnalyzerRaytracingService::KeyOffset, KeyOffsetHash> serializedLocations;
+
   for (auto& [keyOffset, command] : m_CommandByKeyOffset) {
     if (ases.contains(keyOffset)) {
-      command->Restore = true;
+      if (serializeMode && serializable(command)) {
+        m_SerializedCommands.push_back(command->Key);
+        serializedLocations.insert(keyOffset);
+      } else {
+        command->Restore = true;
+      }
       m_ExistingBuffers.insert(command->DestResourceKey);
       if (command->AlternateDestResourceKey &&
           command->AlternateDestResourceKey != command->DestResourceKey) {
@@ -275,6 +294,11 @@ void RaytracingOptimizationService::Optimize(
   for (auto& it : m_CommandById) {
     RaytracingCommand* command = it.second.get();
     if (command->Restore) {
+      AnalyzerRaytracingService::KeyOffset location{command->DestKey, command->DestOffset};
+      GITS_ASSERT(!serializedLocations.contains(location) ||
+                      m_CommandByKeyOffset[location]->Restore,
+                  "Subcapture - Build chain overwrites acceleration structure restored by "
+                  "serialization. Subcapture without SerializeAccelerationStructures.");
       CommandKey commandKey = command->Key;
       CommandKey sourceKey{};
       if (command->Source) {

@@ -419,6 +419,13 @@ void AnalyzerService::DumpAnalysisFile() {
   for (CommandKey prebuildKey : m_CommandListService.GetPrebuildInfosForRestore()) {
     out << prebuildKey << "\n";
   }
+
+  if (!m_RaytracingOptimizationService.GetSerializedCommands().empty()) {
+    out << "SERIALIZED_ACCELERATION_STRUCTURES\n";
+    for (CommandKey buildKey : m_RaytracingOptimizationService.GetSerializedCommands()) {
+      out << buildKey << "\n";
+    }
+  }
 }
 
 void AnalyzerService::FindParents(ObjectKey key, std::set<ObjectKey>& objectKeys) {

@@ -237,6 +237,12 @@ Configuration:
                   - Name: serializeAccelerationStructures
                     Type: bool
                     Default: false
+                    Description:
+                      Restore bottom level acceleration structures by deserializing their final
+                      state instead of replaying their build chains. Serialized data is specific
+                      to the GPU and driver used for the subcapture, so the stream replays only
+                      on a compatible system. Acceleration structures using opacity micromaps and
+                      NVAPI builds are still restored by building. Requires Optimize.
                     LegacyPaths: ["DirectX.Features.Subcapture.SerializeAccelerationStructures"]
                   - Name: restoreTLASes
                     Type: bool

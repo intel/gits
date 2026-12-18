@@ -12,10 +12,9 @@
 #include "subcaptureRecorder.h"
 #include "commandsAuto.h"
 
-#include <unordered_map>
+#include <wrl/client.h>
 #include <map>
-#include <unordered_set>
-#include <memory>
+#include <vector>
 
 namespace gits {
 namespace DirectX {
@@ -35,34 +34,47 @@ public:
     m_DeviceKey = deviceKey;
   }
   void RestoreAccelerationStructures();
-  void ExecuteCommandLists(ID3D12CommandQueueExecuteCommandListsCommand& c);
   void DestroyResource(ObjectKey resourceKey);
+
+private:
+  // resource key and offset in resource
+  using Location = std::pair<ObjectKey, unsigned>;
+
+  struct AccelerationStructure {
+    CommandKey CallKey{};
+    Location Dest{};
+    D3D12_GPU_VIRTUAL_ADDRESS Address{};
+    // space up to the next serialized acceleration structure or the end of the resource
+    UINT64 MaxDeserializedSize{};
+    UINT64 SerializedSize{};
+    UINT64 BatchOffset{};
+  };
+
+  void AddAccelerationStructure(CommandKey callKey, const Location& dest);
+  void CreateLiveObjects();
+  void RecordObjects();
+  void RecordReleaseObjects();
+  void ExecuteAndWait();
+  void RecordExecuteCommandLists();
+  void QuerySerializedSizes(std::vector<AccelerationStructure>& accelerationStructures);
+  void RestoreBatch(std::vector<AccelerationStructure>::iterator begin,
+                    std::vector<AccelerationStructure>::iterator end,
+                    UINT64 batchSize);
 
 private:
   StateTrackingService& m_StateService;
   SubcaptureRecorder& m_Recorder;
-
-  struct AccelerationStructure {
-    CommandKey CallKey{};
-    ObjectKey Key{};
-    unsigned Offset{};
-    D3D12_GPU_VIRTUAL_ADDRESS Address{};
-  };
-  using AccelerationStructures = std::map<D3D12_GPU_VIRTUAL_ADDRESS, AccelerationStructure>;
-  std::map<ObjectKey, AccelerationStructures> m_AccelerationStructuresByCommandList;
-  AccelerationStructures m_AccelerationStructures;
-
-  std::unordered_map<ObjectKey, std::unordered_set<D3D12_GPU_VIRTUAL_ADDRESS>>
-      m_AccelerationStructuresByResource;
-
   bool m_SerializeMode{};
+  std::map<Location, CommandKey> m_AccelerationStructures;
+
   ID3D12Device* m_Device{};
-  ID3D12CommandQueue* m_CommandQueue{};
-  ID3D12CommandAllocator* m_CommandAllocator{};
-  ID3D12GraphicsCommandList4* m_CommandList{};
-  ID3D12Fence* m_Fence{};
-  UINT64 m_CurrentFenceValue{};
   ObjectKey m_DeviceKey{};
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_CommandQueue;
+  Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_CommandAllocator;
+  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> m_CommandList;
+  Microsoft::WRL::ComPtr<ID3D12Fence> m_Fence;
+  UINT64 m_CurrentFenceValue{};
+
   ObjectKey m_CommandQueueKey{};
   ObjectKey m_CommandAllocatorKey{};
   ObjectKey m_CommandListKey{};

@@ -47,8 +47,6 @@ AccelerationStructuresBuildService::AccelerationStructuresBuildService(
                             gpuAddressService,
                             recorder),
       m_BufferLifetimeService(stateService) {
-  m_SerializeMode =
-      Configurator::Get().common.player.subcapture.directx.serializeAccelerationStructures;
   m_RestoreTlas = Configurator::Get().common.player.subcapture.directx.restoreTLASes;
   m_Optimize = Configurator::Get().common.player.subcapture.optimize;
 }
@@ -56,10 +54,6 @@ AccelerationStructuresBuildService::AccelerationStructuresBuildService(
 void AccelerationStructuresBuildService::BuildAccelerationStructure(
     ID3D12GraphicsCommandList4BuildRaytracingAccelerationStructureCommand& c) {
   if (m_Restored) {
-    return;
-  }
-  if (m_SerializeMode &&
-      c.m_pDesc.Value->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL) {
     return;
   }
   if (c.m_pDesc.Value->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
@@ -144,11 +138,6 @@ void AccelerationStructuresBuildService::BuildAccelerationStructure(
                     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
   command->TlasBuild =
       c.m_pDesc.Value->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-
-  if (m_SerializeMode &&
-      c.m_pDesc.Value->Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
-    m_TlasesKeyOffsets.insert(std::make_pair(command->DestKey, command->DestOffset));
-  }
 
   command->Desc.reset(
       new PointerArgument<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC>(c.m_pDesc));
@@ -340,13 +329,6 @@ void AccelerationStructuresBuildService::CopyAccelerationStructure(
   if (m_Restored) {
     return;
   }
-  if (m_SerializeMode) {
-    auto it = m_TlasesKeyOffsets.find(std::make_pair(c.m_DestAccelerationStructureData.InterfaceKey,
-                                                     c.m_DestAccelerationStructureData.Offset));
-    if (it == m_TlasesKeyOffsets.end()) {
-      return;
-    }
-  }
   if (!m_StateService.GetAnalyzerResults().RestoreBlas(c.Key)) {
     return;
   }
@@ -420,11 +402,6 @@ void AccelerationStructuresBuildService::NvapiBuildAccelerationStructureEx(
                     NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE_EX;
   command->TlasBuild = c.m_pParams.Value->pDesc->inputs.type ==
                        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-
-  if (m_SerializeMode &&
-      buildDesc->inputs.type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL) {
-    m_TlasesKeyOffsets.insert(std::make_pair(command->DestKey, command->DestOffset));
-  }
 
   command->Desc.reset(
       new PointerArgument<NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS>(c.m_pParams));

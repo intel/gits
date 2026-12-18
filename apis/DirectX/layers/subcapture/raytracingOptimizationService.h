@@ -39,6 +39,9 @@ public:
   std::vector<std::pair<CommandKey, CommandKey>>& GetOptimizedCommands() {
     return m_OptimizedCommandsWithSources;
   }
+  std::vector<CommandKey>& GetSerializedCommands() {
+    return m_SerializedCommands;
+  }
   std::unordered_set<ObjectKey>& GetExistingBuffers() {
     return m_ExistingBuffers;
   }
@@ -57,6 +60,7 @@ private:
     bool UpdateBuild{};
     RaytracingCommand* Source{};
     bool Restore{};
+    bool Nvapi{};
     std::unordered_set<ObjectKey> Buffers;
     std::unordered_set<AnalyzerRaytracingService::KeyOffset, KeyOffsetHash> OmmLinkages;
     std::vector<RaytracingCommand*> OpacityMicromapArrays;
@@ -72,6 +76,7 @@ private:
   std::unordered_map<unsigned, std::unique_ptr<RaytracingCommand>> m_CommandById;
 
   std::vector<std::pair<CommandKey, CommandKey>> m_OptimizedCommandsWithSources;
+  std::vector<CommandKey> m_SerializedCommands;
   std::unordered_set<ObjectKey> m_ExistingBuffers;
 
 private:

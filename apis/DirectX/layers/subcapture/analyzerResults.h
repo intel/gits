@@ -35,6 +35,7 @@ public:
   bool RestoreDescriptor(ObjectKey heapKey, unsigned index);
   bool RestoreTlas(CommandKey buildKey);
   bool RestoreBlas(CommandKey buildKey);
+  bool SerializeAccelerationStructure(CommandKey buildKey) const;
   CommandKey GetBlasSourceBuild(CommandKey buildKey);
   bool RestorePrebuildInfo(CommandKey prebuildCommandKey) const;
 
@@ -50,6 +51,7 @@ private:
   std::unordered_set<CommandKey> m_Tlases;
   std::unordered_map<CommandKey, CommandKey> m_Blases;
   std::unordered_set<CommandKey> m_PrebuildInfoCommandKeys;
+  std::unordered_set<CommandKey> m_SerializedAccelerationStructures;
 };
 
 } // namespace DirectX
