@@ -692,6 +692,40 @@ const PipelineStateInstrumentation::PipelineState& PipelineStateInstrumentation:
   return pipelineState;
 }
 
+bool PipelineStateInstrumentation::GetCommandSignature(
+    ID3D12Device* device,
+    const Pipeline& pipeline,
+    ID3D12RootSignature* rootSignature,
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature>& commandSignature,
+    std::string& error) {
+  // A command signature that sets no root arguments is not tied to a root signature
+  if (!pipeline.CommandSignatureDesc ||
+      !PipelineBindingState::SetsRootArguments(*pipeline.CommandSignatureDesc)) {
+    return true;
+  }
+  const auto key = std::make_pair(pipeline.CommandSignatureKey, pipeline.RootSignatureKey);
+  auto it = m_CommandSignatures.find(key);
+  if (it == m_CommandSignatures.end()) {
+    it = m_CommandSignatures.emplace(key, CommandSignature{}).first;
+    CommandSignature& created = it->second;
+    // The root parameters the arguments set keep their indices, as the buffer of instrumented
+    // shaders is bound to a root parameter added after them
+    HRESULT hr = device->CreateCommandSignature(pipeline.CommandSignatureDesc, rootSignature,
+                                                IID_PPV_ARGS(&created.Object));
+    if (FAILED(hr)) {
+      created.Object.Reset();
+      created.Error =
+          "creation of the command signature for instrumented shaders failed " + HrToString(hr);
+    }
+  }
+  if (!it->second.Object) {
+    error = it->second.Error;
+    return false;
+  }
+  commandSignature = it->second.Object;
+  return true;
+}
+
 Microsoft::WRL::ComPtr<ID3D12Resource> PipelineStateInstrumentation::CreateBuffer(
     ID3D12Device* device,
     UINT64 size,
@@ -878,6 +912,11 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::Begin(
     accesses.Error = pipelineState.Error;
     return command;
   }
+  Microsoft::WRL::ComPtr<ID3D12CommandSignature> commandSignature;
+  if (!GetCommandSignature(device.Get(), pipeline, rootSignature.Object.Get(), commandSignature,
+                           accesses.Error)) {
+    return command;
+  }
 
   Microsoft::WRL::ComPtr<ID3D12Resource> buffer =
       AcquireBuffer(device.Get(), commandListKey, accesses);
@@ -899,6 +938,7 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::Begin(
                                                     buffer->GetGPUVirtualAddress());
   }
   command.Buffer = buffer;
+  command.CommandSignature = commandSignature;
   return command;
 }
 
@@ -1023,6 +1063,11 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::BeginDispatc
     accesses.Error = rootSignature.Error;
     return command;
   }
+  Microsoft::WRL::ComPtr<ID3D12CommandSignature> commandSignature;
+  if (!GetCommandSignature(device.Get(), pipeline, rootSignature.Object.Get(), commandSignature,
+                           accesses.Error)) {
+    return command;
+  }
   Microsoft::WRL::ComPtr<ID3D12Resource> buffer =
       AcquireBuffer(device.Get(), commandListKey, accesses);
   if (!buffer) {
@@ -1044,12 +1089,14 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::BeginDispatc
                                                  buffer->GetGPUVirtualAddress());
   command.KeepAlive.push_back(stateObject.Object);
   command.Buffer = buffer;
+  command.CommandSignature = commandSignature;
   return command;
 }
 
 void PipelineStateInstrumentation::End(ID3D12GraphicsCommandList* commandList,
                                        Command& command,
-                                       PipelineStateBufferReadback& bufferReadback) {
+                                       PipelineStateBufferReadback& bufferReadback,
+                                       const PipelineBindingState* bindings) {
   if (!command.Buffer) {
     return;
   }
@@ -1067,7 +1114,7 @@ void PipelineStateInstrumentation::End(ID3D12GraphicsCommandList* commandList,
   } else {
     commandList->SetGraphicsRootSignature(pipeline.RootSignature);
   }
-  pipeline.Bindings->Apply(commandList, pipeline.Compute);
+  (bindings ? bindings : pipeline.Bindings)->Apply(commandList, pipeline.Compute);
 
   bufferReadback.StageShaderAccesses(commandList, command.Buffer.Get(),
                                      BarrierState(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),

@@ -178,8 +178,9 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
   enablePreLayer(gpuPatchLayer.get());
   enablePreLayer(addressPinningLayer);
   enablePreLayer(replayCustomizationLayer.get());
-  // After the layers that replace the shader tables of DispatchRays by the copies patched for
-  // the replay, as it replaces the shader identifiers in the copies.
+  // After the layers that replace the shader tables of DispatchRays and the argument buffers of
+  // ExecuteIndirect by the copies patched for the replay, as it replaces the shader identifiers
+  // in the copies and the pipeline these layers set back.
   enablePreLayer(pipelineStateInstrumentationLayer);
   enablePreLayer(raytracingAssertionsLayer);
   enablePreLayer(screenshotsLayer);

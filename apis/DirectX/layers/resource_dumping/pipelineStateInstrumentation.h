@@ -18,18 +18,21 @@
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace gits {
 namespace DirectX {
 
-// Makes draws, dispatches and DispatchRays run with instrumented shaders, which record the
-// descriptors they access into a buffer. The pipeline state or the state object and the root
-// signature of the command are replaced only for the command, with ones created for the
-// instrumented shaders.
+// Makes draws, dispatches, DispatchRays and ExecuteIndirect run with instrumented shaders, which
+// record the descriptors they access into a buffer. The pipeline state or the state object and
+// the root signature of the command are replaced only for the command, with ones created for the
+// instrumented shaders. So is the command signature of ExecuteIndirect if it sets root
+// arguments, as it is tied to the root signature.
 // The commands of a command list record into one buffer, which is read back and cleared after
 // each of them. What they record is kept in memory until the commands are dumped, so commands
 // are instrumented only as long as it fits a memory budget.
@@ -54,6 +57,9 @@ public:
     // Descriptor heaps set on the command list
     ObjectKey ResourceHeapKey{};
     ObjectKey SamplerHeapKey{};
+    // Command signature of ExecuteIndirect, not set for the other commands
+    ObjectKey CommandSignatureKey{};
+    const D3D12_COMMAND_SIGNATURE_DESC* CommandSignatureDesc{};
   };
 
   // A command being recorded with instrumented shaders
@@ -63,6 +69,9 @@ public:
     Pipeline State;
     // Set if the pipeline of the command list is replaced
     Microsoft::WRL::ComPtr<ID3D12Resource> Buffer;
+    // Set if ExecuteIndirect has to be called with this command signature instead of the one of
+    // the stream
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature> CommandSignature;
     // Objects the command uses, kept until it is executed
     std::vector<Microsoft::WRL::ComPtr<IUnknown>> KeepAlive;
   };
@@ -105,9 +114,12 @@ public:
                             const D3D12_DISPATCH_RAYS_DESC& streamDesc,
                             const std::vector<std::wstring>& exportNames);
   // Sets the pipeline of the command list back and reads back the recorded accesses
+  // bindings - root arguments to set back if the command changes them, the ones it is recorded
+  // with otherwise
   void End(ID3D12GraphicsCommandList* commandList,
            Command& command,
-           PipelineStateBufferReadback& bufferReadback);
+           PipelineStateBufferReadback& bufferReadback,
+           const PipelineBindingState* bindings = nullptr);
 
 private:
   using StageShaders = std::array<D3D12_SHADER_BYTECODE, ShaderAccessStageCount>;
@@ -123,6 +135,11 @@ private:
   struct PipelineState {
     // Empty if the pipeline state can't be created
     Microsoft::WRL::ComPtr<ID3D12PipelineState> Object;
+    std::string Error;
+  };
+  struct CommandSignature {
+    // Empty if the command signature can't be created
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature> Object;
     std::string Error;
   };
   // The buffer the commands of a command list record into, one after another
@@ -150,6 +167,14 @@ private:
                                         const InstrumentedShaders& shaders,
                                         const ShaderAccesses& accesses,
                                         ID3D12RootSignature* rootSignature);
+  // Gets the command signature ExecuteIndirect has to be called with once the root signature is
+  // replaced, empty if it is the one of the stream. Returns false with the error set if it can't
+  // be created.
+  bool GetCommandSignature(ID3D12Device* device,
+                           const Pipeline& pipeline,
+                           ID3D12RootSignature* rootSignature,
+                           Microsoft::WRL::ComPtr<ID3D12CommandSignature>& commandSignature,
+                           std::string& error);
   // Tells if what the command records fits the memory budget, sets the error if it does not
   bool FitsMemoryBudget(ShaderAccesses& accesses);
   // Returns the buffer of the command list for the command to record into, an empty pointer
@@ -180,6 +205,9 @@ private:
   std::unordered_map<ObjectKey, Microsoft::WRL::ComPtr<ID3D12RootSignature>> m_RootSignatureObjects;
   // By the keys of the pipeline state and the root signature and the configuration of shaders
   std::unordered_map<std::string, PipelineState> m_PipelineStates;
+  // Command signatures created for the root signatures binding the buffer of instrumented
+  // shaders, by the keys of the command signature and the root signature they are created from
+  std::map<std::pair<ObjectKey, ObjectKey>, CommandSignature> m_CommandSignatures;
   StateObjectInstrumentation m_StateObjects;
   // By command list, for the commands recorded since it is reset
   std::unordered_map<ObjectKey, CommandListBuffer> m_CommandListBuffers;

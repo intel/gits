@@ -49,6 +49,10 @@ public:
   void ExecuteIndirect(const ExecuteIndirectState& executeIndirect) {
     m_ExecuteIndirect = executeIndirect;
   }
+  // Resets what the arguments of ExecuteIndirect set, as the command does once it is done
+  void ResetIndirectArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature) {
+    m_BindingState.ResetIndirectArguments(commandSignature);
+  }
   // stateObject is empty if the state object is not tracked
   void SetStateObject(ObjectKey stateObjectKey,
                       std::shared_ptr<const StateObjectTracker::StateObject> stateObject) {
@@ -103,6 +107,11 @@ private:
   void DumpDispatchRaysState(std::ofstream& stream);
   const PipelineShaderBindings* GetShaderBindings();
   const PipelineShaderBindings* GetStateObjectBindings();
+  // Null if the state is not dumped for ExecuteIndirect
+  const D3D12_COMMAND_SIGNATURE_DESC* GetCommandSignatureDesc() const {
+    return m_ExecuteIndirect.has_value() ? m_ExecuteIndirect->CommandSignature->Desc->Value
+                                         : nullptr;
+  }
 
 private:
   PipelineBindingState m_BindingState;

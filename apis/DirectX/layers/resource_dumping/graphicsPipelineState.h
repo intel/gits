@@ -50,6 +50,8 @@ public:
   void ExecuteIndirect(const ExecuteIndirectState& executeIndirect) {
     m_ExecuteIndirect = executeIndirect;
   }
+  // Resets what the arguments of ExecuteIndirect set, as the command does once it is done
+  void ResetIndirectArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature);
   // Descriptors accessed by the shaders of the command the state is dumped for
   void SetShaderAccesses(std::shared_ptr<ShaderAccesses> accesses) {
     m_ShaderAccesses = std::move(accesses);

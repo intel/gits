@@ -17,11 +17,12 @@ namespace DirectX {
 
 class PipelineStateDumpLayer;
 
-// Makes the DispatchRays calls and the ExecuteIndirect calls that dispatch rays dumped by the
-// pipeline state dump layer run with instrumented shaders. The pipeline state dump layer has to
-// see the shader tables of a command as they are in the stream, while the shader identifiers in
-// them can be replaced only in the copies patched for the replay. So this layer has to be
-// handled after the layers that make the copies.
+// Makes the DispatchRays and the ExecuteIndirect calls dumped by the pipeline state dump layer
+// run with instrumented shaders. The pipeline state dump layer has to see the shader tables and
+// the argument buffer of a command as they are in the stream, while the shader identifiers can be
+// replaced only in the copies of the shader tables patched for the replay, and the layers that
+// make the copies set their own pipeline to patch them. So this layer has to be handled after
+// these layers.
 class PipelineStateInstrumentationLayer : public Layer {
 public:
   // Returns the DispatchRays arguments of an ExecuteIndirect call with the shader tables

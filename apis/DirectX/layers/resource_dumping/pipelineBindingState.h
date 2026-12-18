@@ -61,6 +61,12 @@ public:
                              D3D12_GPU_VIRTUAL_ADDRESS bufferLocation);
   // Sets the root arguments again, they are lost once another root signature is set
   void Apply(ID3D12GraphicsCommandList* commandList, bool compute) const;
+  // Tells if the arguments of ExecuteIndirect set root arguments, which ties the command
+  // signature to a root signature
+  static bool SetsRootArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature);
+  // Resets the root arguments a command signature sets, as ExecuteIndirect does once it is
+  // done: root constants are zeroed and root descriptors are unset
+  void ResetIndirectArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature);
   // Returns false if no descriptor table is set for the root parameter
   bool GetDescriptorTable(unsigned parameterIndex,
                           ObjectKey& descriptorHeapKey,
@@ -69,9 +75,11 @@ public:
   static unsigned GetRangeOffset(const D3D12_ROOT_PARAMETER1& rootParameter, unsigned rangeIndex);
   // usedBindings - if set only bindings referenced by shaders are dumped
   // accesses - if available only descriptors accessed by shaders are dumped
+  // commandSignature - set for ExecuteIndirect, whose arguments can set root arguments
   void DumpState(std::ofstream& stream,
                  const PipelineShaderBindings* usedBindings = nullptr,
-                 const ShaderAccesses* accesses = nullptr);
+                 const ShaderAccesses* accesses = nullptr,
+                 const D3D12_COMMAND_SIGNATURE_DESC* commandSignature = nullptr);
   // Dumps descriptors of a descriptor table bound at descriptorHeapIndex
   // anyShaderRecord - the descriptor table is a local root argument, accesses through which are
   // recorded for all the shader records together

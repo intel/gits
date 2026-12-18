@@ -163,7 +163,8 @@ std::vector<UavView> ComputePipelineState::GetUAVs() {
 
 void ComputePipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
-  m_BindingState.DumpState(stream, GetShaderBindings(), m_ShaderAccesses.get());
+  m_BindingState.DumpState(stream, GetShaderBindings(), m_ShaderAccesses.get(),
+                           GetCommandSignatureDesc());
 
   stream << "\n";
   DumpRootSignature(stream);
@@ -188,7 +189,7 @@ void ComputePipelineState::DumpDispatchRaysState(std::ofstream& stream) {
   const PipelineShaderBindings* usedBindings = GetStateObjectBindings();
 
   stream << "\n";
-  m_BindingState.DumpState(stream, usedBindings, m_ShaderAccesses.get());
+  m_BindingState.DumpState(stream, usedBindings, m_ShaderAccesses.get(), GetCommandSignatureDesc());
 
   stream << "\n";
   DumpRootSignature(stream);

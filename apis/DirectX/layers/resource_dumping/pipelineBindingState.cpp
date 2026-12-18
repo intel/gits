@@ -12,9 +12,37 @@
 #include "log.h"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace gits {
 namespace DirectX {
+
+namespace {
+
+// Returns false for an argument of ExecuteIndirect that sets no root argument
+bool GetRootParameterIndex(const D3D12_INDIRECT_ARGUMENT_DESC& argument, unsigned& parameterIndex) {
+  switch (argument.Type) {
+  case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT:
+    parameterIndex = argument.Constant.RootParameterIndex;
+    return true;
+  case D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT:
+    parameterIndex = argument.IncrementingConstant.RootParameterIndex;
+    return true;
+  case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
+    parameterIndex = argument.ConstantBufferView.RootParameterIndex;
+    return true;
+  case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
+    parameterIndex = argument.ShaderResourceView.RootParameterIndex;
+    return true;
+  case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW:
+    parameterIndex = argument.UnorderedAccessView.RootParameterIndex;
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
 
 void PipelineBindingState::Reset() {
   m_RootSignatureDesc = nullptr;
@@ -168,6 +196,49 @@ void PipelineBindingState::Apply(ID3D12GraphicsCommandList* commandList, bool co
   }
 }
 
+bool PipelineBindingState::SetsRootArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature) {
+  for (unsigned i = 0; i < commandSignature.NumArgumentDescs; ++i) {
+    unsigned parameterIndex{};
+    if (GetRootParameterIndex(commandSignature.pArgumentDescs[i], parameterIndex)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void PipelineBindingState::ResetIndirectArguments(
+    const D3D12_COMMAND_SIGNATURE_DESC& commandSignature) {
+  for (unsigned i = 0; i < commandSignature.NumArgumentDescs; ++i) {
+    const D3D12_INDIRECT_ARGUMENT_DESC& argument = commandSignature.pArgumentDescs[i];
+    switch (argument.Type) {
+    case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT: {
+      const std::vector<unsigned> zeroes(argument.Constant.Num32BitValuesToSet);
+      SetConstantValues(m_Bindings[argument.Constant.RootParameterIndex], zeroes.data(),
+                        argument.Constant.DestOffsetIn32BitValues,
+                        argument.Constant.Num32BitValuesToSet);
+      break;
+    }
+    case D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT: {
+      const unsigned zero = 0;
+      SetConstantValues(m_Bindings[argument.IncrementingConstant.RootParameterIndex], &zero,
+                        argument.IncrementingConstant.DestOffsetIn32BitValues, 1);
+      break;
+    }
+    case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
+      m_Bindings.erase(argument.ConstantBufferView.RootParameterIndex);
+      break;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
+      m_Bindings.erase(argument.ShaderResourceView.RootParameterIndex);
+      break;
+    case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW:
+      m_Bindings.erase(argument.UnorderedAccessView.RootParameterIndex);
+      break;
+    default:
+      break;
+    }
+  }
+}
+
 bool PipelineBindingState::GetDescriptorTable(unsigned parameterIndex,
                                               ObjectKey& descriptorHeapKey,
                                               unsigned& descriptorHeapIndex) const {
@@ -198,8 +269,19 @@ unsigned PipelineBindingState::GetRangeOffset(const D3D12_ROOT_PARAMETER1& rootP
 
 void PipelineBindingState::DumpState(std::ofstream& stream,
                                      const PipelineShaderBindings* usedBindings,
-                                     const ShaderAccesses* accesses) {
+                                     const ShaderAccesses* accesses,
+                                     const D3D12_COMMAND_SIGNATURE_DESC* commandSignature) {
   const bool tracked = accesses && accesses->IsAvailable();
+  // Root parameters set by the arguments of ExecuteIndirect
+  std::unordered_set<unsigned> indirectParameters;
+  if (commandSignature) {
+    for (unsigned i = 0; i < commandSignature->NumArgumentDescs; ++i) {
+      unsigned parameterIndex{};
+      if (GetRootParameterIndex(commandSignature->pArgumentDescs[i], parameterIndex)) {
+        indirectParameters.insert(parameterIndex);
+      }
+    }
+  }
   const std::string unreflectedStages =
       usedBindings ? usedBindings->GetUnreflectedStages() : std::string{};
   stream << "Bindings";
@@ -236,6 +318,9 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
              << accesses->GetStageNames(accesses->GetTrackedStages())
              << " recorded by instrumented shaders"
              << (usedBindings ? " - only accessed descriptors are dumped\n" : "\n");
+      if (commandSignature) {
+        stream << "\tAccesses are recorded for all the commands of ExecuteIndirect together\n";
+      }
       for (unsigned stage = 0; stage < accesses->Stages.size(); ++stage) {
         const ShaderAccesses::Stage& info = accesses->Stages[stage];
         if (info.Present && !info.Instrumented) {
@@ -257,7 +342,11 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
   for (unsigned parameterIndex = 0; parameterIndex < m_RootSignatureDesc->NumParameters;
        ++parameterIndex) {
     auto it = m_Bindings.find(parameterIndex);
-    if (it != m_Bindings.end()) {
+    // Arguments of ExecuteIndirect can't set descriptor tables
+    const bool indirect = indirectParameters.contains(parameterIndex) &&
+                          m_RootSignatureDesc->pParameters[parameterIndex].ParameterType !=
+                              D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    if (it != m_Bindings.end() || indirect) {
       const D3D12_ROOT_PARAMETER1& rootParameter = m_RootSignatureDesc->pParameters[parameterIndex];
 
       if (usedBindings && !IsParameterUsed(rootParameter, *usedBindings)) {
@@ -280,6 +369,26 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
       };
 
       stream << "\tBinding[" << parameterIndex << "] " << toStr(rootParameter.ParameterType);
+
+      if (indirect) {
+        // Set for each command of ExecuteIndirect, the values are dumped with the commands
+        stream << " set by ExecuteIndirect arguments";
+        if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
+          dumpAccess(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, rootParameter.Constants.RegisterSpace,
+                     rootParameter.Constants.ShaderRegister);
+        } else {
+          D3D12_DESCRIPTOR_RANGE_TYPE type = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+          if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_SRV) {
+            type = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+          } else if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_UAV) {
+            type = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+          }
+          dumpAccess(type, rootParameter.Descriptor.RegisterSpace,
+                     rootParameter.Descriptor.ShaderRegister);
+        }
+        stream << "\n";
+        continue;
+      }
 
       Binding& binding = it->second;
       if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {

@@ -71,6 +71,22 @@ void GraphicsPipelineState::IASetVertexBuffers(
   }
 }
 
+void GraphicsPipelineState::ResetIndirectArguments(
+    const D3D12_COMMAND_SIGNATURE_DESC& commandSignature) {
+  for (unsigned i = 0; i < commandSignature.NumArgumentDescs; ++i) {
+    const D3D12_INDIRECT_ARGUMENT_DESC& argument = commandSignature.pArgumentDescs[i];
+    if (argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW) {
+      if (argument.VertexBuffer.Slot < m_VertexBuffers.size()) {
+        m_VertexBuffers[argument.VertexBuffer.Slot] = VertexBuffer{};
+      }
+    } else if (argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW) {
+      m_IndexBufferKey = ObjectKey{};
+      m_IndexBufferOffset = 0;
+    }
+  }
+  m_BindingState.ResetIndirectArguments(commandSignature);
+}
+
 void GraphicsPipelineState::IASetPrimitiveTopology(
     ID3D12GraphicsCommandListIASetPrimitiveTopologyCommand& c) {
   m_PrimitiveTopology = c.m_PrimitiveTopology.Value;
@@ -258,7 +274,9 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   }
 
   stream << "\n";
-  m_BindingState.DumpState(stream, GetShaderBindings(), m_ShaderAccesses.get());
+  m_BindingState.DumpState(
+      stream, GetShaderBindings(), m_ShaderAccesses.get(),
+      m_ExecuteIndirect.has_value() ? m_ExecuteIndirect->CommandSignature->Desc->Value : nullptr);
 
   stream << "\n";
   stream << "RootSignature O" << m_RootSignatureKey;
