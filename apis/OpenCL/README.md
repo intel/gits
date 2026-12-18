@@ -170,6 +170,7 @@ Outputs:
 | `common/types/clSupplementaryAuto.h`     | C declarations of what the supplementary registries add. |
 | `common/dispatch/clDispatchAuto.h/.cpp`  | The dispatch table, the resolution of real functions and the generated routes by driver. |
 | `common/layer_interface/commandIdsAuto.h` | The identifiers of the commands in a stream. |
+| `common/layer_interface/commandIndexAuto.h` | The enabled commands numbered from 0 in the order of their names, with their names, for a layer that keeps something for each command. |
 | `common/layer_interface/commandsAuto.h` | A class for each enabled command, holding its arguments. |
 | `common/layer_interface/commandCodersAuto.h/.cpp` | The layout of each enabled command in a stream. |
 | `common/layer_interface/commandSerializersAuto.h/.cpp` | The serializers that give a command to the stream writer. |

@@ -8,8 +8,8 @@
 
 # Generates common/layer_interface: what the recorder, and later the player, share about
 # the commands of a stream. These are the command identifiers and, for every command
-# enabled for capture, its command class, the coders that lay it out in a stream, its
-# serializer and its hooks in a layer.
+# enabled for capture, its index among those commands, its command class, the coders that
+# lay it out in a stream, its serializer and its hooks in a layer.
 
 import re
 from dataclasses import dataclass
@@ -163,6 +163,9 @@ def generate_layer_interface_files(commands: list[Command], capture: dict[str, C
                id_cl_begin=ID_CL_BEGIN,
                id_cl_supplementary_begin=ID_CL_SUPPLEMENTARY_BEGIN)
     enabled = enabled_commands(commands)
+    mako_write('commandIndexAuto.h.mako', layer_interface_dir / 'commandIndexAuto.h',
+               commands=sorted(enabled, key=lambda command: command.name),
+               command_id_name=command_id_name)
     objects = {
         'commands': enabled,
         'members': {command.name: command_members(command, capture[command.name])

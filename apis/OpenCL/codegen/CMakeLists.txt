@@ -64,6 +64,7 @@ set(OPENCL_GENERATED_DISPATCH_FILES
 )
 set(OPENCL_GENERATED_LAYER_INTERFACE_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandIdsAuto.h
+  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandIndexAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandsAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.cpp

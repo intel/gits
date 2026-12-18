@@ -165,7 +165,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
 
     def test_files(self):
         self.assertEqual(set(self.files), {
-            'commandIdsAuto.h', 'commandsAuto.h', 'commandCodersAuto.h',
+            'commandIdsAuto.h', 'commandIndexAuto.h', 'commandsAuto.h', 'commandCodersAuto.h',
             'commandCodersAuto.cpp', 'commandSerializersAuto.h',
             'commandSerializersAuto.cpp', 'layerAuto.h', 'commandCodersTestAuto.cpp'})
 
@@ -173,7 +173,7 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         self.assertIn('clEnqueueWriteBuffer', self.enabled)
         self.assertNotIn('clCreateImage', self.enabled)
         for name, text in self.files.items():
-            if name == 'commandIdsAuto.h':
+            if name in ('commandIdsAuto.h', 'commandIndexAuto.h'):
                 continue
             for command in self.enabled:
                 self.assertIn(f'{command}Command', text, name)
@@ -267,6 +267,18 @@ public:
                        'BufferContentsCommand'):
             self.assertIn(f'  virtual void Pre({marker}& command) {{', text)
             self.assertIn(f'  virtual void Post({marker}& command) {{', text)
+
+    def test_enabled_commands_are_indexed_in_the_order_of_their_names(self):
+        text = self.files['commandIndexAuto.h']
+        names = sorted(self.enabled)
+        self.assertIn(f'inline constexpr std::size_t COMMAND_INDEX_COUNT = {len(names)};', text)
+        for index, command in enumerate(names):
+            self.assertIn(f'  case CommandId::ID_{command.upper()}:\n    return {index};\n',
+                          text)
+        self.assertIn('  default:\n    return COMMAND_INDEX_COUNT;\n', text)
+        self.assertIn('COMMAND_NAMES = {\n' + ''.join(f'    "{name}",\n' for name in names)
+                      + '};\n', text)
+        self.assertNotIn('clCreateImage', text)
 
     def test_round_trip_test_covers_every_member_of_every_command(self):
         text = self.files['commandCodersTestAuto.cpp']

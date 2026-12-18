@@ -8,6 +8,7 @@
 
 set(GENERATED_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/commandIdsAuto.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/commandIndexAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/commandsAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/commandCodersAuto.h
   ${CMAKE_CURRENT_SOURCE_DIR}/commandCodersAuto.cpp
