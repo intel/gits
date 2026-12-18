@@ -26,7 +26,7 @@
 namespace gits {
 namespace DirectX {
 
-// Tracks state objects for dumping: their descriptions, the local root signatures of their
+// Tracks state objects: their descriptions, the local root signatures of their
 // exports and the export names of shader identifiers.
 //
 // Arguments come from the stream, so commands are tracked even when skipped (e.g. state object

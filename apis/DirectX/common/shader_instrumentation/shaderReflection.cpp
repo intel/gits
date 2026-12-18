@@ -42,7 +42,7 @@ IDxcUtils* GetDxcUtils() {
     initialized = true;
     HRESULT hr = CreateDxcUtils(g_DxcUtils.ReleaseAndGetAddressOf());
     if (FAILED(hr)) {
-      LOG_ERROR << "PipelineStateDump: Failed to create DXC utils instance";
+      LOG_ERROR << "ShaderReflection: Failed to create DXC utils instance";
       g_DxcUtils.Reset();
     }
   }
@@ -103,12 +103,12 @@ std::shared_ptr<const ShaderBindings> Reflect(const D3D12_SHADER_BYTECODE& bytec
   auto bindings = std::make_shared<ShaderBindings>();
   Microsoft::WRL::ComPtr<ID3D12ShaderReflection> reflection = CreateReflection(bytecode);
   if (!reflection) {
-    LOG_ERROR << "PipelineStateDump: Shader reflection failed - all bindings treated as used";
+    LOG_ERROR << "ShaderReflection: Shader reflection failed - all bindings treated as used";
     return bindings;
   }
   D3D12_SHADER_DESC desc{};
   if (FAILED(reflection->GetDesc(&desc))) {
-    LOG_ERROR << "PipelineStateDump: Shader reflection GetDesc failed";
+    LOG_ERROR << "ShaderReflection: Shader reflection GetDesc failed";
     return bindings;
   }
   UINT64 flags = reflection->GetRequiresFlags();
@@ -118,7 +118,7 @@ std::shared_ptr<const ShaderBindings> Reflect(const D3D12_SHADER_BYTECODE& bytec
   for (unsigned i = 0; i < desc.BoundResources; ++i) {
     D3D12_SHADER_INPUT_BIND_DESC bindDesc{};
     if (FAILED(reflection->GetResourceBindingDesc(i, &bindDesc))) {
-      LOG_ERROR << "PipelineStateDump: Shader reflection GetResourceBindingDesc failed - all "
+      LOG_ERROR << "ShaderReflection: Shader reflection GetResourceBindingDesc failed - all "
                    "bindings treated as used";
       bindings->Bindings.clear();
       return bindings;
@@ -142,18 +142,18 @@ std::shared_ptr<const ShaderBindings> ReflectLibrary(const D3D12_SHADER_BYTECODE
     }
   }
   if (!reflection) {
-    LOG_ERROR << "PipelineStateDump: DXIL library reflection failed - all bindings treated as "
+    LOG_ERROR << "ShaderReflection: DXIL library reflection failed - all bindings treated as "
                  "used";
     return bindings;
   }
   D3D12_LIBRARY_DESC desc{};
   if (FAILED(reflection->GetDesc(&desc))) {
-    LOG_ERROR << "PipelineStateDump: DXIL library reflection GetDesc failed";
+    LOG_ERROR << "ShaderReflection: DXIL library reflection GetDesc failed";
     return bindings;
   }
 
   auto fail = [&bindings](const char* method) {
-    LOG_ERROR << "PipelineStateDump: DXIL library reflection " << method
+    LOG_ERROR << "ShaderReflection: DXIL library reflection " << method
               << " failed - all bindings treated as used";
     bindings->Bindings.clear();
     return bindings;
@@ -345,7 +345,7 @@ bool PipelineShaderBindings::SetPipelineStream(const D3D12_PIPELINE_STATE_STREAM
   Reset();
   StreamParser parser(*this);
   if (FAILED(D3DX12ParsePipelineStream(desc, &parser))) {
-    LOG_ERROR << "PipelineStateDump: Failed to parse pipeline state stream - all bindings "
+    LOG_ERROR << "ShaderReflection: Failed to parse pipeline state stream - all bindings "
                  "treated as used";
     Reset();
     m_Unfiltered = true;

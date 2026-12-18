@@ -98,6 +98,8 @@ public:
   bool IsAvailable() const {
     return Error.empty() && Ready;
   }
+  // Takes the content of the buffer once it is read back and makes the accesses available
+  void SetData(std::vector<uint32_t> data);
   // Present stages a root parameter of the visibility is visible to
   unsigned GetStages(D3D12_SHADER_VISIBILITY visibility) const;
   // Stages with shaders whose accesses are not recorded, out of the ones the visibility applies
@@ -146,7 +148,10 @@ public:
   // Shaders whose accesses are not recorded, with the reasons
   std::vector<std::string> Notes;
 
-  // Content of the buffer. Filled by the dumping thread, valid only when Ready is set.
+private:
+  friend class PipelineStateInstrumentation;
+
+  // Content of the buffer. Filled by the readback thread, valid only when Ready is set.
   std::atomic<bool> Ready{};
   std::vector<uint32_t> Data;
   // Keeps the content counted in the memory budget of the instrumentation until it is released

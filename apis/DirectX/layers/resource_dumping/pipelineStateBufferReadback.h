@@ -12,6 +12,7 @@
 #include "pipelineStateExecuteIndirectDump.h"
 #include "pipelineStateDispatchRaysDump.h"
 #include "shaderAccessInstrumentation.h"
+#include "shaderAccessesReadback.h"
 
 #include <memory>
 #include <vector>
@@ -21,7 +22,7 @@ namespace gits {
 namespace DirectX {
 
 // Reads back the buffers whose content is a part of the dumped pipeline state.
-class PipelineStateBufferReadback : public ResourceDump {
+class PipelineStateBufferReadback : public ResourceDump, public ShaderAccessesReadback {
 public:
   ~PipelineStateBufferReadback();
   // Returns empty pointer if the buffers can't be read back.
@@ -47,7 +48,7 @@ public:
                            ID3D12Resource* buffer,
                            BarrierState bufferState,
                            std::shared_ptr<ShaderAccesses> accesses,
-                           std::vector<Microsoft::WRL::ComPtr<IUnknown>> keepAlive);
+                           std::vector<Microsoft::WRL::ComPtr<IUnknown>> keepAlive) override;
 
 private:
   struct ArgumentsDumpInfo : public DumpInfo {

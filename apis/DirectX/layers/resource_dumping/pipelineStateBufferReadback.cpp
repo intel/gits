@@ -185,12 +185,12 @@ void PipelineStateBufferReadback::ReadShaderAccesses(ShaderAccessesDumpInfo& inf
               << std::hex << hr << std::dec;
     return;
   }
-  info.Accesses->Data.resize(info.Size / sizeof(uint32_t));
-  std::memcpy(info.Accesses->Data.data(), data, info.Accesses->Data.size() * sizeof(uint32_t));
+  std::vector<uint32_t> content(info.Size / sizeof(uint32_t));
+  std::memcpy(content.data(), data, content.size() * sizeof(uint32_t));
   info.StagingBuffer->Unmap(0, nullptr);
   // Not kept along with the content until all the commands of the execution are read back
   info.StagingBuffer.Reset();
-  info.Accesses->Ready = true;
+  info.Accesses->SetData(std::move(content));
 }
 
 } // namespace DirectX

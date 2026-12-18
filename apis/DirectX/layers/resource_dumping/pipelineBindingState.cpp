@@ -196,16 +196,6 @@ void PipelineBindingState::Apply(ID3D12GraphicsCommandList* commandList, bool co
   }
 }
 
-bool PipelineBindingState::SetsRootArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature) {
-  for (unsigned i = 0; i < commandSignature.NumArgumentDescs; ++i) {
-    unsigned parameterIndex{};
-    if (GetRootParameterIndex(commandSignature.pArgumentDescs[i], parameterIndex)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 void PipelineBindingState::ResetIndirectArguments(
     const D3D12_COMMAND_SIGNATURE_DESC& commandSignature) {
   for (unsigned i = 0; i < commandSignature.NumArgumentDescs; ++i) {
@@ -249,22 +239,6 @@ bool PipelineBindingState::GetDescriptorTable(unsigned parameterIndex,
   descriptorHeapKey = it->second.DescriptorTable.DescriptorHeapKey;
   descriptorHeapIndex = it->second.DescriptorTable.DescriptorHeapIndex;
   return true;
-}
-
-unsigned PipelineBindingState::GetRangeOffset(const D3D12_ROOT_PARAMETER1& rootParameter,
-                                              unsigned rangeIndex) {
-  unsigned offset = 0;
-  for (unsigned i = 0; i <= rangeIndex && i < rootParameter.DescriptorTable.NumDescriptorRanges;
-       ++i) {
-    const D3D12_DESCRIPTOR_RANGE1& range = rootParameter.DescriptorTable.pDescriptorRanges[i];
-    if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND) {
-      offset = range.OffsetInDescriptorsFromTableStart;
-    }
-    if (i < rangeIndex && range.NumDescriptors != UINT_MAX) {
-      offset += range.NumDescriptors;
-    }
-  }
-  return offset;
 }
 
 void PipelineBindingState::DumpState(std::ofstream& stream,

@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "pipelineStateInstrumentation.h"
+#include "rootArguments.h"
 #include "shaderReflection.h"
 #include "resourceStateEnhanced.h"
 #include "log.h"
@@ -274,7 +275,7 @@ void PipelineStateInstrumentation::EnableShaderInstrumentation(ID3D12DeviceFacto
                                                                         IID_PPV_ARGS(&tools))
                              : D3D12GetInterface(CLSID_D3D12Tools, IID_PPV_ARGS(&tools));
   if (FAILED(hr) || !tools) {
-    LOG_ERROR << "PipelineStateDump: D3D12 tools interface is not available (" << HrToString(hr)
+    LOG_ERROR << "ShaderInstrumentation: D3D12 tools interface is not available (" << HrToString(hr)
               << "), shaders can't be instrumented";
     return;
   }
@@ -285,7 +286,7 @@ void PipelineStateInstrumentation::EnableShaderInstrumentation(ID3D12DeviceFacto
   if (tools->ShaderInstrumentationEnabled()) {
     m_Enabled = true;
   } else {
-    LOG_ERROR << "PipelineStateDump: D3D12 shader instrumentation can't be enabled, shaders "
+    LOG_ERROR << "ShaderInstrumentation: D3D12 shader instrumentation can't be enabled, shaders "
                  "can't be instrumented";
   }
 }
@@ -395,9 +396,9 @@ void PipelineStateInstrumentation::BuildLayout(const Pipeline& pipeline,
           if (!pipeline.Bindings->GetDescriptorTable(parameterIndex, heapKey, heapIndex)) {
             return 0;
           }
-          const UINT64 start = static_cast<UINT64>(heapIndex) +
-                               PipelineBindingState::GetRangeOffset(
-                                   rootSignature.pParameters[parameterIndex], rangeIndex);
+          const UINT64 start =
+              static_cast<UINT64>(heapIndex) +
+              GetDescriptorRangeOffset(rootSignature.pParameters[parameterIndex], rangeIndex);
           const UINT64 heapSize = GetDescriptorHeapSize(heapKey);
           return heapSize > start ? heapSize - start : 0;
         },
@@ -699,8 +700,7 @@ bool PipelineStateInstrumentation::GetCommandSignature(
     Microsoft::WRL::ComPtr<ID3D12CommandSignature>& commandSignature,
     std::string& error) {
   // A command signature that sets no root arguments is not tied to a root signature
-  if (!pipeline.CommandSignatureDesc ||
-      !PipelineBindingState::SetsRootArguments(*pipeline.CommandSignatureDesc)) {
+  if (!pipeline.CommandSignatureDesc || !SetsRootArguments(*pipeline.CommandSignatureDesc)) {
     return true;
   }
   const auto key = std::make_pair(pipeline.CommandSignatureKey, pipeline.RootSignatureKey);
@@ -764,7 +764,8 @@ bool PipelineStateInstrumentation::FitsMemoryBudget(ShaderAccesses& accesses) {
     status.dwLength = sizeof(status);
     if (GlobalMemoryStatusEx(&status)) {
       m_MemoryBudget = std::max<UINT64>(status.ullAvailPhys / 2, 1);
-      LOG_INFO << "PipelineStateDump: accesses recorded by instrumented shaders are kept up to "
+      LOG_INFO << "ShaderInstrumentation: accesses recorded by instrumented shaders are "
+                  "kept up to "
                << m_MemoryBudget / megabyte << " MB, a half of the available memory";
     } else {
       m_MemoryBudget = UINT64_MAX;
@@ -1095,8 +1096,8 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::BeginDispatc
 
 void PipelineStateInstrumentation::End(ID3D12GraphicsCommandList* commandList,
                                        Command& command,
-                                       PipelineStateBufferReadback& bufferReadback,
-                                       const PipelineBindingState* bindings) {
+                                       ShaderAccessesReadback& readback,
+                                       const RootArguments* bindings) {
   if (!command.Buffer) {
     return;
   }
@@ -1116,9 +1117,9 @@ void PipelineStateInstrumentation::End(ID3D12GraphicsCommandList* commandList,
   }
   (bindings ? bindings : pipeline.Bindings)->Apply(commandList, pipeline.Compute);
 
-  bufferReadback.StageShaderAccesses(commandList, command.Buffer.Get(),
-                                     BarrierState(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-                                     command.Accesses, std::move(command.KeepAlive));
+  readback.StageShaderAccesses(commandList, command.Buffer.Get(),
+                               BarrierState(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                               command.Accesses, std::move(command.KeepAlive));
   // The commands recorded next into the command list record into the same buffer
   ClearBuffer(commandList, command.Buffer.Get(), command.Accesses->BufferSize);
   command.Buffer.Reset();

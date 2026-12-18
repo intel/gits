@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include "pipelineBindingState.h"
-#include "pipelineStateBufferReadback.h"
+#include "rootArguments.h"
 #include "shaderAccessInstrumentation.h"
+#include "shaderAccessesReadback.h"
 #include "stateObjectInstrumentation.h"
 #include "stateObjectTracker.h"
 
@@ -53,7 +53,7 @@ public:
     ObjectKey RootSignatureKey{};
     ID3D12RootSignature* RootSignature{};
     const D3D12_ROOT_SIGNATURE_DESC2* RootSignatureDesc{};
-    const PipelineBindingState* Bindings{};
+    const RootArguments* Bindings{};
     // Descriptor heaps set on the command list
     ObjectKey ResourceHeapKey{};
     ObjectKey SamplerHeapKey{};
@@ -113,13 +113,13 @@ public:
                             const D3D12_DISPATCH_RAYS_DESC& desc,
                             const D3D12_DISPATCH_RAYS_DESC& streamDesc,
                             const std::vector<std::wstring>& exportNames);
-  // Sets the pipeline of the command list back and reads back the recorded accesses
+  // Sets the pipeline of the command list back and stages the readback of the recorded accesses
   // bindings - root arguments to set back if the command changes them, the ones it is recorded
   // with otherwise
   void End(ID3D12GraphicsCommandList* commandList,
            Command& command,
-           PipelineStateBufferReadback& bufferReadback,
-           const PipelineBindingState* bindings = nullptr);
+           ShaderAccessesReadback& readback,
+           const RootArguments* bindings = nullptr);
 
 private:
   using StageShaders = std::array<D3D12_SHADER_BYTECODE, ShaderAccessStageCount>;
@@ -213,8 +213,8 @@ private:
   std::unordered_map<ObjectKey, CommandListBuffer> m_CommandListBuffers;
   // Never written, the buffers are cleared by copying from it
   Microsoft::WRL::ComPtr<ID3D12Resource> m_ZeroBuffer;
-  // Size of what the commands not dumped yet record. Shared with their accesses, which are
-  // released by the dumping thread and may outlive the instrumentation.
+  // Size of what the commands not read back yet record. Shared with their accesses, which are
+  // released by the readback thread and may outlive the instrumentation.
   std::shared_ptr<std::atomic<UINT64>> m_PendingSize;
   // Limit of the pending size, set with the first command
   UINT64 m_MemoryBudget{};

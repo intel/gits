@@ -36,6 +36,8 @@ set(UTILS_FILES
   ${SRC_DIR}/descriptorRootSignatureService.cpp
   ${SRC_DIR}/descriptorHeapTracker.h
   ${SRC_DIR}/descriptorHeapTracker.cpp
+  ${SRC_DIR}/stateObjectTracker.h
+  ${SRC_DIR}/stateObjectTracker.cpp
   ${SRC_DIR}/resourceSizeUtils.h
   ${SRC_DIR}/resourceSizeUtils.cpp
   ${SRC_DIR}/imageWriter.h

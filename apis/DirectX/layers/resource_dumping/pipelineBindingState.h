@@ -10,6 +10,7 @@
 #include "arguments.h"
 
 #include "descriptorHeapTracker.h"
+#include "rootArguments.h"
 #include "shaderReflection.h"
 #include "shaderAccessInstrumentation.h"
 
@@ -34,7 +35,7 @@ struct UavView {
   bool operator==(const UavView&) const = default;
 };
 
-class PipelineBindingState {
+class PipelineBindingState : public RootArguments {
 public:
   PipelineBindingState(DescriptorHeapTracker& descriptorService)
       : m_DescriptorService(descriptorService) {}
@@ -60,19 +61,14 @@ public:
                              unsigned resourceOffset,
                              D3D12_GPU_VIRTUAL_ADDRESS bufferLocation);
   // Sets the root arguments again, they are lost once another root signature is set
-  void Apply(ID3D12GraphicsCommandList* commandList, bool compute) const;
-  // Tells if the arguments of ExecuteIndirect set root arguments, which ties the command
-  // signature to a root signature
-  static bool SetsRootArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature);
+  void Apply(ID3D12GraphicsCommandList* commandList, bool compute) const override;
   // Resets the root arguments a command signature sets, as ExecuteIndirect does once it is
   // done: root constants are zeroed and root descriptors are unset
   void ResetIndirectArguments(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature);
   // Returns false if no descriptor table is set for the root parameter
   bool GetDescriptorTable(unsigned parameterIndex,
                           ObjectKey& descriptorHeapKey,
-                          unsigned& descriptorHeapIndex) const;
-  // Offset of the range from the start of the descriptor table
-  static unsigned GetRangeOffset(const D3D12_ROOT_PARAMETER1& rootParameter, unsigned rangeIndex);
+                          unsigned& descriptorHeapIndex) const override;
   // usedBindings - if set only bindings referenced by shaders are dumped
   // accesses - if available only descriptors accessed by shaders are dumped
   // commandSignature - set for ExecuteIndirect, whose arguments can set root arguments

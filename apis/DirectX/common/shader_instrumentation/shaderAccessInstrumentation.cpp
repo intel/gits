@@ -79,7 +79,8 @@ DxcInstances* GetDxc() {
         SUCCEEDED(CreateDxcInstance(CLSID_DxcValidator, IID_PPV_ARGS(&g_Dxc.Validator))) &&
         SUCCEEDED(CreateDxcInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&g_Dxc.Compiler)));
     if (!g_DxcAvailable) {
-      LOG_ERROR << "PipelineStateDump: Failed to create DXC instances for shader instrumentation";
+      LOG_ERROR << "ShaderInstrumentation: Failed to create DXC instances for shader "
+                   "instrumentation";
       g_Dxc = DxcInstances{};
     }
   }
@@ -393,6 +394,11 @@ std::string ShaderAccesses::GetPassConfig(unsigned stage) const {
       ";" +
       std::to_string(info.SamplerHeapOffset + info.SamplerHeapRecords * ShaderAccessRecordSize);
   return config;
+}
+
+void ShaderAccesses::SetData(std::vector<uint32_t> data) {
+  Data = std::move(data);
+  Ready = true;
 }
 
 unsigned ShaderAccesses::GetStages(D3D12_SHADER_VISIBILITY visibility) const {

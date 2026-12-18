@@ -286,7 +286,7 @@ void StateObjectInstrumentation::Create(ID3D12Device* device,
   }
 
   // Takes as long as the creation of the state object itself
-  LOG_INFO << "PipelineStateDump: creating " << name << " with instrumented shaders";
+  LOG_INFO << "ShaderInstrumentation: creating " << name << " with instrumented shaders";
 
   D3D12_STATE_OBJECT_DESC instrumentedDesc{};
   instrumentedDesc.Type = desc->Type;
