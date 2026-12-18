@@ -54,6 +54,7 @@ public:
   virtual void Pre(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command) override;
   virtual void Pre(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command) override;
   virtual void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
+  virtual void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) override;
   
   %for function in functions:
   virtual void Pre(${function.name}Command& command) override;

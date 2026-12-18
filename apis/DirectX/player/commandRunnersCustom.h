@@ -485,6 +485,19 @@ private:
   NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand command;
 };
 
+class NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectRunner : public stream::CommandRunner {
+public:
+  void Run() override;
+
+protected:
+  void DecodeCommand() override {
+    Decode(m_Data, command);
+  }
+
+private:
+  NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand command;
+};
+
 #pragma endregion
 
 } // namespace DirectX

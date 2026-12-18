@@ -333,5 +333,14 @@ void Decode(char* src, NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperatio
   Decode(src, offset, command.m_Result);
 }
 
+void Decode(char* src, NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  unsigned offset = 0;
+  Decode(src, offset, command.Key);
+  Decode(src, offset, command.ThreadId);
+  Decode(src, offset, command.m_pCommandList);
+  Decode(src, offset, command.m_pParams);
+  Decode(src, offset, command.m_Result);
+}
+
 } // namespace DirectX
 } // namespace gits

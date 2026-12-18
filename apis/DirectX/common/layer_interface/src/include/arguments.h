@@ -1428,6 +1428,28 @@ struct PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION
   bool Copy{};
 };
 
+template <>
+struct PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS> {
+  PointerArgument(const NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS* value)
+      : Value(const_cast<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS*>(value)) {}
+  PointerArgument() = default;
+  PointerArgument(const PointerArgument& arg);
+  PointerArgument& operator=(const PointerArgument&) = delete;
+  ~PointerArgument();
+  NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS* Value{};
+  ObjectKey SourceKey{};
+  unsigned SourceOffset{};
+  ObjectKey DestKey{};
+  unsigned DestOffset{};
+  ObjectKey ScratchKey{};
+  unsigned ScratchOffset{};
+  ObjectKey IndirectOpCountKey{};
+  unsigned IndirectOpCountOffset{};
+  ObjectKey IndirectOpsKey{};
+  unsigned IndirectOpsOffset{};
+  bool Copy{};
+};
+
 #pragma endregion
 
 #pragma region XELL

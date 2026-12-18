@@ -45,6 +45,7 @@ public:
   void Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command) override;
   void Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command) override;
   void Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
+  void Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) override;
 
   %for function in functions:
   void Post(${function.name}Command& command) override;

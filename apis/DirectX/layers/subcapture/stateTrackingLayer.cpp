@@ -3849,6 +3849,14 @@ void StateTrackingLayer::Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCom
   state->Commands.push_back(command);
 }
 
+void StateTrackingLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  if (!m_StateRestored && !c.Skip && c.m_pParams.Value && c.m_pParams.Value->pDesc) {
+    GITS_ASSERT(m_SubcaptureRange.InRange(),
+                "Subcapture cannot restore an NvAPI partitioned TLAS built before the "
+                "selected range. Start the frame range at frame 1.");
+  }
+}
+
 void StateTrackingLayer::Post(DllContainerMetaCommand& c) {
   if (m_StateRestored) {
     return;

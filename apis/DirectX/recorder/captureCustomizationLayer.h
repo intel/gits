@@ -128,6 +128,7 @@ public:
   void Pre(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command) override;
   void Pre(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command) override;
   void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
+  void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) override;
   void Post(IDStorageFactoryOpenFileCommand& c) override;
   void Pre(IDStorageQueueEnqueueRequestCommand& c) override;
   void Post(IDStorageQueueEnqueueRequestCommand& c) override;

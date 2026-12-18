@@ -229,5 +229,9 @@ void CommandListSplitLayer::Pre(
   m_SplitService.CommandListCommand(c.m_pCommandList.Key, c);
 }
 
+void CommandListSplitLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  m_SplitService.CommandListCommand(c.m_pCommandList.Key, c);
+}
+
 } // namespace DirectX
 } // namespace gits

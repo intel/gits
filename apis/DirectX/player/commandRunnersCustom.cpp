@@ -708,6 +708,25 @@ void NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationRunner::Run() {
   }
 }
 
+void NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectRunner::Run() {
+  auto& manager = PlayerManager::Get();
+
+  UpdateInterface(manager, command.m_pCommandList);
+
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+
+  if (manager.ExecuteCommands() && !command.Skip) {
+    command.m_Result.Value = NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect(
+        command.m_pCommandList.Value, command.m_pParams.Value);
+  }
+
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+}
+
 #pragma endregion
 
 #pragma region Preview interfaces

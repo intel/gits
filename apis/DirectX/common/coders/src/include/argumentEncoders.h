@@ -437,6 +437,12 @@ void Encode(
     unsigned& offset,
     const PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS>& arg);
 
+unsigned GetSize(
+    const PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg);
+void Encode(char* dest,
+            unsigned& offset,
+            const PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg);
+
 unsigned GetSize(const xell_frame_report_t_Argument& arg);
 void Encode(char* dest, unsigned& offset, const xell_frame_report_t_Argument& arg);
 

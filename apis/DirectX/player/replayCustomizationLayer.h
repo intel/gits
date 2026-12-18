@@ -237,6 +237,7 @@ public:
   void Pre(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command) override;
   void Pre(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command) override;
   void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
+  void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) override;
   void Post(CreateDXGIFactory2Command& command) override;
   void Post(CreateWindowMetaCommand& command) override;
   void Pre(xefgSwapChainD3D12InitFromSwapChainDescCommand& command) override;

@@ -69,6 +69,7 @@ public:
   void Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command);
   void Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command);
   void Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command);
+  void Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command);
 
   // IUnknown
   void Post(IUnknownQueryInterfaceCommand& command);
@@ -134,6 +135,8 @@ private:
   void preProcess(ccode::CommandPrinter& p, ID3D12Resource3GetCastableFormatsCommand& c);
   void preProcess(ccode::CommandPrinter& p,
                   ID3D12CommandListRaytracing2ExecuteIndirectRTASOperationsCommand& c);
+  void preProcess(ccode::CommandPrinter& p,
+                  NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c);
   
   // Custom command post process
   // Used after the arguments have been processed and the command is ready to be printed
@@ -192,6 +195,8 @@ private:
                    NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& c);
   void postProcess(ccode::CommandPrinter& p,
                    NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& c);
+  void postProcess(ccode::CommandPrinter& p,
+                   NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c);
   void postProcess(ccode::CommandPrinter& p, IDStorageQueueEnqueueRequestCommand& c);
   void postProcess(ccode::CommandPrinter& p, IDStorageQueue3EnqueueRequestsCommand& c);
   void postProcess(ccode::CommandPrinter& p, IDStorageQueueSubmitCommand& c);

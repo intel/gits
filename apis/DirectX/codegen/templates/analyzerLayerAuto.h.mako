@@ -62,6 +62,7 @@ public:
   void Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& c) override;
   void Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& c) override;
   void Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& c) override;
+  void Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) override;
   void Pre(ID3D12StateObjectPropertiesGetShaderIdentifierCommand& c) override;
   void Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStructureCommand& c) override;
   void Pre(ID3D12GraphicsCommandList4CopyRaytracingAccelerationStructureCommand& c) override;

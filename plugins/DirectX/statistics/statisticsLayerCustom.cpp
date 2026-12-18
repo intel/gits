@@ -152,5 +152,9 @@ void StatisticsLayer::Post(
   m_StatisticsService.Command("NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation");
 }
 
+void StatisticsLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  m_StatisticsService.Command("NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect");
+}
+
 } // namespace DirectX
 } // namespace gits

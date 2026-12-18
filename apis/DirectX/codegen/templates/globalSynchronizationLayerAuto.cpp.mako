@@ -219,6 +219,14 @@ void GlobalSynchronizationLayer::Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectC
 void GlobalSynchronizationLayer::Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) {
   mutex_.unlock();
 }
+
+void GlobalSynchronizationLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  mutex_.lock();
+}
+
+void GlobalSynchronizationLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  mutex_.unlock();
+}
 %for function in functions:
 
 void GlobalSynchronizationLayer::Pre(${function.name}Command& command) {

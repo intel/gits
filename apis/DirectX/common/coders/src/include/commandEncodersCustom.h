@@ -107,5 +107,8 @@ unsigned GetSize(const NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperatio
 void Encode(const NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command,
             char* dest);
 
+unsigned GetSize(const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command);
+void Encode(const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command, char* dest);
+
 } // namespace DirectX
 } // namespace gits

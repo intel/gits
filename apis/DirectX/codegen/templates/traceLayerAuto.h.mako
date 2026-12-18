@@ -155,6 +155,9 @@ public:
 
   void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
   void Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) override;
+
+  void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) override;
+  void Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) override;
 };
 
 } // namespace DirectX

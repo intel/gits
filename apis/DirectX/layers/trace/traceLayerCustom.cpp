@@ -873,6 +873,28 @@ void TraceLayer::Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation
   }
 }
 
+void TraceLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  if (m_PrintPre) {
+    CommandPrinter p(m_StreamPre, m_StatePre, command,
+                     "NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect");
+    p.AddArgument(command.m_pCommandList);
+    p.AddArgument(command.m_pParams);
+    p.AddResult(command.m_Result);
+    p.Print(m_Flush);
+  }
+}
+
+void TraceLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  if (m_PrintPost) {
+    CommandPrinter p(m_StreamPost, m_StatePost, command,
+                     "NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect");
+    p.AddArgument(command.m_pCommandList);
+    p.AddArgument(command.m_pParams);
+    p.AddResult(command.m_Result);
+    p.Print(m_Flush);
+  }
+}
+
 #pragma endregion
 
 } // namespace DirectX

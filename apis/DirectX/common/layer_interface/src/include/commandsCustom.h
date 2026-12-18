@@ -46,6 +46,10 @@ typedef struct _NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS
     NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_V1;
 typedef NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_V1
     NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS;
+typedef struct _NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS_V1
+    NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS_V1;
+typedef NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS_V1
+    NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS;
 
 namespace gits {
 namespace DirectX {
@@ -964,6 +968,24 @@ public:
 public:
   InterfaceArgument<ID3D12GraphicsCommandList4> m_pCommandList{};
   PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS> m_pParams{};
+  Argument<NvAPI_Status> m_Result{};
+};
+
+class NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand : public Command {
+public:
+  NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand(
+      unsigned threadId,
+      ID3D12GraphicsCommandList4* pCommandList,
+      const NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS* pParams)
+      : Command{CommandId::ID_NVAPI_D3D12_BUILDRAYTRACINGPARTITIONEDTLASINDIRECT, threadId},
+        m_pCommandList{pCommandList},
+        m_pParams{pParams} {}
+  NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand()
+      : Command(CommandId::ID_NVAPI_D3D12_BUILDRAYTRACINGPARTITIONEDTLASINDIRECT) {}
+
+public:
+  InterfaceArgument<ID3D12GraphicsCommandList4> m_pCommandList{};
+  PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS> m_pParams{};
   Argument<NvAPI_Status> m_Result{};
 };
 

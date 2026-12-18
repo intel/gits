@@ -88,6 +88,8 @@ stream::CommandRunner* DirectXCommandFactory::CreateCommand(unsigned id) {
     return new NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayRunner();
   case CommandId::ID_NVAPI_D3D12_RAYTRACINGEXECUTEMULTIINDIRECTCLUSTEROPERATION:
     return new NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationRunner();
+  case CommandId::ID_NVAPI_D3D12_BUILDRAYTRACINGPARTITIONEDTLASINDIRECT:
+    return new NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectRunner();
   %for function in functions:
   case CommandId::ID_${function.name.upper()}:
     return new ${function.name}Runner();

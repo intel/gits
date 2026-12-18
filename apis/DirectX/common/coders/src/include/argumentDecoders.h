@@ -227,6 +227,9 @@ void Decode(char* src,
 void Decode(char* src,
             unsigned& offset,
             PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS>& arg);
+void Decode(char* src,
+            unsigned& offset,
+            PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg);
 void Decode(char* src, unsigned& offset, xell_frame_report_t_Argument& arg);
 void Decode(char* src, unsigned& offset, xefg_swapchain_d3d12_init_params_t_Argument& arg);
 void Decode(char* src, unsigned& offset, xefg_swapchain_d3d12_resource_data_t_Argument& arg);

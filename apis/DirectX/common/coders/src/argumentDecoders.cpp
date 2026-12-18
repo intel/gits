@@ -2249,6 +2249,32 @@ void Decode(
   offset += sizeof(arg.IndirectArgCountOffset);
 }
 
+void Decode(char* src,
+            unsigned& offset,
+            PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg) {
+  if (DecodeNullPtr(src, offset, arg)) {
+    return;
+  }
+  arg.Value =
+      reinterpret_cast<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS*>(src + offset);
+  offset += sizeof(*arg.Value);
+  if (arg.Value->pDesc) {
+    using Desc = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_DESC;
+    arg.Value->pDesc = reinterpret_cast<Desc*>(src + offset);
+    offset += sizeof(*arg.Value->pDesc);
+  }
+  Decode(src, offset, arg.SourceKey);
+  Decode(src, offset, arg.SourceOffset);
+  Decode(src, offset, arg.DestKey);
+  Decode(src, offset, arg.DestOffset);
+  Decode(src, offset, arg.ScratchKey);
+  Decode(src, offset, arg.ScratchOffset);
+  Decode(src, offset, arg.IndirectOpCountKey);
+  Decode(src, offset, arg.IndirectOpCountOffset);
+  Decode(src, offset, arg.IndirectOpsKey);
+  Decode(src, offset, arg.IndirectOpsOffset);
+}
+
 void Decode(char* src, unsigned& offset, xell_frame_report_t_Argument& arg) {
   if (DecodeNullPtr(src, offset, arg)) {
     return;

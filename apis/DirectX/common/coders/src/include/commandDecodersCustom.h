@@ -45,6 +45,7 @@ void Decode(char* src, NvAPI_D3D12_SetNvShaderExtnSlotSpaceLocalThreadCommand& c
 void Decode(char* src, NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command);
 void Decode(char* src, NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command);
 void Decode(char* src, NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command);
+void Decode(char* src, NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command);
 
 } // namespace DirectX
 } // namespace gits

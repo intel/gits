@@ -88,6 +88,8 @@ std::unique_ptr<stream::CommandSerializer> createCommandSerializer(const Command
     return std::make_unique<NvAPI_D3D12_BuildRaytracingOpacityMicromapArraySerializer>(*static_cast<const NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand*>(command));
   case CommandId::ID_NVAPI_D3D12_RAYTRACINGEXECUTEMULTIINDIRECTCLUSTEROPERATION:
     return std::make_unique<NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationSerializer>(*static_cast<const NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand*>(command));
+  case CommandId::ID_NVAPI_D3D12_BUILDRAYTRACINGPARTITIONEDTLASINDIRECT:
+    return std::make_unique<NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer>(*static_cast<const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand*>(command));
   %for function in functions:
   case CommandId::ID_${function.name.upper()}:
     return std::make_unique<${function.name}Serializer>(*static_cast<const ${function.name}Command*>(command));

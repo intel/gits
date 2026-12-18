@@ -147,6 +147,9 @@ public:
   virtual void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) {}
   virtual void Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& command) {}
 
+  virtual void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {}
+  virtual void Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {}
+
 private:
   std::string m_Name;
 };

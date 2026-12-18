@@ -384,5 +384,17 @@ unsigned NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationSerializer::I
       CommandId::ID_NVAPI_D3D12_RAYTRACINGEXECUTEMULTIINDIRECTCLUSTEROPERATION);
 }
 
+NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer::
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer(
+        const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  m_DataSize = GetSize(command);
+  m_Data.reset(new char[m_DataSize]);
+  Encode(command, m_Data.get());
+}
+
+unsigned NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer::Id() const {
+  return static_cast<unsigned>(CommandId::ID_NVAPI_D3D12_BUILDRAYTRACINGPARTITIONEDTLASINDIRECT);
+}
+
 } // namespace DirectX
 } // namespace gits

@@ -246,5 +246,13 @@ public:
   unsigned Id() const override;
 };
 
+class NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer
+    : public stream::CommandSerializer {
+public:
+  explicit NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer(
+      const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command);
+  unsigned Id() const override;
+};
+
 } // namespace DirectX
 } // namespace gits

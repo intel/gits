@@ -314,6 +314,16 @@ void LogDxErrorLayer::Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOper
   }
 }
 
+void LogDxErrorLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  m_PreResultNvAPI = command.m_Result.Value;
+}
+
+void LogDxErrorLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  if (IsFailureNvAPI(command.m_Result.Value)) {
+    LOG_ERROR << keyToStr(command.Key) << " NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand failed " << PrintResult(command.m_Result.Value);
+  }
+}
+
 std::string LogDxErrorLayer::PrintResult(HRESULT result) {
   switch (result) {
   case E_INVALIDARG:

@@ -307,6 +307,12 @@ void RecordingLayer::Post(
   }
 }
 
+void RecordingLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& Command) {
+  if (m_SubcaptureRange.InRange()) {
+    m_Recorder.Record(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer(Command));
+  }
+}
+
 void RecordingLayer::Post(
     ID3D12CommandListRaytracing2ExecuteIndirectRTASOperationsCommand& Command) {
   static bool logged = false;

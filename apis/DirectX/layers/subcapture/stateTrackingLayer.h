@@ -273,6 +273,7 @@ public:
   void Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& c) override;
   void Pre(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& c) override;
   void Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& c) override;
+  void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) override;
   void Post(DllContainerMetaCommand& c) override;
   void Post(xellD3D12CreateContextCommand& c) override;
   void Pre(xellDestroyContextCommand& c) override;

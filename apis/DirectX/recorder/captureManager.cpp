@@ -993,14 +993,17 @@ void CaptureManager::InterceptNvAPIFunctions() {
       NvAPI_D3D12_EmitRaytracingOpacityMicromapArrayPostbuildInfoWrapper);
   GITS_ASSERT(ret == NO_ERROR);
 
-  ret =
-      DetourAttach(&m_NvapiDispatchTable.NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation,
-                   NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationWrapper);
-  GITS_ASSERT(ret == NO_ERROR);
-
-  ret = DetourAttach(&m_NvapiDispatchTable.NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect,
-                     NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectWrapper);
-  GITS_ASSERT(ret == NO_ERROR);
+  if (m_NvapiDispatchTable.NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation) {
+    ret = DetourAttach(
+        &m_NvapiDispatchTable.NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation,
+        NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationWrapper);
+    GITS_ASSERT(ret == NO_ERROR);
+  }
+  if (m_NvapiDispatchTable.NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect) {
+    ret = DetourAttach(&m_NvapiDispatchTable.NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect,
+                       NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectWrapper);
+    GITS_ASSERT(ret == NO_ERROR);
+  }
 
   ret = DetourTransactionCommit();
   GITS_ASSERT(ret == NO_ERROR);

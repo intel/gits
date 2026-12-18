@@ -717,5 +717,15 @@ void ObjectLifetimeSynchronizationLayer::Post(
   m_Mutex.unlock_shared();
 }
 
+void ObjectLifetimeSynchronizationLayer::Pre(
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  m_Mutex.lock_shared();
+}
+
+void ObjectLifetimeSynchronizationLayer::Post(
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  m_Mutex.unlock_shared();
+}
+
 } // namespace DirectX
 } // namespace gits

@@ -315,6 +315,9 @@ void argumentToCpp(
     PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS>& arg,
     CppParameterInfo& info,
     CppParameterOutput& out);
+void argumentToCpp(PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg,
+                   CppParameterInfo& info,
+                   CppParameterOutput& out);
 void argumentToCpp(PointerArgument<INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC>& arg,
                    CppParameterInfo& info,
                    CppParameterOutput& out);

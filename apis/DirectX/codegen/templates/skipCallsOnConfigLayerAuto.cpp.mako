@@ -231,6 +231,13 @@ void SkipCallsOnConfigLayer::Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClust
   }
 }
 
+void SkipCallsOnConfigLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  if (m_KeyRange[command.Key]) {
+    command.Skip = true;
+    LOG_INFO << "[SKIPPED] call " << keyToStr(command.Key) << " NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand";
+  }
+}
+
 %for function in functions:
 void SkipCallsOnConfigLayer::Pre(${function.name}Command& command) {
   if (m_KeyRange[command.Key]) {

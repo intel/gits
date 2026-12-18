@@ -201,7 +201,7 @@ NvAPI_Status NvAPI_D3D12_BuildRaytracingAccelerationStructureExWrapper(
     command.Key = manager.CreateCommandKey();
     if (!command.Skip) {
       result = manager.GetNvAPIDispatchTable().NvAPI_D3D12_BuildRaytracingAccelerationStructureEx(
-          pCommandList, pParams);
+          command.m_pCommandList.Value, pParams);
     }
     command.m_Result.Value = result;
     for (Layer* layer : manager.GetPostLayers()) {
@@ -235,7 +235,7 @@ NvAPI_Status NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayWrapper(
     command.Key = manager.CreateCommandKey();
     if (!command.Skip) {
       result = manager.GetNvAPIDispatchTable().NvAPI_D3D12_BuildRaytracingOpacityMicromapArray(
-          pCommandList, pParams);
+          command.m_pCommandList.Value, pParams);
     }
     command.m_Result.Value = result;
     for (Layer* layer : manager.GetPostLayers()) {
@@ -282,8 +282,9 @@ NvAPI_Status NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationWrapper(
 
   auto& manager = CaptureManager::Get();
   if (auto atTopOfStack = AtTopOfStackLocal()) {
-    GITS_ASSERT(pParams->version ==
-                NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER);
+    GITS_ASSERT(!pParams ||
+                pParams->version ==
+                    NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER);
 
     NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand command(
         GetCurrentThreadId(), pCommandList, pParams);
@@ -295,9 +296,9 @@ NvAPI_Status NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationWrapper(
 
     command.Key = manager.CreateCommandKey();
     if (!command.Skip) {
-      result =
-          manager.GetNvAPIDispatchTable()
-              .NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(pCommandList, pParams);
+      result = manager.GetNvAPIDispatchTable()
+                   .NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(
+                       command.m_pCommandList.Value, pParams);
     }
     command.m_Result.Value = result;
     for (Layer* layer : manager.GetPostLayers()) {
@@ -315,14 +316,32 @@ NvAPI_Status NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationWrapper(
 NvAPI_Status NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectWrapper(
     ID3D12GraphicsCommandList4* pCommandList,
     const NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS* pParams) {
-  static bool logged = false;
-  if (!logged) {
-    LOG_ERROR << "NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect not handled!";
-    logged = true;
-  }
   auto& manager = CaptureManager::Get();
-  return manager.GetNvAPIDispatchTable().NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect(
-      pCommandList, pParams);
+  auto build = manager.GetNvAPIDispatchTable().NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect;
+  NvAPI_Status result{};
+  if (auto atTopOfStack = AtTopOfStackLocal()) {
+    GITS_ASSERT(!pParams ||
+                pParams->version == NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS_VER);
+
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand command(GetCurrentThreadId(),
+                                                                      pCommandList, pParams);
+    UpdateInterface(command.m_pCommandList, pCommandList);
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+
+    command.Key = manager.CreateCommandKey();
+    if (!command.Skip) {
+      result = build(command.m_pCommandList.Value, pParams);
+    }
+    command.m_Result.Value = result;
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+  } else {
+    result = build(pCommandList, pParams);
+  }
+  return result;
 }
 
 } // namespace DirectX

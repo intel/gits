@@ -88,6 +88,8 @@ std::unique_ptr<Command> CreateCommandCopy(const Command* command) {
     return std::make_unique<NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand>(*static_cast<const NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand*>(command));
   case CommandId::ID_NVAPI_D3D12_RAYTRACINGEXECUTEMULTIINDIRECTCLUSTEROPERATION:
     return std::make_unique<NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand>(*static_cast<const NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand*>(command));
+  case CommandId::ID_NVAPI_D3D12_BUILDRAYTRACINGPARTITIONEDTLASINDIRECT:
+    return std::make_unique<NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand>(*static_cast<const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand*>(command));
   %for function in functions:
   case CommandId::ID_${function.name.upper()}:
     return std::make_unique<${function.name}Command>(*static_cast<const ${function.name}Command*>(command));

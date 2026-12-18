@@ -2377,7 +2377,7 @@ void ReplayCustomizationLayer::Pre(
   if (c.Skip || m_UseAddressPinning) {
     return;
   }
-  if (c.m_pParams.Value->pDesc) {
+  if (c.m_pParams.Value && c.m_pParams.Value->pDesc) {
     auto* pDescMod = const_cast<NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC*>(
         c.m_pParams.Value->pDesc);
 
@@ -2407,6 +2407,13 @@ void ReplayCustomizationLayer::Pre(
   }
 
   c.Skip = true;
+}
+
+void ReplayCustomizationLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  if (!c.Skip && c.m_pParams.Value && c.m_pParams.Value->pDesc) {
+    GITS_ASSERT(m_UseAddressPinning,
+                "NVAPI partitioned TLAS replay requires --DirectX.Player.AddressPinning Use");
+  }
 }
 
 void ReplayCustomizationLayer::Post(CreateDXGIFactory2Command& c) {

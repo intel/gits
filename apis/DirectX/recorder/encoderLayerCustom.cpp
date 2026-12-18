@@ -125,6 +125,11 @@ void EncoderLayer::Post(
       new NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationSerializer(command));
 }
 
+void EncoderLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  m_Recorder.Record(command.Key,
+                    new NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectSerializer(command));
+}
+
 void EncoderLayer::Post(IDXGISwapChainPresentCommand& c) {
   const auto keys = CaptureManager::Get().CreateCommandKeyRange(2);
   m_Recorder.Skip(c.Key);

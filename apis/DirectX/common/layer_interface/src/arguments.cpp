@@ -2903,13 +2903,9 @@ PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS
   if (!arg.Value) {
     return;
   }
-  Value = new NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS();
-  *Value = *arg.Value;
-
-  Value->pDesc = new NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC();
-  auto* pDescMod =
-      const_cast<NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC*>(Value->pDesc);
-  *pDescMod = *arg.Value->pDesc;
+  using Desc = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC;
+  Value = new NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS{
+      arg.Value->version, arg.Value->pDesc ? new Desc(*arg.Value->pDesc) : nullptr};
 
   BatchResultDataKey = arg.BatchResultDataKey;
   BatchResultDataOffset = arg.BatchResultDataOffset;
@@ -2929,6 +2925,34 @@ PointerArgument<NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS
 
 PointerArgument<
     NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS>::~PointerArgument() {
+  if (Copy) {
+    delete Value->pDesc;
+    delete Value;
+  }
+}
+
+PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>::PointerArgument(
+    const PointerArgument& arg) {
+  if (!arg.Value) {
+    return;
+  }
+  using Desc = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_DESC;
+  Value = new NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS{
+      arg.Value->version, arg.Value->pDesc ? new Desc(*arg.Value->pDesc) : nullptr};
+  SourceKey = arg.SourceKey;
+  SourceOffset = arg.SourceOffset;
+  DestKey = arg.DestKey;
+  DestOffset = arg.DestOffset;
+  ScratchKey = arg.ScratchKey;
+  ScratchOffset = arg.ScratchOffset;
+  IndirectOpCountKey = arg.IndirectOpCountKey;
+  IndirectOpCountOffset = arg.IndirectOpCountOffset;
+  IndirectOpsKey = arg.IndirectOpsKey;
+  IndirectOpsOffset = arg.IndirectOpsOffset;
+  Copy = true;
+}
+
+PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>::~PointerArgument() {
   if (Copy) {
     delete Value->pDesc;
     delete Value;

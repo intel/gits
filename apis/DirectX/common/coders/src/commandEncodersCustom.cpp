@@ -498,5 +498,19 @@ void Encode(const NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationComm
   Encode(dest, offset, command.m_Result);
 }
 
+unsigned GetSize(const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  return GetSize(command.Key) + GetSize(command.ThreadId) + GetSize(command.m_pCommandList) +
+         GetSize(command.m_pParams) + GetSize(command.m_Result);
+}
+
+void Encode(const NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command, char* dest) {
+  unsigned offset = 0;
+  Encode(dest, offset, command.Key);
+  Encode(dest, offset, command.ThreadId);
+  Encode(dest, offset, command.m_pCommandList);
+  Encode(dest, offset, command.m_pParams);
+  Encode(dest, offset, command.m_Result);
+}
+
 } // namespace DirectX
 } // namespace gits

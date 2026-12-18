@@ -230,6 +230,12 @@ void RaytracingAssertionsLayer::Pre(
   LOG_ERROR << "RaytracingAssertionsLayer: NvAPI cluster operation not handled";
 }
 
+void RaytracingAssertionsLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  if (!c.Skip) {
+    LOG_ERROR << "RaytracingAssertionsLayer: NvAPI partitioned TLAS build not handled";
+  }
+}
+
 void RaytracingAssertionsLayer::Pre(ID3D12CommandQueueExecuteCommandListsCommand& c) {
   if (c.Skip) {
     return;

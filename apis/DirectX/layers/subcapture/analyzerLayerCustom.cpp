@@ -1528,6 +1528,14 @@ void AnalyzerLayer::Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperat
   m_AnalyzerService.NotifyObject(c.m_pCommandList.Key);
 }
 
+void AnalyzerLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  if (m_AnalyzerService.AfterRange()) {
+    return;
+  }
+  m_AnalyzerService.NotifyObject(c.m_pCommandList.Key);
+  m_AnalyzerService.CommandListCommand(c.m_pCommandList.Key);
+}
+
 void AnalyzerLayer::Post(D3D12CreateDeviceCommand& c) {
   if (m_AnalyzerService.AfterRange()) {
     return;

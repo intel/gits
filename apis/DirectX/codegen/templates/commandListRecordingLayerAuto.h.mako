@@ -37,6 +37,7 @@ public:
   void Pre(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& c) override;
   void Pre(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& c) override;
   void Pre(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& c) override;
+  void Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) override;
 
 private:
   CommandListRecordingService& m_Service;

@@ -51,5 +51,10 @@ void CommandListRecordingLayer::Pre(
   m_Service.OnCommand(c.m_pCommandList.Key, c);
 }
 
+void CommandListRecordingLayer::Pre(
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  m_Service.OnCommand(c.m_pCommandList.Key, c);
+}
+
 } // namespace DirectX
 } // namespace gits

@@ -2071,9 +2071,12 @@ FastOStream& operator<<(
   stream << "NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS{";
 
   stream << arg.Value->version << ", ";
+  if (!arg.Value->pDesc) {
+    return stream << "nullptr}";
+  }
 
-  stream << arg.Value->pDesc->inputs.maxArgCount << ", " << arg.Value->pDesc->inputs.flags << ", "
-         << arg.Value->pDesc->inputs.type << ", " << arg.Value->pDesc->inputs.mode << ", {";
+  stream << "{{" << arg.Value->pDesc->inputs.maxArgCount << ", " << arg.Value->pDesc->inputs.flags
+         << ", " << arg.Value->pDesc->inputs.type << ", " << arg.Value->pDesc->inputs.mode << ", {";
 
   if (arg.Value->pDesc->inputs.type ==
       NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_BLAS_FROM_CLAS) {
@@ -2119,9 +2122,35 @@ FastOStream& operator<<(
          << arg.Value->pDesc->indirectArgArray.StrideInBytes << "}, {";
 
   PrintObjectKey(stream, arg.IndirectArgCountKey);
-  stream << ", " << arg.IndirectArgCountOffset << "}";
+  return stream << ", " << arg.IndirectArgCountOffset << "}}}";
+}
 
-  return stream;
+FastOStream& operator<<(
+    FastOStream& stream,
+    PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg) {
+  if (!arg.Value) {
+    return stream << "nullptr";
+  }
+  stream << "NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS{" << arg.Value->version
+         << ", ";
+  if (!arg.Value->pDesc) {
+    return stream << "nullptr}";
+  }
+  const auto& inputs = arg.Value->pDesc->inputs;
+  stream << "{{" << static_cast<unsigned>(inputs.flags) << ", " << inputs.instanceCount << ", "
+         << inputs.maxInstancePerPartitionCount << ", " << inputs.partitionCount << ", "
+         << inputs.maxInstanceInGlobalPartitionCount << "}";
+  auto printAddress = [&](ObjectKey key, unsigned offset) {
+    stream << ", {";
+    PrintObjectKey(stream, key);
+    stream << ", " << offset << "}";
+  };
+  printAddress(arg.SourceKey, arg.SourceOffset);
+  printAddress(arg.DestKey, arg.DestOffset);
+  printAddress(arg.ScratchKey, arg.ScratchOffset);
+  printAddress(arg.IndirectOpCountKey, arg.IndirectOpCountOffset);
+  printAddress(arg.IndirectOpsKey, arg.IndirectOpsOffset);
+  return stream << "}}";
 }
 
 FastOStream& operator<<(FastOStream& stream, xell_frame_report_t_Argument& arg) {

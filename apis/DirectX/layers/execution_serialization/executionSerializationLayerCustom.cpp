@@ -435,5 +435,12 @@ void ExecutionSerializationLayer::Pre(
   }
 }
 
+void ExecutionSerializationLayer::Pre(
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  if (InRange()) {
+    m_ExecutionService.CommandListCommand(c.m_pCommandList.Key, c);
+  }
+}
+
 } // namespace DirectX
 } // namespace gits

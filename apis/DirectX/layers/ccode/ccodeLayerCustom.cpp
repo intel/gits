@@ -711,6 +711,21 @@ void CCodeLayer::Post(NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation
   nextCommand();
 }
 
+void CCodeLayer::Post(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  using namespace ccode;
+  CppParameterInfo pCommandListInfo("ID3D12GraphicsCommandList4", "pCommandList");
+  CppParameterInfo pParamsInfo("NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS",
+                               "pParams");
+  pParamsInfo.isPtr = true;
+  CommandPrinter p(c, "NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect");
+  preProcess(p, c);
+  p.addArgument(c.m_pCommandList, pCommandListInfo);
+  p.addArgument(c.m_pParams, pParamsInfo);
+  postProcess(p, c);
+  p.print();
+  nextCommand();
+}
+
 void CCodeLayer::preProcess(ccode::CommandPrinter& p, ID3D12FenceSetEventOnCompletionCommand& c) {
   // Skip all the non-null SetEventOnCompletion since the events cannot be recorded
   if (c.m_hEvent.Value != 0) {
@@ -850,6 +865,16 @@ void CCodeLayer::preProcess(ccode::CommandPrinter& p,
   if (!logged) {
     LOG_ERROR << "CCode - GPU virtual addresses in ExecuteIndirectRTASOperations argument buffers "
                  "are not patched in generated code";
+    logged = true;
+  }
+}
+
+void CCodeLayer::preProcess(ccode::CommandPrinter& p,
+                            NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  static bool logged = false;
+  if (!logged && c.m_pParams.Value && c.m_pParams.Value->pDesc) {
+    LOG_ERROR << "CCode - GPU virtual addresses in NvAPI partitioned TLAS indirect operations "
+                 "and instance data are not patched in generated code";
     logged = true;
   }
 }
@@ -1324,6 +1349,14 @@ void CCodeLayer::postProcess(ccode::CommandPrinter& p,
 
 void CCodeLayer::postProcess(ccode::CommandPrinter& p,
                              NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& c) {
+  std::ostringstream ss;
+  ss << "directx::DebugLayerService::Get().FlushRaytracingValidation("
+     << ccode::objKeyToPtrStr(c.m_pCommandList.Key) << ");" << std::endl;
+  p.setPostCommand(ss.str());
+}
+
+void CCodeLayer::postProcess(ccode::CommandPrinter& p,
+                             NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
   std::ostringstream ss;
   ss << "directx::DebugLayerService::Get().FlushRaytracingValidation("
      << ccode::objKeyToPtrStr(c.m_pCommandList.Key) << ");" << std::endl;

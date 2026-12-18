@@ -3422,6 +3422,37 @@ void Encode(
   offset += sizeof(arg.IndirectArgCountOffset);
 }
 
+unsigned GetSize(
+    const PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg) {
+  if (!arg.Value) {
+    return sizeof(void*);
+  }
+  return sizeof(void*) + sizeof(*arg.Value) + (arg.Value->pDesc ? sizeof(*arg.Value->pDesc) : 0) +
+         5 * (sizeof(ObjectKey) + sizeof(unsigned));
+}
+
+void Encode(char* dest,
+            unsigned& offset,
+            const PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg) {
+  if (EncodeNullPtr(dest, offset, arg)) {
+    return;
+  }
+  Encode(dest, offset, *arg.Value);
+  if (arg.Value->pDesc) {
+    Encode(dest, offset, *arg.Value->pDesc);
+  }
+  Encode(dest, offset, arg.SourceKey);
+  Encode(dest, offset, arg.SourceOffset);
+  Encode(dest, offset, arg.DestKey);
+  Encode(dest, offset, arg.DestOffset);
+  Encode(dest, offset, arg.ScratchKey);
+  Encode(dest, offset, arg.ScratchOffset);
+  Encode(dest, offset, arg.IndirectOpCountKey);
+  Encode(dest, offset, arg.IndirectOpCountOffset);
+  Encode(dest, offset, arg.IndirectOpsKey);
+  Encode(dest, offset, arg.IndirectOpsOffset);
+}
+
 unsigned GetSize(const xell_frame_report_t_Argument& arg) {
   if (!arg.Value) {
     return sizeof(void*);

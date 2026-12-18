@@ -74,5 +74,12 @@ void SkipCallsOnResultLayer::Pre(
   }
 }
 
+void SkipCallsOnResultLayer::Pre(
+    NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& command) {
+  if (command.m_Result.Value != NVAPI_OK) {
+    command.Skip = true;
+  }
+}
+
 } // namespace DirectX
 } // namespace gits

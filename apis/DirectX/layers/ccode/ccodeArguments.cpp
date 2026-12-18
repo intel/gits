@@ -2771,6 +2771,13 @@ void argumentToCpp(
     return;
   }
 
+  if (!arg.Value->pDesc) {
+    out.value = info.getIndexedName();
+    out.initialization =
+        info.type + " " + out.value + " = {" + std::to_string(arg.Value->version) + ", nullptr};\n";
+    out.decorator = info.isPtr ? "&" : "";
+    return;
+  }
   const auto& inputs = arg.Value->pDesc->inputs;
   std::ostringstream ss;
   const std::string descVar = info.name + "_desc";
@@ -2864,6 +2871,52 @@ void argumentToCpp(
 
   out.initialization = ss.str();
   out.value = std::move(name);
+  out.decorator = info.isPtr ? "&" : "";
+}
+
+void argumentToCpp(PointerArgument<NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS>& arg,
+                   CppParameterInfo& info,
+                   CppParameterOutput& out) {
+  if (!arg.Value) {
+    out.initialization = "";
+    out.value = "nullptr";
+    out.decorator = "";
+    return;
+  }
+
+  std::ostringstream ss;
+  const auto name = info.getIndexedName();
+  if (!info.isArrayElement) {
+    ss << info.type << " " << name << " = {};" << std::endl;
+  }
+  ss << name << ".version = " << arg.Value->version << ";" << std::endl;
+  if (arg.Value->pDesc) {
+    const auto& inputs = arg.Value->pDesc->inputs;
+    const std::string desc = info.name + "_desc";
+    ss << "NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_DESC " << desc << " = {};"
+       << std::endl;
+    ss << desc << ".inputs.flags = static_cast<NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_FLAGS>("
+       << static_cast<unsigned>(inputs.flags) << ");" << std::endl;
+    ss << desc << ".inputs.instanceCount = " << inputs.instanceCount << ";" << std::endl;
+    ss << desc << ".inputs.maxInstancePerPartitionCount = " << inputs.maxInstancePerPartitionCount
+       << ";" << std::endl;
+    ss << desc << ".inputs.partitionCount = " << inputs.partitionCount << ";" << std::endl;
+    ss << desc
+       << ".inputs.maxInstanceInGlobalPartitionCount = " << inputs.maxInstanceInGlobalPartitionCount
+       << ";" << std::endl;
+    appendGpuVirtualAddress(ss, desc + ".srcAccelerationStructureData", arg.SourceKey,
+                            arg.SourceOffset);
+    appendGpuVirtualAddress(ss, desc + ".destAccelerationStructureData", arg.DestKey,
+                            arg.DestOffset);
+    appendGpuVirtualAddress(ss, desc + ".scratchAccelerationStructureData", arg.ScratchKey,
+                            arg.ScratchOffset);
+    appendGpuVirtualAddress(ss, desc + ".indirectOpCount", arg.IndirectOpCountKey,
+                            arg.IndirectOpCountOffset);
+    appendGpuVirtualAddress(ss, desc + ".indirectOps", arg.IndirectOpsKey, arg.IndirectOpsOffset);
+    ss << name << ".pDesc = &" << desc << ";" << std::endl;
+  }
+  out.initialization = ss.str();
+  out.value = name;
   out.decorator = info.isPtr ? "&" : "";
 }
 

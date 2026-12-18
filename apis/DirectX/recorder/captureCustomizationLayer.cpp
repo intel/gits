@@ -18,6 +18,7 @@
 #include "messageBus.h"
 #include "log.h"
 
+#include <mutex>
 #include <windows.h>
 
 namespace gits {
@@ -1367,7 +1368,7 @@ void CaptureCustomizationLayer::Pre(NvAPI_D3D12_BuildRaytracingOpacityMicromapAr
 
 void CaptureCustomizationLayer::Pre(
     NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperationCommand& c) {
-  if (c.m_pParams.Value->pDesc) {
+  if (c.m_pParams.Value && c.m_pParams.Value->pDesc) {
     {
       GpuAddressService::GpuAddressInfo info = m_Manager.GetGpuAddressService().GetGpuAddressInfo(
           c.m_pParams.Value->pDesc->batchResultData);
@@ -1410,6 +1411,32 @@ void CaptureCustomizationLayer::Pre(
       c.m_pParams.IndirectArgCountOffset = info.Offset;
     }
   }
+}
+
+void CaptureCustomizationLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirectCommand& c) {
+  auto& params = c.m_pParams;
+  if (!params.Value || !params.Value->pDesc) {
+    return;
+  }
+  if (!Configurator::Get().directx.recorder.storeAddressPinning) {
+    static std::once_flag warning;
+    std::call_once(warning, [] {
+      LOG_WARNING << "NvAPI partitioned TLAS replay requires pinned addresses. "
+                     "Record with DirectX.Recorder.StoreAddressPinning enabled.";
+    });
+  }
+  const auto& desc = *params.Value->pDesc;
+  auto resolveGpuAddress = [&](D3D12_GPU_VIRTUAL_ADDRESS address, ObjectKey& key, unsigned& offset,
+                               bool raytracingAS = false) {
+    auto info = m_Manager.GetGpuAddressService().GetGpuAddressInfo(address, raytracingAS);
+    key = info.ResourceKey;
+    offset = info.Offset;
+  };
+  resolveGpuAddress(desc.srcAccelerationStructureData, params.SourceKey, params.SourceOffset, true);
+  resolveGpuAddress(desc.destAccelerationStructureData, params.DestKey, params.DestOffset, true);
+  resolveGpuAddress(desc.scratchAccelerationStructureData, params.ScratchKey, params.ScratchOffset);
+  resolveGpuAddress(desc.indirectOpCount, params.IndirectOpCountKey, params.IndirectOpCountOffset);
+  resolveGpuAddress(desc.indirectOps, params.IndirectOpsKey, params.IndirectOpsOffset);
 }
 
 void CaptureCustomizationLayer::Post(IDStorageFactoryOpenFileCommand& c) {
