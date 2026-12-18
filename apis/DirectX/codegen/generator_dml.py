@@ -23,7 +23,7 @@ def get_pod_field_types(structures):
                 and not field.type.endswith('_DESC') \
                 and not field.type.endswith('_BINDING'):
                 pod_field_types.add(field.type)
-    return pod_field_types
+    return sorted(pod_field_types)
 
 def to_serialize(structure):
     to_serialize = [
