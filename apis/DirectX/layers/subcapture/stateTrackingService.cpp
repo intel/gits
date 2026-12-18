@@ -92,7 +92,9 @@ void StateTrackingService::RestoreState() {
   m_MapStateService.RestoreMapState();
   m_ResidencyService.RestoreResidency();
   m_CommandListService.RestoreCommandLists();
-  m_CommandQueueService.RestoreCommandQueues();
+  if (m_Recorder.CommandListSubcapture()) {
+    m_CommandQueueService.RestoreCommandQueues();
+  }
   m_DirectStorageQueueService.RestoreDirectStorageQueues();
   RestoreReferenceCount();
   m_NvapiGlobalStateService.FinalizeRestore();
@@ -100,6 +102,11 @@ void StateTrackingService::RestoreState() {
   m_Recorder.Record(StateRestoreEndSerializer(StateRestoreEndCommand()));
   if (postRestorePresentSwapChain) {
     postRestorePresentSwapChain->RecordSwapChainPresent();
+  }
+  if (!m_Recorder.CommandListSubcapture()) {
+    // Pending queue waits can depend on signals from the subcaptured frames. A Present on a queue
+    // blocked by such a wait does not return on some implementations.
+    m_CommandQueueService.RestoreCommandQueues();
   }
 }
 
