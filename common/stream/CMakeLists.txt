@@ -126,3 +126,22 @@ add_executable(stream_cross_api_objects_test
 )
 target_link_libraries(stream_cross_api_objects_test PRIVATE stream configuration log)
 set_target_properties(stream_cross_api_objects_test PROPERTIES FOLDER "common")
+
+# Host-only gate for the observers of the commands the ordering recorder writes: they see the
+# commands of the stream in stream order, and the stream is the same with and without them. Run the
+# executable; it prints failures and exits non-zero. It writes streams to the temp directory.
+if(TBB_DEPENDENT_SOURCES)
+  add_executable(stream_ordering_recorder_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/orderingRecorderTest.cpp
+  )
+  target_link_libraries(stream_ordering_recorder_test PRIVATE stream configuration log tbb)
+  if(WIN32)
+    add_custom_command(TARGET stream_ordering_recorder_test POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_RUNTIME_DLLS:stream_ordering_recorder_test>
+        $<TARGET_FILE_DIR:stream_ordering_recorder_test>
+      COMMAND_EXPAND_LISTS
+    )
+  endif()
+  set_target_properties(stream_ordering_recorder_test PROPERTIES FOLDER "common")
+endif()

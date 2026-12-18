@@ -12,15 +12,24 @@
 #include "streamWriter.h"
 #include "tbb/concurrent_queue.h"
 
+#include <array>
 #include <queue>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <atomic>
 #include <thread>
 #include <vector>
 
 namespace gits {
 namespace stream {
+
+// Is given each command written to the stream, in stream order, on the writing thread.
+class WriteObserver {
+public:
+  virtual ~WriteObserver() = default;
+  virtual void Written(const CommandSerializer& serializer) = 0;
+};
 
 class OrderingRecorder {
 public:
@@ -33,6 +42,9 @@ public:
   void Skip(size_t key);
   // Writes all recorded commands and closes the stream. Commands recorded later are dropped.
   void Close();
+  // Any thread may add an observer at any time; it sees the commands written after that and must
+  // live until Close() returns, as it is never removed. At most one observer per recording API.
+  void AddWriteObserver(WriteObserver& observer);
 
 private:
   struct OrderedSerializer {
@@ -66,9 +78,13 @@ private:
   void OrderedRecord(OrderedSerializer serializer);
   void UpdateNextKey();
   void CheckPendingSerializers();
+  void Write(const stream::CommandSerializer& serializer);
   std::map<size_t, KeyRange>::iterator GetSkippedRangeIt(size_t key);
 
   std::unique_ptr<stream::StreamWriter> m_Recorder;
+  std::array<WriteObserver*, 4> m_WriteObservers{};
+  std::atomic<size_t> m_WriteObserversNum{};
+  std::mutex m_WriteObserversMutex;
   std::atomic<bool> m_Closed{};
   size_t m_NextKey{1};
   std::map<size_t, KeyRange> m_SkippedKeyRanges;

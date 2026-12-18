@@ -80,6 +80,14 @@ void OrderingRecorder::Close() {
                                   std::make_shared<EndOfRecordingMessage>());
 }
 
+void OrderingRecorder::AddWriteObserver(WriteObserver& observer) {
+  std::lock_guard<std::mutex> lock(m_WriteObserversMutex);
+  const size_t observersNum = m_WriteObserversNum.load(std::memory_order_relaxed);
+  GITS_ASSERT(observersNum < m_WriteObservers.size(), "Too many stream write observers");
+  m_WriteObservers[observersNum] = &observer;
+  m_WriteObserversNum.store(observersNum + 1, std::memory_order_release);
+}
+
 void OrderingRecorder::ConditionalFlush() {
   size_t processedBytes;
   size_t lastCheckedBytes = m_LastCheckedBytes;
@@ -142,7 +150,7 @@ void OrderingRecorder::SkipImpl(size_t key) {
 void OrderingRecorder::OrderedRecord(OrderedSerializer serializer) {
   m_ProcessedBytes += serializer.Serializer->Size();
   if (serializer.Key == m_NextKey) {
-    m_Recorder->Record(*serializer.Serializer);
+    Write(*serializer.Serializer);
     delete serializer.Serializer;
     UpdateNextKey();
     CheckPendingSerializers();
@@ -177,10 +185,18 @@ void OrderingRecorder::CheckPendingSerializers() {
     if (m_Serializers.top().Key != m_NextKey) {
       break;
     }
-    m_Recorder->Record(*m_Serializers.top().Serializer);
+    Write(*m_Serializers.top().Serializer);
     delete m_Serializers.top().Serializer;
     m_Serializers.pop();
     UpdateNextKey();
+  }
+}
+
+void OrderingRecorder::Write(const stream::CommandSerializer& serializer) {
+  m_Recorder->Record(serializer);
+  const size_t observersNum = m_WriteObserversNum.load(std::memory_order_acquire);
+  for (size_t i = 0; i < observersNum; ++i) {
+    m_WriteObservers[i]->Written(serializer);
   }
 }
 
