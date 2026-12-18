@@ -15,11 +15,13 @@
 #include "pluginService.h"
 #include "captureLayerManager.h"
 #include "dispatchTableAuto.h"
+#include "dispatchTableCache.h"
 #include "dispatchTablesHolder.h"
 #include "mapTrackingService.h"
 #include "recordingSession.h"
 
 #include <atomic>
+#include <deque>
 #include <shared_mutex>
 #include <unordered_set>
 
@@ -78,6 +80,9 @@ public:
   template <typename Handle>
   VkDeviceLevelDispatchTable& GetDeviceDispatchTable(Handle handle) {
     void* dispatchKey = *reinterpret_cast<void**>(handle);
+    if (VkDeviceLevelDispatchTable* table = m_DeviceDispatchTableCache.Find(dispatchKey)) {
+      return *table;
+    }
     std::shared_lock lock(m_DispatchTablesMutex);
     auto it = m_DeviceDispatchTable.find(dispatchKey);
     if (it == m_DeviceDispatchTable.end()) {
@@ -101,7 +106,9 @@ public:
       static VkDeviceLevelDispatchTable emptyDeviceDispatchTable{};
       return emptyDeviceDispatchTable;
     }
-    return it->second;
+    VkDeviceLevelDispatchTable& table = *it->second;
+    m_DeviceDispatchTableCache.Store(dispatchKey, table);
+    return table;
   }
 
   // An instance/device created inside another Vulkan call belongs to the driver (e.g. one behind
@@ -206,7 +213,11 @@ private:
   VkGlobalLevelDispatchTable m_GlobalDispatchTable{};
   std::shared_mutex m_DispatchTablesMutex;
   std::unordered_map<void*, VkInstanceLevelDispatchTable> m_InstanceDispatchTable{};
-  std::unordered_map<void*, VkDeviceLevelDispatchTable> m_DeviceDispatchTable{};
+  std::unordered_map<void*, VkDeviceLevelDispatchTable*> m_DeviceDispatchTable{};
+  // A table is never changed or freed once published: other threads may still call through it
+  // after a new device with the same dispatch key got its own table.
+  std::deque<VkDeviceLevelDispatchTable> m_LoadedDeviceDispatchTables{};
+  DispatchTableCache<VkDeviceLevelDispatchTable> m_DeviceDispatchTableCache;
   std::unordered_set<void*> m_DriverInternalDispatchKeys{};
   std::atomic<uint32_t> m_DriverInternalCount{0};
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;

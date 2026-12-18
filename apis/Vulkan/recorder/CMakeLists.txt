@@ -13,6 +13,7 @@ set(ROOT_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/captureManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/captureLayerManager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/captureLayerManager.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/dispatchTableCache.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../common/utils/vulkanHelpers.h
 )
 source_group("" FILES ${ROOT_SRC})
@@ -100,3 +101,17 @@ target_link_libraries(Vulkan_recorder PRIVATE
 
 
 set_target_properties(Vulkan_recorder PROPERTIES FOLDER Vulkan)
+
+# Host-only test of the per-thread dispatch table cache: no GPU, no driver, no stream. Run the
+# executable; it prints failures and exits non-zero.
+add_executable(Vulkan_dispatch_table_cache_test
+  ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatchTableCacheTest.cpp
+)
+
+target_include_directories(Vulkan_dispatch_table_cache_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(UNIX)
+  target_link_libraries(Vulkan_dispatch_table_cache_test PRIVATE pthread)
+endif()
+
+set_target_properties(Vulkan_dispatch_table_cache_test PROPERTIES FOLDER Vulkan)

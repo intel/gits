@@ -23,6 +23,7 @@
 #include "validationLayerService.h"
 #include "windowService.h"
 
+#include <deque>
 #include <memory>
 #include <shared_mutex>
 #include "swapchainImageSyncService.h"
@@ -123,7 +124,7 @@ public:
       static VkDeviceLevelDispatchTable emptyDeviceDispatchTable{};
       return emptyDeviceDispatchTable;
     }
-    return it->second;
+    return *it->second;
   }
 
   WindowService& GetWindowService() {
@@ -184,7 +185,10 @@ private:
   VkGlobalLevelDispatchTable m_GlobalDispatchTable{};
   std::shared_mutex m_DispatchTablesMutex;
   std::unordered_map<void*, VkInstanceLevelDispatchTable> m_InstanceDispatchTable{};
-  std::unordered_map<void*, VkDeviceLevelDispatchTable> m_DeviceDispatchTable{};
+  std::unordered_map<void*, VkDeviceLevelDispatchTable*> m_DeviceDispatchTable{};
+  // A table is never changed or freed once published: other threads may still call through it
+  // after a new device with the same dispatch key got its own table.
+  std::deque<VkDeviceLevelDispatchTable> m_LoadedDeviceDispatchTables{};
   std::unique_ptr<DispatchTablesHolder> m_DispatchTablesHolder;
 
   WindowService m_WindowService;

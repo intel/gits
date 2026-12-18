@@ -24,7 +24,7 @@ public:
   DispatchTablesHolder(
       VkGlobalLevelDispatchTable& globalDispatchTable,
       std::unordered_map<void*, VkInstanceLevelDispatchTable>& instanceDispatchTables,
-      std::unordered_map<void*, VkDeviceLevelDispatchTable>& deviceDispatchTables,
+      std::unordered_map<void*, VkDeviceLevelDispatchTable*>& deviceDispatchTables,
       std::shared_mutex& mutex)
       : m_GlobalDispatchTable(globalDispatchTable),
         m_InstanceDispatchTables(instanceDispatchTables),
@@ -59,7 +59,7 @@ public:
     if (it == m_DeviceDispatchTables.end()) {
       return nullptr;
     }
-    return &it->second;
+    return it->second;
   }
 
   template <typename Handle>
@@ -88,14 +88,14 @@ public:
     if (it == m_DeviceDispatchTables.end()) {
       return false;
     }
-    table = it->second;
+    table = *it->second;
     return true;
   }
 
 private:
   VkGlobalLevelDispatchTable& m_GlobalDispatchTable;
   std::unordered_map<void*, VkInstanceLevelDispatchTable>& m_InstanceDispatchTables;
-  std::unordered_map<void*, VkDeviceLevelDispatchTable>& m_DeviceDispatchTables;
+  std::unordered_map<void*, VkDeviceLevelDispatchTable*>& m_DeviceDispatchTables;
   std::shared_mutex& m_Mutex;
 };
 

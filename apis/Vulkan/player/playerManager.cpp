@@ -106,8 +106,9 @@ void PlayerManager::LoadDeviceFunctions(void* dispatchKey, VkDevice device) {
   PFN_vkGetDeviceProcAddr getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
       instanceTable.vkGetInstanceProcAddr(instanceTable.instance, "vkGetDeviceProcAddr"));
   void* deviceDispatchKey = *reinterpret_cast<void**>(device);
-  auto& dispatchTable = m_DeviceDispatchTable[deviceDispatchKey];
+  auto& dispatchTable = m_LoadedDeviceDispatchTables.emplace_back();
   LoadDeviceLevelFunctions(getDeviceProcAddr, device, dispatchTable);
+  m_DeviceDispatchTable[deviceDispatchKey] = &dispatchTable;
   if (m_PluginService) {
     m_PluginService->SetVulkanDeviceDispatchTable(&dispatchTable);
     m_PluginService->SetVulkanInstanceDispatchTable(&instanceTable);

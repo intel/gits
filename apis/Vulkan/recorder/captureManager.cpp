@@ -99,8 +99,10 @@ void CaptureManager::LoadInstanceFunctions(PFN_vkGetInstanceProcAddr getProcAddr
 void CaptureManager::LoadDeviceFunctions(PFN_vkGetDeviceProcAddr getProcAddr, VkDevice device) {
   void* dispatchKey = *reinterpret_cast<void**>(device);
   std::unique_lock lock(m_DispatchTablesMutex);
-  auto& dispatchTable = m_DeviceDispatchTable[dispatchKey];
+  auto& dispatchTable = m_LoadedDeviceDispatchTables.emplace_back();
   LoadDeviceLevelFunctions(getProcAddr, device, dispatchTable);
+  m_DeviceDispatchTable[dispatchKey] = &dispatchTable;
+  m_DeviceDispatchTableCache.Invalidate();
   m_PluginService.SetVulkanDeviceDispatchTable(&dispatchTable);
 }
 
@@ -110,8 +112,10 @@ void CaptureManager::LoadDeviceFunctions(void* dispatchKey, VkDevice device) {
   PFN_vkGetDeviceProcAddr getDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
       instanceTable.vkGetInstanceProcAddr(instanceTable.instance, "vkGetDeviceProcAddr"));
   void* deviceDispatchKey = *reinterpret_cast<void**>(device);
-  auto& dispatchTable = m_DeviceDispatchTable[deviceDispatchKey];
+  auto& dispatchTable = m_LoadedDeviceDispatchTables.emplace_back();
   LoadDeviceLevelFunctions(getDeviceProcAddr, device, dispatchTable);
+  m_DeviceDispatchTable[deviceDispatchKey] = &dispatchTable;
+  m_DeviceDispatchTableCache.Invalidate();
   m_PluginService.SetVulkanDeviceDispatchTable(&dispatchTable);
   m_PluginService.SetVulkanInstanceDispatchTable(&instanceTable);
 }
