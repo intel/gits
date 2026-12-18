@@ -26,21 +26,6 @@ void MergeLocalRootSignature(std::optional<LocalRootSignature>& merged,
   merged = !merged || *merged == signature ? signature : UNKNOWN_LOCAL_ROOT_SIGNATURE;
 }
 
-void VisitStateObject(const StateObjectTracker::StateObject& stateObject,
-                      const std::function<void(const StateObjectTracker::StateObject&)>& visitor,
-                      std::unordered_set<const StateObjectTracker::StateObject*>& visited) {
-  if (!visited.insert(&stateObject).second) {
-    return;
-  }
-  visitor(stateObject);
-  if (stateObject.GrownFrom) {
-    VisitStateObject(*stateObject.GrownFrom, visitor, visited);
-  }
-  for (const auto& collection : stateObject.Collections) {
-    VisitStateObject(*collection, visitor, visited);
-  }
-}
-
 } // namespace
 
 LocalRootSignature StateObjectTracker::StateObject::GetLocalRootSignature(
@@ -52,7 +37,44 @@ LocalRootSignature StateObjectTracker::StateObject::GetLocalRootSignature(
 void StateObjectTracker::StateObject::Visit(
     const std::function<void(const StateObject&)>& visitor) const {
   std::unordered_set<const StateObject*> visited;
-  VisitStateObject(*this, visitor, visited);
+  Visit(
+      [&](const StateObject& stateObject) {
+        if (!visited.insert(&stateObject).second) {
+          return false;
+        }
+        visitor(stateObject);
+        return true;
+      },
+      [](const StateObject&) {});
+}
+
+void StateObjectTracker::StateObject::Visit(
+    const std::function<bool(const StateObject&)>& enter,
+    const std::function<void(const StateObject&)>& leave) const {
+  struct Step {
+    const StateObject* Object{};
+    bool Leaving{};
+  };
+  std::vector<Step> steps{{this, false}};
+  while (!steps.empty()) {
+    const Step step = steps.back();
+    steps.pop_back();
+    if (step.Leaving) {
+      leave(*step.Object);
+      continue;
+    }
+    if (!enter(*step.Object)) {
+      continue;
+    }
+    steps.push_back({step.Object, true});
+    // Pushed in reverse so they are visited in their original order
+    for (auto it = step.Object->Collections.rbegin(); it != step.Object->Collections.rend(); ++it) {
+      steps.push_back({it->get(), false});
+    }
+    if (step.Object->GrownFrom) {
+      steps.push_back({step.Object->GrownFrom.get(), false});
+    }
+  }
 }
 
 bool StateObjectTracker::StateObject::GetLibraries(

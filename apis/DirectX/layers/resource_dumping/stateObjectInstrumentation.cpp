@@ -103,6 +103,10 @@ std::string DescribeLibrary(const D3D12_DXIL_LIBRARY_DESC& library, ObjectKey st
   return text;
 }
 
+std::string CacheKey(ObjectKey key, const std::string& passConfig) {
+  return std::to_string(key) + "_" + passConfig;
+}
+
 } // namespace
 
 const StateObjectInstrumentation::StateObject& StateObjectInstrumentation::GetStateObject(
@@ -110,19 +114,33 @@ const StateObjectInstrumentation::StateObject& StateObjectInstrumentation::GetSt
     const StateObjectTracker::StateObject& stateObject,
     const std::string& passConfig,
     const RootSignatures& rootSignatures) {
-  const std::string cacheKey = std::to_string(stateObject.Key) + "_" + passConfig;
+  const std::string cacheKey = CacheKey(stateObject.Key, passConfig);
   auto it = m_StateObjects.find(cacheKey);
   if (it != m_StateObjects.end()) {
     return it->second;
   }
-  // References stay valid when the state objects it depends on are added
-  StateObject& result = m_StateObjects[cacheKey];
-  result.Key = stateObject.Key;
-  Create(device, stateObject, passConfig, rootSignatures, result);
-  if (!result.Error.empty()) {
-    result.Object.Reset();
-  }
-  return result;
+  stateObject.Visit(
+      [&](const StateObjectTracker::StateObject& node) {
+        auto [entry, inserted] = m_StateObjects.try_emplace(CacheKey(node.Key, passConfig));
+        if (!inserted) {
+          return false;
+        }
+        entry->second.Key = node.Key;
+        if (!node.Desc || !node.Desc->Value || node.HasUnknownDependencies) {
+          entry->second.Error = "state object O" + std::to_string(node.Key) +
+                                " or a state object it depends on is not known";
+          return false;
+        }
+        return true;
+      },
+      [&](const StateObjectTracker::StateObject& node) {
+        StateObject& result = m_StateObjects.at(CacheKey(node.Key, passConfig));
+        Create(device, node, passConfig, rootSignatures, result);
+        if (!result.Error.empty()) {
+          result.Object.Reset();
+        }
+      });
+  return m_StateObjects.at(cacheKey);
 }
 
 void StateObjectInstrumentation::DestroyStateObject(ObjectKey key) {
@@ -135,15 +153,13 @@ void StateObjectInstrumentation::Create(ID3D12Device* device,
                                         const RootSignatures& rootSignatures,
                                         StateObject& result) {
   const std::string name = "state object O" + std::to_string(stateObject.Key);
-  const D3D12_STATE_OBJECT_DESC* desc = stateObject.Desc ? stateObject.Desc->Value : nullptr;
-  if (!desc || stateObject.HasUnknownDependencies) {
-    result.Error = name + " or a state object it depends on is not known";
-    return;
-  }
+  const D3D12_STATE_OBJECT_DESC* desc = stateObject.Desc->Value;
 
   auto addDependency = [&result](const StateObject& dependency) {
     if (!dependency.Object) {
-      result.Error = dependency.Error;
+      result.Error = dependency.Error.empty()
+                         ? "cyclic dependency on state object O" + std::to_string(dependency.Key)
+                         : dependency.Error;
       return false;
     }
     result.Notes.insert(result.Notes.end(), dependency.Notes.begin(), dependency.Notes.end());
@@ -154,7 +170,7 @@ void StateObjectInstrumentation::Create(ID3D12Device* device,
   ID3D12StateObject* grownFrom{};
   if (stateObject.GrownFrom) {
     const StateObject& dependency =
-        GetStateObject(device, *stateObject.GrownFrom, passConfig, rootSignatures);
+        m_StateObjects.at(CacheKey(stateObject.GrownFrom->Key, passConfig));
     if (!addDependency(dependency)) {
       return;
     }
@@ -218,8 +234,8 @@ void StateObjectInstrumentation::Create(ID3D12Device* device,
         result.Error = "a collection of " + name + " is not known";
         return;
       }
-      const StateObject& dependency = GetStateObject(
-          device, *stateObject.Collections[collectionIndex++], passConfig, rootSignatures);
+      const auto& tracked = stateObject.Collections[collectionIndex++];
+      const StateObject& dependency = m_StateObjects.at(CacheKey(tracked->Key, passConfig));
       if (!addDependency(dependency)) {
         return;
       }

@@ -63,9 +63,13 @@ public:
     bool HasUnknownExports{};
 
     LocalRootSignature GetLocalRootSignature(const std::wstring& exportName) const;
-    // Visits the state object, the state object it was grown from and its collections,
-    // recursively
+    // Visits each state object once, before its growth parent and collections.
     void Visit(const std::function<void(const StateObject&)>& visitor) const;
+    // Walks the state object, the state object it was grown from and its collections without
+    // recursion. enter decides whether to visit the dependencies of a state object, leave is
+    // called for an entered state object after its dependencies.
+    void Visit(const std::function<bool(const StateObject&)>& enter,
+               const std::function<void(const StateObject&)>& leave) const;
     // Returns false if some of the DXIL libraries the state object consists of are not known
     bool GetLibraries(std::vector<D3D12_SHADER_BYTECODE>& libraries) const;
   };
