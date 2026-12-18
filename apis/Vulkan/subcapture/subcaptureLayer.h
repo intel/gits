@@ -25,9 +25,15 @@
 #include "raytracingOptimizationService.h"
 #include "commandCodersAuto.h"
 #include "subcaptureSession.h"
+#include "subcaptureFatal.h"
+#include "vulkanHelpers.h"
 
+#include <algorithm>
+#include <functional>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace gits {
@@ -437,6 +443,12 @@ private:
   // (still recording) command buffer executes.  No-op for zero keys or a
   // command buffer that is not currently recording.
   void RecordCmdEventState(uint64_t cbKey, uint64_t eventKey, bool signaled);
+
+  // Keeps the map command of a descriptor heap mapping, every other map or unmap clears it.
+  template <typename TCommand>
+  void TrackDescriptorHeapMap([[maybe_unused]] uint64_t memoryKey,
+                              [[maybe_unused]] const void* pNext,
+                              [[maybe_unused]] const TCommand& command) {}
 
   // Encode the creation command into state->CreationCommandBuffer and transfer
   // ownership of state into the persistent tracking table.

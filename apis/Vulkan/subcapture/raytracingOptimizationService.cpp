@@ -318,6 +318,11 @@ void RaytracingOptimizationService::OnQueueSubmit(uint64_t cbKey) {
   m_MicromapGraph.Flush(cbKey);
 }
 
+void RaytracingOptimizationService::DiscardCommandBuffer(uint64_t cbKey) {
+  m_AsGraph.Discard(cbKey);
+  m_MicromapGraph.Discard(cbKey);
+}
+
 void RaytracingOptimizationService::MergeSecondary(uint64_t primaryKey, uint64_t secondaryKey) {
   m_AsGraph.MergeSecondary(primaryKey, secondaryKey);
   m_MicromapGraph.MergeSecondary(primaryKey, secondaryKey);

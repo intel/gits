@@ -11,6 +11,7 @@
 #include "handleMapService.h"
 #include "enumToStrAuto.h"
 #include "log.h"
+#include "subcaptureFatal.h"
 
 #include <algorithm>
 #include <cstring>

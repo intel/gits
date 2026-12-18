@@ -381,6 +381,7 @@ struct DescriptorSetState : ObjectState {
 // ---- Sampler -----------------------------------------------------------
 
 struct SamplerState : ObjectState {};
+
 struct SamplerYcbcrConversionState : ObjectState {};
 
 // ---- Command pool / buffers --------------------------------------------

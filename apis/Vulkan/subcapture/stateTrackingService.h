@@ -16,6 +16,8 @@
 #include "deviceAddressTrackingService.h"
 #include "micromapRestoreService.h"
 
+#include <deque>
+#include <optional>
 #include <functional>
 #include <map>
 #include <memory>
@@ -399,7 +401,13 @@ public:
   // Read back the build inputs staged on cbKey now that its build has executed: reads
   // each referenced sub-range, hashes/stores the bytes and moves the finalized inputs
   // onto the destination AccelerationStructureState (last submit before the cut wins).
-  void ApplyAsInputReadbacksAfterSubmit(uint64_t cbKey, uint64_t submitQueueKey);
+  // A queue can wait for a signal that comes later in the stream, so with recorded queue progress
+  // the readback waits until the queue timeline shows the submit complete.
+  void ApplyAsInputReadbacksAfterSubmit(uint64_t cbKey,
+                                        uint64_t submitQueueKey,
+                                        uint64_t submitKey);
+  // Invalidates a submitted ONE_TIME_SUBMIT command buffer, once its submit has run.
+  void InvalidateOneTimeSubmitCommandBuffer(uint64_t key);
 
   // Fold a secondary command buffer's staged AS build-input readbacks into the primary
   // so they run when the primary is submitted.
@@ -781,6 +789,12 @@ private:
   AsBuildInputStats m_AsBuildInputStats;
   // See SetSubmittedCommandBufferCallback.
   std::function<void(uint64_t, uint64_t)> m_OnCommandBufferSubmitted;
+
+  enum class SubmitReadback {
+    WaitForQueue,
+    Completed
+  };
+  void ReadBackSubmittedCommandBuffer(uint64_t cbKey, uint64_t submitQueueKey, SubmitReadback mode);
 };
 
 } // namespace vulkan

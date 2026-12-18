@@ -101,6 +101,8 @@ public:
 
   // Flush the command buffer's staged ops through both chain graphs in record order.
   void OnQueueSubmit(uint64_t cbKey);
+  // Drop the command buffer's staged ops from both chain graphs, for a submit that did not run.
+  void DiscardCommandBuffer(uint64_t cbKey);
 
   // Fold a secondary command buffer's staged ops into the primary at
   // vkCmdExecuteCommands, so they flush when the primary is submitted.
@@ -163,6 +165,9 @@ private:
 
     void Record(uint64_t cbKey, std::unique_ptr<ChainNode> node);
     void Flush(uint64_t cbKey);
+    void Discard(uint64_t cbKey) {
+      m_NodesByCb.erase(cbKey);
+    }
     void MergeSecondary(uint64_t primaryKey, uint64_t secondaryKey);
     // Marks the final producer of every used key, plus its reduced chain, for restoration.
     void Optimize(const std::unordered_set<uint64_t>& usedKeys);

@@ -82,7 +82,6 @@ void RecordingLayer::Post(vkQueuePresentKHRCommand& command) {
 
   // InRange() already reflects the post-FrameEnd (next-frame) state.
   bool isNowInRange = m_Range.InRange();
-
   if (m_WasInRange && !isNowInRange) {
     m_Recorder.FinishRecording();
   }

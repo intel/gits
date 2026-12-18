@@ -511,10 +511,12 @@ void SubcaptureLayer::Post(vkMapMemoryCommand& command) {
   }
   m_MappedMemory.OnMapMemory(command.m_memory.Key, command.m_offset.Value, command.m_size.Value,
                              command.m_flags.Value);
+  TrackDescriptorHeapMap(command.m_memory.Key, nullptr, command);
 }
 
 void SubcaptureLayer::Post(vkUnmapMemoryCommand& command) {
   m_MappedMemory.OnUnmapMemory(command.m_memory.Key);
+  TrackDescriptorHeapMap(command.m_memory.Key, nullptr, command);
 }
 
 void SubcaptureLayer::Post(vkMapMemory2Command& command) {
@@ -528,6 +530,7 @@ void SubcaptureLayer::Post(vkMapMemory2Command& command) {
   }
   const uint64_t memoryKey = command.m_pMemoryMapInfo.HandleKeys[0];
   m_MappedMemory.OnMapMemory(memoryKey, info.offset, info.size, info.flags);
+  TrackDescriptorHeapMap(memoryKey, info.pNext, command);
 }
 
 void SubcaptureLayer::Post(vkMapMemory2KHRCommand& command) {
@@ -540,6 +543,7 @@ void SubcaptureLayer::Post(vkMapMemory2KHRCommand& command) {
   }
   const uint64_t memoryKey = command.m_pMemoryMapInfo.HandleKeys[0];
   m_MappedMemory.OnMapMemory(memoryKey, info.offset, info.size, info.flags);
+  TrackDescriptorHeapMap(memoryKey, info.pNext, command);
 }
 
 void SubcaptureLayer::Post(vkUnmapMemory2Command& command) {
@@ -548,6 +552,7 @@ void SubcaptureLayer::Post(vkUnmapMemory2Command& command) {
   }
   const uint64_t memoryKey = command.m_pMemoryUnmapInfo.HandleKeys[0];
   m_MappedMemory.OnUnmapMemory(memoryKey);
+  TrackDescriptorHeapMap(memoryKey, nullptr, command);
 }
 
 void SubcaptureLayer::Post(vkUnmapMemory2KHRCommand& command) {
@@ -556,6 +561,7 @@ void SubcaptureLayer::Post(vkUnmapMemory2KHRCommand& command) {
   }
   const uint64_t memoryKey = command.m_pMemoryUnmapInfo.HandleKeys[0];
   m_MappedMemory.OnUnmapMemory(memoryKey);
+  TrackDescriptorHeapMap(memoryKey, nullptr, command);
 }
 
 // When the player replays a MappedDataMetaCommand it has already written the
@@ -636,36 +642,45 @@ void SubcaptureLayer::Post(vkQueueSubmitCommand& command) {
   if (command.m_Return.Value != VK_SUCCESS) {
     return;
   }
+  bool heldBack = false;
   m_SyncState.OnQueueSubmit(command.m_pSubmits.Value, command.m_pSubmits.Size,
-                            command.m_pSubmits.HandleKeys, command.m_fence.Key,
-                            command.m_queue.Key);
+                            command.m_pSubmits.HandleKeys, command.m_fence.Key, command.m_queue.Key,
+                            command.m_Key, heldBack);
   // Commit each submitted CB's buffered image-layout transitions to
   // ImageState::CurrentLayout in submission order (layouts take effect at
   // submit time, not record time).
-  m_ImageLayout.OnQueueSubmit(command.m_pSubmits.Value, command.m_pSubmits.Size,
-                              command.m_pSubmits.HandleKeys);
+  if (!heldBack) {
+    m_ImageLayout.OnQueueSubmit(command.m_pSubmits.Value, command.m_pSubmits.Size,
+                                command.m_pSubmits.HandleKeys);
+  }
 }
 
 void SubcaptureLayer::Post(vkQueueSubmit2Command& command) {
   if (command.m_Return.Value != VK_SUCCESS) {
     return;
   }
+  bool heldBack = false;
   m_SyncState.OnQueueSubmit2(command.m_pSubmits.Value, command.m_pSubmits.Size,
                              command.m_pSubmits.HandleKeys, command.m_fence.Key,
-                             command.m_queue.Key);
-  m_ImageLayout.OnQueueSubmit2(command.m_pSubmits.Value, command.m_pSubmits.Size,
-                               command.m_pSubmits.HandleKeys);
+                             command.m_queue.Key, command.m_Key, heldBack);
+  if (!heldBack) {
+    m_ImageLayout.OnQueueSubmit2(command.m_pSubmits.Value, command.m_pSubmits.Size,
+                                 command.m_pSubmits.HandleKeys);
+  }
 }
 
 void SubcaptureLayer::Post(vkQueueSubmit2KHRCommand& command) {
   if (command.m_Return.Value != VK_SUCCESS) {
     return;
   }
+  bool heldBack = false;
   m_SyncState.OnQueueSubmit2(command.m_pSubmits.Value, command.m_pSubmits.Size,
                              command.m_pSubmits.HandleKeys, command.m_fence.Key,
-                             command.m_queue.Key);
-  m_ImageLayout.OnQueueSubmit2(command.m_pSubmits.Value, command.m_pSubmits.Size,
-                               command.m_pSubmits.HandleKeys);
+                             command.m_queue.Key, command.m_Key, heldBack);
+  if (!heldBack) {
+    m_ImageLayout.OnQueueSubmit2(command.m_pSubmits.Value, command.m_pSubmits.Size,
+                                 command.m_pSubmits.HandleKeys);
+  }
 }
 
 namespace {

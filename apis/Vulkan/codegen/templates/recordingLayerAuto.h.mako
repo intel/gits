@@ -78,6 +78,22 @@ private:
     state->RecordedCommands.push_back(std::move(buf));
   }
 
+  void AddCmdBufferDependencies(uint64_t commandBufferKey, const std::vector<uint64_t>& keys) {
+    if (!m_StateTracking) {
+      return;
+    }
+    auto* state = m_StateTracking->GetState<CommandBufferState>(commandBufferKey);
+    if (!state || !state->IsRecording) {
+      return;
+    }
+    // No dedupe, a search per key is quadratic on long command buffers.
+    for (uint64_t key : keys) {
+      if (key) {
+        state->DependencyKeys.push_back(key);
+      }
+    }
+  }
+
   SubcaptureRecorder& m_Recorder;
   SubcaptureRange& m_Range;
   StateTrackingService* m_StateTracking;
@@ -86,6 +102,8 @@ private:
   // layer order and has already advanced m_CurrentFrame via FrameEnd() by the
   // time RecordingLayer::Post(vkQueuePresentKHR) runs.
   bool m_WasInRange{false};
+  // Restore drains the submits up to this key, they are not in the subcapture.
+  uint64_t m_LastPreRangeSubmitKey{};
 };
 
 } // namespace vulkan

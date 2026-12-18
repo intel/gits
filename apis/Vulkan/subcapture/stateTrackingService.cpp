@@ -19,6 +19,7 @@
 #include "commandsCustom.h"
 #include "configurator.h"
 #include "gpuReadbackHelper.h" // for AspectMaskForFormat
+#include "handleMapService.h"
 #include "log.h"
 #include "subcaptureSession.h"
 #include "tools.h"
@@ -40,6 +41,10 @@ namespace gits {
 namespace vulkan {
 
 namespace {
+
+bool IsQueueCreation(CommandId id) {
+  return id == CommandId::ID_VKGETDEVICEQUEUE || id == CommandId::ID_VKGETDEVICEQUEUE2;
+}
 
 // Mirrors VulkanLegacy/recorder/vulkanStateRestore.cpp RestoreVkDevices: emit
 // vkGetPhysicalDeviceQueueFamilyProperties before vkCreateDevice so validation and
@@ -564,9 +569,7 @@ void StateTrackingService::RestoreState(bool writeMarkers) {
         if (state->Destroyed) {
           continue;
         }
-        if ((state->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE ||
-             state->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE2) &&
-            state->ParentKey == deviceKey) {
+        if (IsQueueCreation(state->CreationCommandId) && state->ParentKey == deviceKey) {
           queueKey = state->Key;
           break;
         }
@@ -947,8 +950,7 @@ static bool FindQueueAndPool(const std::map<uint64_t, std::unique_ptr<ObjectStat
     if (sp->Destroyed || sp->ParentKey != deviceKey) {
       continue;
     }
-    if (sp->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE ||
-        sp->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE2) {
+    if (IsQueueCreation(sp->CreationCommandId)) {
       auto* qs = static_cast<QueueState*>(sp.get());
       if (qs->QueueFamilyIndex != UINT32_MAX) {
         familyToQueue.emplace(qs->QueueFamilyIndex, k);
@@ -1001,9 +1003,7 @@ static bool FindQueueAndPoolForFamily(
     if (sp->Destroyed || sp->ParentKey != deviceKey) {
       continue;
     }
-    if ((sp->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE ||
-         sp->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE2) &&
-        outQueueKey == 0) {
+    if (IsQueueCreation(sp->CreationCommandId) && outQueueKey == 0) {
       auto* qs = static_cast<QueueState*>(sp.get());
       if (qs->QueueFamilyIndex == familyIndex) {
         outQueueKey = k;
@@ -1069,8 +1069,7 @@ static bool FindGraphicsQueueAndPool(const std::map<uint64_t, std::unique_ptr<Ob
     if (sp->Destroyed || sp->ParentKey != deviceKey) {
       continue;
     }
-    if (sp->CreationCommandId != CommandId::ID_VKGETDEVICEQUEUE &&
-        sp->CreationCommandId != CommandId::ID_VKGETDEVICEQUEUE2) {
+    if (!IsQueueCreation(sp->CreationCommandId)) {
       continue;
     }
     if (!restored.count(k)) {
@@ -1129,8 +1128,7 @@ static std::map<uint32_t, std::pair<uint64_t, uint64_t>> FindAllRestoredQueueAnd
     if (sp->Destroyed || sp->ParentKey != deviceKey || !restored.count(k)) {
       continue;
     }
-    if (sp->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE ||
-        sp->CreationCommandId == CommandId::ID_VKGETDEVICEQUEUE2) {
+    if (IsQueueCreation(sp->CreationCommandId)) {
       auto* qs = static_cast<QueueState*>(sp.get());
       familyToQueue.emplace(qs->QueueFamilyIndex, k);
     }
@@ -1167,8 +1165,7 @@ static uint64_t FindSparseBindingQueue(
     if (sp->Destroyed || sp->ParentKey != deviceKey || !restored.count(k)) {
       continue;
     }
-    if (sp->CreationCommandId != CommandId::ID_VKGETDEVICEQUEUE &&
-        sp->CreationCommandId != CommandId::ID_VKGETDEVICEQUEUE2) {
+    if (!IsQueueCreation(sp->CreationCommandId)) {
       continue;
     }
     auto* qs = static_cast<QueueState*>(sp.get());
@@ -1244,7 +1241,14 @@ std::vector<CapturedBuildInputBuffer> StateTrackingService::RetainedBuildInputsF
 }
 
 void StateTrackingService::ApplyAsInputReadbacksAfterSubmit(uint64_t cbKey,
-                                                            uint64_t submitQueueKey) {
+                                                            uint64_t submitQueueKey,
+                                                            uint64_t submitKey) {
+  ReadBackSubmittedCommandBuffer(cbKey, submitQueueKey, SubmitReadback::WaitForQueue);
+}
+
+void StateTrackingService::ReadBackSubmittedCommandBuffer(uint64_t cbKey,
+                                                          uint64_t submitQueueKey,
+                                                          SubmitReadback mode) {
   GITS_ASSERT(m_GpuReadbackHelper);
 
   // Fire the analysis-pass hook first (queue-execution-synced TLAS readback).
@@ -1261,8 +1265,9 @@ void StateTrackingService::ApplyAsInputReadbacksAfterSubmit(uint64_t cbKey,
 
   // The copies were recorded into this CB and have now been submitted on submitQueueKey.
   // Drain the queue so they are complete before we map staging.
-  m_GpuReadbackHelper->WaitQueueIdle(deviceKey, submitQueueKey);
-
+  if (mode == SubmitReadback::WaitForQueue) {
+    m_GpuReadbackHelper->WaitQueueIdle(deviceKey, submitQueueKey);
+  }
   // On a resubmit we re-read fresh content, so a retained command's accumulated inputs
   // are cleared the first time we see it here - last submit wins.
   std::unordered_set<uint64_t> clearedRetainedThisCall;
@@ -1361,6 +1366,30 @@ void StateTrackingService::ApplyAsInputReadbacksAfterSubmit(uint64_t cbKey,
   // resubmit. FreeCommandBufferStagedReadbacks does it when the staged list is cleared.
 }
 
+void StateTrackingService::InvalidateOneTimeSubmitCommandBuffer(uint64_t key) {
+  auto* objState = GetState(key);
+  if (!objState || objState->CreationCommandId != CommandId::ID_VKALLOCATECOMMANDBUFFERS) {
+    return;
+  }
+  auto* cbState = static_cast<CommandBufferState*>(objState);
+  if (!(cbState->BeginFlags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
+    return;
+  }
+  FreeCommandBufferStagedReadbacks(*cbState);
+  cbState->IsRecording = false;
+  cbState->IsExecutable = false;
+  cbState->BeginFlags = 0;
+  cbState->DependencyKeys.clear();
+  cbState->BeginCommandBuffer.clear();
+  cbState->EndCommandBuffer.clear();
+  cbState->RecordedCommands.clear();
+  cbState->RecordedCommandIds.clear();
+  cbState->EventStatesAfterSubmit.clear();
+  cbState->ResetQueriesAfterSubmit.clear();
+  cbState->UsedQueriesAfterSubmit.clear();
+  cbState->AsInputReadbacksAfterSubmit.clear();
+}
+
 void StateTrackingService::FreeCommandBufferStagedReadbacks(CommandBufferState& cb) {
   if (!m_GpuReadbackHelper) {
     return;
@@ -1377,7 +1406,7 @@ void StateTrackingService::MergeSecondaryAsInputReadbacks(uint64_t primaryKey,
                                                           uint64_t secondaryKey) {
   auto* prim = GetState<CommandBufferState>(primaryKey);
   auto* sec = GetState<CommandBufferState>(secondaryKey);
-  if (!prim || !sec || sec->AsInputReadbacksAfterSubmit.empty()) {
+  if (!prim || !sec) {
     return;
   }
   for (const auto& pending : sec->AsInputReadbacksAfterSubmit) {
@@ -2467,8 +2496,9 @@ bool StateTrackingService::EmitCreationCommand(ObjectState* state) {
     // and CLEAR it when not signaled (else a fence whose recorded create-info
     // carried the signaled bit but was reset before the cut would be wrongly
     // restored signaled).  Mirrors legacy vulkanStateRestore.cpp:2164-2169.
+    const bool fenceSignaled = static_cast<FenceState*>(state)->IsSignaled;
     if (cmd.m_pCreateInfo.Value) {
-      if (static_cast<FenceState*>(state)->IsSignaled) {
+      if (fenceSignaled) {
         cmd.m_pCreateInfo.Value->flags |= VK_FENCE_CREATE_SIGNALED_BIT;
       } else {
         cmd.m_pCreateInfo.Value->flags &= ~VK_FENCE_CREATE_SIGNALED_BIT;
@@ -2489,12 +2519,13 @@ bool StateTrackingService::EmitCreationCommand(ObjectState* state) {
     // any recording-range vkWaitSemaphores(value=N) where N was produced by
     // a pre-subcapture signal would block forever.
     auto* sem = static_cast<SemaphoreState*>(state);
-    if (!sem->IsBinary && sem->LastSignaledValue > 0) {
+    const uint64_t timelineValue = sem->LastSignaledValue;
+    if (!sem->IsBinary && timelineValue > 0) {
       static VkSemaphore kDummySemaphoreSlot = VK_NULL_HANDLE;
       VkSemaphoreSignalInfo signalInfo{};
       signalInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
       signalInfo.semaphore = kDummySemaphoreSlot; // remapped by player from HandleKeys[0]
-      signalInfo.value = sem->LastSignaledValue;
+      signalInfo.value = timelineValue;
 
       const auto* devState = GetState<DeviceState>(sem->ParentKey);
       if (devState && devState->HasTimelineSemaphoreKHR) {
@@ -3544,7 +3575,9 @@ void StateTrackingService::RestoreMappedMemory(ObjectState* state) {
       (mem->MappingSize == VK_WHOLE_SIZE ||
        mem->MappingOffset + mem->MappingSize >= mem->ShadowDirtyEnd);
 
-  const bool useBroaderMapping = hasDirtyData && !currentMappingCoversData;
+  const bool descriptorHeapMap = false;
+  // A descriptor heap mapping is re-created with its own command after the data is written.
+  const bool useBroaderMapping = hasDirtyData && (!currentMappingCoversData || descriptorHeapMap);
 
   const VkDeviceSize mapOffset = useBroaderMapping ? 0 : mem->MappingOffset;
   const VkDeviceSize mapSize = useBroaderMapping ? VK_WHOLE_SIZE : mem->MappingSize;
@@ -5507,6 +5540,7 @@ void StateTrackingService::RestoreAccelerationStructureContents() {
                     << ") is restored with no contents - no pre-range build writes it";
           continue;
         }
+
         // Aborts the run if it cannot be rebuilt.
         RestoreAccelerationStructureByRebuild(asKey, deviceKey, physDevKey, queueKey, poolKey);
         continue;

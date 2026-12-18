@@ -31,11 +31,15 @@ public:
   // Called after a successful vkQueueSubmit.
   // handleKeys: m_pSubmits.HandleKeys from the decoded command.
   // Layout per VkSubmitInfo: [waitSemaphore keys...][commandBuffer keys...][signalSemaphore keys...]
+  // A submit held back at the range start changes no state: restore writes the state before it
+  // and replays it.
   void OnQueueSubmit(const VkSubmitInfo* pSubmits,
                      uint32_t submitCount,
                      const std::vector<uint64_t>& handleKeys,
                      uint64_t fenceKey,
-                     uint64_t submitQueueKey);
+                     uint64_t submitQueueKey,
+                     uint64_t submitKey,
+                     bool heldBack);
 
   // Called after a successful vkQueueSubmit2 / vkQueueSubmit2KHR.
   // handleKeys: m_pSubmits.HandleKeys from the decoded command.
@@ -44,7 +48,9 @@ public:
                       uint32_t submitCount,
                       const std::vector<uint64_t>& handleKeys,
                       uint64_t fenceKey,
-                      uint64_t submitQueueKey);
+                      uint64_t submitQueueKey,
+                      uint64_t submitKey,
+                      bool heldBack);
 
   // Called after vkQueuePresentKHR (regardless of return value) to unsignal
   // the binary semaphores consumed by the present operation.

@@ -414,6 +414,9 @@ void Decode(char* src, uint32_t& offset, PointerArgument<VkImageCreateInfo>& arg
                   "VkImageCreateInfo has descriptor buffer capture/replay enabled without opaque "
                   "data node");
       opaqueCreateInfo->opaqueCaptureDescriptorData = src + offset;
+      // Kept for encoding the decoded argument again, as subcapture does.
+      arg.OpaqueCaptureDescriptorData.assign(src + offset,
+                                             src + offset + arg.OpaqueCaptureDescriptorDataSize);
       offset += arg.OpaqueCaptureDescriptorDataSize;
     }
   }
@@ -601,6 +604,9 @@ void Decode(char* src, uint32_t& offset, PointerArgument<VkBufferCreateInfo>& ar
                   "VkBufferCreateInfo has descriptor buffer capture/replay enabled without opaque "
                   "data node");
       opaqueCreateInfo->opaqueCaptureDescriptorData = src + offset;
+      // Kept for encoding the decoded argument again, as subcapture does.
+      arg.OpaqueCaptureDescriptorData.assign(src + offset,
+                                             src + offset + arg.OpaqueCaptureDescriptorDataSize);
       offset += arg.OpaqueCaptureDescriptorDataSize;
     }
   }
@@ -773,6 +779,9 @@ void Decode(char* src, uint32_t& offset, PointerArgument<VkImageViewCreateInfo>&
                   "VkImageViewCreateInfo has descriptor buffer capture/replay enabled without "
                   "opaque data node");
       opaqueCreateInfo->opaqueCaptureDescriptorData = src + offset;
+      // Kept for encoding the decoded argument again, as subcapture does.
+      arg.OpaqueCaptureDescriptorData.assign(src + offset,
+                                             src + offset + arg.OpaqueCaptureDescriptorDataSize);
       offset += arg.OpaqueCaptureDescriptorDataSize;
     }
   }
@@ -945,6 +954,9 @@ void Decode(char* src, uint32_t& offset, PointerArgument<VkSamplerCreateInfo>& a
                   "VkSamplerCreateInfo has descriptor buffer capture/replay enabled without opaque "
                   "data node");
       opaqueCreateInfo->opaqueCaptureDescriptorData = src + offset;
+      // Kept for encoding the decoded argument again, as subcapture does.
+      arg.OpaqueCaptureDescriptorData.assign(src + offset,
+                                             src + offset + arg.OpaqueCaptureDescriptorDataSize);
       offset += arg.OpaqueCaptureDescriptorDataSize;
     }
   }
@@ -1132,6 +1144,9 @@ void Decode(char* src,
                   "VkAccelerationStructureCreateInfoKHR has descriptor buffer capture/replay "
                   "enabled without opaque data node");
       opaqueCreateInfo->opaqueCaptureDescriptorData = src + offset;
+      // Kept for encoding the decoded argument again, as subcapture does.
+      arg.OpaqueCaptureDescriptorData.assign(src + offset,
+                                             src + offset + arg.OpaqueCaptureDescriptorDataSize);
       offset += arg.OpaqueCaptureDescriptorDataSize;
     }
   }
@@ -1321,6 +1336,9 @@ void Decode(char* src,
                   "VkAccelerationStructureCreateInfo2KHR has descriptor buffer capture/replay "
                   "enabled without opaque data node");
       opaqueCreateInfo->opaqueCaptureDescriptorData = src + offset;
+      // Kept for encoding the decoded argument again, as subcapture does.
+      arg.OpaqueCaptureDescriptorData.assign(src + offset,
+                                             src + offset + arg.OpaqueCaptureDescriptorDataSize);
       offset += arg.OpaqueCaptureDescriptorDataSize;
     }
   }

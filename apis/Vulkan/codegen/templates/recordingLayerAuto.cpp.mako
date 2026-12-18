@@ -28,6 +28,15 @@ void RecordingLayer::Post(${command.name}Command& command) {
   }
 }
 
+% elif command.name in ('vkQueueSubmit', 'vkQueueSubmit2', 'vkQueueSubmit2KHR'):
+void RecordingLayer::Post(${command.name}Command& command) {
+  if (m_Range.InRange()) {
+    m_Recorder.Record(${command.name}Serializer(command));
+  } else {
+    m_LastPreRangeSubmitKey = command.m_Key;
+  }
+}
+
 % else:
 void RecordingLayer::Post(${command.name}Command& command) {
   if (m_Range.InRange()) {

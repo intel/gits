@@ -135,3 +135,4 @@ target_link_libraries(Vulkan_subcapture_ownership_test PRIVATE
 )
 
 set_target_properties(Vulkan_subcapture_ownership_test PROPERTIES FOLDER Vulkan)
+
