@@ -172,6 +172,34 @@ void PipelineStateDumpLayer::Post(ID3D12Device2CreatePipelineStateCommand& c) {
       std::make_unique<D3D12_PIPELINE_STATE_STREAM_DESC_Argument>(c.m_pDesc));
 }
 
+// A pipeline state loaded again from a pipeline library keeps its key and the desc stored first.
+void PipelineStateDumpLayer::Post(ID3D12PipelineLibraryLoadGraphicsPipelineCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_GraphicsPipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument>(c.m_pDesc));
+}
+
+void PipelineStateDumpLayer::Post(ID3D12PipelineLibraryLoadComputePipelineCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_ComputePipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument>(c.m_pDesc));
+}
+
+void PipelineStateDumpLayer::Post(ID3D12PipelineLibrary1LoadPipelineCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_PipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_PIPELINE_STATE_STREAM_DESC_Argument>(c.m_pDesc));
+}
+
 void PipelineStateDumpLayer::Post(ID3D12Device5CreateStateObjectCommand& c) {
   m_StateObjectTracker.CreateStateObject(c);
 }
@@ -629,8 +657,8 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateComma
           computeState->SetStateDesc(it->second.get());
           graphicsState->SetStateDesc(it->second.get());
         } else {
-          // Untracked pipeline state (e.g. loaded from a pipeline library): drop the previous
-          // descriptors and reflection so the dump falls back to all bindings.
+          // Untracked pipeline state: drop the previous descriptors and reflection so the dump
+          // falls back to all bindings.
           graphicsState->ClearStateDesc();
           computeState->ClearStateDesc();
         }

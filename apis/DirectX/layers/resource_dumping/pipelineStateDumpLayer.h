@@ -46,6 +46,9 @@ public:
   void Post(ID3D12DeviceCreateGraphicsPipelineStateCommand& c) override;
   void Post(ID3D12DeviceCreateComputePipelineStateCommand& c) override;
   void Post(ID3D12Device2CreatePipelineStateCommand& c) override;
+  void Post(ID3D12PipelineLibraryLoadGraphicsPipelineCommand& c) override;
+  void Post(ID3D12PipelineLibraryLoadComputePipelineCommand& c) override;
+  void Post(ID3D12PipelineLibrary1LoadPipelineCommand& c) override;
   void Post(ID3D12Device5CreateStateObjectCommand& c) override;
   void Post(ID3D12Device7AddToStateObjectCommand& c) override;
   void Pre(ID3D12StateObjectPropertiesGetShaderIdentifierCommand& c) override;
