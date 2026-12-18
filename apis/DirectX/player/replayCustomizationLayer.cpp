@@ -2523,6 +2523,12 @@ void ReplayCustomizationLayer::Pre(ID3D12ApplicationIdentitySetApplicationIdenti
   }
 
   LOG_INFO << "ID3D12ApplicationIdentity::SetApplicationIdentity - " << appDesc;
+
+  if (!c.m_Object.Value) {
+    LOG_WARNING << "ID3D12ApplicationIdentity::SetApplicationIdentity skipped - "
+                   "ID3D12ApplicationIdentity is not available on this system";
+    c.Skip = true;
+  }
 }
 
 void ReplayCustomizationLayer::Pre(ID3DDestructionNotifierRegisterDestructionCallbackCommand& c) {
