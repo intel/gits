@@ -114,7 +114,7 @@ private:
     unsigned Size{};
     unsigned Stride{};
   };
-  std::array<VertexBuffer, 16> m_VertexBuffers{};
+  std::array<VertexBuffer, D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> m_VertexBuffers{};
   std::array<std::optional<DescriptorHeapTracker::Descriptor>, 8> m_RenderTargets{};
   std::optional<DescriptorHeapTracker::Descriptor> m_DepthStencil{};
   D3D12_PRIMITIVE_TOPOLOGY m_PrimitiveTopology{};
