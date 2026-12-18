@@ -19,11 +19,16 @@
 
 namespace gits::opencl {
 
+// A program without a key, a null one or one the recorder gives no key (see HasKeys in
+// handleArgumentUpdaters.h), has no binaries in ProgramBinaryService.
+
 // Before a query of `program` for `name`: the generation of its binaries for
 // ProgramBinariesQueried.
 inline uint64_t ProgramBinariesGeneration(const HandleArgument<cl_program>& program,
                                           cl_program_info name) {
-  return name == CL_PROGRAM_BINARIES ? ProgramBinaryService::Get().Generation(program.Key) : 0;
+  return name == CL_PROGRAM_BINARIES && program.Key != 0
+             ? ProgramBinaryService::Get().Generation(program.Key)
+             : 0;
 }
 
 // After a query of `program` that succeeded: the binaries the driver wrote to `value`, which
@@ -37,7 +42,7 @@ inline void ProgramBinariesQueried(const HandleArgument<cl_program>& program,
                                    size_t size,
                                    const void* value) {
   std::vector<size_t> sizes;
-  if (name != CL_PROGRAM_BINARIES || value == nullptr ||
+  if (name != CL_PROGRAM_BINARIES || value == nullptr || program.Key == 0 ||
       !QueryProgramBinarySizes(program.Value, sizes)) {
     return;
   }
@@ -56,13 +61,17 @@ inline void ProgramBinariesQueried(const HandleArgument<cl_program>& program,
 
 // Before a build or a compilation of `program`, which may change its binaries.
 inline void ProgramBinariesBuilding(const HandleArgument<cl_program>& program) {
-  ProgramBinaryService::Get().BuildStarted(program.Key);
+  if (program.Key != 0) {
+    ProgramBinaryService::Get().BuildStarted(program.Key);
+  }
 }
 
 // After the build or compilation of `program`, which returned `result` (see
 // BuildChangesProgram).
 inline void ProgramBinariesBuilt(const HandleArgument<cl_program>& program, cl_int result) {
-  ProgramBinaryService::Get().BuildEnded(program.Key, BuildChangesProgram(result));
+  if (program.Key != 0) {
+    ProgramBinaryService::Get().BuildEnded(program.Key, BuildChangesProgram(result));
+  }
 }
 
 } // namespace gits::opencl

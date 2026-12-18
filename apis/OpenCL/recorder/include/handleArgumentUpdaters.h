@@ -34,12 +34,38 @@
 
 namespace gits::opencl {
 
+// Whether the objects of the type T get keys even when the manager maps no handles: the types whose
+// keys the recorder reads without a stream and without a layer that reads keys. The check of host
+// memory keeps what the driver said about a context by its key (hostMemoryCheck.cpp), and the
+// handles a semaphore exported are known by its key (externalHandleCapture.cpp). Such code reads
+// keys through AlwaysMappedKey, so that a type missing here does not compile.
+template <typename T>
+constexpr bool ALWAYS_HAS_KEYS =
+    std::is_same_v<T, cl_context> || std::is_same_v<T, cl_semaphore_khr>;
+
+// Whether the objects of the type T get keys. Unless the manager maps handles, only those of the
+// types ALWAYS_HAS_KEYS names do. The objects of the other types then keep the key 0, for which
+// the services that follow objects by their keys keep nothing.
+template <typename T>
+bool HasKeys(const CaptureManager& manager) {
+  return ALWAYS_HAS_KEYS<T> || manager.MapsHandles();
+}
+
+// The key of an object, for code that runs whether or not the manager maps handles; 0 for an
+// object without one.
+template <typename T>
+GITSKey AlwaysMappedKey(T handle) {
+  static_assert(ALWAYS_HAS_KEYS<T>,
+                "The objects of this type have keys only when the manager maps handles");
+  return HandleMapService::Get().TryGetKey(handle);
+}
+
 // Returns the key of an object that exists. An object without a key is one whose creation
 // was not observed: a platform or a device, which no command creates, or the object of a
 // command that is not enabled for capture. It gets a key where a stream has it first.
 template <typename T>
 GITSKey GetHandleKey(CaptureManager& manager, T handle) {
-  if (handle == nullptr) {
+  if (handle == nullptr || !HasKeys<T>(manager)) {
     return 0;
   }
   auto& handleMap = HandleMapService::Get();
@@ -51,7 +77,7 @@ GITSKey GetHandleKey(CaptureManager& manager, T handle) {
 // reference. Replaces the key of an earlier object at the address of `handle`.
 template <typename T>
 GITSKey RegisterCreatedHandle(CaptureManager& manager, T handle) {
-  if (handle == nullptr) {
+  if (handle == nullptr || !HasKeys<T>(manager)) {
     return 0;
   }
   const GITSKey key = manager.CreateHandleKey();
@@ -230,6 +256,10 @@ inline void UpdateHandle(CaptureManager&, ProgramBinariesArgument& arg) {
 // gives it up.
 template <typename T>
 void UpdateReleasedHandle(CaptureManager& manager, HandleArgument<T>& arg) {
+  if (!HasKeys<T>(manager)) {
+    arg.Key = 0;
+    return;
+  }
   arg.Key = HandleMapService::Get().TryGetKey(arg.Value);
   if (arg.Key == 0 && arg.Value != nullptr) {
     arg.Key = manager.CreateHandleKey();
@@ -253,7 +283,9 @@ void UpdateOutputHandle(CaptureManager& manager, HandleArrayArgument<T>& arg) {
 // reference to it. `arg` has its key already.
 template <typename T>
 void RetainHandle(const HandleArgument<T>& arg) {
-  ReferenceCountService::Get().Retain(arg.Key);
+  if (arg.Key != 0) {
+    ReferenceCountService::Get().Retain(arg.Key);
+  }
 }
 
 // The object `arg` the command created holds a reference to the object `parent` (see
@@ -287,7 +319,7 @@ inline void HoldParent(const HandleArgument<cl_mem>& image, const ImageDescArgum
 template <typename T>
 bool ReleaseHandle(const HandleArgument<T>& arg) {
   auto& counts = ReferenceCountService::Get();
-  if (!counts.Release(arg.Key)) {
+  if (arg.Key == 0 || !counts.Release(arg.Key)) {
     return false;
   }
   auto& handleMap = HandleMapService::Get();

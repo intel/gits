@@ -36,6 +36,11 @@ public:
   void Post(Command& command) override;
   void Post(clEnqueueNDRangeKernelCommand& command) override;
 
+  // Reads only the key of a command, its position in the stream.
+  bool UsesHandleKeys() const override {
+    return false;
+  }
+
 private:
   bool Stopped() const;
   void WriteResults();

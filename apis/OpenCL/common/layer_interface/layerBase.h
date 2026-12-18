@@ -31,6 +31,14 @@ public:
   // Runs after the driver returned, when the command holds what the driver wrote.
   virtual void Post(Command& /*command*/) {}
 
+  // Whether the layer reads the keys of the objects among the arguments of a command, or what
+  // the recorder derives from them, such as what the value of a kernel argument holds. Unless a
+  // layer does or a stream is recorded, the recorder gives most objects no key (see
+  // CaptureManager::MapsHandles).
+  virtual bool UsesHandleKeys() const {
+    return true;
+  }
+
 private:
   std::string m_Name;
 };

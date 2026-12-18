@@ -55,6 +55,11 @@ public:
   void Post(UsmWriterEventCommand&) override {}
   void Post(BufferContentsCommand&) override {}
 
+  // Reads only the identifier and the name of a command.
+  bool UsesHandleKeys() const override {
+    return false;
+  }
+
 private:
   friend class StatisticsLayerTest;
 

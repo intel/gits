@@ -112,3 +112,27 @@ add_custom_command(TARGET OpenCL_recorder_wrappers_test POST_BUILD
   COMMAND_EXPAND_LISTS
 )
 set_target_properties(OpenCL_recorder_wrappers_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
+
+# Checks which objects get keys: the capture manager decides it from whether a stream is recorded
+# and from the layers. It needs no OpenCL driver and records no stream; its capture manager has no
+# layer. Run the executable; it prints failures and exits non-zero.
+add_executable(OpenCL_recorder_keys_test
+  tests/recorderKeysTest.cpp
+)
+target_link_libraries(OpenCL_recorder_keys_test PRIVATE
+  OpenCL_recorder
+  OpenCL_layer_interface
+  OpenCL_dispatch
+  OpenCL_services
+  OpenCL_types
+  common
+  configuration
+  tbb
+)
+add_custom_command(TARGET OpenCL_recorder_keys_test POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_RUNTIME_DLLS:OpenCL_recorder_keys_test>
+    $<TARGET_FILE_DIR:OpenCL_recorder_keys_test>
+  COMMAND_EXPAND_LISTS
+)
+set_target_properties(OpenCL_recorder_keys_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

@@ -339,7 +339,11 @@ cl_int CL_API_CALL Wrapper_clSetKernelArg(cl_kernel kernel,
     clSetKernelArgCommand command(GetCurrentThreadId(), kernel, arg_index, arg_size, arg_value);
     command.m_Key = key;
     UpdateHandle(manager, command.m_kernel);
-    const KernelArgKind kind = GetKernelArgKind(command.m_kernel, arg_index, command.m_arg_value);
+    // Without keys an object in the value has no key to be recorded by, so the value stays
+    // data and the driver is not asked what the argument takes.
+    const KernelArgKind kind =
+        manager.MapsHandles() ? GetKernelArgKind(command.m_kernel, arg_index, command.m_arg_value)
+                              : KernelArgKind::Data;
     UpdateKernelArgValue(kind, command.m_arg_value);
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);

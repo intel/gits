@@ -116,6 +116,19 @@ void TestMappingEndsWithObject() {
   handleMap.RemoveHandle(unknown.Value, unknown.Key);
 }
 
+// Unless the recorder maps handles (CaptureManager::MapsHandles), most objects keep the key 0.
+void TestObjectsWithoutKeys() {
+  auto& handleMap = HandleMapService::Get();
+  const auto mapped = Object<cl_mem>(0x9000, 801);
+  Create(mapped);
+  const auto unmapped = Object<cl_mem>(0x9000, 0);
+  RetainHandle(unmapped);
+  Check("the release of an object without a key is never its last one", !ReleaseHandle(unmapped));
+  Check("an object without a key leaves the count and the mapping of one at its address",
+        handleMap.TryGetKey(mapped.Value) == 801 && ReleaseHandle(mapped) &&
+            handleMap.TryGetKey(mapped.Value) == 0);
+}
+
 // A sub-buffer holds a reference to its buffer, whichever of the two the application
 // releases first.
 void TestSubBufferKeepsItsBuffer() {
@@ -1612,6 +1625,7 @@ int main() {
   using namespace gits::opencl;
   TestReferenceCounts();
   TestMappingEndsWithObject();
+  TestObjectsWithoutKeys();
   TestSubBufferKeepsItsBuffer();
   TestHostPtrObjects();
   TestHostPtrFollowedObjects();

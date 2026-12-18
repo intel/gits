@@ -340,7 +340,12 @@ it is by default. Otherwise it forwards the calls and records nothing.
   whose creation the recorder did not observe gets its key where a stream has it first: a
   platform or a device, which no command creates, and the object of a command that is not
   enabled. A `clRelease*` command is the exception: an object the recorder does not know gets
-  a key for that command only, and its handle is not mapped.
+  a key for that command only, and its handle is not mapped. Without recording, objects get
+  keys only if an enabled layer reads them (`Layer::UsesHandleKeys`, true unless a layer says
+  otherwise, as Statistics and Benchmark do; `CaptureManager::MapsHandles`). Otherwise only
+  contexts and semaphores get keys, for the check of host memory and for exported handles; the
+  other objects have the key 0, and the recorder does not ask the driver what a kernel
+  argument takes.
 - **Lifetime of objects.** A driver uses the address of an object that ceased to exist for a
   later one, so the mapping of a handle is removed with its object. OpenCL objects are reference
   counted, and no command says of itself that it releases the last reference. The recorder

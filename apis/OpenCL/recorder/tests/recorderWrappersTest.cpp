@@ -20,6 +20,7 @@
 
 #include <plog/Init.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -563,6 +564,34 @@ void TestFineGrainedSvmAllocation() {
             g_Warnings.Logged("No stream is recorded, so clSVMAlloc is given to the trace"));
 }
 
+// The trace reads the keys of objects, so without a stream the objects of every type get keys.
+void TestTraceGivesObjectsKeys() {
+  auto& manager = CaptureManager::Get();
+  Check("the trace reads keys",
+        std::ranges::any_of(manager.GetPreLayers(), &Layer::UsesHandleKeys) ||
+            std::ranges::any_of(manager.GetPostLayers(), &Layer::UsesHandleKeys));
+  Check("so the manager maps handles", manager.MapsHandles());
+  const auto queue = reinterpret_cast<cl_command_queue>(uintptr_t{0x8000});
+  const auto memObject = reinterpret_cast<cl_mem>(uintptr_t{0x8100});
+  HandleArgument<cl_command_queue> createdQueue(queue);
+  UpdateOutputHandle(manager, createdQueue);
+  HandleArgument<cl_mem> createdObject(memObject);
+  UpdateOutputHandle(manager, createdObject);
+  Check("a created queue and memory object get keys",
+        createdQueue.Key != 0 && HandleMapService::Get().TryGetKey(queue) == createdQueue.Key &&
+            createdObject.Key != 0 &&
+            HandleMapService::Get().TryGetKey(memObject) == createdObject.Key);
+  HandleArgument<cl_command_queue> releasedQueue(queue);
+  UpdateReleasedHandle(manager, releasedQueue);
+  HandleArgument<cl_mem> releasedObject(memObject);
+  UpdateReleasedHandle(manager, releasedObject);
+  Check("which their last releases end",
+        releasedQueue.Key == createdQueue.Key && ReleaseHandle(releasedQueue) &&
+            releasedObject.Key == createdObject.Key && ReleaseHandle(releasedObject) &&
+            HandleMapService::Get().TryGetKey(queue) == 0 &&
+            HandleMapService::Get().TryGetKey(memObject) == 0);
+}
+
 // The objects of each API count their keys from 1, so the last release of an OpenCL semaphore
 // removes its exports and keeps those of a Vulkan semaphore of the same key.
 void TestReleasedSemaphoreKeepsExportsOfOtherApis() {
@@ -605,6 +634,7 @@ int main() {
   TestMemObjectUpdateReadsOnItsOwnQueue();
   TestQueueOfContext();
   TestHostPtrChecksOnlyOnQueuesOfTheContext();
+  TestTraceGivesObjectsKeys();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

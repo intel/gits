@@ -82,6 +82,12 @@ again. The layout of the commands in a stream may still change.
 - The mapping between handles and keys is `HandleMapService` in `common/services/`, as in the
   Vulkan backend; keys come from `CaptureManager::CreateHandleKey()`. Do not keep handles or
   keys anywhere else.
+- Without recording, objects other than contexts and semaphores get keys only if an enabled
+  layer reads them (`CaptureManager::MapsHandles`). A layer returns false from
+  `UsesHandleKeys()` only if it reads neither the key of an object nor what the recorder
+  derives from keys, such as the content of a kernel argument value; the key of a command is
+  always set. Code outside the layers that runs without recording reads keys only through
+  `AlwaysMappedKey`, which compiles only for the types `ALWAYS_HAS_KEYS` names.
 - The mapping of a handle is removed when the application released the last reference to its
   object (`RetainHandle`, `ReleaseHandle`), after the command was given to the layers. Only
   objects whose creation the recorder observed are counted. Remove a mapping only for the key

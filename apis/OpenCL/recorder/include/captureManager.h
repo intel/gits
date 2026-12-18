@@ -34,6 +34,13 @@ bool RecordingEnabled();
 // forwards the call. Without a stream the encoder, the layer that writes one, is not there.
 bool CaptureActive();
 
+// Whether the objects of the application get keys with the layers `preLayers` and `postLayers`
+// (CaptureManager::MapsHandles): when a stream is recorded, or a layer reads them
+// (Layer::UsesHandleKeys).
+bool ObjectsGetKeys(bool recordingEnabled,
+                    const std::vector<Layer*>& preLayers,
+                    const std::vector<Layer*>& postLayers);
+
 // Gives the commands of the application to the layers, the last of which writes them to the
 // stream when one is recorded. Its construction opens the stream then, so it is for use only
 // when CaptureActive().
@@ -98,6 +105,13 @@ public:
     return m_HandleUniqueKey.fetch_add(1, std::memory_order_relaxed) + 1;
   }
 
+  // Whether the objects of the application get keys (ObjectsGetKeys). Decided once, as whether a
+  // stream is recorded does not change while the process runs. Otherwise the keys of the objects in the commands are 0,
+  // except those of contexts and semaphores (see HasKeys in handleArgumentUpdaters.h).
+  bool MapsHandles() const {
+    return m_MapsHandles;
+  }
+
 private:
   CaptureManager();
   ~CaptureManager();
@@ -113,6 +127,7 @@ private:
   std::unique_ptr<PluginService> m_PluginService;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
+  bool m_MapsHandles{};
   std::atomic<uint64_t> m_CommandKey{0};
   std::atomic<GITSKey> m_HandleUniqueKey{0};
 };

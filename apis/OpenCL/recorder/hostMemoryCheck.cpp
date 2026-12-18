@@ -9,7 +9,7 @@
 #include "hostMemoryCheck.h"
 
 #include "clDispatchAuto.h"
-#include "handleMapService.h"
+#include "handleArgumentUpdaters.h"
 #include "recorderWrappers.h"
 #include "svmService.h"
 
@@ -123,7 +123,7 @@ std::unordered_map<GITSKey, clGetMemAllocInfoINTEL_fn> g_GetMemAllocInfoOfContex
 // The clGetMemAllocInfoINTEL of the platform of `context`, looked up the first time for the
 // platform; null if the platform has none, nothing if the driver does not answer.
 std::optional<clGetMemAllocInfoINTEL_fn> GetMemAllocInfo(cl_context context) {
-  const GITSKey contextKey = HandleMapService::Get().TryGetKey(context);
+  const GITSKey contextKey = AlwaysMappedKey(context);
   if (contextKey != 0) {
     std::lock_guard<std::mutex> lock(g_Mutex);
     const auto it = g_GetMemAllocInfoOfContext.find(contextKey);
@@ -259,7 +259,7 @@ std::optional<bool> AskSystemSvm(cl_context context) {
 // answer of the driver, the check of `command` is refused (see RefuseForStream), and without a
 // stream the context is taken for one without such a device.
 bool SupportsSystemSvm(const char* command, cl_context context) {
-  const GITSKey contextKey = HandleMapService::Get().TryGetKey(context);
+  const GITSKey contextKey = AlwaysMappedKey(context);
   if (contextKey != 0) {
     std::lock_guard<std::mutex> lock(g_Mutex);
     const auto it = g_SystemSvmOfContext.find(contextKey);

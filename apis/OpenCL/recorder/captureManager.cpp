@@ -12,6 +12,7 @@
 #include "configurator.h"
 #include "encoderLayerAuto.h"
 #include "hostPtrMemoryCapture.h"
+#include "log.h"
 #include "makePluginDriver.h"
 #include "memoryZeroingLayer.h"
 #include "messageBus.h"
@@ -19,6 +20,8 @@
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 #include "usmMemoryCapture.h"
+
+#include <algorithm>
 
 namespace gits::opencl {
 
@@ -32,6 +35,13 @@ bool CaptureActive() {
                              Configurator::Get().common.shared.trace.enabled ||
                              !Configurator::Get().common.recorder.plugins.empty();
   return active;
+}
+
+bool ObjectsGetKeys(bool recordingEnabled,
+                    const std::vector<Layer*>& preLayers,
+                    const std::vector<Layer*>& postLayers) {
+  return recordingEnabled || std::ranges::any_of(preLayers, &Layer::UsesHandleKeys) ||
+         std::ranges::any_of(postLayers, &Layer::UsesHandleKeys);
 }
 
 CaptureManager& CaptureManager::Get() {
@@ -85,6 +95,11 @@ CaptureManager::CaptureManager() {
       m_PreLayers.push_back(layer);
       m_PostLayers.push_back(layer);
     }
+  }
+  m_MapsHandles = ObjectsGetKeys(RecordingEnabled(), m_PreLayers, m_PostLayers);
+  if (!m_MapsHandles) {
+    LOG_INFO << "The enabled layers read no keys of OpenCL objects, so the recorder gives keys "
+                "only to contexts and semaphores.";
   }
   // The manager is never destroyed, so the trace files are flushed when the process exits.
   // Subscribed last, as a constructor that throws leaves the handler on destroyed members.
