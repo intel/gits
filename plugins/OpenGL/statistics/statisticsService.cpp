@@ -136,8 +136,9 @@ void StatisticsService::WriteResults() {
     call["Name"] = m_CommandNames[i];
     call["Num"] = nums[i];
     call["FrNum"] = info.FrameNum;
-    // A command first called after the last frame end was called zero times in each frame.
-    call["MinPFr"] = info.PreviousNum == 0 && m_FramesNum > 0 ? 0u : info.MinFrameNum;
+    // A command first called after the last frame end was called zero times in each frame, and
+    // without frame ends there are no calls per frame.
+    call["MinPFr"] = info.PreviousNum == 0 ? 0u : info.MinFrameNum;
     call["MaxPFr"] = info.MaxFrameNum;
     apiCalls.push_back(call);
   }

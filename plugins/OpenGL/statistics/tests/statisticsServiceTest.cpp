@@ -142,8 +142,8 @@ void TestNoFrames() {
         service.Command(1, 1);
         service.Command("glBegin", 2);
       });
-  Check("a command of a stream without frames has no minimum calls per frame",
-        Calls(statistics) == std::vector<std::string>{"glBegin 2 0 4294967295 0"});
+  Check("a command of a stream without frames has no calls per frame",
+        Calls(statistics) == std::vector<std::string>{"glBegin 2 0 0 0"});
 }
 
 // Two frames of {"glClear", "wglSwapBuffers"}, and a swap after the last frame end, as layers are
