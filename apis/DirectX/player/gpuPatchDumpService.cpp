@@ -148,6 +148,7 @@ void GpuPatchDumpService::DumpExecuteIndirectArgumentBuffer(
     unsigned maxCommandCount,
     ID3D12Resource* argumentBuffer,
     unsigned argumentBufferOffset,
+    unsigned argumentBufferSize,
     BarrierState argumentBufferState,
     ID3D12Resource* countBuffer,
     unsigned countBufferOffset,
@@ -167,7 +168,7 @@ void GpuPatchDumpService::DumpExecuteIndirectArgumentBuffer(
            << (prePatch ? L"pre_patch" : L"post_patch") << L".txt";
 
   m_ExecuteIndirectDump.DumpArgumentBuffer(commandList, commandSignature, maxCommandCount,
-                                           argumentBuffer, argumentBufferOffset,
+                                           argumentBuffer, argumentBufferOffset, argumentBufferSize,
                                            argumentBufferState, countBuffer, countBufferOffset,
                                            countBufferState, dumpName.str(), prePatch);
 }

@@ -283,7 +283,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
       unsigned patchBufferIndex{};
       ObjectKey resourceKey{};
       D3D12_GPU_VIRTUAL_ADDRESS captureStart;
-      std::set<unsigned> offsets;
+      std::set<UINT64> offsets;
     };
     std::unordered_map<ObjectKey, InstanceInfo> instancesByResourceKey;
 
@@ -302,13 +302,13 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
       } else {
         instanceInfos[i] = &it->second;
       }
-      unsigned offset = arrayOfPointers[i] - resourceInfo->CaptureStart;
+      UINT64 offset = arrayOfPointers[i] - resourceInfo->CaptureStart;
       instanceInfos[i]->offsets.insert(offset);
     }
 
     std::vector<D3D12_GPU_VIRTUAL_ADDRESS> patchedArrayOfPointers(arrayOfPointers.size());
     for (unsigned i = 0; i < arrayOfPointers.size(); ++i) {
-      unsigned offset =
+      UINT64 offset =
           arrayOfPointers[i] - instanceInfos[i]->captureStart - *instanceInfos[i]->offsets.begin();
       patchedArrayOfPointers[i] =
           m_InstancesAopPatchBuffers[instanceInfos[i]->patchBufferIndex]->GetGPUVirtualAddress() +
@@ -371,20 +371,21 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
       InstanceInfo& instanceInfo = it.second;
       unsigned patchBufferIndex = instanceInfo.patchBufferIndex;
 
-      std::vector<unsigned> offsets(instanceInfo.offsets.size());
-      std::copy(instanceInfo.offsets.begin(), instanceInfo.offsets.end(), offsets.begin());
-
-      unsigned size = offsets.back() + sizeof(D3D12_RAYTRACING_INSTANCE_DESC) - offsets[0];
-      if (size > INSTANCES_AOP_PATCH_BUFFER_SIZE) {
+      UINT64 startOffset = *instanceInfo.offsets.begin();
+      UINT64 instancesSize =
+          *instanceInfo.offsets.rbegin() + sizeof(D3D12_RAYTRACING_INSTANCE_DESC) - startOffset;
+      if (instancesSize > INSTANCES_AOP_PATCH_BUFFER_SIZE) {
         LOG_ERROR
             << "Raytracing patch buffer is too small for instances pointed by array of pointers!";
         exit(EXIT_FAILURE);
       }
+      unsigned size = static_cast<unsigned>(instancesSize);
 
-      unsigned startOffset = offsets[0];
-      for (unsigned i = 0; i < offsets.size(); ++i) {
-        offsets[i] -= startOffset;
-        offsets[i] /= sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+      std::vector<unsigned> offsets;
+      offsets.reserve(instanceInfo.offsets.size());
+      for (UINT64 offset : instanceInfo.offsets) {
+        offsets.push_back(
+            static_cast<unsigned>((offset - startOffset) / sizeof(D3D12_RAYTRACING_INSTANCE_DESC)));
       }
 
       auto offsetsByteSize = sizeof(unsigned) * offsets.size();
@@ -531,7 +532,7 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
     CapturePlayerGpuAddressService::ResourceInfo* info =
         m_AddressService.GetResourceInfoByCaptureAddress(startAddress);
     GITS_ASSERT(info);
-    unsigned offset = startAddress - info->CaptureStart;
+    UINT64 offset = startAddress - info->CaptureStart;
     if (strideInBytes == 0) {
       strideInBytes = sizeInBytes;
     }
@@ -659,7 +660,7 @@ size_t GpuPatchLayer::GetDispatchRaysPatchSize(const D3D12_DISPATCH_RAYS_DESC& d
   return size;
 }
 
-void GpuPatchLayer::WaitForFence(ID3D12Fence* fence, unsigned fenceValue) {
+void GpuPatchLayer::WaitForFence(ID3D12Fence* fence, UINT64 fenceValue) {
   if (!fence) {
     return;
   }
@@ -1350,11 +1351,18 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
                                   std::make_shared<GitsWorkloadMessage>(
                                       commandList, "GITS_ExecuteIndirect-Patch", c.m_Object.Key));
 
-  size_t size = c.m_MaxCommandCount.Value * commandSignature.ByteStride;
+  std::vector<unsigned> patchOffsets;
+  unsigned argumentsSize{};
+  GetPatchOffsets(commandSignature, patchOffsets, argumentsSize);
+
+  size_t size = static_cast<size_t>(c.m_MaxCommandCount.Value) * commandSignature.ByteStride;
   GITS_ASSERT(c.m_pArgumentBuffer.Value->GetDesc().Width > c.m_ArgumentBufferOffset.Value);
-  size_t maxSizeBuffer =
+  const size_t maxSizeBuffer =
       c.m_pArgumentBuffer.Value->GetDesc().Width - c.m_ArgumentBufferOffset.Value;
   if (size > maxSizeBuffer) {
+    // The final command does not need trailing stride padding.
+    GITS_ASSERT(size - commandSignature.ByteStride + argumentsSize <= maxSizeBuffer,
+                "ExecuteIndirect argument buffer is too small for MaxCommandCount");
     size = maxSizeBuffer;
   }
   GITS_ASSERT(size <= PATCH_BUFFER_INITIAL_SIZE &&
@@ -1415,10 +1423,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
                               m_ExecuteIndirectCountStagingBuffers[patchBufferIndex].Get());
   }
 
-  std::vector<unsigned> patchOffsets;
   {
-    GetPatchOffsets(commandSignature, patchOffsets);
-
     void* data{};
     HRESULT hr = m_PatchOffsetsStagingBuffers[patchBufferIndex]->Map(0, nullptr, &data);
     GITS_ASSERT(hr == S_OK);
@@ -1508,7 +1513,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
 
     m_DumpService.DumpExecuteIndirectArgumentBuffer(
         c.m_Object.Value, it->second->Value, c.m_MaxCommandCount.Value, c.m_pArgumentBuffer.Value,
-        c.m_ArgumentBufferOffset.Value, argumentBufferState, c.m_pCountBuffer.Value,
+        c.m_ArgumentBufferOffset.Value, size, argumentBufferState, c.m_pCountBuffer.Value,
         c.m_CountBufferOffset.Value, countBufferState, c.Key, true);
 
     m_ExecuteIndirectShaderPatchService.PatchArgumentBuffer(
@@ -1522,7 +1527,7 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
 
     m_DumpService.DumpExecuteIndirectArgumentBuffer(
         c.m_Object.Value, it->second->Value, c.m_MaxCommandCount.Value, c.m_pArgumentBuffer.Value,
-        c.m_ArgumentBufferOffset.Value, argumentBufferState, c.m_pCountBuffer.Value,
+        c.m_ArgumentBufferOffset.Value, size, argumentBufferState, c.m_pCountBuffer.Value,
         c.m_CountBufferOffset.Value, countBufferState, c.Key, false);
   }
 
@@ -1687,7 +1692,8 @@ void GpuPatchLayer::Post(ID3D12GraphicsCommandListResourceBarrierCommand& c) {
 }
 
 void GpuPatchLayer::GetPatchOffsets(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature,
-                                    std::vector<unsigned>& patchOffsets) {
+                                    std::vector<unsigned>& patchOffsets,
+                                    unsigned& argumentsSize) {
   unsigned offset = 0;
   for (unsigned j = 0; j < commandSignature.NumArgumentDescs; ++j) {
     const D3D12_INDIRECT_ARGUMENT_DESC& desc = commandSignature.pArgumentDescs[j];
@@ -1751,6 +1757,7 @@ void GpuPatchLayer::GetPatchOffsets(const D3D12_COMMAND_SIGNATURE_DESC& commandS
     }
     }
   }
+  argumentsSize = offset;
 }
 
 unsigned GpuPatchLayer::GetMappingBufferIndex(ObjectKey commandListKey,

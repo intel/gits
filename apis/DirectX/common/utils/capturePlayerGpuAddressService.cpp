@@ -59,7 +59,7 @@ void CapturePlayerGpuAddressService::AddGpuCaptureAddress(
     CommandKey commandKey,
     ID3D12Resource* resource,
     ObjectKey resourceKey,
-    unsigned size,
+    UINT64 size,
     D3D12_GPU_VIRTUAL_ADDRESS captureAddress) {
   std::lock_guard<std::mutex> lock(m_Mutex);
   m_GpuAddressService.AddGpuCaptureAddress(commandKey, resource, resourceKey, size, captureAddress);
@@ -68,7 +68,7 @@ void CapturePlayerGpuAddressService::AddGpuCaptureAddress(
 void CapturePlayerGpuAddressService::AddGpuPlayerAddress(CommandKey commandKey,
                                                          ID3D12Resource* resource,
                                                          ObjectKey resourceKey,
-                                                         unsigned size,
+                                                         UINT64 size,
                                                          D3D12_GPU_VIRTUAL_ADDRESS playerAddress) {
   std::lock_guard<std::mutex> lock(m_Mutex);
   m_GpuAddressService.AddGpuPlayerAddress(resourceKey, playerAddress);
@@ -155,7 +155,7 @@ void CapturePlayerGpuAddressService::GpuAddressService::AddGpuCaptureAddress(
     CommandKey commandKey,
     ID3D12Resource* resource,
     ObjectKey resourceKey,
-    unsigned size,
+    UINT64 size,
     D3D12_GPU_VIRTUAL_ADDRESS captureAddress) {
   if (!captureAddress) {
     return;

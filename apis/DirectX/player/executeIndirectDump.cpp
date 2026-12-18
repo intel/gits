@@ -25,6 +25,7 @@ void ExecuteIndirectDump::DumpArgumentBuffer(ID3D12GraphicsCommandList* commandL
                                              unsigned maxCommandCount,
                                              ID3D12Resource* argumentBuffer,
                                              unsigned argumentBufferOffset,
+                                             unsigned argumentBufferSize,
                                              BarrierState argumentBufferState,
                                              ID3D12Resource* countBuffer,
                                              unsigned countBufferOffset,
@@ -34,7 +35,8 @@ void ExecuteIndirectDump::DumpArgumentBuffer(ID3D12GraphicsCommandList* commandL
   ExecuteIndirectDumpInfo* dumpInfo = new ExecuteIndirectDumpInfo();
   dumpInfo->CommandSignature = commandSignature;
   dumpInfo->Offset = argumentBufferOffset;
-  dumpInfo->Size = commandSignature->ByteStride * maxCommandCount;
+  dumpInfo->MaxCommandCount = maxCommandCount;
+  dumpInfo->Size = argumentBufferSize;
   dumpInfo->DumpName = dumpName;
   dumpInfo->FromCapture = fromCapture;
   if (countBuffer) {
@@ -50,7 +52,7 @@ void ExecuteIndirectDump::DumpArgumentBuffer(ID3D12GraphicsCommandList* commandL
 
 void ExecuteIndirectDump::DumpStagedResource(DumpInfo& dumpInfo) {
   ExecuteIndirectDumpInfo& info = static_cast<ExecuteIndirectDumpInfo&>(dumpInfo);
-  unsigned count = info.Size / info.CommandSignature->ByteStride;
+  unsigned count = info.MaxCommandCount;
   if (info.CountDumpInfo.StagingBuffer) {
     void* data{};
     HRESULT hr = info.CountDumpInfo.StagingBuffer->Map(0, nullptr, &data);
@@ -204,7 +206,7 @@ void ExecuteIndirectDump::PrintGpuAddress(std::ostream& stream,
   stream << "{0x" << std::hex << std::setw(16) << std::setfill('0') << address << std::dec;
   if (address) {
     CapturePlayerGpuAddressService::ResourceInfo* info{};
-    unsigned offset{};
+    UINT64 offset{};
     if (fromCapture) {
       info = m_AddressService.GetResourceInfoByCaptureAddress(address);
     } else {

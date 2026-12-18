@@ -63,6 +63,7 @@ public:
                                          unsigned maxCommandCount,
                                          ID3D12Resource* argumentBuffer,
                                          unsigned argumentBufferOffset,
+                                         unsigned argumentBufferSize,
                                          BarrierState argumentBufferState,
                                          ID3D12Resource* countBuffer,
                                          unsigned countBufferOffset,

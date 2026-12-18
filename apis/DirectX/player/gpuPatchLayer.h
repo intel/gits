@@ -111,7 +111,8 @@ private:
   unsigned GetInstancesAoPPatchBufferIndex(ObjectKey commandListKey);
   unsigned GetInstancesAoPStagingBufferIndex(ObjectKey commandListKey);
   void GetPatchOffsets(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature,
-                       std::vector<unsigned>& patchOffsets);
+                       std::vector<unsigned>& patchOffsets,
+                       unsigned& argumentsSize);
   void LoadExecuteIndirectDispatchRays();
   void LoadInstancesArraysOfPointers();
   void PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
@@ -120,7 +121,7 @@ private:
                          unsigned mappingBufferIndex,
                          CommandKey callKey);
   size_t GetDispatchRaysPatchSize(const D3D12_DISPATCH_RAYS_DESC& desc) const;
-  void WaitForFence(ID3D12Fence* fence, unsigned fenceValue);
+  void WaitForFence(ID3D12Fence* fence, UINT64 fenceValue);
 
   PlayerManager& m_Manager;
   bool m_UseAddressPinning{};

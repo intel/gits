@@ -50,12 +50,12 @@ public:
   void AddGpuCaptureAddress(CommandKey commandKey,
                             ID3D12Resource* resource,
                             ObjectKey resourceKey,
-                            unsigned size,
+                            UINT64 size,
                             D3D12_GPU_VIRTUAL_ADDRESS captureAddress);
   void AddGpuPlayerAddress(CommandKey commandKey,
                            ID3D12Resource* resource,
                            ObjectKey resourceKey,
-                           unsigned size,
+                           UINT64 size,
                            D3D12_GPU_VIRTUAL_ADDRESS playerAddress);
   void DestroyInterface(ObjectKey interfaceKey);
   ResourceInfo* GetResourceInfoByCaptureAddress(D3D12_GPU_VIRTUAL_ADDRESS address,
@@ -77,7 +77,7 @@ private:
     void AddGpuCaptureAddress(CommandKey commandKey,
                               ID3D12Resource* resource,
                               ObjectKey resourceKey,
-                              unsigned size,
+                              UINT64 size,
                               D3D12_GPU_VIRTUAL_ADDRESS captureAddress);
     void AddGpuPlayerAddress(ObjectKey resourceKey, D3D12_GPU_VIRTUAL_ADDRESS playerAddress);
     void DestroyInterface(ObjectKey interfaceKey);

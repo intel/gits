@@ -24,6 +24,7 @@ public:
                           unsigned maxCommandCount,
                           ID3D12Resource* argumentBuffer,
                           unsigned argumentBufferOffset,
+                          unsigned argumentBufferSize,
                           BarrierState argumentBufferState,
                           ID3D12Resource* countBuffer,
                           unsigned countBufferOffset,
@@ -34,6 +35,7 @@ public:
 private:
   struct ExecuteIndirectDumpInfo : public DumpInfo {
     const D3D12_COMMAND_SIGNATURE_DESC* CommandSignature{};
+    unsigned MaxCommandCount{};
     DumpInfo CountDumpInfo;
     bool FromCapture{};
   };
