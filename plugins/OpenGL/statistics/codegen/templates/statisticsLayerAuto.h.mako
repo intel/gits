@@ -26,6 +26,9 @@ public:
   StatisticsLayer(const StatisticsLayer&) = delete;
   StatisticsLayer& operator=(const StatisticsLayer&) = delete;
 
+  bool ObservesStream() const override;
+  void Written(const stream::CommandSerializer& serializer) override;
+
   void Post(MappedDataMetaCommand& command) override;
   void Post(WindowGeometryMetaCommand& command) override;
   void Post(ClientArraysMetaCommand& command) override;

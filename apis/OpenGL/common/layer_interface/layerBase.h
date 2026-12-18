@@ -9,6 +9,7 @@
 #pragma once
 
 #include "command.h"
+#include "commandSerializer.h"
 
 #include <string>
 #include <utility>
@@ -48,6 +49,13 @@ public:
 
   virtual void Pre(Command& command) {}
   virtual void Post(Command& command) {}
+
+  // While recording, a plugin layer that observes the stream is given each command written to it,
+  // of every API, in stream order, on the stream writing thread. Asked once, when it is loaded.
+  virtual bool ObservesStream() const {
+    return false;
+  }
+  virtual void Written(const stream::CommandSerializer& serializer) {}
 
 private:
   std::string m_Name;

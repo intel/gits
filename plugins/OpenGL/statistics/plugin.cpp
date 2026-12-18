@@ -40,6 +40,11 @@ public:
 
       StatisticsConfig cfg{};
       cfg.Output = cfgYaml["Config"]["Output"].as<std::string>();
+      if (m_Context.config->common.mode == GITSMode::MODE_RECORDER) {
+        cfg.Output = (m_Context.config->common.recorder.dumpPath / cfg.Output).string();
+        cfg.IsCapture = true;
+        cfg.IsRecording = m_Context.config->common.recorder.enabled;
+      }
       GITS_ASSERT(m_Context.msgBus);
       m_PluginLayer = std::make_unique<StatisticsLayer>(cfg, *m_Context.msgBus);
     }

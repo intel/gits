@@ -91,7 +91,16 @@ void CaptureLayerManager::LoadPluginLayers() {
       m_PreLayers.push_back(layer);
       m_PostLayers.push_back(layer);
       m_HasPluginLayers = true;
+      if (layer->ObservesStream()) {
+        m_StreamObservers.push_back(layer);
+      }
     }
+  }
+}
+
+void CaptureLayerManager::Written(const stream::CommandSerializer& serializer) {
+  for (Layer* layer : m_StreamObservers) {
+    layer->Written(serializer);
   }
 }
 

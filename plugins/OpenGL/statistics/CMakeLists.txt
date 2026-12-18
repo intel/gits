@@ -46,13 +46,30 @@ add_dependencies(OpenGL_statistics OpenGL_codegen)
 
 set_target_properties(OpenGL_statistics PROPERTIES FOLDER Plugins/OpenGL)
 
-# Checks the statistics of the player with a message bus of its own. Run the executable; it
-# prints failures and exits non-zero.
+# Checks the statistics of the player and the recorder: those of the service with a message bus of
+# its own, and those of the layer observing the stream an ordering recorder writes to the temp
+# directory. Run the executable; it prints failures and exits non-zero.
 add_executable(OpenGL_statistics_service_test
   tests/statisticsServiceTest.cpp
+  statisticsLayerCustom.cpp
   statisticsService.cpp
+  ${AUTO_GEN_SRC}
 )
-target_link_libraries(OpenGL_statistics_service_test PRIVATE OpenGL_layer_interface plugin_utils)
+target_include_directories(OpenGL_statistics_service_test PRIVATE ${SRC_DIR})
+target_link_libraries(OpenGL_statistics_service_test PRIVATE
+  OpenGL_layer_interface
+  configuration
+  plugin_utils
+  tbb
+)
+if(WIN32)
+  add_custom_command(TARGET OpenGL_statistics_service_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_RUNTIME_DLLS:OpenGL_statistics_service_test>
+      $<TARGET_FILE_DIR:OpenGL_statistics_service_test>
+    COMMAND_EXPAND_LISTS
+  )
+endif()
 add_dependencies(OpenGL_statistics_service_test OpenGL_codegen)
 set_target_properties(OpenGL_statistics_service_test PROPERTIES FOLDER Plugins/OpenGL/OpenGL_tests)
 

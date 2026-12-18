@@ -41,6 +41,9 @@ CaptureManager::CaptureManager() {
   // stream. Layer hooks run only after this, so a plugin may request closing from its first hook.
   if (RecordingEnabled()) {
     m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
+    if (m_LayerManager.HasStreamObservers()) {
+      m_Recorder->AddWriteObserver(m_LayerManager);
+    }
     RegisterRecordedCrossApiObjects();
   }
 }

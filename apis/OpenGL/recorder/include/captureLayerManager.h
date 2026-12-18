@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "orderingRecorder.h"
+
 #include <memory>
 #include <vector>
 
@@ -21,8 +23,9 @@ class PluginService;
 
 // Builds and owns the recorder's Pre and Post layers, with EncoderLayer last among the built-in
 // Post layers, followed by the plugin layers. While recording is disabled, only the plugin layers
-// are loaded.
-class CaptureLayerManager {
+// are loaded. As a write observer, it gives the plugin layers that observe the stream each command
+// written to it.
+class CaptureLayerManager : public stream::WriteObserver {
 public:
   // Defined in the .cpp file, as Layer is forward-declared and owned by unique_ptr.
   CaptureLayerManager();
@@ -41,6 +44,10 @@ public:
   bool HasPluginLayers() const {
     return m_HasPluginLayers;
   }
+  bool HasStreamObservers() const {
+    return !m_StreamObservers.empty();
+  }
+  void Written(const stream::CommandSerializer& serializer) override;
 
 private:
   void LoadCaptureLayers();
@@ -50,6 +57,7 @@ private:
   std::vector<std::unique_ptr<Layer>> m_LayersOwner;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
+  std::vector<Layer*> m_StreamObservers;
   bool m_HasPluginLayers{};
 };
 

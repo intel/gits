@@ -8,7 +8,7 @@
 
 Info:
   Name: 'Statistics'
-  Description: 'Prints statistics of replayed OpenGL calls.'
+  Description: 'Prints statistics of OpenGL calls.'
 
 Config:
   Output: 'statistics.yml'

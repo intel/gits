@@ -13,6 +13,10 @@ namespace gits::opengl {
 StatisticsLayer::StatisticsLayer(const StatisticsConfig& cfg, gits::MessageBus& msgBus)
     : Layer("StatisticsPlugin"), m_StatisticsService(cfg, msgBus, GetCommandNames()) {}
 
+bool StatisticsLayer::ObservesStream() const {
+  return m_StatisticsService.CountsWrittenCommands();
+}
+
 void StatisticsLayer::Post(MappedDataMetaCommand& command) {
   m_StatisticsService.Command(MAPPED_DATA_META, command.m_Key);
 }

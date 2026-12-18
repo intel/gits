@@ -13,6 +13,8 @@
 #include "yaml-cpp/yaml.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <utility>
 
 namespace gits::opengl {
@@ -23,40 +25,70 @@ StatisticsService::StatisticsService(StatisticsConfig cfg,
     : m_Cfg(std::move(cfg)),
       m_MsgBus(msgBus),
       m_Writer("OpenGL", msgBus),
+      m_IndexedCommandsNum(commandNames.size()),
+      m_CallNums(std::make_unique<std::atomic<unsigned>[]>(m_IndexedCommandsNum)),
       m_CommandNames(std::move(commandNames)),
-      m_CallNums(m_CommandNames.size()),
       m_FrameInfos(m_CommandNames.size()) {
-  m_SubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT},
-                                        [this](Topic, const MessagePtr&) { WriteResults(); });
-  m_FrameEndSubscriptionId = m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_FRAME_END},
-                                                [this](Topic, const MessagePtr&) { FrameEnd(); });
+  const auto write = [this](Topic, const MessagePtr&) { WriteResults(); };
+  if (!m_Cfg.IsCapture) {
+    m_SubscriptionIds.push_back(m_MsgBus.subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT}, write));
+    m_SubscriptionIds.push_back(m_MsgBus.subscribe(
+        {PUBLISHER_PLAYER, TOPIC_FRAME_END}, [this](Topic, const MessagePtr&) { FrameEnd(); }));
+  } else if (m_Cfg.IsRecording) {
+    // Saved after the last command is written.
+    m_SubscriptionIds.push_back(
+        m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED}, write));
+  } else {
+    // No stream is saved, so the results are written when the recorder closes.
+    m_SubscriptionIds.push_back(
+        m_MsgBus.subscribe({PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER}, write));
+    m_SubscriptionIds.push_back(
+        m_MsgBus.subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT}, write));
+  }
 }
 
 StatisticsService::~StatisticsService() {
-  m_MsgBus.unsubscribe(m_SubscriptionId);
-  m_MsgBus.unsubscribe(m_FrameEndSubscriptionId);
+  for (const unsigned id : m_SubscriptionIds) {
+    m_MsgBus.unsubscribe(id);
+  }
 }
 
-void StatisticsService::Command(std::string_view name, GITSKey key) {
-  if (m_Indices.empty()) {
-    for (unsigned i = 0; i < m_CommandNames.size(); ++i) {
-      m_Indices.emplace(m_CommandNames[i], i);
+void StatisticsService::Count(std::string_view name, GITSKey key) {
+  unsigned index;
+  {
+    const std::lock_guard<std::mutex> lock(m_Mutex);
+    if (m_Indices.empty()) {
+      for (unsigned i = 0; i < m_IndexedCommandsNum; ++i) {
+        m_Indices.emplace(m_CommandNames[i], i);
+      }
+    }
+    auto it = m_Indices.find(name);
+    if (it == m_Indices.end()) {
+      it = m_Indices.emplace(std::string(name), static_cast<unsigned>(m_CommandNames.size())).first;
+      m_CommandNames.emplace_back(name);
+      m_FrameInfos.emplace_back();
+      m_NamedCallNums.push_back(0);
+    }
+    index = it->second;
+    if (index >= m_IndexedCommandsNum) {
+      ++m_NamedCallNums[index - m_IndexedCommandsNum];
+      CountStateInit(key);
+      return;
     }
   }
-  auto it = m_Indices.find(name);
-  if (it == m_Indices.end()) {
-    it = m_Indices.emplace(std::string(name), static_cast<unsigned>(m_CommandNames.size())).first;
-    m_CommandNames.emplace_back(name);
-    m_CallNums.push_back(0);
-    m_FrameInfos.emplace_back();
-  }
-  Command(it->second, key);
+  Count(index, key);
+}
+
+unsigned StatisticsService::LoadCallNum(size_t index) const {
+  return index < m_IndexedCommandsNum ? m_CallNums[index].load(std::memory_order_relaxed)
+                                      : m_NamedCallNums[index - m_IndexedCommandsNum];
 }
 
 void StatisticsService::FrameEnd() {
-  for (size_t i = 0; i < m_CallNums.size(); ++i) {
+  const std::lock_guard<std::mutex> lock(m_Mutex);
+  for (size_t i = 0; i < m_CommandNames.size(); ++i) {
     // Commands not called yet have no statistics.
-    const unsigned num = m_CallNums[i];
+    const unsigned num = LoadCallNum(i);
     if (num == 0) {
       continue;
     }
@@ -77,12 +109,21 @@ void StatisticsService::FrameEnd() {
 }
 
 void StatisticsService::WriteResults() {
+  const std::lock_guard<std::mutex> lock(m_Mutex);
+  if (m_Cfg.IsCapture) {
+    if (m_ResultsWritten) {
+      return;
+    }
+    m_ResultsWritten = true;
+  }
+  std::vector<unsigned> nums(m_CommandNames.size());
   std::vector<unsigned> called;
   unsigned callsNum = 0;
-  for (unsigned i = 0; i < m_CallNums.size(); ++i) {
-    if (m_CallNums[i] > 0) {
+  for (unsigned i = 0; i < nums.size(); ++i) {
+    nums[i] = LoadCallNum(i);
+    if (nums[i] > 0) {
       called.push_back(i);
-      callsNum += m_CallNums[i];
+      callsNum += nums[i];
     }
   }
   std::ranges::sort(
@@ -93,7 +134,7 @@ void StatisticsService::WriteResults() {
     const FrameInfo& info = m_FrameInfos[i];
     YAML::Node call;
     call["Name"] = m_CommandNames[i];
-    call["Num"] = m_CallNums[i];
+    call["Num"] = nums[i];
     call["FrNum"] = info.FrameNum;
     // A command first called after the last frame end was called zero times in each frame.
     call["MinPFr"] = info.PreviousNum == 0 && m_FramesNum > 0 ? 0u : info.MinFrameNum;
@@ -105,7 +146,17 @@ void StatisticsService::WriteResults() {
   summary.ApiFunctionsNum = static_cast<unsigned>(called.size());
   summary.FramesNum = m_FramesNum;
   summary.CallsNum = callsNum;
-  summary.StateInitCallsNum = m_StateInitCallsNum;
+  summary.StateInitCallsNum = m_StateInitCallsNum.load(std::memory_order_relaxed);
+  const std::filesystem::path path(m_Cfg.Output);
+  if (m_Cfg.IsCapture && path.has_parent_path()) {
+    // The recorder creates the dump directory only when it records a stream.
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) {
+      LOG_WARNING << "Statistics - failed to create directory " << path.parent_path().string()
+                  << ": " << error.message();
+    }
+  }
   m_Writer.Write(m_Cfg.Output, summary, apiCalls);
 }
 
