@@ -168,7 +168,7 @@ private:
   std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_ShaderIdentifierBuffers;
   std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_ShaderIdentifierStagingBuffers;
   unsigned m_ShaderIdentifierBufferSize{
-      sizeof(CapturePlayerShaderIdentifierService::ShaderIdentifierMapping) * 0x1000};
+      sizeof(CapturePlayerShaderIdentifierService::ShaderIdentifierMapping) * 0x4000};
 
   std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_ViewDescriptorBuffers;
   std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> m_ViewDescriptorStagingBuffers;
