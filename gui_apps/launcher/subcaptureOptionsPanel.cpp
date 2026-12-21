@@ -201,7 +201,7 @@ void SubcaptureOptionsPanel::Render() {
     }
   }
 
-  if (api == Api::VULKAN) {
+  if (api == Api::VULKAN || api == Api::OPENGL) {
     RowSubcapturePath();
 
     changed |= ImGui::Checkbox(Labels::SUBCAPTURE_OPTIMIZE, &config_options::SubcaptureOptimize());

@@ -218,7 +218,8 @@ static const auto& API_BUTTONS() {
 #ifdef _WIN32
       {Api::DIRECTX, {"DirectX 12", "DirectX 12 API options"}},
 #endif
-      {Api::VULKAN, {"Vulkan", "Vulkan API options"}}};
+      {Api::VULKAN, {"Vulkan", "Vulkan API options"}},
+      {Api::OPENGL, {"OpenGL", "OpenGL API options"}}};
   return items;
 }
 

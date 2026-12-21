@@ -129,21 +129,23 @@ void PlaybackOptionsPanel::Render() {
 
   auto api = context.GetStreamAPI();
 
-  if (api == Api::DIRECTX || api == Api::VULKAN) {
-    const auto hudApi = api == Api::DIRECTX ? gits::ApiBool::DX : gits::ApiBool::VK;
-    auto& hudApis = config_options::HudEnabled(GitsAction::PLAYBACK);
-    auto hudEnabled = std::find(hudApis.begin(), hudApis.end(), hudApi) != hudApis.end();
-    if (ImGui::Checkbox(Labels::HUD_ENABLED, &hudEnabled)) {
-      changed = true;
-      auto it = std::find(hudApis.begin(), hudApis.end(), hudApi);
-      if (hudEnabled && it == hudApis.end()) {
-        hudApis.push_back(hudApi);
-      } else if (!hudEnabled && it != hudApis.end()) {
-        hudApis.erase(it);
+  if (api == Api::DIRECTX || api == Api::VULKAN || api == Api::OPENGL) {
+    if (api == Api::DIRECTX || api == Api::VULKAN) {
+      const auto hudApi = api == Api::DIRECTX ? gits::ApiBool::DX : gits::ApiBool::VK;
+      auto& hudApis = config_options::HudEnabled(GitsAction::PLAYBACK);
+      auto hudEnabled = std::find(hudApis.begin(), hudApis.end(), hudApi) != hudApis.end();
+      if (ImGui::Checkbox(Labels::HUD_ENABLED, &hudEnabled)) {
+        changed = true;
+        auto it = std::find(hudApis.begin(), hudApis.end(), hudApi);
+        if (hudEnabled && it == hudApis.end()) {
+          hudApis.push_back(hudApi);
+        } else if (!hudEnabled && it != hudApis.end()) {
+          hudApis.erase(it);
+        }
       }
+      config_options_gui_helpers::ConfigOptionHelpButton(
+          ConfigMetadata::Common::Shared::HUD::GroupMetadata);
     }
-    config_options_gui_helpers::ConfigOptionHelpButton(
-        ConfigMetadata::Common::Shared::HUD::GroupMetadata);
 
     changed |= ImGui::Checkbox(Labels::SCREENSHOTS,
                                &config_options::ScreenshotsEnabled(GitsAction::PLAYBACK));

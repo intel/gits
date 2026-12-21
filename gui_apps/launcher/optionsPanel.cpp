@@ -21,7 +21,8 @@ bool ArePluginsSupported() {
   const auto api = context.SelectedAction == gits::gui::GitsAction::CAPTURE
                        ? context.SelectedApiForCapture
                        : context.GetStreamAPI();
-  return api == gits::gui::Api::DIRECTX || api == gits::gui::Api::VULKAN;
+  return api == gits::gui::Api::DIRECTX || api == gits::gui::Api::VULKAN ||
+         api == gits::gui::Api::OPENGL;
 };
 } // namespace
 

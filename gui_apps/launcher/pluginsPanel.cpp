@@ -42,6 +42,8 @@ const std::filesystem::path GetPluginsDirectory() {
     return gitsBasePath / "Plugins" / "DirectX";
   case gits::gui::Api::VULKAN:
     return gitsBasePath / "Plugins" / "Vulkan";
+  case gits::gui::Api::OPENGL:
+    return gitsBasePath / "Plugins" / "OpenGL";
   default:
     return "";
   }
@@ -58,7 +60,7 @@ static constexpr const char* GITS_BASE_PATH_DOESNT_EXIST_MESSAGE =
 static constexpr const char* INVALID_GITS_CONFIG_PATH_MESSAGE =
     "Enabling plugins requires a GITS config. Please select a valid config path.";
 static constexpr const char* UNSUPPORTED_API_MESSAGE =
-    "Plugins are supported only for DirectX 12 and Vulkan.";
+    "Plugins are supported only for DirectX 12, Vulkan and OpenGL.";
 } // namespace
 
 namespace gits::gui {

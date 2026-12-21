@@ -10,9 +10,13 @@
 
 #define APP_ICON      101
 #define APP_FILE_ICON 102
-#define APP_VERSION   "2.0"
+#define APP_VERSION   "2.2"
 
 inline const char* RELEASE_NOTES = R"(
+Release Notes v2.2
+====================
+- Added support for the OpenGL API
+
 Release Notes v2.1
 ====================
 - Added support for launching Steam applications via the launcher
