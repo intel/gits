@@ -8,6 +8,8 @@
 
 #include "configOptionsGuiHelpers.h"
 
+#include <algorithm>
+
 #include "configOptions.h"
 #include "launcherContext.h"
 #include "contextHelper.h"
@@ -19,6 +21,35 @@
 #include "configMetadataAuto.h"
 
 namespace gits::gui::config_options_gui_helpers {
+
+bool Hud(GitsAction gitsAction, Api api) {
+  gits::ApiBool hudApi;
+  switch (api) {
+  case Api::DIRECTX:
+    hudApi = gits::ApiBool::DX;
+    break;
+  case Api::VULKAN:
+    hudApi = gits::ApiBool::VK;
+    break;
+  default:
+    return false;
+  }
+
+  auto& hudApis = config_options::HudEnabled(gitsAction);
+  const auto it = std::find(hudApis.begin(), hudApis.end(), hudApi);
+  auto hudEnabled = it != hudApis.end();
+  const bool changed = ImGui::Checkbox(Labels::HUD_ENABLED, &hudEnabled);
+  if (changed) {
+    if (hudEnabled) {
+      hudApis.push_back(hudApi);
+    } else {
+      hudApis.erase(it);
+    }
+  }
+  ConfigOptionHelpButton(ConfigMetadata::Common::Shared::HUD::GroupMetadata);
+
+  return changed;
+}
 
 bool Trace(GitsAction gitsAction, float indentation) {
   bool changed = false;
