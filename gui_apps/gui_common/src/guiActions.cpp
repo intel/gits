@@ -1019,10 +1019,13 @@ void RestoreOriginalConfigIfNeeded(const TemporaryConfigInfo& tmpConfigInfo) {
 
 void OpenURL(const std::string& url) {
 #ifdef _WIN32
-  system(("start " + url).c_str());
+  const int result = system(("start " + url).c_str());
 #else
-  system(("xdg-open " + url).c_str());
+  const int result = system(("xdg-open " + url).c_str());
 #endif
+  if (result != 0) {
+    LOG_ERROR << "Couldn't open URL: " << url;
+  }
 }
 
 bool OpenFolder(const std::filesystem::path& path) {

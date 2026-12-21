@@ -8,9 +8,9 @@
 
 #pragma once
 
+#include "log.h"
+
 #include <cstdarg>
-#include <plog/Severity.h>
-#include <plog/Util.h>
 #include <mutex>
 #include <string>
 #include <vector>
