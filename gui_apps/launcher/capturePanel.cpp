@@ -392,9 +392,20 @@ void CapturePanel::RowOutputPath() {
 void CapturePanel::CaptureStream() {
   auto& context = LauncherContext::GetInstance();
   const auto status = context.SetStatusMessage("Capturing stream...");
-  const auto preparationFailed = [&] {
+  const auto preparationFailed = [&context, status] {
     context.AppendStatusMessage(status, "setup failed. See the application log.");
-    context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);
+    EventBus::GetInstance().publish(ActionEvent::Type::CaptureSetup, ActionEvent::State::Ended,
+                                    ActionEvent::Result::RESULT_FAILURE);
+  };
+  // The capture starts once the target is launched.
+  const auto publishSetupSucceeded = [&context] {
+    context.CaptureInQuietPeriod = false;
+    context.CaptureMonitoredPid = 0;
+    context.CaptureQuietPeriodStartTick = 0;
+    EventBus::GetInstance().publish(ActionEvent::Type::CaptureSetup, ActionEvent::State::Ended,
+                                    ActionEvent::Result::RESULT_SUCCESS);
+    EventBus::GetInstance().publish(ActionEvent::Type::Capture, ActionEvent::State::Started,
+                                    ActionEvent::Result::RESULT_UNKNOWN);
   };
 
   context.SetGITSLogText("");
@@ -407,6 +418,10 @@ void CapturePanel::CaptureStream() {
   const bool steamCapture = context.SelectedCaptureTargetType == CaptureTargetType::STEAM_APP;
   std::filesystem::path executablePath = context.GetPathSafe(Path::CAPTURE_TARGET);
   std::string steamAppId;
+
+  context.CaptureSteamAppTarget = steamCapture;
+  EventBus::GetInstance().publish(ActionEvent::Type::CaptureSetup, ActionEvent::State::Started,
+                                  ActionEvent::Result::RESULT_UNKNOWN);
 
   if (steamCapture) {
     if (this->SelectedSteamAppIndex < 0 ||
@@ -464,15 +479,6 @@ void CapturePanel::CaptureStream() {
 
     return;
   }
-
-  ActionEvent startEvent;
-  startEvent.EventType = ActionEvent::Type::Capture;
-  startEvent.ActionState = ActionEvent::State::Started;
-  context.CaptureInQuietPeriod = false;
-  context.CaptureMonitoredPid = 0;
-  context.CaptureQuietPeriodStartTick = 0;
-  context.CaptureSteamAppTarget = steamCapture;
-  EventBus::GetInstance().publish(startEvent);
 
   std::unordered_map<std::string, std::string> environmentOverrides;
 #ifdef _WIN32
@@ -550,7 +556,8 @@ void CapturePanel::CaptureStream() {
     steamArgs.insert(steamArgs.end(), customSteamLaunchArguments.begin(),
                      customSteamLaunchArguments.end());
 
-    std::thread([&context, steamExecutable, steamArgs, steamEnvironmentOverrides]() {
+    std::thread([&context, steamExecutable, steamArgs, steamEnvironmentOverrides, preparationFailed,
+                 publishSetupSucceeded]() {
       if (!context.SteamRelaunchedWithEnvironment.load()) {
         if (gui_actions::IsSteamProcessRunning()) {
           LOG_INFO << "Steam is already running; shutting it down before relaunch with GITS env "
@@ -568,11 +575,13 @@ void CapturePanel::CaptureStream() {
 #else
           if (!gui_actions::TerminateSteamProcess()) {
             LOG_ERROR << "Failed to terminate Steam before relaunch; game launch aborted";
+            preparationFailed();
             return;
           }
 #endif
           if (!gui_actions::WaitForSteamToExit(std::chrono::seconds(10))) {
             LOG_ERROR << "Steam did not exit before relaunch; game launch aborted";
+            preparationFailed();
             return;
           }
         }
@@ -584,11 +593,13 @@ void CapturePanel::CaptureStream() {
       FileActions::LaunchExecutableAsync(steamExecutable, steamArgs, std::filesystem::path(),
                                          nullptr, steamEnvironmentOverrides);
       context.SteamRelaunchedWithEnvironment = true;
+      publishSetupSucceeded();
     }).detach();
 
     return;
   }
 
+  publishSetupSucceeded();
   FileActions::LaunchExecutableThreadCallbackOnExit(
       executablePath, context.CLIArguments, executablePath.parent_path(), nullptr, nullptr,
       [&context](uint32_t pid) {
@@ -650,6 +661,17 @@ void CapturePanel::ActionCallback(const Event& e) {
     TmpConfigInfo = TemporaryConfigInfo();
     auto& context = LauncherContext::GetInstance();
     context.CaptureSteamAppTarget = false;
+  }
+
+  if (actionEvent.EventType == ActionEvent::Type::CaptureSetup &&
+      actionEvent.ActionState == ActionEvent::State::Ended &&
+      actionEvent.ActionResult == ActionEvent::Result::RESULT_FAILURE) {
+    // The setup can fail before the temporary config was created.
+    if (!TmpConfigInfo.TemporaryConfigPath.empty()) {
+      gui_actions::RestoreOriginalConfigIfNeeded(TmpConfigInfo);
+    }
+    TmpConfigInfo = TemporaryConfigInfo();
+    LauncherContext::GetInstance().CaptureSteamAppTarget = false;
   }
 }
 } // namespace gits::gui

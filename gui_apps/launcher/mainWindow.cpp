@@ -250,7 +250,7 @@ MainWindow::MainWindow(BasePanel& logPanel) {
 
   EventBus::GetInstance().subscribe<ActionEvent>(
       std::bind(&MainWindow::CaptureActionCallback, this, std::placeholders::_1),
-      {ActionEvent::Type::Capture});
+      {ActionEvent::Type::Capture, ActionEvent::Type::CaptureSetup});
   EventBus::GetInstance().subscribe<PathEvent>(
       std::bind(&MainWindow::PathCallback, this, std::placeholders::_1));
 
@@ -825,6 +825,20 @@ void MainWindow::CaptureActionCallback(const Event& e) {
   const ActionEvent& actionEvent = static_cast<const ActionEvent&>(e);
 
   auto& context = LauncherContext::GetInstance();
+
+  if (actionEvent.EventType == ActionEvent::Type::CaptureSetup) {
+    // Relaunching Steam is slow, so its overlay is shown right away. Other captures show it once
+    // the target launches, so a failed setup never leaves the launcher stuck in the overlay.
+    if (actionEvent.ActionState == ActionEvent::State::Started) {
+      if (context.CaptureSteamAppTarget) {
+        m_CaptureInProgress = true;
+      }
+    } else if (actionEvent.ActionResult == ActionEvent::Result::RESULT_FAILURE) {
+      m_CaptureInProgress = false;
+      context.BtnsSideBar->SelectEntry(LauncherContext::SideBarItem::LOG);
+    }
+    return;
+  }
 
   switch (actionEvent.ActionState) {
   case ActionEvent::State::Started:

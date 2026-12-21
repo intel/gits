@@ -26,7 +26,7 @@ ContentPanel::ContentPanel(BasePanel& logPanel) : m_LogPanel(logPanel) {
 
   EventBus::GetInstance().subscribe<ActionEvent>(
       std::bind(&ContentPanel::CaptureActionCallback, this, std::placeholders::_1),
-      {ActionEvent::Type::Capture});
+      {ActionEvent::Type::CaptureSetup, ActionEvent::Type::Capture});
 }
 
 ContentPanel::~ContentPanel() {
@@ -122,6 +122,18 @@ void ContentPanel::CaptureActionCallback(const Event& e) {
 
   auto& context = LauncherContext::GetInstance();
   auto& baseContext = BaseContext::GetBaseInstance();
+
+  if (actionEvent.EventType == ActionEvent::Type::CaptureSetup) {
+    if (actionEvent.ActionState == ActionEvent::State::Ended &&
+        actionEvent.ActionResult == ActionEvent::Result::RESULT_FAILURE) {
+      // Some recorder files might have been copied already. The target never ran, so there is no
+      // capture log to show or clean up.
+      auto cleanupOptions = context.TheMainWindow->GetCleanupOptions();
+      cleanupOptions.CleanRecorderLog = false;
+      capture_actions::CleanupRecorderFiles(baseContext.SelectedApiForCapture, cleanupOptions);
+    }
+    return;
+  }
 
   switch (actionEvent.ActionState) {
   case ActionEvent::State::Started: {

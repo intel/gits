@@ -85,6 +85,7 @@ struct PathEvent : Event {
 
 struct ActionEvent : Event {
   enum class Type {
+    CaptureSetup,
     Capture,
     Playback,
     SubcaptureAnalysis,
