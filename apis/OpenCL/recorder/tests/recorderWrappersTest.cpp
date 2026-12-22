@@ -6,6 +6,7 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "applicationCallback.h"
 #include "captureManager.h"
 #include "clDispatchAuto.h"
 #include "configurator.h"
@@ -778,6 +779,24 @@ void TestSvmFreeCallbackKeepsTheMemory() {
   usm.Freed(address, usm.Freeing(address));
 }
 
+// Once the driver destroyed a tracing handle, another thread may create one at its address
+// before the destroying call returned.
+void TestTracingHandleAtTheAddressOfADestroyedOne() {
+  using Callback = void (*)(void*);
+  const Callback ignore = [](void*) {};
+  const auto handle = reinterpret_cast<cl_tracing_handle>(0x10);
+  ApplicationCallback destroyed(ignore, nullptr, CallbackCalls::Repeatedly, true);
+  destroyed.KeptWithTracingHandle(handle);
+  std::unique_ptr<ApplicationCallbackData> taken = TakeTracingCallbackData(handle);
+  ApplicationCallback created(ignore, nullptr, CallbackCalls::Repeatedly, true);
+  void* const createdData = created.UserData();
+  created.KeptWithTracingHandle(handle);
+  taken.reset();
+  Check("the data of a tracing handle is taken before the driver destroys it, so that of one "
+        "created at its address meanwhile is kept",
+        TakeTracingCallbackData(handle).get() == createdData);
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -801,6 +820,7 @@ int main() {
   TestQueueOfContext();
   TestHostPtrChecksOnlyOnQueuesOfTheContext();
   TestTraceGivesObjectsKeys();
+  TestTracingHandleAtTheAddressOfADestroyedOne();
   TestDeviceReadsNeedPriorityHints();
   TestDeviceReadsFreeTheirHostMemoryAtOnce();
   TestSvmFreeCallbackKeepsTheMemory();

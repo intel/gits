@@ -6,6 +6,7 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "applicationCallback.h"
 #include "handleArgumentUpdaters.h"
 #include "handleMapService.h"
 #include "hostPtrObjectService.h"
@@ -20,12 +21,14 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <future>
 #include <iostream>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <string>
 #include <string_view>
@@ -54,6 +57,24 @@ void Check(const char* what, bool passed) {
   if (!passed) {
     ++g_Failures;
     std::cout << "FAILED: " << what << std::endl;
+  }
+}
+
+// Fails `what` and ends the process if `work` does not end within `timeout`: its threads still
+// use the objects of the test.
+void CheckEndsWithin(const char* what,
+                     std::chrono::milliseconds timeout,
+                     const std::function<void()>& work) {
+  auto done = std::make_shared<std::promise<void>>();
+  const std::future<void> ended = done->get_future();
+  std::thread([&work, done] {
+    work();
+    done->set_value();
+  }).detach();
+  if (ended.wait_for(timeout) != std::future_status::ready) {
+    Check(what, false);
+    std::cout << g_Failures << " checks failed" << std::endl;
+    std::_Exit(1);
   }
 }
 
@@ -696,6 +717,8 @@ struct FakeUsmDriver {
   std::set<uint64_t> Addresses;
   // Called at the start of each call of the driver, other than Readable.
   std::function<void()> OnCall;
+  // Called after each release of an event. It may replace itself.
+  std::function<void()> AfterRelease;
 
   UsmDriver Get() {
     UsmDriver driver;
@@ -730,6 +753,9 @@ struct FakeUsmDriver {
     driver.ReleaseEvent = [this](cl_event event) {
       Called();
       --References[Id(event)];
+      if (const auto afterRelease = AfterRelease) {
+        afterRelease();
+      }
     };
     driver.Readable = [this](uint64_t address, size_t) { return Protected.count(address) == 0; };
     driver.ReadThroughDevice = [this](uint64_t address, uint8_t* destination, size_t size,
@@ -1120,6 +1146,260 @@ void TestUsmSealsOnlyMemoryProtectedThroughoutTheRead() {
         Regions(usm.CaptureAt(address)) == Spans{{0, PAGE}} && driver.DeviceReads == 2);
   Check("by a copy that seals it, as the memory was protected throughout",
         usm.CaptureAt(address).empty() && driver.DeviceReads == 2);
+}
+
+// The driver may run a callback of the application during a read through a device, on the thread
+// of the read, whose calls reserve or free the memory the read copies.
+void TestUsmCallbackDuringADeviceRead() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  const UsmMemoryService::Captured captured = usm.ResolveAt(address);
+  driver.Protected.insert(address);
+  memory[0] = 1;
+  driver.AfterDeviceRead = [&] {
+    driver.AfterDeviceRead = nullptr;
+    usm.Reserve(captured);
+    usm.Unreserve(captured);
+  };
+  Check("a reservation does not wait for the read, which is not kept but read again",
+        Regions(usm.CaptureAt(address)) == Spans{{0, PAGE}} && driver.DeviceReads == 2 &&
+            !usm.Failure());
+
+  driver.Protected.erase(address);
+  usm.Faulted(address);
+  driver.Protected.insert(address);
+  std::string refused;
+  driver.AfterDeviceRead = [&] {
+    driver.AfterDeviceRead = nullptr;
+    try {
+      usm.Freeing(address);
+    } catch (const std::runtime_error& error) {
+      refused = error.what();
+    }
+  };
+  memory[1] = 2;
+  const Spans recorded = Regions(usm.CaptureAt(address));
+  Check("a free does not wait for the read, but stops the recording before the free, as the read "
+        "may copy freed memory",
+        refused.find("before the free") != std::string::npos && recorded == Spans{{0, PAGE}} &&
+            driver.DeviceReads == 4);
+}
+
+// The driver may make a read through a device wait for a callback of the application it runs on
+// another thread, whose calls reserve or free the memory the read copies.
+void TestUsmCallbackOfAnotherThreadDuringADeviceRead() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  const UsmMemoryService::Captured captured = usm.ResolveAt(address);
+  driver.Protected.insert(address);
+  memory[0] = 1;
+  std::future<void> callback;
+  bool returned = false;
+  const auto waitForCallback = [&](std::function<void()> calls) {
+    driver.AfterDeviceRead = nullptr;
+    callback = std::async(std::launch::async, [calls] {
+      const UsmMemoryService::CallbackScope scope;
+      calls();
+    });
+    returned = callback.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  };
+  driver.AfterDeviceRead = [&] {
+    waitForCallback([&] {
+      usm.Reserve(captured);
+      usm.Unreserve(captured);
+    });
+  };
+  const Spans recorded = Regions(usm.CaptureAt(address));
+  callback.get();
+  Check("a reservation in the callback does not wait for the read, which is not kept but read "
+        "again",
+        returned && recorded == Spans{{0, PAGE}} && driver.DeviceReads == 2 && !usm.Failure());
+
+  driver.Protected.erase(address);
+  usm.Faulted(address);
+  driver.Protected.insert(address);
+  std::string refused;
+  driver.AfterDeviceRead = [&] {
+    waitForCallback([&] {
+      try {
+        usm.Freeing(address);
+      } catch (const std::runtime_error& error) {
+        refused = error.what();
+      }
+    });
+  };
+  memory[1] = 2;
+  const Spans again = Regions(usm.CaptureAt(address));
+  callback.get();
+  Check("a free there does not wait for the read either, but stops the recording before the free",
+        returned && refused.find("before the free") != std::string::npos &&
+            again == Spans{{0, PAGE}} && driver.DeviceReads == 4);
+}
+
+// Two threads read the same shared memory through a device, and the driver runs a callback of the
+// application during the first read of each, which reserves the memory.
+void TestUsmCallbacksDuringDeviceReadsOfTwoThreads() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  const UsmMemoryService::Captured captured = usm.ResolveAt(address);
+  driver.Protected.insert(address);
+  memory[0] = 1;
+  std::atomic<size_t> calls = 0;
+  std::atomic<size_t> inside = 0;
+  driver.AfterDeviceRead = [&] {
+    if (calls++ >= 2) {
+      return;
+    }
+    ++inside;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (inside < 2 && std::chrono::steady_clock::now() < until) {
+      std::this_thread::yield();
+    }
+    usm.Reserve(captured);
+    usm.Unreserve(captured);
+  };
+  std::vector<UsmMemoryService::Update> updates;
+  CheckEndsWithin("the reservations in callbacks during reads through a device of two threads "
+                  "do not wait for each other",
+                  std::chrono::seconds(10), [&] {
+                    auto other = std::async(std::launch::async,
+                                            [&usm, address] { return usm.CaptureAt(address); });
+                    updates = usm.CaptureAt(address);
+                    const auto others = other.get();
+                    updates.insert(updates.end(), others.begin(), others.end());
+                  });
+  driver.AfterDeviceRead = nullptr;
+  Check("as one thread reads through a device at a time, and what the host wrote is recorded once",
+        Regions(updates) == Spans{{0, PAGE}} && !usm.Failure());
+}
+
+// The driver runs a callback of the application during a read through a device, which captures
+// other shared memory the driver moved to a device.
+void TestUsmDeviceReadInACallbackOfADeviceRead() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> first(PAGE);
+  std::vector<uint8_t> second(PAGE);
+  usm.Allocated(AddressOf(first), first.size(), true);
+  usm.Allocated(AddressOf(second), second.size(), true);
+  driver.Protected.insert(AddressOf(first));
+  driver.Protected.insert(AddressOf(second));
+  first[0] = 1;
+  second[0] = 2;
+  std::vector<UsmMemoryService::Update> nested;
+  driver.AfterDeviceRead = [&] {
+    driver.AfterDeviceRead = nullptr;
+    nested = usm.CaptureAt(AddressOf(second));
+  };
+  CheckEndsWithin("a capture point in a callback during a read through a device ends",
+                  std::chrono::seconds(10), [&] { usm.CaptureAt(AddressOf(first)); });
+  const auto failure = usm.Failure();
+  Check("and reads nothing through a device, which stops the recording",
+        nested.empty() && driver.DeviceReads == 1 && failure &&
+            failure->find("callback") != std::string::npos);
+}
+
+// The service releases the events it stopped holding before a read, and the driver may run a
+// callback of the application in a release, on the thread of the read, whose calls reserve or
+// free the memory to be read.
+void TestUsmCallbackOfAReleaseBeforeARead() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  usm.SetHostWritesOnly(true, SIZE_MAX);
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), false);
+  usm.SetKernelArg(5, 0, address);
+  const UsmMemoryService::Captured captured = usm.ResolveAt(address);
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  memory[100] = 0xAA;
+  driver.Ended[1000] = true;
+  bool reserved = false;
+  driver.AfterRelease = [&] {
+    driver.AfterRelease = nullptr;
+    usm.Reserve(captured);
+    usm.Unreserve(captured);
+    reserved = true;
+  };
+  Check("a reservation in a callback of a release for the read does not wait for the read",
+        usm.CaptureAt(address).empty() && reserved && driver.References[1000] == 0);
+  memory[200] = 1;
+  Check("and what the host wrote after it is recorded",
+        Regions(usm.CaptureAt(address)) == Spans{{200, 1}} && !usm.Failure());
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  driver.Ended[1001] = true;
+  memory[300] = 2;
+  uint64_t freed = 0;
+  std::string refused;
+  driver.AfterRelease = [&] {
+    driver.AfterRelease = nullptr;
+    try {
+      freed = usm.Freeing(address);
+    } catch (const std::runtime_error& error) {
+      refused = error.what();
+    }
+  };
+  const bool nothing = usm.CaptureAt(address).empty();
+  Check("a free there comes before the read, which reads nothing then",
+        nothing && freed != 0 && refused.empty() && !usm.Failure());
+  usm.Freed(address, freed);
+}
+
+// The driver runs a callback of an event that tells the application a command that wrote shared
+// memory ended, while another thread enqueues commands that may use the memory. The callback of
+// the application then enqueues a command that uses shared memory the driver moved to a device.
+void TestUsmDeviceReadsInACallbackOfAnEvent() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  usm.SetHostWritesOnly(true, SIZE_MAX);
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  usm.SetIndirectAccess(5, true, true);
+  const UsmMemoryService::Captured maybe = usm.ResolveKernel(5);
+  usm.WrittenAt(address, Queue(1), 11, nullptr, false);
+  usm.Reserve(maybe);
+  driver.Ended[1000] = true;
+  {
+    const UsmMemoryService::CallbackScope scope;
+    usm.Waited();
+  }
+  const auto failure = usm.Failure();
+  Check("a sync point in the callback reads no memory through a device, and stops the recording",
+        failure && failure->find("callback") != std::string::npos && driver.DeviceReads == 0);
+  usm.Unreserve(maybe);
+
+  UsmMemoryService other(driver.Get());
+  std::vector<uint8_t> moved(PAGE);
+  other.Allocated(AddressOf(moved), moved.size(), true);
+  driver.Protected.insert(AddressOf(moved));
+  moved[0] = 1;
+  std::vector<UsmMemoryService::Update> updates;
+  {
+    const UsmMemoryService::CallbackScope scope;
+    updates = other.CaptureAt(AddressOf(moved));
+  }
+  Check("nor does a capture point there",
+        updates.empty() && driver.DeviceReads == 0 && other.Failure().has_value());
+  Check("which it does after the callback",
+        Regions(other.CaptureAt(AddressOf(moved))) == Spans{{0, PAGE}} && driver.DeviceReads == 1);
 }
 
 // Another thread may free memory a capture point reaches.
@@ -1554,6 +1834,97 @@ void TestUsmMissedFaultsWithoutCopies() {
   Check("a fault the service had no lock for in memory a device wrote is a failure",
         faultAt == 0 && updates.empty() && failure &&
             failure->find("could not hash it first") != std::string::npos);
+}
+
+struct FreeCallbackSeen {
+  UsmMemoryService* Service{};
+  uint64_t Protected{}; // Shared memory the callback reaches, which only a device can read.
+  int Calls{};
+  cl_command_queue Queue{};
+  cl_uint Count{};
+  void** Pointers{};
+  void* UserData{};
+};
+
+void CL_CALLBACK FreeCallback(cl_command_queue queue,
+                              cl_uint count,
+                              void* pointers[],
+                              void* userData) {
+  auto& seen = *static_cast<FreeCallbackSeen*>(userData);
+  ++seen.Calls;
+  seen.Queue = queue;
+  seen.Count = count;
+  seen.Pointers = pointers;
+  seen.UserData = userData;
+  seen.Service->CaptureAt(seen.Protected);
+}
+
+// The callback of a free of shared virtual memory the driver gets.
+void TestApplicationCallbacks() {
+  using Free = void(CL_CALLBACK*)(cl_command_queue, cl_uint, void*[], void*);
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(UsmMemoryService::PAGE_SIZE);
+  usm.Allocated(AddressOf(memory), memory.size(), true);
+  driver.Protected.insert(AddressOf(memory));
+  FreeCallbackSeen seen{&usm, AddressOf(memory)};
+  void* pointers[] = {memory.data()};
+
+  const ApplicationCallback<Free> unrecorded(&FreeCallback, &seen, CallbackCalls::Once, false);
+  Check("without a stream, the application's",
+        unrecorded.Callback() == &FreeCallback && unrecorded.UserData() == &seen);
+  {
+    ApplicationCallback<Free> recorded(&FreeCallback, &seen, CallbackCalls::Once, true);
+    Check("with one, the recorder's",
+          recorded.Callback() != &FreeCallback && recorded.UserData() != &seen);
+    // During the call that gives it.
+    recorded.Callback()(Queue(1), 1, pointers, recorded.UserData());
+    recorded.Taken(true);
+  }
+  Check("which calls the application's with its arguments and user data",
+        seen.Calls == 1 && seen.Queue == Queue(1) && seen.Count == 1 && seen.Pointers == pointers &&
+            seen.UserData == &seen);
+  const auto failure = usm.Failure();
+  Check("in a callback scope, where the service reads no memory through a device",
+        failure && failure->find("callback of the application") != std::string::npos &&
+            driver.DeviceReads == 0);
+  {
+    ApplicationCallback<Free> rejected(&FreeCallback, &seen, CallbackCalls::Once, true);
+    rejected.Taken(false);
+  }
+  Check("one the driver did not take is freed uncalled", seen.Calls == 1);
+}
+
+// The driver runs a callback of the application during a read through a device, on the thread
+// of the read, which writes other shared memory a device wrote.
+void TestUsmHostWriteInACallbackOfADeviceRead() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> read(PAGE);
+  std::vector<uint8_t> written(PAGE);
+  usm.Allocated(AddressOf(read), read.size(), true);
+  usm.Allocated(AddressOf(written), written.size(), true);
+  usm.SetKernelArg(5, 0, AddressOf(written));
+  usm.CaptureKernel(5);
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  driver.Protected.insert(AddressOf(written));
+  written[0] = 1;
+  driver.Ended[1000] = true;
+  usm.Waited();
+  driver.Protected.insert(AddressOf(read));
+  bool faulted = false;
+  driver.AfterDeviceRead = [&] {
+    driver.AfterDeviceRead = nullptr;
+    const UsmMemoryService::CallbackScope scope;
+    driver.Protected.erase(AddressOf(written));
+    faulted = usm.Faulted(AddressOf(written));
+    written[1] = 2;
+  };
+  usm.CaptureAt(AddressOf(read));
+  Check("a fault of the callback hashes the memory, so what the host wrote in it is recorded",
+        faulted && Regions(usm.CaptureAt(AddressOf(written))) == Spans{{0, PAGE}} &&
+            driver.DeviceReads == 1 && !usm.Failure());
 }
 
 // A fault the service had no lock for once it read the memory leaves its copy as the spare one,
@@ -2131,6 +2502,12 @@ int main() {
   TestUsmReservationsOfEachCall();
   TestUsmSourceOfACopyAfterASyncPoint(true);
   TestUsmSourceOfACopyAfterASyncPoint(false);
+  TestUsmCallbackDuringADeviceRead();
+  TestUsmCallbackOfAnotherThreadDuringADeviceRead();
+  TestUsmCallbacksDuringDeviceReadsOfTwoThreads();
+  TestUsmDeviceReadInACallbackOfADeviceRead();
+  TestUsmCallbackOfAReleaseBeforeARead();
+  TestUsmDeviceReadsInACallbackOfAnEvent();
   TestUsmHostWritesOnly(true);
   TestUsmHostWritesOnly(false);
   TestUsmChangedBytes();
@@ -2139,6 +2516,8 @@ int main() {
   TestUsmReusedAddressesInSealedMemory();
   TestUsmCopiesFailClearly();
   TestUsmMissedFaultsWithoutCopies();
+  TestApplicationCallbacks();
+  TestUsmHostWriteInACallbackOfADeviceRead();
   TestUsmMissedFaultKeepsItsCopy();
 #ifdef _WIN32
   TestUsmReadsWithoutTheLock();

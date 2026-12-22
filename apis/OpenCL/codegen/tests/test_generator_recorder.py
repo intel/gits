@@ -11,7 +11,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from registry_fixture import CUSTOM_WRAPPER_COMMANDS, capture_test_commands
+from registry_fixture import APPLICATION_CALLBACKS, CUSTOM_WRAPPER_COMMANDS, capture_test_commands
 from test_generator_layer_interface import (
     IN,
     INFO_QUERIES,
@@ -22,7 +22,7 @@ from test_generator_layer_interface import (
 )
 
 from generator_helpers import blocking_param
-from generator_recorder import generate_recorder_files, wrapper_capture
+from generator_recorder import callback_statements, generate_recorder_files, wrapper_capture
 from handle_metadata import HandleRole
 from info_query_metadata import InfoValue, InfoValueKind
 from intermediates import Parameter
@@ -230,9 +230,11 @@ class GeneratedFilesTest(LayerInterfaceTestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         cls.commands = cls.selection.intercepted
         cls.custom_wrappers = CUSTOM_WRAPPER_COMMANDS | {'clUnloadCompiler'}
+        cls.callbacks = APPLICATION_CALLBACKS
         generate_recorder_files(cls.commands, cls.capture, Path(cls.directory.name),
                                 cls.custom_wrappers, frozenset({'clUnloadCompiler'}),
-                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, {}, {}, {})
+                                frozenset({'clEnqueueWriteBuffer'}), {}, {}, {}, {}, {},
+                                cls.callbacks, {}, {})
         cls.files = {path.name: path.read_text()
                      for path in Path(cls.directory.name).rglob('*Auto.*')}
         cls.enabled = [c.name for c in cls.commands if c.enabled]
@@ -341,11 +343,69 @@ num_events_in_wait_list, event_wait_list, event);
 
     def test_wrapper_of_a_created_object_captures_before_it_asks_for_success(self):
         self.assertIn("""\
-    command.m_Return.Value = realFunction(properties, pfn_notify, user_data, errcode_ret);
+    command.m_Return.Value = realFunction(properties, applicationCallback.Callback(), \
+applicationCallback.UserData(), errcode_ret);
+    applicationCallback.KeptWithContext(command.m_Return.Value);
     command.m_errcode_ret.Capture(errcode_ret, 1);
     UpdateOutputHandle(manager, command.m_Return);
     for (Layer* layer : manager.GetPostLayers()) {
 """, self.files['recorderWrappersAuto.cpp'])
+
+    def test_driver_gets_the_recorders_callback_while_a_stream_is_recorded(self):
+        wrappers = self.files['recorderWrappersAuto.cpp']
+        start = wrappers.index('Wrapper_clCreateContext(')
+        wrapper = wrappers[start:wrappers.index('\n}\n', start)]
+        # Without capture, the driver gets the application's.
+        self.assertIn('return realFunction(properties, pfn_notify, user_data, errcode_ret);',
+                      wrapper)
+        self.assertIn("""\
+    ApplicationCallback applicationCallback(pfn_notify, user_data, CallbackCalls::Repeatedly, \
+RecordingEnabled());
+    for (Layer* layer : manager.GetPreLayers()) {
+""", wrapper)
+
+    def test_callback_statements_of_a_command_that_is_not_recorded(self):
+        command = self.registry.command('clEnqueueSVMFree')
+        statements = callback_statements(
+            command, 'result', {'clEnqueueSVMFree': ('Once', 'Taken({result} == CL_SUCCESS)')},
+            {'clEnqueueSVMFree': ('auto ended = Ending();',
+                                  'if ({result} != CL_SUCCESS) { Kept(ended); }')})
+        self.assertEqual(statements.before_call, (
+            'ApplicationCallback applicationCallback(pfn_free_func, user_data, '
+            'CallbackCalls::Once, RecordingEnabled());',
+            'auto ended = Ending();'))
+        self.assertEqual(statements.call_arguments(command),
+                         'command_queue, num_svm_pointers, svm_pointers, '
+                         'applicationCallback.Callback(), applicationCallback.UserData()')
+        self.assertEqual(statements.after_call, (
+            'applicationCallback.Taken(result == CL_SUCCESS);',
+            'if (result != CL_SUCCESS) { Kept(ended); }'))
+        self.assertIsNone(callback_statements(command, 'result', {}, {}))
+        for callbacks, error in (
+                ({'clEnqueueSVMFree': ('Twice', 'Taken(true)')}, 'Once or Repeatedly'),
+                ({'clUnloadCompiler': ('Once', 'Taken(true)')}, 'no callback followed')):
+            with self.assertRaisesRegex(ValueError, error):
+                callback_statements(self.registry.command(next(iter(callbacks))), 'result',
+                                    callbacks, {})
+
+    def test_every_callback_of_the_application_is_kept_or_given_as_it_is(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for callbacks, unwrapped, ends, error in (
+                    ({}, {}, {}, 'once: clCreateContext'),
+                    (self.callbacks, {'clCreateContext': 'Reason.'}, {}, 'once: clCreateContext'),
+                    ({**self.callbacks, 'clGetExtensionFunctionAddress': ('Once', 'Taken(true)')},
+                     {}, {}, 'kept without a generated wrapper of a command that takes one: '
+                             'clGetExtensionFunctionAddress'),
+                    (self.callbacks, {'clReleaseContext': 'Reason.'}, {},
+                     'as they are without a generated wrapper of a command that takes one: '
+                     'clReleaseContext'),
+                    (self.callbacks, {}, {'clGetExtensionFunctionAddress': ('Ending();', '')},
+                     'without a generated wrapper: clGetExtensionFunctionAddress')):
+                with self.assertRaisesRegex(ValueError, error):
+                    generate_recorder_files(self.commands, self.capture, Path(directory),
+                                            self.custom_wrappers, frozenset(), frozenset(), {},
+                                            {}, {}, {}, {}, callbacks, ends, unwrapped)
+            self.assertEqual(list(Path(directory).rglob('*')), [])
 
     def test_commands_that_are_not_enabled_are_recorded_as_markers(self):
         wrappers = self.files['recorderWrappersAuto.cpp']

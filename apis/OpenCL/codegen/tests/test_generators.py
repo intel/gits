@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from registry_fixture import (
+    APPLICATION_CALLBACKS,
     CUSTOM_WRAPPER_COMMANDS,
     LAYER_ENTRY_POINTS,
     LAYER_EXTENSION,
@@ -19,6 +20,7 @@ from registry_fixture import (
     SUPPLEMENTARY_NAME,
     SUPPLEMENTARY_WITH_TOKENS_XML,
     SUPPLEMENTARY_XML,
+    TOKEN_UNWRAPPED_CALLBACKS,
     build_test_registry,
     capture_test_commands,
     route_test_commands,
@@ -194,7 +196,9 @@ class GeneratedFilesTest(unittest.TestCase):
         generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
                                 output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {},
                                 system_svm_checks={}, usm_capture_points={},
-                                handle_exports={}, host_ptr_capture_points={})
+                                handle_exports={}, host_ptr_capture_points={},
+                                application_callbacks=APPLICATION_CALLBACKS,
+                                application_callback_ends={}, unwrapped_callbacks={})
         generate_interceptor_files(cls.commands, output_dir)
         cls.dispatch_header = (output_dir / 'common/dispatch/clDispatchAuto.h').read_text()
         cls.dispatch_source = (output_dir / 'common/dispatch/clDispatchAuto.cpp').read_text()
@@ -463,7 +467,10 @@ class CustomRouteFilesTest(unittest.TestCase):
         generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
                                 output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {},
                                 system_svm_checks={}, usm_capture_points={},
-                                handle_exports={}, host_ptr_capture_points={})
+                                handle_exports={}, host_ptr_capture_points={},
+                                application_callbacks=APPLICATION_CALLBACKS,
+                                application_callback_ends={},
+                                unwrapped_callbacks=TOKEN_UNWRAPPED_CALLBACKS)
         generate_interceptor_files(cls.commands, output_dir)
         cls.dispatch_header = (output_dir / 'common/dispatch/clDispatchAuto.h').read_text()
         cls.dispatch_source = (output_dir / 'common/dispatch/clDispatchAuto.cpp').read_text()
@@ -541,7 +548,9 @@ class LayerFilesTest(unittest.TestCase):
         generate_recorder_files(cls.commands, capture_test_commands(cls.registry, cls.selection),
                                 output_dir, CUSTOM_WRAPPER_COMMANDS, frozenset(), frozenset(), {},
                                 system_svm_checks={}, usm_capture_points={},
-                                handle_exports={}, host_ptr_capture_points={})
+                                handle_exports={}, host_ptr_capture_points={},
+                                application_callbacks=APPLICATION_CALLBACKS,
+                                application_callback_ends={}, unwrapped_callbacks={})
         generate_interceptor_files(cls.commands, output_dir)
         generate_cl_layer_files(cls.commands, cls.entry_points, output_dir)
         cls.members = (output_dir / 'layer/layerDispatchAuto.h').read_text()

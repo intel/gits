@@ -17,6 +17,7 @@ source_group("Generated Files" FILES ${GENERATED_SRC})
 # Linked into the GITS recorder library, which exports GITSRecorderOpenCL.
 add_library(OpenCL_recorder STATIC
   ${GENERATED_SRC}
+  include/applicationCallback.h
   include/captureManager.h
   include/handleArgumentUpdaters.h
   include/hostMemoryCheck.h
@@ -32,6 +33,7 @@ add_library(OpenCL_recorder STATIC
   include/usmCallReservations.h
   include/usmMemoryCapture.h
   include/usmMemoryService.h
+  applicationCallback.cpp
   captureManager.cpp
   externalHandleCapture.cpp
   glObjectCapture.cpp

@@ -236,6 +236,51 @@ HANDLE_EXPORTS: dict[str, str] = {
         'command.m_handle_ptr, command.m_Key);',
 }
 
+# Commands that give the driver a callback of the application, with how often the driver calls
+# it and what tells, once the call returned `{result}`, for how long (see applicationCallback.h):
+# Taken for one it calls once, if the condition holds, the others for one it calls until an
+# object is destroyed. While a stream is recorded, the driver gets a callback of the recorder,
+# which calls the application's in a callback scope. The wrappers written by hand do the same,
+# that of clSetEventCallback with a callback of its own.
+APPLICATION_CALLBACKS: dict[str, tuple[str, str]] = {
+    'clCreateContext': ('Repeatedly', 'KeptWithContext({result})'),
+    'clCreateContextFromType': ('Repeatedly', 'KeptWithContext({result})'),
+    'clSetContextDestructorCallback': ('Once', 'Taken({result} == CL_SUCCESS)'),
+    'clSetMemObjectDestructorCallback': ('Once', 'Taken({result} == CL_SUCCESS)'),
+    'clSetMemObjectDestructorAPPLE': ('Once', 'Taken({result} == CL_SUCCESS)'),
+    'clSetProgramReleaseCallback': ('Once', 'Taken({result} == CL_SUCCESS)'),
+    # Given a callback, a build may still wait until it ended, report its failure and call the
+    # callback.
+    'clBuildProgram':
+        ('Once', 'Taken({result} == CL_SUCCESS || {result} == CL_BUILD_PROGRAM_FAILURE)'),
+    'clCompileProgram':
+        ('Once', 'Taken({result} == CL_SUCCESS || {result} == CL_COMPILE_PROGRAM_FAILURE)'),
+    # A link that began returns its program, with which the driver calls the callback.
+    'clLinkProgram': ('Once', 'Taken({result} != nullptr)'),
+    'clEnqueueSVMFreeARM': ('Once', 'Taken({result} == CL_SUCCESS)'),
+    'clCreateTracingHandleINTEL':
+        ('Repeatedly', 'KeptWithTracingHandle({result} == CL_SUCCESS ? *handle : nullptr)'),
+}
+
+# Commands after which the driver calls a callback of APPLICATION_CALLBACKS no more, with the
+# statement that takes what the recorder kept for it before the call, and the one that keeps it
+# again once the call returned `{result}`. Once the driver destroyed the object, it may give its
+# address to one another thread creates before the call returned.
+APPLICATION_CALLBACK_ENDS: dict[str, tuple[str, str]] = {
+    'clDestroyTracingHandleINTEL':
+        ('std::unique_ptr<ApplicationCallbackData> tracingCallbackData = '
+         'TakeTracingCallbackData(handle);',
+         'if ({result} != CL_SUCCESS) { KeepUntilTracingHandleDestroyed('
+         'std::move(tracingCallbackData), handle); }'),
+}
+
+# Commands whose callback the driver gets as the application passed it, with the reason.
+UNWRAPPED_CALLBACKS: dict[str, str] = {
+    'clEnqueueNativeKernel': 'The function is a native kernel, which the command enqueues, and '
+                             'gets a copy of the arguments instead of user data that could hold '
+                             'it.',
+}
+
 
 # Before the recorder captures memory of the host that a command reads through an untyped
 # pointer (an array, or an SvmOrHostPointerArgument that reads bytes), the wrapper checks that
@@ -313,6 +358,57 @@ def generated_wrapper_commands(
 
 
 @dataclass(frozen=True, kw_only=True)
+class CallbackStatements:
+    """What the wrapper of a command does about a callback of the application, as C++."""
+
+    before_call: tuple[str, ...]
+    # The arguments the driver gets in place of the parameters of the command named.
+    arguments: dict[str, str]
+    after_call: tuple[str, ...]  # Statements that run first after the driver returned.
+
+    def call_arguments(self, command: Command) -> str:
+        return ', '.join(self.arguments.get(param.name, param.name) for param in command.params)
+
+
+def callback_statements(
+        command: Command, result: str,
+        callbacks: dict[str, tuple[str, str]] = APPLICATION_CALLBACKS,
+        ends: dict[str, tuple[str, str]] = APPLICATION_CALLBACK_ENDS) -> CallbackStatements | None:
+    """What the generated wrapper of `command`, whose call returned `result`, does about callbacks
+    of the application (APPLICATION_CALLBACKS and APPLICATION_CALLBACK_ENDS), or None if
+    nothing."""
+    before, arguments, after = [], {}, []
+    if command.name in callbacks:
+        calls, statement = callbacks[command.name]
+        index = next((i for i, param in enumerate(command.params) if param.is_callback), None)
+        user_data = (command.params[index + 1]
+                     if index is not None and index + 1 < len(command.params) else None)
+        if (user_data is None or user_data.base_type != 'void'
+                or user_data.pointer_depth != 1):
+            raise ValueError(f'{command.name} takes no callback followed by its user data')
+        if calls not in ('Once', 'Repeatedly'):
+            raise ValueError(f'{command.name}: a callback is called Once or Repeatedly, not '
+                             f'{calls}')
+        callback = command.params[index].name
+        before.append(f'ApplicationCallback applicationCallback({callback}, {user_data.name}, '
+                      f'CallbackCalls::{calls}, RecordingEnabled());')
+        arguments = {callback: 'applicationCallback.Callback()',
+                     user_data.name: 'applicationCallback.UserData()'}
+        after.append(f'applicationCallback.{statement.replace("{result}", result)};')
+    if command.name in ends:
+        take, failed = ends[command.name]
+        before.append(take)
+        after.append(failed.replace('{result}', result))
+    if not before and not after:
+        return None
+    if command.return_value.type == 'void':
+        raise ValueError(f'{command.name} keeps a callback of the application and returns '
+                         f'nothing that tells whether it succeeded')
+    return CallbackStatements(before_call=tuple(before), arguments=arguments,
+                              after_call=tuple(after))
+
+
+@dataclass(frozen=True, kw_only=True)
 class WrapperCapture:
     """What the wrapper of an enabled command does besides calling the driver, as C++."""
 
@@ -377,12 +473,14 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
                     system_svm_check: str | None = None,
                     usm_capture_point: str | None = None,
                     handle_export: str | None = None,
-                    host_ptr_capture_point: str | None = None) -> WrapperCapture:
+                    host_ptr_capture_point: str | None = None,
+                    callback: CallbackStatements | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to capture it; `waits` tells that it
     is one of WAITING_COMMANDS, `binary_query` are its statements in PROGRAM_BINARY_QUERIES,
     `system_svm_check` its statement in SYSTEM_SVM_CHECKS, `usm_capture_point` its statement
     in USM_CAPTURE_POINTS, `handle_export` its statement in HANDLE_EXPORTS,
-    `host_ptr_capture_point` its statement in HOST_PTR_CAPTURE_POINTS."""
+    `host_ptr_capture_point` its statement in HOST_PTR_CAPTURE_POINTS, `callback` what it does
+    about callbacks of the application (callback_statements)."""
     params = {param.name: param for param in command.params}
     call_arguments = {param.name: param.name for param in command.params}
     succeeded = success_condition(capture.return_value)
@@ -491,6 +589,10 @@ def wrapper_capture(command: Command, capture: CommandCapture, waits: bool = Fal
         after_success.append(binary_query[1])
     if handle_export is not None:
         after_success.append(handle_export)
+    if callback is not None:
+        before.extend(callback.before_call)
+        call_arguments.update(callback.arguments)
+        counted[:0] = callback.after_call
     value = capture.return_value
     if value is not None and value.kind == ArgumentKind.HANDLE:
         after.append(f'{_handle_update(value.role)}(manager, command.{member_name(RETURN)});')
@@ -530,6 +632,9 @@ def generate_recorder_files(
         usm_capture_points: dict[str, str] = USM_CAPTURE_POINTS,
         handle_exports: dict[str, str] = HANDLE_EXPORTS,
         host_ptr_capture_points: dict[str, str] = HOST_PTR_CAPTURE_POINTS,
+        application_callbacks: dict[str, tuple[str, str]] = APPLICATION_CALLBACKS,
+        application_callback_ends: dict[str, tuple[str, str]] = APPLICATION_CALLBACK_ENDS,
+        unwrapped_callbacks: dict[str, str] = UNWRAPPED_CALLBACKS,
 ) -> None:
     """Generate the recorder's wrappers for `commands` and the layer that encodes those of
     them that are enabled for capture; `capture` says how (see command_support.py).
@@ -542,7 +647,10 @@ def generate_recorder_files(
     `usm_capture_points` those with their capture of unified shared memory, `handle_exports`
     those that export handles with their statements, `host_ptr_capture_points` those with their
     checks of memory objects created with CL_MEM_USE_HOST_PTR; all need a generated wrapper and
-    their command enabled.
+    their command enabled. `application_callbacks`, `application_callback_ends` and
+    `unwrapped_callbacks` are those of APPLICATION_CALLBACKS, APPLICATION_CALLBACK_ENDS and
+    UNWRAPPED_CALLBACKS, which need a generated wrapper; every generated wrapper of a command
+    that takes a callback is in the first or the last.
     """
     if not custom_wrappers_of_enabled <= custom_wrappers:
         raise ValueError('Commands whose hand-written wrappers record them are not among '
@@ -569,6 +677,29 @@ def generate_recorder_files(
         not_recorded = sorted(set(names) - recorded)
         if not_recorded:
             raise ValueError(f'{description}: {", ".join(not_recorded)}')
+    with_callback = {command.name for command in wrappers
+                     if any(param.is_callback for param in command.params)}
+    for names, description in (
+            (application_callbacks, 'Callbacks of the application kept'),
+            (unwrapped_callbacks, 'Callbacks of the application given as they are')):
+        not_generated = sorted(set(names) - with_callback)
+        if not_generated:
+            raise ValueError(f'{description} without a generated wrapper of a command that takes '
+                             f'one: {", ".join(not_generated)}')
+    both = sorted(set(application_callbacks) & set(unwrapped_callbacks))
+    unclassified = sorted(with_callback - set(application_callbacks) - set(unwrapped_callbacks))
+    if both or unclassified:
+        raise ValueError(f'Generated wrappers of commands that take a callback of the '
+                         f'application need it kept or given as it is, once: '
+                         f'{", ".join(both + unclassified)}')
+    not_generated = sorted(set(application_callback_ends) - {c.name for c in wrappers})
+    if not_generated:
+        raise ValueError(f'Ends of callbacks of the application without a generated wrapper: '
+                         f'{", ".join(not_generated)}')
+    callbacks = {command.name: statements for command in wrappers
+                 if (statements := callback_statements(
+                     command, 'command.m_Return.Value' if command.enabled else 'result',
+                     application_callbacks, application_callback_ends)) is not None}
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
                commands=wrappers,
@@ -578,8 +709,10 @@ def generate_recorder_files(
                                                        system_svm_checks.get(command.name),
                                                        usm_capture_points.get(command.name),
                                                        handle_exports.get(command.name),
-                                                       host_ptr_capture_points.get(command.name))
-                         for command in wrappers if command.enabled})
+                                                       host_ptr_capture_points.get(command.name),
+                                                       callbacks.get(command.name))
+                         for command in wrappers if command.enabled},
+               callbacks=callbacks)
     enabled = enabled_commands(commands)
     for name in ('encoderLayerAuto.h', 'encoderLayerAuto.cpp'):
         mako_write(f'{name}.mako', recorder_dir / name, commands=enabled)

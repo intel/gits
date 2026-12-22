@@ -30,13 +30,15 @@ ${AUTO_GENERATED_HEADER}
 // hostMemoryCheck.h). Before a command through which a device may read or write host or shared
 // memory of unified shared memory, it records what the host wrote to that memory (see
 // usmMemoryCapture.h). The wrapper of any other command records a marker with the name of the
-// command (see unsupportedCommand.h).
+// command (see unsupportedCommand.h). While a stream is recorded, the driver gets a callback of
+// the recorder in place of one of the application (see applicationCallback.h).
 //
 // The table at the end checks each wrapper against the declaration of its command in the
 // Khronos headers or in clSupplementaryAuto.h, all of which clTypes.h includes.
 
 #include "recorderWrappers.h"
 
+#include "applicationCallback.h"
 #include "captureManager.h"
 #include "clDispatchAuto.h"
 #include "clTypes.h"
@@ -137,10 +139,21 @@ ${cmd.return_value.type} CL_API_CALL Wrapper_${cmd.name}(${param_declarations(cm
     return command.m_Return.Value;
 % endif
 % else:
+<% callback = callbacks.get(cmd.name) %>\
     const uint64_t key = CaptureManager::Get().CreateCommandKey();
 % if cmd.return_value.type == 'void':
     realFunction(${param_names(cmd)});
     ReportUnsupportedCommand("${cmd.name}", key);
+% elif callback:
+% for line in callback.before_call:
+    ${line}
+% endfor
+    const auto result = realFunction(${callback.call_arguments(cmd)});
+% for line in callback.after_call:
+    ${line}
+% endfor
+    ReportUnsupportedCommand("${cmd.name}", key);
+    return result;
 % else:
     const auto result = realFunction(${param_names(cmd)});
     ReportUnsupportedCommand("${cmd.name}", key);

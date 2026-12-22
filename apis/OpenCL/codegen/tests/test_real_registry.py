@@ -53,7 +53,8 @@ from generator_player import (BUILD_COMMANDS, COMMANDS_WITHOUT_CALLBACK,
                               generate_player_files, runner_replay)
 from generator_player import HANDLE_EXPORTS as REPLAYED_HANDLE_EXPORTS
 from generator_recorder import HANDLE_EXPORTS as RECORDED_HANDLE_EXPORTS
-from generator_recorder import (CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
+from generator_recorder import (APPLICATION_CALLBACK_ENDS, APPLICATION_CALLBACKS,
+                                CUSTOM_WRAPPER_COMMANDS, CUSTOM_WRAPPERS_OF_ENABLED_COMMANDS,
                                 HOST_PTR_CAPTURE_POINTS, PROGRAM_BINARY_QUERIES,
                                 SYSTEM_SVM_CHECKS, USM_CAPTURE_POINTS, WAITING_COMMANDS,
                                 generate_recorder_files, generated_wrapper_commands,
@@ -924,6 +925,42 @@ class RealRegistryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'export handles have no generated runner'):
                 generate_player_files(self.commands, self.capture, Path(directory),
                                       {**CUSTOM_RUNNER_COMMANDS, command: 'test'})
+
+    def test_callbacks_of_the_application_go_through_the_recorder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            generate_recorder_files(self.commands, self.capture, Path(directory))
+            wrappers = (Path(directory) / 'recorder' / 'recorderWrappersAuto.cpp').read_text()
+        custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
+
+        def body(text: str, name: str) -> str:
+            start = text.index(f'Wrapper_{name}(')
+            return text[start:text.index('\n}\n', start)]
+
+        for name, (calls, statement) in APPLICATION_CALLBACKS.items():
+            wrapper = body(wrappers, name)
+            result = 'command.m_Return.Value' if self.capture[name].enabled else 'result'
+            self.assertIn(f'CallbackCalls::{calls}, RecordingEnabled());', wrapper)
+            self.assertEqual(wrapper.count('applicationCallback.Callback(), '
+                                           'applicationCallback.UserData()'), 1, name)
+            self.assertIn(f'applicationCallback.{statement.replace("{result}", result)};',
+                          wrapper)
+        for name, (take, failed) in APPLICATION_CALLBACK_ENDS.items():
+            wrapper = body(wrappers, name)
+            result = 'command.m_Return.Value' if self.capture[name].enabled else 'result'
+            call = wrapper.rindex('realFunction(')
+            self.assertLess(wrapper.index(take), call, name)
+            self.assertGreater(wrapper.index(failed.replace('{result}', result)), call, name)
+        # Before the driver may give the address of the handle to one another thread creates.
+        destroy = body(wrappers, 'clDestroyTracingHandleINTEL')
+        self.assertLess(destroy.index(' = TakeTracingCallbackData(handle);'),
+                        destroy.rindex('realFunction('))
+        # The hand-written wrappers give the driver a callback of the recorder as well.
+        for command in self.commands:
+            if (command.name in CUSTOM_WRAPPER_COMMANDS
+                    and any(param.is_callback for param in command.params)):
+                wrapper = body(custom, command.name)
+                self.assertTrue('applicationCallback.Callback()' in wrapper
+                                or '&RecorderEventCallback' in wrapper, command.name)
 
     def test_sub_devices_are_created_counted_and_checked_in_the_replay(self):
         capture = self.capture['clCreateSubDevices']

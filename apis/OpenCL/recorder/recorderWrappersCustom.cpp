@@ -75,6 +75,7 @@
 
 #include "recorderWrappers.h"
 
+#include "applicationCallback.h"
 #include "captureManager.h"
 #include "clDispatchAuto.h"
 #include "clTypes.h"
@@ -88,6 +89,7 @@
 #include "log.h"
 #include "svmService.h"
 #include "usmMemoryCapture.h"
+#include "usmMemoryService.h"
 
 #include <windows.h>
 
@@ -746,15 +748,15 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
     // event tells; the recorder makes one where the application asks for none.
     cl_event completion = nullptr;
     cl_event* completionEvent = event != nullptr || pfn_free_func != nullptr ? event : &completion;
-    command.m_Return.Value =
-        realFunction(command_queue, num_svm_pointers, svm_pointers, pfn_free_func, user_data,
-                     num_events_in_wait_list, event_wait_list, completionEvent);
-    CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
-    if (command.m_Return.Value != CL_SUCCESS) {
-      for (const auto& [address, id] : hostWritten) {
-        UsmNotFreed(reinterpret_cast<void*>(address), id);
-      }
-    } else {
+    ApplicationCallback applicationCallback(pfn_free_func, user_data, CallbackCalls::Once,
+                                            RecordingEnabled());
+    command.m_Return.Value = realFunction(
+        command_queue, num_svm_pointers, svm_pointers, applicationCallback.Callback(),
+        applicationCallback.UserData(), num_events_in_wait_list, event_wait_list, completionEvent);
+    const bool succeeded = command.m_Return.Value == CL_SUCCESS;
+    applicationCallback.Taken(succeeded);
+    CaptureEvent(manager, command.m_event, event, succeeded);
+    if (succeeded) {
       // The application writes no memory it gave to the free.
       for (const auto& [address, id] : hostWritten) {
         ForgetUsmAllocation(reinterpret_cast<void*>(address), id);
@@ -762,6 +764,10 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
       if (pfn_free_func == nullptr) {
         svm.FreedWhenComplete(g_DispatchTable.clSetEventCallback.load(std::memory_order_acquire),
                               *completionEvent, std::move(allocations));
+      }
+    } else {
+      for (const auto& [address, id] : hostWritten) {
+        UsmNotFreed(reinterpret_cast<void*>(address), id);
       }
     }
     if (completion != nullptr) {
@@ -1207,7 +1213,8 @@ struct EventCallback {
 
 void CL_CALLBACK RecorderEventCallback(cl_event event, cl_int status, void* userData) {
   const std::unique_ptr<EventCallback> callback(static_cast<EventCallback*>(userData));
-  if (status <= CL_COMPLETE) {
+  const UsmMemoryService::CallbackScope scope;
+  if (status <= CL_COMPLETE && FollowsUsmEventCallbacks()) {
     try {
       UsmEventEnded();
     } catch (const std::exception& exception) {
@@ -1217,8 +1224,9 @@ void CL_CALLBACK RecorderEventCallback(cl_event event, cl_int status, void* user
   callback->Notify(event, status, callback->UserData);
 }
 
-// The command records the application's callback; the driver calls the recorder's, which
-// calls it after UsmEventEnded (see FollowsUsmEventCallbacks).
+// The command records the application's callback; while a stream is recorded, the driver calls
+// the recorder's, which calls it in a UsmMemoryService::CallbackScope, after UsmEventEnded with
+// FollowsUsmEventCallbacks.
 cl_int CL_API_CALL Wrapper_clSetEventCallback(cl_event event,
                                               cl_int command_exec_callback_type,
                                               void(CL_CALLBACK* pfn_notify)(cl_event,
@@ -1240,7 +1248,7 @@ cl_int CL_API_CALL Wrapper_clSetEventCallback(cl_event event,
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
     }
-    if (pfn_notify != nullptr && FollowsUsmEventCallbacks()) {
+    if (pfn_notify != nullptr && RecordingEnabled()) {
       auto callback = std::make_unique<EventCallback>(EventCallback{pfn_notify, user_data});
       command.m_Return.Value =
           realFunction(event, command_exec_callback_type, &RecorderEventCallback, callback.get());

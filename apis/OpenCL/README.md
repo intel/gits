@@ -681,6 +681,12 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     may use it: the recorder copies on a queue of low priority, for which the driver copies on a
     queue of compute rather than on a copy engine that its handler of faults may stop. The error
     asks for a system whose devices support the extension;
+  - in a callback of the application, which the driver gets through one of the recorder
+    (`recorder/include/applicationCallback.h`), such as that of an event, a build or a free of
+    shared virtual memory, or in one the driver runs while the recorder reads shared memory
+    through a device, where the recorder is to read shared memory through a device, as the driver
+    moved it to a device or commands another thread enqueues meanwhile may use it: the read
+    blocks, which OpenCL leaves undefined in a callback;
   - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host, shared or fine-grained
     memory, which commands write through the object and the host writes without one;
   - at the first command that uses a buffer or image created with `CL_MEM_USE_HOST_PTR` in

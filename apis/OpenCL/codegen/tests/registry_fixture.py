@@ -365,6 +365,12 @@ NON_OPENCL_HANDLES = frozenset({'cl_token_test'})
 # Standing in for the commands generator_recorder.py lists as having hand-written wrappers.
 CUSTOM_WRAPPER_COMMANDS = frozenset({'clGetExtensionFunctionAddress',
                                      'clGetExtensionFunctionAddressForPlatform'})
+# Standing in for the commands generator_recorder.py lists as giving the driver callbacks of the
+# application, for the wrappers CUSTOM_WRAPPER_COMMANDS leaves generated.
+APPLICATION_CALLBACKS = {
+    'clCreateContext': ('Repeatedly', 'KeptWithContext({result})'),
+    'clEnqueueSVMFree': ('Once', 'Taken({result} == CL_SUCCESS)'),
+}
 # For a registry built with REGISTRY_WITH_LAYER_XML.
 LAYER_EXTENSION = 'cl_test_layer'
 LAYER_ENTRY_POINTS = frozenset({'clGetLayerInfoTEST', 'clInitLayerTEST'})
@@ -373,6 +379,7 @@ TOKEN_DISPATCH_CUSTOM_COMMANDS = {
     'clCreateTokenTEST': 'Returns a token.',
     'clReleaseTokenTEST': 'Takes a token only.',
 }
+TOKEN_UNWRAPPED_CALLBACKS = {'clCreateTokenTEST': 'Takes no user data.'}
 
 
 def parse_xml(xml_text: str = REGISTRY_XML) -> ET.Element:

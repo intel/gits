@@ -17,6 +17,7 @@
 #include <iterator>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -51,6 +52,18 @@ const uint8_t* Bytes(uint64_t address) {
 // Whether the calling thread holds the lock of a service or reads memory for it, where a fault of
 // its own access must not take the lock again.
 thread_local bool t_InService = false;
+
+// The reads without the lock the calling thread is in, by the addresses and identities of their
+// allocations: the driver may run a callback of the application on the thread during a read
+// through a device, which cannot wait for them.
+thread_local std::vector<std::pair<uint64_t, uint64_t>> t_Reads;
+
+size_t ReadsOfThread(uint64_t address, uint64_t id) {
+  return std::count(t_Reads.begin(), t_Reads.end(), std::pair{address, id});
+}
+
+// The callbacks of the application the calling thread runs (CallbackScope).
+thread_local size_t t_Callbacks = 0;
 
 // The hashes of the pages of the `size` bytes `bytes`, one for each of `hashes`. Memory of at
 // least PARALLEL_PAGES pages is hashed on all cores, which read it about twice as fast as one
@@ -253,6 +266,15 @@ std::optional<std::string> UsmMemoryService::Failure() {
   return m_Failure;
 }
 
+UsmMemoryService::CallbackScope::CallbackScope() : m_InService(std::exchange(t_InService, false)) {
+  ++t_Callbacks;
+}
+
+UsmMemoryService::CallbackScope::~CallbackScope() {
+  --t_Callbacks;
+  t_InService = m_InService;
+}
+
 bool UsmMemoryService::HasAllocations() const {
   return m_Count.load(std::memory_order_relaxed) != 0;
 }
@@ -366,6 +388,16 @@ uint64_t UsmMemoryService::AllocationAt(uint64_t address) {
   return it != m_Allocations.end() && it->second.MemObject == 0 ? it->second.Id : 0;
 }
 
+size_t UsmMemoryService::UnwaitedReadsLocked(uint64_t address, uint64_t id) const {
+  const size_t own = ReadsOfThread(address, id);
+  // Reads from the host run no callback, so in one the read of the thread is that through a
+  // device.
+  if (own == 0 && t_Callbacks != 0 && m_ReadingThroughDevice == std::pair{address, id}) {
+    return 1;
+  }
+  return own;
+}
+
 uint64_t UsmMemoryService::Freeing(uint64_t address) {
   Lock lock(*this);
   for (;;) {
@@ -373,6 +405,13 @@ uint64_t UsmMemoryService::Freeing(uint64_t address) {
     const auto it = m_Allocations.find(address);
     if (it == m_Allocations.end() || it->second.MemObject != 0) {
       return 0;
+    }
+    if (UnwaitedReadsLocked(address, it->second.Id) != 0) {
+      ++it->second.Generation;
+      throw std::runtime_error(
+          "A callback of the application, which the driver ran while the OpenCL recorder read "
+          "host or shared memory of cl_intel_unified_shared_memory, frees that memory, which the "
+          "read may still use. The recording stops here, before the free.");
     }
     it->second.Freeing = true;
     if (it->second.Reads == 0) {
@@ -495,13 +534,18 @@ void UsmMemoryService::Reserve(const Captured& captured) {
     const auto it = m_Allocations.find(address);
     if (it != m_Allocations.end() && it->second.Id == id) {
       ++(surely ? it->second.Reserved : it->second.MaybeReserved);
+      if (UnwaitedReadsLocked(address, id) != 0) {
+        ++it->second.Generation;
+      }
     }
   }
   for (;;) {
     CheckMissedFaultsLocked();
     const auto allocations = FindCapturedLocked(captured);
-    if (std::none_of(allocations.begin(), allocations.end(),
-                     [](const auto allocation) { return allocation->second.Reads != 0; })) {
+    if (std::none_of(allocations.begin(), allocations.end(), [this](const auto allocation) {
+          return allocation->second.Reads >
+                 UnwaitedReadsLocked(allocation->first, allocation->second.Id);
+        })) {
       return;
     }
     lock.WaitFor(m_ReadsEnded);
@@ -908,7 +952,7 @@ void UsmMemoryService::Read(
     Lock& lock, uint64_t address, uint64_t id, bool capture, std::vector<Update>& updates) {
   // Another thread keeps a read of the allocation in the meantime only as often as it reads it.
   constexpr size_t ATTEMPTS = 16;
-  for (size_t attempt = 0; attempt < ATTEMPTS; ++attempt) {
+  for (size_t attempt = 0; attempt < ATTEMPTS;) {
     const auto it = m_Allocations.find(address);
     if (it == m_Allocations.end() || it->second.Id != id) {
       return;
@@ -958,6 +1002,30 @@ void UsmMemoryService::Read(
         throughDevice = true;
       }
     }
+    // A callback of the application, which the driver may run in a release, may reserve, use or
+    // free the memory: the releases come before the read, which decides again after them.
+    if (!m_Unreferenced.empty()) {
+      lock.Unlock();
+      lock.Relock();
+      continue;
+    }
+    if (throughDevice) {
+      if (t_Callbacks != 0) {
+        if (!m_Failure) {
+          m_Failure = "The driver ran a callback of the application in which the OpenCL recorder "
+                      "is to read shared memory of cl_intel_unified_shared_memory through a "
+                      "device, as the driver moved it to a device or commands of another thread "
+                      "may use it. The read blocks, which OpenCL leaves undefined in a callback, "
+                      "so the recorder cannot tell what the host wrote to the memory.";
+        }
+        return;
+      }
+      if (m_ReadingThroughDevice) {
+        lock.WaitFor(m_ReadsEnded);
+        continue;
+      }
+      m_ReadingThroughDevice = std::pair{address, id};
+    }
     PageRead read;
     read.Address = address;
     read.Id = id;
@@ -982,7 +1050,13 @@ void UsmMemoryService::Read(
         allocation.MemObject == 0) {
       read.Copy = TakeCopyLocked(read.Size);
     }
+    t_Reads.emplace_back(address, id);
     ReadPages(lock, read);
+    t_Reads.pop_back();
+    if (throughDevice) {
+      m_ReadingThroughDevice.reset();
+      m_ReadsEnded.notify_all();
+    }
     EndReadLocked(address, id);
     if (!read.Failure.empty()) {
       if (!m_Failure) {
@@ -993,6 +1067,7 @@ void UsmMemoryService::Read(
     if (KeepReadLocked(read, updates)) {
       return;
     }
+    ++attempt;
   }
   if (!m_Failure) {
     m_Failure = "Other threads hashed host or shared memory of cl_intel_unified_shared_memory "
@@ -1009,7 +1084,16 @@ void UsmMemoryService::ReadPages(Lock& lock, PageRead& read) {
   std::unique_ptr<uint8_t[]> staged;
   if (read.ThroughDevice) {
     staged = NewCopy(read.Size);
-    if (!staged || !read.ReadThroughDevice(read.Address, staged.get(), read.Size, read.Failure)) {
+    bool copied = false;
+    if (staged) {
+      // A callback the driver runs during the read reads nothing through a device either, also
+      // one the recorder gave the driver as the application did; faults of the driver's own
+      // accesses stay the service's.
+      ++t_Callbacks;
+      copied = read.ReadThroughDevice(read.Address, staged.get(), read.Size, read.Failure);
+      --t_Callbacks;
+    }
+    if (!copied) {
       if (read.Failure.empty()) {
         read.Failure = "The OpenCL recorder could not copy shared memory the driver moved to a "
                        "device back through the device, so it cannot record what the host wrote "

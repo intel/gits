@@ -159,7 +159,16 @@ struct UsmDriver {
 // one that runs a callback of an event. It keeps what it read only if no other thread hashed the
 // allocation again meanwhile, and reads it again otherwise. An allocation that is to be hashed
 // again once its commands ended stays so until a read of it is kept, so a sync point returns only
-// after the pages were read.
+// after the pages were read. The driver may run a callback of the application in a release of an
+// event, which may use the memory, so the service releases the events it stopped holding before
+// it decides on a read. The driver may also run one during a read through a device, on the thread
+// of the read: a reservation of that thread does not wait for the read, which is not kept then,
+// and a free of that thread of the memory read stops the recording before the free. Calls in a
+// callback on another thread do the same, as the driver may make the copy wait for the callback.
+// In a callback (CallbackScope) the service reads nothing through a device, as the read blocks,
+// which OpenCL leaves undefined there, and stops the recording instead. It reads through a device
+// for one thread at a time, so a reservation in a callback during such a read waits only for reads
+// from the host, which run no callback, and no two reads wait for each other.
 //
 // A kernel reaches the allocations its pointer arguments point into, those of its lists of
 // CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and CL_KERNEL_EXEC_INFO_SVM_PTRS, which it surely uses, and
@@ -209,6 +218,19 @@ public:
   // could not; the next update may hold what a device wrote.
   std::optional<std::string> Failure();
 
+  // The calling thread runs a callback of the application while one is alive (see above). Its
+  // faults are the application's, also during a read of the service through a device.
+  class CallbackScope {
+  public:
+    CallbackScope();
+    ~CallbackScope();
+    CallbackScope(const CallbackScope&) = delete;
+    CallbackScope& operator=(const CallbackScope&) = delete;
+
+  private:
+    bool m_InService{};
+  };
+
   // Whether an allocation is kept, which spares the callers any work without one. Takes no lock.
   bool HasAllocations() const;
 
@@ -238,7 +260,8 @@ public:
   uint64_t AllocationAt(uint64_t address);
 
   // The allocation that starts at `address` is to be freed (see above). Returns its identity once
-  // no thread reads it, or 0 if none starts there.
+  // no thread reads it, or 0 if none starts there. Throws std::runtime_error if the calling thread
+  // reads it, from a callback the driver runs during the read.
   uint64_t Freeing(uint64_t address);
   // The free of the allocation `id` at `address` failed.
   void NotFreed(uint64_t address, uint64_t id);
@@ -572,6 +595,9 @@ private:
   // Drops the commands of `allocation` that a poll found ended; returns whether some were left.
   bool PollLocked(Allocation& allocation);
   bool ReadableLocked(uint64_t address, const Allocation& allocation) const;
+  // The reads of the allocation at `address` of identity `id` that a reservation or free of the
+  // calling thread does not wait for (see above).
+  size_t UnwaitedReadsLocked(uint64_t address, uint64_t id) const;
   // Memory for a copy of `size` bytes, the spare copy if it has the size, which counts at once;
   // null, and the failure recorded, if it does not fit or there is no memory.
   std::unique_ptr<uint8_t[]> TakeCopyLocked(size_t size);
@@ -619,8 +645,11 @@ private:
   std::unique_ptr<uint8_t[]> m_Spare;
   size_t m_SpareSize{};
   std::optional<std::string> m_Failure;
-  // Signalled when the last read of an allocation without the lock ended.
+  // Signalled when the last read of an allocation without the lock ended, and when a read
+  // through a device ended.
   std::condition_variable m_ReadsEnded;
+  // The address and identity of the allocation read through a device, while one is.
+  std::optional<std::pair<uint64_t, uint64_t>> m_ReadingThroughDevice;
   // The addresses of the accesses Faulted could not take m_Mutex for, each with whether it found
   // the allocation to be hashed again, the allocations, by their addresses and identities,
   // whose read then did not end, and the copies it made for them, which become spare ones. The
