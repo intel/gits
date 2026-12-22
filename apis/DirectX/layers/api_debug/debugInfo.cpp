@@ -20,12 +20,55 @@
 namespace gits {
 namespace DirectX {
 
-DebugInfo::DebugInfo() {}
+namespace {
 
-void DebugInfo::createDXGIFactory(CreateDXGIFactoryCommand& command) {
+// Flags of the application, restored in Post after the debug flag was added for the call. Pre and
+// Post of a command run on the same thread, and these commands can run on several threads at once.
+thread_local UINT t_DxgiFactoryFlags{};
+thread_local DML_CREATE_DEVICE_FLAGS t_DmlDeviceFlags{};
 
-  HRESULT hr = CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, command.m_riid.Value,
-                                  command.m_ppFactory.Value);
+LogLevel ToLogLevel(D3D12_MESSAGE_SEVERITY severity) {
+  switch (severity) {
+  case D3D12_MESSAGE_SEVERITY_CORRUPTION:
+  case D3D12_MESSAGE_SEVERITY_ERROR:
+    return LogLevel::ERR;
+  case D3D12_MESSAGE_SEVERITY_WARNING:
+    return LogLevel::WARN;
+  case D3D12_MESSAGE_SEVERITY_INFO:
+    return LogLevel::INFO;
+  case D3D12_MESSAGE_SEVERITY_MESSAGE:
+    return LogLevel::TRACE;
+  }
+  return LogLevel::ERR;
+}
+
+} // namespace
+
+DebugInfo::DebugInfo()
+    : m_ValidationLog(ApiBool::DX,
+                      Configurator::Get().common.shared.validation.severity,
+                      Configurator::Get().common.shared.validation.log),
+      m_CallbackContext(new CallbackContext{}) {
+  m_CallbackContext->Instance = this;
+  if (Configurator::Get().common.shared.trace.enabled) {
+    // The trace layers write TOPIC_LOG messages next to the API call that produced them.
+    const PublisherId publisher = Configurator::IsPlayer() ? PUBLISHER_PLAYER : PUBLISHER_RECORDER;
+    m_ValidationLog.AddListener([publisher](LogLevel, const std::string& line) {
+      MessageBus::get().publish({publisher, TOPIC_LOG},
+                                std::make_shared<LogMessage>(LogLevel::TRACE, line));
+    });
+  }
+}
+
+DebugInfo::~DebugInfo() {
+  std::lock_guard<std::mutex> lock(m_CallbackContext->Mutex);
+  m_CallbackContext->Instance = nullptr;
+}
+
+void DebugInfo::CreateDXGIFactory(CreateDXGIFactoryCommand& command) {
+
+  HRESULT hr = ::CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, command.m_riid.Value,
+                                    command.m_ppFactory.Value);
   if (hr == S_OK) {
     command.m_Result.Value = hr;
     command.Skip = true;
@@ -34,10 +77,10 @@ void DebugInfo::createDXGIFactory(CreateDXGIFactoryCommand& command) {
   }
 }
 
-void DebugInfo::createDXGIFactory1(CreateDXGIFactory1Command& command) {
+void DebugInfo::CreateDXGIFactory1(CreateDXGIFactory1Command& command) {
 
-  HRESULT hr = CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, command.m_riid.Value,
-                                  command.m_ppFactory.Value);
+  HRESULT hr = ::CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, command.m_riid.Value,
+                                    command.m_ppFactory.Value);
   if (hr == S_OK) {
     command.m_Result.Value = hr;
     command.Skip = true;
@@ -46,20 +89,40 @@ void DebugInfo::createDXGIFactory1(CreateDXGIFactory1Command& command) {
   }
 }
 
-void DebugInfo::createDXGIFactory2(CreateDXGIFactory2Command& command) {
+// The debug flags are added only for the call. Post restores the flags of the application, so that
+// the layers that write streams do not record them.
+void DebugInfo::CreateDXGIFactory2Pre(CreateDXGIFactory2Command& command) {
+  t_DxgiFactoryFlags = command.m_Flags.Value;
   command.m_Flags.Value |= DXGI_CREATE_FACTORY_DEBUG;
 }
 
-void DebugInfo::createD3D12DevicePre(D3D12CreateDeviceCommand& command) {
+void DebugInfo::CreateDXGIFactory2Post(CreateDXGIFactory2Command& command) {
+  command.m_Flags.Value = t_DxgiFactoryFlags;
+}
+
+void DebugInfo::CreateD3D12DevicePre(D3D12CreateDeviceCommand& command) {
+  const auto& validation = Configurator::Get().common.shared.validation;
 
   // Enable D3D12 debug layer
   Microsoft::WRL::ComPtr<ID3D12Debug> debug;
   HRESULT hr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
-  if (hr != S_OK) {
-    LOG_ERROR << "D3D12GetDebugInterface (ID3D12Debug) failed.";
-    return;
-  }
+  GITS_ASSERT(hr == S_OK,
+              "Common.Shared.Validation.Enabled is set, but the D3D12 debug layer is not "
+              "available (D3D12GetDebugInterface for ID3D12Debug failed). Install the Graphics "
+              "Tools optional Windows feature.");
   debug->EnableDebugLayer();
+
+  // GPU-based and synchronized command queue validation are set for every device, so that only
+  // the configuration decides them. The debug layer enables queue validation by default.
+  Microsoft::WRL::ComPtr<ID3D12Debug1> debug1;
+  debug.As(&debug1);
+  GITS_ASSERT(debug1 || (!validation.gpuValidation && !validation.synchronization),
+              "Common.Shared.Validation.GpuValidation or Synchronization is set, but the D3D12 "
+              "debug layer does not provide ID3D12Debug1.");
+  if (debug1) {
+    debug1->SetEnableGPUBasedValidation(validation.gpuValidation);
+    debug1->SetEnableSynchronizedCommandQueueValidation(validation.synchronization);
+  }
 
   // Enable DRED
   Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dredSettings;
@@ -72,7 +135,7 @@ void DebugInfo::createD3D12DevicePre(D3D12CreateDeviceCommand& command) {
   dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
 }
 
-void DebugInfo::createD3D12DevicePost(D3D12CreateDeviceCommand& command) {
+void DebugInfo::CreateD3D12DevicePost(D3D12CreateDeviceCommand& command) {
   if (command.m_Result.Value != S_OK) {
     return;
   }
@@ -84,27 +147,41 @@ void DebugInfo::createD3D12DevicePost(D3D12CreateDeviceCommand& command) {
     LOG_DEBUG << "QueryInterface to ID3D12InfoQueue1 failed.";
     return;
   }
+  // Info queue filters set by the application or the stream must not hide messages, only
+  // Common.Shared.Validation.Severity decides which are logged.
   DWORD callbackCookie{};
-  hr = infoQueue->RegisterMessageCallback(DebugMessageCallback, D3D12_MESSAGE_CALLBACK_FLAG_NONE,
-                                          this, &callbackCookie);
+  hr = infoQueue->RegisterMessageCallback(DebugMessageCallback,
+                                          D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, m_CallbackContext,
+                                          &callbackCookie);
   if (hr != S_OK) {
-    LOG_ERROR << "ID3D12InfoQueue1::RegisterMessageCallback failed.";
+    LOG_ERROR << "ID3D12InfoQueue1::RegisterMessageCallback failed, polling the info queue "
+                 "instead.";
+  } else {
+    m_D3d12CallbackRegistered = true;
   }
-
-  m_D3d12CallbackRegistered = true;
 
   InitNvApiValidation(device);
 }
 
-void DebugInfo::createDMLDevicePre(DMLCreateDeviceCommand& command) {
+void DebugInfo::CreateDMLDevicePre(DMLCreateDeviceCommand& command) {
+  t_DmlDeviceFlags = command.m_flags.Value;
   command.m_flags.Value |= DML_CREATE_DEVICE_FLAG_DEBUG;
 }
 
-void DebugInfo::createDMLDevice1Pre(DMLCreateDevice1Command& command) {
+void DebugInfo::CreateDMLDevicePost(DMLCreateDeviceCommand& command) {
+  command.m_flags.Value = t_DmlDeviceFlags;
+}
+
+void DebugInfo::CreateDMLDevice1Pre(DMLCreateDevice1Command& command) {
+  t_DmlDeviceFlags = command.m_flags.Value;
   command.m_flags.Value |= DML_CREATE_DEVICE_FLAG_DEBUG;
 }
 
-void DebugInfo::checkDXGIDebugInfo(Command& command, IUnknown* object) {
+void DebugInfo::CreateDMLDevice1Post(DMLCreateDevice1Command& command) {
+  command.m_flags.Value = t_DmlDeviceFlags;
+}
+
+void DebugInfo::CheckDXGIDebugInfo(Command& command, IUnknown* object) {
   Microsoft::WRL::ComPtr<IDXGIInfoQueue> infoQueue;
   HRESULT hr = object->QueryInterface(IID_PPV_ARGS(&infoQueue));
   if (hr != S_OK) {
@@ -123,20 +200,33 @@ void DebugInfo::checkDXGIDebugInfo(Command& command, IUnknown* object) {
     return;
   }
 
-  SIZE_T size = 0;
-  hr = infoQueue->GetMessage(DXGI_DEBUG_ALL, 0, nullptr, &size);
-  if (hr == S_FALSE) {
+  UINT64 numStoredMessages = infoQueue->GetNumStoredMessages(DXGI_DEBUG_ALL);
+  for (UINT64 i = 0; i < numStoredMessages; ++i) {
+    SIZE_T size = 0;
+    hr = infoQueue->GetMessage(DXGI_DEBUG_ALL, i, nullptr, &size);
+    if (hr != S_FALSE) {
+      continue;
+    }
     std::unique_ptr<char[]> messageBytes(new char[size]);
     DXGI_INFO_QUEUE_MESSAGE* message =
         reinterpret_cast<DXGI_INFO_QUEUE_MESSAGE*>(messageBytes.get());
-    hr = infoQueue->GetMessage(DXGI_DEBUG_ALL, 0, message, &size);
-    if (hr == S_OK) {
-      TraceMessage(static_cast<D3D12_MESSAGE_SEVERITY>(message->Severity), message->pDescription);
+    hr = infoQueue->GetMessage(DXGI_DEBUG_ALL, i, message, &size);
+    // D3D12 messages are reported through the D3D12 info queue
+    if (hr != S_OK || message->Producer == DXGI_DEBUG_D3D12 ||
+        !IsLogged(static_cast<D3D12_MESSAGE_SEVERITY>(message->Severity))) {
+      continue;
     }
+    std::string messageId = std::to_string(message->ID);
+    if (message->Producer == DXGI_DEBUG_DXGI) {
+      messageId = "DXGI-" + messageId;
+    }
+    LogValidationMessage(static_cast<D3D12_MESSAGE_SEVERITY>(message->Severity), messageId,
+                         message->pDescription);
   }
+  infoQueue->ClearStoredMessages(DXGI_DEBUG_ALL);
 }
 
-void DebugInfo::checkD3D12DebugInfo(Command& command, IUnknown* object) {
+void DebugInfo::CheckD3D12DebugInfo(Command& command, IUnknown* object) {
   FlushNvApiValidation(object);
 
   if (m_D3d12CallbackRegistered) {
@@ -169,8 +259,9 @@ void DebugInfo::checkD3D12DebugInfo(Command& command, IUnknown* object) {
         std::unique_ptr<char[]> messageBytes(new char[size]);
         D3D12_MESSAGE* message = reinterpret_cast<D3D12_MESSAGE*>(messageBytes.get());
         hr = infoQueue->GetMessage(i, message, &size);
-        if (hr == S_OK) {
-          TraceMessage(message->Severity, message->pDescription);
+        if (hr == S_OK && IsLogged(message->Severity)) {
+          const std::string messageId = std::to_string(message->ID);
+          LogValidationMessage(message->Severity, messageId, message->pDescription);
         }
       }
     }
@@ -183,8 +274,15 @@ void __stdcall DebugInfo::DebugMessageCallback(D3D12_MESSAGE_CATEGORY category,
                                                D3D12_MESSAGE_ID id,
                                                LPCSTR description,
                                                void* context) {
-  DebugInfo* debugInfo = static_cast<DebugInfo*>(context);
-  debugInfo->TraceMessage(severity, description);
+  auto* callbackContext = static_cast<CallbackContext*>(context);
+  std::lock_guard<std::mutex> lock(callbackContext->Mutex);
+  DebugInfo* debugInfo = callbackContext->Instance;
+  // The callback ignores the info queue filters, so most messages are filtered out here.
+  if (!debugInfo || !debugInfo->IsLogged(severity)) {
+    return;
+  }
+  const std::string messageId = std::to_string(id);
+  debugInfo->LogValidationMessage(severity, messageId, description);
 }
 
 void __stdcall DebugInfo::NvApiDebugMessageCallback(
@@ -201,58 +299,33 @@ void __stdcall DebugInfo::NvApiDebugMessageCallback(
   description += ", details: ";
   description += messageDetails;
 
-  D3D12_MESSAGE_SEVERITY d3d12Severity{};
-  if (severity == NVAPI_D3D12_RAYTRACING_VALIDATION_MESSAGE_SEVERITY_ERROR) {
-    d3d12Severity = D3D12_MESSAGE_SEVERITY_ERROR;
-  } else if (severity == NVAPI_D3D12_RAYTRACING_VALIDATION_MESSAGE_SEVERITY_WARNING) {
+  D3D12_MESSAGE_SEVERITY d3d12Severity = D3D12_MESSAGE_SEVERITY_ERROR;
+  if (severity == NVAPI_D3D12_RAYTRACING_VALIDATION_MESSAGE_SEVERITY_WARNING) {
     d3d12Severity = D3D12_MESSAGE_SEVERITY_WARNING;
-  } else {
+  } else if (severity != NVAPI_D3D12_RAYTRACING_VALIDATION_MESSAGE_SEVERITY_ERROR) {
     LOG_ERROR << "Unknown NvAPI message severity: " << severity;
   }
 
-  DebugInfo* debugInfo = static_cast<DebugInfo*>(context);
-  debugInfo->TraceMessage(d3d12Severity, description.c_str());
-}
-
-void DebugInfo::TraceMessage(D3D12_MESSAGE_SEVERITY severity, const char* message) {
-  auto& cfg = Configurator::Get();
-
-  // Check if the message should be added to the trace file
-  if (!cfg.common.shared.trace.enabled) {
+  auto* callbackContext = static_cast<CallbackContext*>(context);
+  std::lock_guard<std::mutex> lock(callbackContext->Mutex);
+  DebugInfo* debugInfo = callbackContext->Instance;
+  if (!debugInfo) {
     return;
   }
-  if (!cfg.common.shared.trace.print.debugLayerWarnings &&
-      severity >= D3D12_MESSAGE_SEVERITY_WARNING) {
-    return;
-  }
-
-  std::string severityStr;
-  switch (severity) {
-  case D3D12_MESSAGE_SEVERITY_CORRUPTION:
-    severityStr = "[CORRUPTION] ";
-    break;
-  case D3D12_MESSAGE_SEVERITY_ERROR:
-    severityStr = "[ERROR] ";
-    break;
-  case D3D12_MESSAGE_SEVERITY_WARNING:
-    severityStr = "[WARNING] ";
-    break;
-  case D3D12_MESSAGE_SEVERITY_INFO:
-    severityStr = "[INFO] ";
-    break;
-  case D3D12_MESSAGE_SEVERITY_MESSAGE:
-    severityStr = "[MESSAGE] ";
-    break;
-  }
-
-  // The message to be logged in the trace files if Common.Shared.Trace is enabled
-  static auto publisherId = Configurator::IsPlayer() ? PUBLISHER_PLAYER : PUBLISHER_RECORDER;
-  gits::MessageBus::get().publish(
-      {publisherId, TOPIC_LOG},
-      std::make_shared<LogMessage>(LogLevel::TRACE, severityStr, message));
+  debugInfo->LogValidationMessage(d3d12Severity, messageCode, description.c_str());
 }
 
-void DebugInfo::checkD3D12DeviceRemoval(Command& command, IUnknown* object) {
+bool DebugInfo::IsLogged(D3D12_MESSAGE_SEVERITY severity) const {
+  return m_ValidationLog.IsLogged(ToLogLevel(severity));
+}
+
+void DebugInfo::LogValidationMessage(D3D12_MESSAGE_SEVERITY severity,
+                                     const std::string& messageId,
+                                     const char* message) {
+  m_ValidationLog.Log(ToLogLevel(severity), messageId, message ? message : "");
+}
+
+void DebugInfo::CheckD3D12DeviceRemoval(Command& command, IUnknown* object) {
   Microsoft::WRL::ComPtr<ID3D12Device> device;
   HRESULT hr = object->QueryInterface(IID_PPV_ARGS(&device));
   if (hr != S_OK) {
@@ -439,7 +512,7 @@ void DebugInfo::InitNvApiValidation(ID3D12Device* device) {
   if (status == NVAPI_OK) {
     void* handle{};
     status = NvAPI_D3D12_RegisterRaytracingValidationMessageCallback(
-        device5.Get(), NvApiDebugMessageCallback, this, &handle);
+        device5.Get(), NvApiDebugMessageCallback, m_CallbackContext, &handle);
     if (status != NVAPI_OK) {
       LOG_ERROR << "NvAPI_D3D12_RegisterRaytracingValidationMessageCallback failed! Status: "
                 << status;

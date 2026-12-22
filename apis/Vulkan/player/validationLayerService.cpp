@@ -10,13 +10,12 @@
 
 #include "configurator.h"
 #include "log.h"
+#include "messageBus.h"
 #include "playerManager.h"
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -49,7 +48,7 @@ void SetEnvironmentValue(const std::string& name, const std::string& value) {
 #else
   const bool set = setenv(name.c_str(), value.c_str(), 1) == 0;
 #endif
-  GITS_ASSERT(set, "Vulkan.Player.ValidationLayer: cannot set " + name + ".");
+  GITS_ASSERT(set, "Common.Shared.Validation: cannot set " + name + ".");
 }
 
 void UnsetEnvironmentValue(const std::string& name) {
@@ -58,7 +57,7 @@ void UnsetEnvironmentValue(const std::string& name) {
 #else
   const bool unset = unsetenv(name.c_str()) == 0;
 #endif
-  GITS_ASSERT(unset, "Vulkan.Player.ValidationLayer: cannot unset " + name + ".");
+  GITS_ASSERT(unset, "Common.Shared.Validation: cannot unset " + name + ".");
 }
 
 using EnvironmentValues = std::vector<std::pair<std::string, std::string>>;
@@ -69,7 +68,7 @@ void AddEnvironmentOverride(EnvironmentValues& values,
                             const std::string& value) {
   const char* current = std::getenv(variable.c_str());
   if (current && !SameValue(current, value)) {
-    LOG_WARNING << "Vulkan.Player.ValidationLayer." << option << " overrides " << variable << "="
+    LOG_WARNING << "Common.Shared.Validation." << option << " overrides " << variable << "="
                 << current << " from the environment.";
   }
   values.emplace_back(variable, value);
@@ -89,35 +88,12 @@ void AddLayerSetting(EnvironmentValues& values,
 }
 
 EnvironmentValues GetLayerSettingsEnvironment() {
-  const auto& config = Configurator::Get().vulkan.player.validationLayer;
+  const auto& config = Configurator::Get().common.shared.validation;
   EnvironmentValues values;
   AddLayerSetting(values, "Synchronization", "VALIDATE_SYNC",
                   config.synchronization ? "true" : "false");
-  AddLayerSetting(values, "GpuAssisted", "GPUAV_ENABLE", config.gpuAssisted ? "true" : "false");
-  AddLayerSetting(values, "DuplicateMessageLimit", "DUPLICATE_MESSAGE_LIMIT",
-                  std::to_string(config.duplicateMessageLimit));
+  AddLayerSetting(values, "GpuValidation", "GPUAV_ENABLE", config.gpuValidation ? "true" : "false");
   return values;
-}
-
-// Creates an empty file and fails if it exists, so players sharing a stream directory never pick
-// the same file.
-bool TryReserveFile(const std::filesystem::path& path) {
-#ifdef GITS_PLATFORM_WINDOWS
-  std::FILE* file = _wfopen(path.c_str(), L"wx");
-#else
-  std::FILE* file = std::fopen(path.c_str(), "wx");
-#endif
-  if (!file) {
-    return false;
-  }
-  std::fclose(file);
-  return true;
-}
-
-std::string CannotCreateMessage(const std::filesystem::path& path) {
-  return "Vulkan.Player.ValidationLayer: cannot create " + path.string() +
-         ". Validation output is written next to the stream, so the stream directory must be "
-         "writable.";
 }
 
 bool ContainsName(uint32_t count, const char* const* names, const char* name) {
@@ -144,58 +120,54 @@ void AppendName(uint32_t& count,
   names = storage.data();
 }
 
-VkDebugUtilsMessageSeverityFlagBitsEXT ToSeverityBit(VulkanValidationSeverity severity) {
-  switch (severity) {
-  case VulkanValidationSeverity::VERBOSE:
-    return VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT;
-  case VulkanValidationSeverity::INFO:
-    return VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT;
-  case VulkanValidationSeverity::WARNING:
-    return VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
-  case VulkanValidationSeverity::ERR:
-    return VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-  }
-  return VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
-}
-
-const char* SeverityName(VkDebugUtilsMessageSeverityFlagBitsEXT severity) {
+LogLevel ToLogLevel(VkDebugUtilsMessageSeverityFlagBitsEXT severity) {
   if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
-    return "Error";
+    return LogLevel::ERR;
   }
   if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
-    return "Warning";
+    return LogLevel::WARN;
   }
   if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
-    return "Info";
+    return LogLevel::INFO;
   }
-  return "Verbose";
-}
-
-const char* TypeName(VkDebugUtilsMessageTypeFlagsEXT types) {
-  if (types & VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT) {
-    return "Validation";
-  }
-  if (types & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT) {
-    return "Performance";
-  }
-  return "General";
+  return LogLevel::TRACE;
 }
 
 } // namespace
 
 ValidationLayerService::ValidationLayerService(PlayerManager& manager) : m_Manager(manager) {
-  const auto& playerConfig = Configurator::Get().vulkan.player;
-  m_Enabled = playerConfig.validationLayer.enabled;
+  const auto& cfg = Configurator::Get();
+  const auto& validation = cfg.common.shared.validation;
+  m_Enabled = validation.enabled && cfg.common.player.execute;
   if (!m_Enabled) {
     return;
   }
-  for (const auto severity : playerConfig.validationLayer.severity) {
-    m_SeverityMask |= ToSeverityBit(severity);
+  m_ValidationLog =
+      std::make_unique<ValidationLog>(ApiBool::VK, validation.severity, validation.log);
+  // Ask the layer only for the messages that are logged.
+  constexpr std::pair<LogLevel, VkDebugUtilsMessageSeverityFlagBitsEXT> severityBits[] = {
+      {LogLevel::TRACE, VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT},
+      {LogLevel::INFO, VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT},
+      {LogLevel::WARN, VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT},
+      {LogLevel::ERR, VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT},
+  };
+  for (const auto& [level, bit] : severityBits) {
+    if (m_ValidationLog->IsLogged(level)) {
+      m_SeverityMask |= bit;
+    }
   }
-  if (std::find(playerConfig.suppressLayers.begin(), playerConfig.suppressLayers.end(),
-                VALIDATION_LAYER_NAME) != playerConfig.suppressLayers.end()) {
+  if (cfg.common.shared.trace.enabled) {
+    // The trace layers write TOPIC_LOG messages next to the API call that produced them.
+    m_ValidationLog->AddListener([](LogLevel, const std::string& line) {
+      MessageBus::get().publish({PUBLISHER_PLAYER, TOPIC_LOG},
+                                std::make_shared<LogMessage>(LogLevel::TRACE, line));
+    });
+  }
+  const auto& suppressLayers = cfg.vulkan.player.suppressLayers;
+  if (std::find(suppressLayers.begin(), suppressLayers.end(), VALIDATION_LAYER_NAME) !=
+      suppressLayers.end()) {
     LOG_WARNING << "Vulkan.Player.SuppressLayers lists " << VALIDATION_LAYER_NAME
-                << ", but Vulkan.Player.ValidationLayer.Enabled is set - the layer is enabled.";
+                << ", but Common.Shared.Validation.Enabled is set - the layer is enabled.";
   }
 }
 
@@ -204,11 +176,8 @@ void ValidationLayerService::PrepareInstanceCreate(VkInstanceCreateInfo* createI
     return;
   }
   std::call_once(m_SetupFlag, [this] {
-    GITS_ASSERT(m_SeverityMask != 0, "Vulkan.Player.ValidationLayer.Enabled is set, but "
-                                     "Vulkan.Player.ValidationLayer.Severity is empty.");
     CheckLayerAvailable();
     m_LayerSettingsEnvironment = GetLayerSettingsEnvironment();
-    OpenOutputFile();
   });
   SetLayerSettingsEnvironment();
 
@@ -274,7 +243,7 @@ void ValidationLayerService::TrackInstance(VkInstance instance) {
   auto& dispatchTable = m_Manager.GetInstanceDispatchTable(instance);
   GITS_ASSERT(
       dispatchTable.vkCreateDebugUtilsMessengerEXT != nullptr,
-      "Vulkan.Player.ValidationLayer: vkCreateDebugUtilsMessengerEXT is not available "
+      "Common.Shared.Validation: vkCreateDebugUtilsMessengerEXT is not available "
       "although VK_EXT_debug_utils was enabled, so validation messages cannot be collected.");
 
   const VkDebugUtilsMessengerCreateInfoEXT createInfo = GetMessengerCreateInfo();
@@ -282,7 +251,7 @@ void ValidationLayerService::TrackInstance(VkInstance instance) {
   const VkResult result =
       dispatchTable.vkCreateDebugUtilsMessengerEXT(instance, &createInfo, nullptr, &messenger);
   GITS_ASSERT(result == VK_SUCCESS,
-              "Vulkan.Player.ValidationLayer: vkCreateDebugUtilsMessengerEXT failed with " +
+              "Common.Shared.Validation: vkCreateDebugUtilsMessengerEXT failed with " +
                   std::to_string(result) + ", so validation messages cannot be collected.");
 
   std::lock_guard<std::mutex> lock(m_Mutex);
@@ -309,17 +278,16 @@ void ValidationLayerService::UntrackInstance(VkInstance instance) {
 
 VKAPI_ATTR VkBool32 VKAPI_CALL
 ValidationLayerService::MessengerCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
-                                          VkDebugUtilsMessageTypeFlagsEXT messageTypes,
+                                          VkDebugUtilsMessageTypeFlagsEXT /*messageTypes*/,
                                           const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
                                           void* userData) {
-  static_cast<ValidationLayerService*>(userData)->WriteMessage(messageSeverity, messageTypes,
-                                                               callbackData);
+  static_cast<ValidationLayerService*>(userData)->WriteMessage(messageSeverity, callbackData);
   return VK_FALSE;
 }
 
 void ValidationLayerService::CheckLayerAvailable() {
   auto enumerateLayers = m_Manager.GetGlobalDispatchTable().vkEnumerateInstanceLayerProperties;
-  GITS_ASSERT(enumerateLayers != nullptr, "Vulkan.Player.ValidationLayer: the Vulkan loader does "
+  GITS_ASSERT(enumerateLayers != nullptr, "Common.Shared.Validation: the Vulkan loader does "
                                           "not provide vkEnumerateInstanceLayerProperties.");
   uint32_t count = 0;
   VkResult result = enumerateLayers(&count, nullptr);
@@ -329,48 +297,29 @@ void ValidationLayerService::CheckLayerAvailable() {
     layers.resize(count);
   }
   GITS_ASSERT(result == VK_SUCCESS || result == VK_INCOMPLETE,
-              "Vulkan.Player.ValidationLayer: vkEnumerateInstanceLayerProperties failed with " +
+              "Common.Shared.Validation: vkEnumerateInstanceLayerProperties failed with " +
                   std::to_string(result) + ".");
   const bool available =
       std::any_of(layers.begin(), layers.end(), [](const VkLayerProperties& layer) {
         return std::strcmp(layer.layerName, VALIDATION_LAYER_NAME) == 0;
       });
-  GITS_ASSERT(available, std::string("Vulkan.Player.ValidationLayer.Enabled is set, but ") +
+  GITS_ASSERT(available, std::string("Common.Shared.Validation.Enabled is set, but ") +
                              VALIDATION_LAYER_NAME +
                              " is not registered on this machine. Install the Vulkan SDK or "
                              "register the layer.");
 }
 
-void ValidationLayerService::OpenOutputFile() {
-  const auto& streamDir = Configurator::Get().common.player.streamDir;
-  for (uint32_t i = 0;; ++i) {
-    const std::string suffix = (i == 0) ? std::string() : std::to_string(i);
-    std::filesystem::path candidate = streamDir / ("vk_validation" + suffix + ".txt");
-    if (TryReserveFile(candidate)) {
-      m_FilePath = std::move(candidate);
-      break;
-    }
-    const bool nameTaken = errno == EEXIST;
-    GITS_ASSERT(nameTaken, CannotCreateMessage(candidate));
-  }
-
-  m_File.open(m_FilePath);
-  GITS_ASSERT(m_File.is_open(), CannotCreateMessage(m_FilePath));
-  LOG_INFO << "Vulkan validation layer output is written to " << m_FilePath.string();
-}
-
 void ValidationLayerService::WriteMessage(
     VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
-    VkDebugUtilsMessageTypeFlagsEXT messageTypes,
     const VkDebugUtilsMessengerCallbackDataEXT* callbackData) {
   const char* message = (callbackData && callbackData->pMessage) ? callbackData->pMessage : "";
-  std::lock_guard<std::mutex> lock(m_Mutex);
-  m_File << "[" << SeverityName(messageSeverity) << "][" << TypeName(messageTypes) << "]";
+  const LogLevel severity = ToLogLevel(messageSeverity);
   if (callbackData && callbackData->pMessageIdName) {
-    m_File << "[" << callbackData->pMessageIdName << "]";
+    m_ValidationLog->Log(severity, callbackData->pMessageIdName, message);
+  } else {
+    m_ValidationLog->Log(
+        severity, callbackData ? std::to_string(callbackData->messageIdNumber) : "", message);
   }
-  // Flushed so the output survives a crash.
-  m_File << " " << message << std::endl;
 }
 
 VkDebugUtilsMessengerCreateInfoEXT ValidationLayerService::GetMessengerCreateInfo() {

@@ -36,10 +36,10 @@ void ResourceDumpingLayerGroup::LoadLayers() {
     AddLayer(std::make_unique<DispatchOutputsDumpLayer>());
   }
   if (Configurator::Get().directx.features.raytracingDump.blases) {
-    if (Configurator::Get().directx.player.debugLayer) {
+    if (Configurator::Get().common.shared.validation.enabled) {
       AddLayer(std::make_unique<AccelerationStructuresDumpLayer>());
     } else {
-      LOG_ERROR << "Dumping acceleration structures demands directx debug layer turned on.";
+      LOG_ERROR << "Dumping acceleration structures requires Common.Shared.Validation.Enabled.";
     }
   }
   if (Configurator::Get().directx.features.rootSignatureDump.enabled) {

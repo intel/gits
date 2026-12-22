@@ -15,6 +15,8 @@ namespace gits {
 namespace vulkan {
 
 void RecorderWrapper::LoadGlobalLevelFunctions(PFN_vkGetInstanceProcAddr getProcAddr) {
+  // Runs in both modes before the application's first vkCreateInstance is forwarded.
+  std::call_once(m_ValidationCheckFlag, [this] { CheckValidationConfig(); });
   CaptureManager::Get().LoadGlobalFunctions(getProcAddr);
 }
 
@@ -42,6 +44,26 @@ bool RecorderWrapper::WrapsCommand(const char* name) {
 
 PFN_vkVoidFunction RecorderWrapper::GetDeviceDispatchFunction(const char* name) {
   return CaptureManager::Get().GetDeviceDispatchFunction(name);
+}
+
+void RecorderWrapper::SetLayerMode() {
+  m_LayerMode = true;
+}
+
+void RecorderWrapper::CheckValidationConfig() {
+  LOG_DEBUG << "Vulkan recorder runs in " << (m_LayerMode ? "layer" : "interceptor") << " mode";
+  if (!Configurator::Get().common.shared.validation.enabled) {
+    return;
+  }
+  if (m_LayerMode) {
+    GITS_ASSERT(false,
+                "Common.Shared.Validation.Enabled is set, but the GITS Vulkan layer cannot add "
+                "VK_LAYER_KHRONOS_validation to the layer chain. Turn the option off and enable "
+                "VK_LAYER_KHRONOS_validation with vkconfig or VK_INSTANCE_LAYERS instead.");
+  } else {
+    GITS_ASSERT(false, "Common.Shared.Validation.Enabled is set, but validation while recording "
+                       "Vulkan is not supported yet. Turn the option off to record.");
+  }
 }
 
 } // namespace vulkan

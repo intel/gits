@@ -56,7 +56,12 @@ void CaptureLayerManager::LoadLayers(CaptureManager& captureManager,
   std::unique_ptr<Layer> dllOverrideStoreLayer;
   std::unique_ptr<Layer> globalSynchronizationLayer;
 
-  if (cfg.directx.recorder.debugLayer) {
+  if (cfg.common.shared.validation.enabled) {
+    if (cfg.common.shared.validation.gpuValidation) {
+      LOG_WARNING << "Common.Shared.Validation.GpuValidation is set: GPU-based validation slows "
+                     "the application down and can change timing-dependent behavior in the "
+                     "capture.";
+    }
     debugInfoLayer = std::make_unique<DebugInfoLayer>();
   }
 

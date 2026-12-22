@@ -1061,12 +1061,19 @@ void ReplayCustomizationLayer::Post(vkWaitSemaphoresKHRCommand& command) {
 // replay-process code. pUserData is intentionally left untouched and unused --
 // the callback logs through the global GITS logger, so the captured (now
 // meaningless) pUserData value is never dereferenced.
+//
+// With Common.Shared.Validation.Enabled, the ValidationLayerService messenger
+// already reports every validation layer message, so these callbacks do not log
+// to avoid reporting each message twice.
 
 VKAPI_ATTR VkBool32 VKAPI_CALL
 debugUtilsMessengerLogCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
                                VkDebugUtilsMessageTypeFlagsEXT /*messageType*/,
                                const VkDebugUtilsMessengerCallbackDataEXT* pCallbackData,
                                void* /*pUserData*/) {
+  if (Configurator::Get().common.shared.validation.enabled) {
+    return VK_FALSE;
+  }
   const char* message = (pCallbackData && pCallbackData->pMessage) ? pCallbackData->pMessage : "";
   if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
     LOG_ERROR << "Vulkan debug messenger: " << message;
@@ -1094,6 +1101,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugReportLogCallback(VkDebugReportFlagsEXT flag
                                                       const char* pLayerPrefix,
                                                       const char* pMessage,
                                                       void* /*pUserData*/) {
+  if (Configurator::Get().common.shared.validation.enabled) {
+    return VK_FALSE;
+  }
   const char* prefix = pLayerPrefix ? pLayerPrefix : "";
   const char* message = pMessage ? pMessage : "";
   if (flags & VK_DEBUG_REPORT_ERROR_BIT_EXT) {

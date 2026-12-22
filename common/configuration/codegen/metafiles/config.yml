@@ -128,11 +128,6 @@ Configuration:
                     Default: false
                     Description: Print information before API calls
                     LegacyPaths: ["DirectX.Features.Trace.Print.PreCalls"]
-                  - Name: debugLayerWarnings
-                    Type: bool
-                    Default: false
-                    Description: Print debug layer warnings
-                    LegacyPaths: ["DirectX.Features.Trace.Print.DebugLayerWarnings"]
                   - Name: gpuExecution
                     Type: bool
                     Default: false
@@ -144,6 +139,53 @@ Configuration:
                     Default: false
                     Description: Print a timestamp before each API call
                     LegacyPaths: ["DirectX.Features.Trace.Print.Timestamp"]
+          - Name: Validation
+            Type: Group
+            Description:
+              API validation during replay and DirectX 12 recording, using the Vulkan Khronos
+              validation layer or the D3D12 debug layer. Messages are written to the GITS log and,
+              when tracing is enabled, to the trace file.
+            Options:
+              - Name: enabled
+                Type: bool
+                Default: false
+                Description:
+                  Enable the Vulkan validation layer (VK_LAYER_KHRONOS_validation) or the D3D12
+                  debug layer. The layer must be available on the machine.
+                LongDescription:
+                  Read by the player for Vulkan and DirectX 12, and by the DirectX 12 recorder.
+                  The Vulkan recorder stops with an error when it is set; enable
+                  VK_LAYER_KHRONOS_validation with vkconfig or VK_INSTANCE_LAYERS instead. On
+                  DirectX 12 it also enables DRED, the DXGI and DirectML debug flags, the DirectML
+                  debug runtime and debug information in shaders compiled by GITS.
+              - Name: gpuValidation
+                Type: bool
+                Default: false
+                Description:
+                  Enable Vulkan GPU-assisted validation (gpuav_enable) or D3D12 GPU-based
+                  validation. Instruments shaders to catch errors such as out-of-bounds accesses.
+                  Slows execution down considerably. Requires Enabled.
+              - Name: synchronization
+                Type: bool
+                Default: true
+                Description:
+                  Enable Vulkan synchronization validation (validate_sync) or D3D12 synchronized
+                  command queue validation. Requires Enabled.
+              - Name: severity
+                Type: LogLevel
+                Default: Error
+                Description:
+                  Minimum severity of the logged messages (Verbose, Info, Warning or Error).
+                  Verbose is the TRACE log level. D3D12 MESSAGE counts as Verbose and CORRUPTION
+                  as Error.
+              - Name: log
+                Type: bool
+                Default: true
+                Description:
+                  Write validation messages to the GITS log (console and log file). When false
+                  they are only written to the trace file, when tracing is enabled.
+                LongDescription:
+                  Validation can produce many messages, and logging them slows execution down.
           - Name: Screenshots
             Type: Group
             Options:
@@ -602,11 +644,6 @@ Configuration:
       - Name: Player
         Type: Group
         Options:
-          - Name: debugLayer
-            Type: bool
-            Default: false
-            Description: Enable the DirectX Debug Layer
-            LegacyPaths: ["DirectX.Playback.DebugLayer"]
           - Name: waitOnEventCompletion
             Type: bool
             Default: false
@@ -847,11 +884,6 @@ Configuration:
           - Name: captureXefg
             Type: bool
             Default: true
-          - Name: debugLayer
-            Type: bool
-            Default: false
-            Description: Enable the DirectX Debug Layer
-            LegacyPaths: ["DirectX.Capture.DebugLayer"]
           - Name: forceGlobalSynchronization
             Type: bool
             Default: false
@@ -1298,39 +1330,6 @@ Configuration:
             Description:
               Enable VK_EXT_device_fault during replay and report device fault addresses and
               vendor diagnostics when the device is lost.
-          - Name: ValidationLayer
-            Type: Group
-            Description:
-              Enables VK_LAYER_KHRONOS_validation during replay. Its messages are written next to
-              the stream to vk_validation.txt, with a number appended if the file exists.
-            Options:
-              - Name: enabled
-                Type: bool
-                Default: false
-                Description:
-                  Enable VK_LAYER_KHRONOS_validation during replay. The layer must be registered
-                  on the machine.
-              - Name: severity
-                Type: std::vector<VulkanValidationSeverity>
-                Default: [Warning, Error]
-                Description:
-                  Severities of the messages written to the file (Verbose, Info, Warning, Error).
-              - Name: synchronization
-                Type: bool
-                Default: false
-                Description: Enable synchronization validation (validate_sync).
-              - Name: gpuAssisted
-                Type: bool
-                Default: false
-                Description:
-                  Enable GPU-assisted validation (gpuav_enable), which instruments shaders to
-                  catch errors such as out-of-bounds accesses. Slows replay down considerably.
-              - Name: duplicateMessageLimit
-                Type: uint32_t
-                Default: 10
-                Description:
-                  Maximum number of times the same message is reported
-                  (duplicate_message_limit). 0 reports every occurrence.
           - Name: multithreadedShaderCompilation
             Type: bool
             Default: true
@@ -1520,6 +1519,14 @@ Configuration:
 # stopping the execution they are skipped with a warning. Path uses the config file names (for
 # example Common.Player.ExitOnError); a group path skips the whole group.
 RemovedOptions:
+  - Path: Common.Shared.Trace.Print.DebugLayerWarnings
+    Reason: Use Common.Shared.Validation.Severity to choose which validation messages are logged.
+  - Path: DirectX.Player.DebugLayer
+    Reason: Use Common.Shared.Validation.Enabled to enable the D3D12 debug layer.
+  - Path: DirectX.Recorder.DebugLayer
+    Reason: Use Common.Shared.Validation.Enabled to enable the D3D12 debug layer.
+  - Path: Vulkan.Player.ValidationLayer
+    Reason: Use the Common.Shared.Validation options to configure the Vulkan validation layer.
   - Path: Common.Player.ExitOnError
     Reason: VulkanLegacy support was removed.
   - Path: Vulkan.Player.CaptureVulkanDraws

@@ -32,6 +32,10 @@ void DeriveConfigData<Configuration::Common::Shared>(Configuration::Common::Shar
                                                      Configuration& config);
 
 template <>
+void DeriveConfigData<Configuration::Common::Shared::Validation>(
+    Configuration::Common::Shared::Validation& obj, Configuration& config);
+
+template <>
 void DeriveConfigData<Configuration::Common::Player>(Configuration::Common::Player& obj,
                                                      Configuration& config);
 

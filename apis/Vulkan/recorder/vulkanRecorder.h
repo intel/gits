@@ -10,6 +10,8 @@
 
 #include "vulkanRecorderInterface.h"
 
+#include <mutex>
+
 namespace gits {
 namespace vulkan {
 
@@ -24,6 +26,13 @@ public:
   PFN_vkVoidFunction GetFunctionWrapper(const char* name) override;
   bool WrapsCommand(const char* name) override;
   PFN_vkVoidFunction GetDeviceDispatchFunction(const char* name) override;
+  void SetLayerMode() override;
+
+private:
+  void CheckValidationConfig();
+
+  bool m_LayerMode{};
+  std::once_flag m_ValidationCheckFlag;
 };
 
 } // namespace vulkan

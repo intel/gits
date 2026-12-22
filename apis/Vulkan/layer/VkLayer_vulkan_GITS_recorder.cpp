@@ -32,6 +32,7 @@ void Initialize() {
   g_GitsLoader = std::make_unique<gits::CGitsLoader>("GITSRecorderVulkan2");
   g_RecorderWrapper =
       reinterpret_cast<gits::vulkan::IRecorderWrapper*>(g_GitsLoader->GetRecorderWrapperPtr());
+  g_RecorderWrapper->SetLayerMode();
 }
 
 VK_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL

@@ -25,10 +25,13 @@ public:
   void Pre(CreateDXGIFactory1Command& command) override;
   void Post(CreateDXGIFactory1Command& command) override;
   void Pre(CreateDXGIFactory2Command& command) override;
+  void Post(CreateDXGIFactory2Command& command) override;
   void Pre(D3D12CreateDeviceCommand& command) override;
   void Post(D3D12CreateDeviceCommand& command) override;
   void Pre(DMLCreateDeviceCommand& command) override;
+  void Post(DMLCreateDeviceCommand& command) override;
   void Pre(DMLCreateDevice1Command& command) override;
+  void Post(DMLCreateDevice1Command& command) override;
   void Post(DStorageGetFactoryCommand& command) override;
   void Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command) override;
   void Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command) override;

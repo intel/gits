@@ -13,9 +13,11 @@ set(LOG_HEADER_DIR ${LOG_SOURCE_DIR}/include)
 
 set(LOG_SRC_HEADERS
   ${LOG_HEADER_DIR}/log.h
+  ${LOG_HEADER_DIR}/validationLog.h
 )
 set(LOG_SRC_SOURCES
   ${LOG_SOURCE_DIR}/log.cpp
+  ${LOG_SOURCE_DIR}/validationLog.cpp
 )
 
 add_library(log STATIC ${LOG_SRC_HEADERS} ${LOG_SRC_SOURCES})

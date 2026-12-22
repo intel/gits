@@ -77,7 +77,25 @@ void DeriveConfigData<Configuration::Common::Shared>(Configuration::Common::Shar
       obj.logToConsole = config.common.recorder.logToConsole;
     }
   }
+  obj.validation.DeriveData(config);
 }
+
+template <>
+void DeriveConfigData<Configuration::Common::Shared::Validation>(
+    Configuration::Common::Shared::Validation& obj, Configuration& config) {
+  if (Configurator::IsPlayer() && !config.common.player.execute) {
+    return;
+  }
+
+  GITS_ASSERT(obj.severity == LogLevel::TRACE || obj.severity == LogLevel::INFO ||
+                  obj.severity == LogLevel::WARN || obj.severity == LogLevel::ERR,
+              "Common.Shared.Validation.Severity must be Verbose, Info, Warning or Error.");
+  if (!obj.enabled && obj.gpuValidation) {
+    LOG_WARNING << "Common.Shared.Validation.GpuValidation has no effect without "
+                   "Common.Shared.Validation.Enabled.";
+  }
+}
+
 template <>
 void DeriveConfigData<Configuration::Common::Player>(Configuration::Common::Player& obj,
                                                      Configuration& config) {

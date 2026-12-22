@@ -9,9 +9,9 @@
 #pragma once
 
 #include "vulkanHeader2.h"
+#include "validationLog.h"
 
-#include <filesystem>
-#include <fstream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,7 +24,7 @@ namespace vulkan {
 
 class PlayerManager;
 
-// Enables VK_LAYER_KHRONOS_validation and writes its messages to a file next to the stream.
+// Enables VK_LAYER_KHRONOS_validation and logs its messages through the ValidationLog.
 class ValidationLayerService {
 public:
   explicit ValidationLayerService(PlayerManager& manager);
@@ -52,9 +52,7 @@ private:
   void SetLayerSettingsEnvironment();
   void RestoreEnvironment();
   void CheckLayerAvailable();
-  void OpenOutputFile();
   void WriteMessage(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
-                    VkDebugUtilsMessageTypeFlagsEXT messageTypes,
                     const VkDebugUtilsMessengerCallbackDataEXT* callbackData);
   VkDebugUtilsMessengerCreateInfoEXT GetMessengerCreateInfo();
 
@@ -66,10 +64,9 @@ private:
   std::mutex m_EnvironmentMutex;
   uint32_t m_InstanceCreatesInProgress{};
   std::vector<std::optional<std::string>> m_PreviousEnvironment;
+  std::unique_ptr<ValidationLog> m_ValidationLog;
   // Not held across Vulkan calls, as they may report messages.
   std::mutex m_Mutex;
-  std::ofstream m_File;
-  std::filesystem::path m_FilePath;
   std::unordered_map<VkInstance, VkDebugUtilsMessengerEXT> m_Messengers;
 
   static thread_local std::vector<const char*> tl_InstanceLayerNames;

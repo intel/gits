@@ -13,11 +13,11 @@ namespace gits {
 namespace DirectX {
 
 void DebugInfoLayer::Pre(CreateDXGIFactoryCommand& command) {
-  m_DebugInfo.createDXGIFactory(command);
+  m_DebugInfo.CreateDXGIFactory(command);
 }
 
 void DebugInfoLayer::Pre(CreateDXGIFactory1Command& command) {
-  m_DebugInfo.createDXGIFactory1(command);
+  m_DebugInfo.CreateDXGIFactory1(command);
 }
 
 void DebugInfoLayer::Post(CreateDXGIFactoryCommand& command) {
@@ -29,23 +29,35 @@ void DebugInfoLayer::Post(CreateDXGIFactory1Command& command) {
 }
 
 void DebugInfoLayer::Pre(CreateDXGIFactory2Command& command) {
-  m_DebugInfo.createDXGIFactory2(command);
+  m_DebugInfo.CreateDXGIFactory2Pre(command);
+}
+
+void DebugInfoLayer::Post(CreateDXGIFactory2Command& command) {
+  m_DebugInfo.CreateDXGIFactory2Post(command);
 }
 
 void DebugInfoLayer::Pre(D3D12CreateDeviceCommand& command) {
-  m_DebugInfo.createD3D12DevicePre(command);
+  m_DebugInfo.CreateD3D12DevicePre(command);
 }
 
 void DebugInfoLayer::Post(D3D12CreateDeviceCommand& command) {
-  m_DebugInfo.createD3D12DevicePost(command);
+  m_DebugInfo.CreateD3D12DevicePost(command);
 }
 
 void DebugInfoLayer::Pre(DMLCreateDeviceCommand& command) {
-  m_DebugInfo.createDMLDevicePre(command);
+  m_DebugInfo.CreateDMLDevicePre(command);
+}
+
+void DebugInfoLayer::Post(DMLCreateDeviceCommand& command) {
+  m_DebugInfo.CreateDMLDevicePost(command);
 }
 
 void DebugInfoLayer::Pre(DMLCreateDevice1Command& command) {
-  m_DebugInfo.createDMLDevice1Pre(command);
+  m_DebugInfo.CreateDMLDevice1Pre(command);
+}
+
+void DebugInfoLayer::Post(DMLCreateDevice1Command& command) {
+  m_DebugInfo.CreateDMLDevice1Post(command);
 }
 
 void DebugInfoLayer::Post(DStorageGetFactoryCommand& command) {
@@ -59,15 +71,15 @@ void DebugInfoLayer::Post(DStorageGetFactoryCommand& command) {
 
 void DebugInfoLayer::Post(NvAPI_D3D12_BuildRaytracingAccelerationStructureExCommand& command) {
   if (!command.Skip) {
-    m_DebugInfo.checkD3D12DebugInfo(command, command.m_pCommandList.Value);
-    m_DebugInfo.checkD3D12DeviceRemoval(command, command.m_pCommandList.Value);
+    m_DebugInfo.CheckD3D12DebugInfo(command, command.m_pCommandList.Value);
+    m_DebugInfo.CheckD3D12DeviceRemoval(command, command.m_pCommandList.Value);
   }
 }
 
 void DebugInfoLayer::Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand& command) {
   if (!command.Skip) {
-    m_DebugInfo.checkD3D12DebugInfo(command, command.m_pCommandList.Value);
-    m_DebugInfo.checkD3D12DeviceRemoval(command, command.m_pCommandList.Value);
+    m_DebugInfo.CheckD3D12DebugInfo(command, command.m_pCommandList.Value);
+    m_DebugInfo.CheckD3D12DeviceRemoval(command, command.m_pCommandList.Value);
   }
 }
 
@@ -77,12 +89,12 @@ void DebugInfoLayer::Post(NvAPI_D3D12_BuildRaytracingOpacityMicromapArrayCommand
 void DebugInfoLayer::Post(${interface.name}${function.name}Command& command) {
   if (!command.Skip) {
 %if interface.api == Api.DXGI:
-    m_DebugInfo.checkDXGIDebugInfo(command, command.m_Object.Value);
+    m_DebugInfo.CheckDXGIDebugInfo(command, command.m_Object.Value);
 %elif interface.api == Api.D3D12 or interface.api == Api.DML:
-    m_DebugInfo.checkD3D12DebugInfo(command, command.m_Object.Value);
+    m_DebugInfo.CheckD3D12DebugInfo(command, command.m_Object.Value);
 %endif
 %if interface.api == Api.D3D12 and (not "CommandList" in interface.name):
-    m_DebugInfo.checkD3D12DeviceRemoval(command, command.m_Object.Value);
+    m_DebugInfo.CheckD3D12DeviceRemoval(command, command.m_Object.Value);
 %endif
   }
 }

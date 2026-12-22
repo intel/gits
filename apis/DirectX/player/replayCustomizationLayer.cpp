@@ -2416,6 +2416,33 @@ void ReplayCustomizationLayer::Pre(NvAPI_D3D12_BuildRaytracingPartitionedTlasInd
   }
 }
 
+// Recorded break requests would stop replay at the first matching message instead of letting
+// GITS report it. The commands are still written to sub-captures.
+
+void ReplayCustomizationLayer::Pre(ID3D12InfoQueueSetBreakOnCategoryCommand& c) {
+  c.Skip = true;
+}
+
+void ReplayCustomizationLayer::Pre(ID3D12InfoQueueSetBreakOnSeverityCommand& c) {
+  c.Skip = true;
+}
+
+void ReplayCustomizationLayer::Pre(ID3D12InfoQueueSetBreakOnIDCommand& c) {
+  c.Skip = true;
+}
+
+void ReplayCustomizationLayer::Pre(IDXGIInfoQueueSetBreakOnCategoryCommand& c) {
+  c.Skip = true;
+}
+
+void ReplayCustomizationLayer::Pre(IDXGIInfoQueueSetBreakOnSeverityCommand& c) {
+  c.Skip = true;
+}
+
+void ReplayCustomizationLayer::Pre(IDXGIInfoQueueSetBreakOnIDCommand& c) {
+  c.Skip = true;
+}
+
 void ReplayCustomizationLayer::Post(CreateDXGIFactory2Command& c) {
   if (c.Skip || c.m_Result.Value == S_OK) {
     return;

@@ -25,7 +25,7 @@ Enums:
         LongDescription: >
           This level provides the most granular logging, capturing every detail of the application's operation. It is ideal for developers who need to diagnose complex issues or understand the intricate workings of the code. TRACEV logs include verbose output that can significantly aid in debugging by providing insights into variable states, function calls, and execution paths.
       - Value: TRACE
-        Labels: [TRACE]
+        Labels: [TRACE, VERBOSE]
         Description: Basic trace information for tracking execution flow.
         LongDescription: >
           `TRACE` level logging captures essential information about the application's execution flow, including entry and exit points of functions and key decision-making processes. It is useful for understanding how the application navigates through its logic without the verbosity of TRACEV, making it suitable for performance monitoring and basic debugging.
@@ -129,15 +129,3 @@ Enums:
         Description: Zero-extended 48-bit form
       - Value: CANONICAL
         Description: Sign-extended canonical form
-  - Name: VulkanValidationSeverity
-    Description: Severity of a Vulkan validation layer message
-    Values:
-      - Value: VERBOSE
-        Description: Diagnostic messages from the loader, layers and drivers
-      - Value: INFO
-        Description: Informational messages
-      - Value: WARNING
-        Description: Use of the API that is valid but likely a mistake
-      - Value: ERR
-        Labels: [Error]
-        Description: Invalid use of the API

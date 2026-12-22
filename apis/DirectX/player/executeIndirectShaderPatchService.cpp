@@ -243,7 +243,7 @@ void gits_patch(uint3 gId : SV_GroupID, uint3 dtId : SV_DispatchThreadID,
     arguments.push_back(L"gits_patch");
     arguments.push_back(L"-T");
     arguments.push_back(L"cs_6_0");
-    if (Configurator::Get().directx.player.debugLayer) {
+    if (Configurator::Get().common.shared.validation.enabled) {
       arguments.push_back(L"-Zi");
       arguments.push_back(L"-Qembed_debug");
     }

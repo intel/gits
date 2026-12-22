@@ -146,7 +146,8 @@ void PlayerManager::LoadDirectML() {
   }
   LOG_INFO << "Loaded DirectML runtime (D3D12\\DirectML.dll)";
 
-  if (Configurator::Get().directx.player.debugLayer) {
+  if (Configurator::Get().common.player.execute &&
+      Configurator::Get().common.shared.validation.enabled) {
     m_DmlDebugDll = LoadLibrary(".\\D3D12\\DirectML.Debug.dll");
     if (!m_DmlDebugDll) {
       LOG_ERROR << "Failed to load DirectML debug runtime (D3D12\\DirectML.Debug.dll)";

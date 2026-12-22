@@ -121,7 +121,7 @@ void PlayerLayerManager::LoadLayers(PlayerManager& playerManager, PluginService&
     }
     directStorageLayer = std::make_unique<DirectStorageLayer>();
     debugHelperLayer = std::make_unique<DebugHelperLayer>();
-    if (cfg.player.debugLayer) {
+    if (Configurator::Get().common.shared.validation.enabled) {
       debugInfoLayer = std::make_unique<DebugInfoLayer>();
     }
     if (Configurator::IsHudEnabledForApi(ApiBool::DX)) {

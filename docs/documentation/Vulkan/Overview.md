@@ -129,44 +129,50 @@ Existing replay validation remains unchanged.
 
 Plugins can extend the **Vulkan** backend during capture and replay (Windows today). See [Plugins](../Plugins.md) for shared configuration and the [Vulkan plugin catalog](Plugins.md).
 
-# Validation layer
+# Validation
 
-The `Vulkan.Player.ValidationLayer` group enables `VK_LAYER_KHRONOS_validation` during replay:
+The `Common.Shared.Validation` group enables `VK_LAYER_KHRONOS_validation` during replay. The same
+options enable the D3D12 debug layer for DirectX 12, see the
+[DirectX overview](../DirectX/Overview.md#validation).
 
 ```yaml
-Vulkan:
-  Player:
-    ValidationLayer:
+Common:
+  Shared:
+    Validation:
       Enabled: true
-      Severity: [Warning, Error]
-      Synchronization: false
-      GpuAssisted: false
-      DuplicateMessageLimit: 10
+      Severity: Error
+      Synchronization: true
+      GpuValidation: false
+      Log: true
 ```
 
 ```
-gitsPlayer.exe --Vulkan.Player.ValidationLayer.Enabled path\to\stream.gits
-gitsPlayer.exe --Vulkan.Player.ValidationLayer.Enabled --Vulkan.Player.ValidationLayer.Severity=Info,Warning,Error path\to\stream.gits
+gitsPlayer.exe --Common.Shared.Validation.Enabled path\to\stream.gits
+gitsPlayer.exe --Common.Shared.Validation.Enabled --Common.Shared.Validation.Severity=Warning path\to\stream.gits
 ```
 
 The layer must be registered on the machine, for example by installing the Vulkan SDK. Replay
-stops with an error if it is not. Messages of the severities listed in `Severity` (`Verbose`,
-`Info`, `Warning`, `Error`; warnings and errors by default) are written next to the stream to
-`vk_validation.txt`. If that file exists, a number is appended (`vk_validation1.txt`,
-`vk_validation2.txt`, ...). The stream directory must be writable.
+stops with an error if it is not. Messages at or above the severity set in `Severity` (`Verbose`,
+`Info`, `Warning` or `Error`; `Error` by default) are written to the GITS log (console
+and log file) at the matching level: errors as `ERROR`, warnings as `WARNING`, info as `INFO` and
+verbose as `TRACE`. When `Common.Shared.Trace.Enabled` is set, they are also written to the trace
+file, next to the API call that produced them. Set `Log: false` to write them only to the trace
+file, which can help when validation reports many messages. Each line has the form
+`[Vulkan][<Severity>][<MessageId>] <text>`, where `<Severity>` is `E` (error), `W`
+(warning), `I` (info) or `V` (verbose), for example
+`[Vulkan][E][VUID-vkCmdDraw-None-08600] ...`.
 
 The remaining options configure the layer:
 
 | Option | Layer setting | Effect |
 |--------|---------------|--------|
 | `Synchronization` | `validate_sync` | Synchronization validation |
-| `GpuAssisted` | `gpuav_enable` | GPU-assisted validation (instruments shaders) |
-| `DuplicateMessageLimit` | `duplicate_message_limit` | Reports of the same message; 0 is unlimited |
+| `GpuValidation` | `gpuav_enable` | GPU-assisted validation (instruments shaders) |
 
-The defaults match the layer's own. Each line of the file starts with the severity, type and
-message ID, for example `[Error][Validation][VUID-vkCmdDraw-None-08600]`. `GpuAssisted` needs a
-stream that requests Vulkan 1.1 or later; otherwise the layer disables it and reports why in the
-file.
+`Synchronization` is set by default. `GpuValidation` needs a stream that requests Vulkan 1.1 or
+later; otherwise the layer disables it and reports why. `GpuValidation` and `Synchronization` have
+no effect without `Enabled`; GITS logs a warning when `GpuValidation` is set alone. Repeated
+messages are limited by the layer's own `duplicate_message_limit` setting.
 
 GITS passes these options to the layer as `VK_KHRONOS_VALIDATION_<SETTING>` environment variables
 of the player process, which only the validation layer reads and which take precedence over
@@ -178,14 +184,32 @@ the layer's environment variables. The environment variables are set only while 
 runs and are restored afterwards.
 
 ```
-gitsPlayer.exe --Vulkan.Player.ValidationLayer.Enabled --Vulkan.Player.ValidationLayer.Synchronization path\to\stream.gits
+gitsPlayer.exe --Common.Shared.Validation.Enabled --Common.Shared.Validation.GpuValidation path\to\stream.gits
 ```
 
-GITS collects the messages through its own debug messenger, so they reach the file even when the
-stream creates debug messengers of its own; those keep forwarding messages to the GITS log.
-Validation slows replay down considerably, and the option has no effect when
-`Common.Player.Execute` is disabled. Sub-capture streams recorded with the option enabled do not
-depend on the validation layer.
+GITS collects the messages through its own debug messenger. Debug messengers that the stream
+creates do not log while validation is enabled, so each message is reported once. Validation
+slows replay down considerably, and the options have no effect when `Common.Player.Execute` is
+disabled. Sub-capture streams recorded with validation enabled do not depend on the validation
+layer.
+
+GITS no longer writes `vk_validation.txt`; the same messages are in the log and trace files. The
+earlier `Vulkan.Player.ValidationLayer` options are no longer read. GITS logs a warning and
+ignores them when a config file still contains them; use the `Common.Shared.Validation` options
+instead.
+
+## Validation while recording
+
+The Vulkan recorder does not support `Common.Shared.Validation`. When `Enabled` is set in the
+recorder config file, recording stops with an error before the application's instance is created:
+
+- In layer mode, the GITS layer cannot add the validation layer to the chain the loader has
+  already built. Enable `VK_LAYER_KHRONOS_validation` with vkconfig or `VK_INSTANCE_LAYERS`
+  instead, and leave `Enabled` off.
+- In interceptor mode, recorder-side validation is not supported yet.
+
+The recorder config file is shared by all APIs, so DirectX 12 recorder validation must be off to
+record Vulkan.
 
 # Sub-capture
 

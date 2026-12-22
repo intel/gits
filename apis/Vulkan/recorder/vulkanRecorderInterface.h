@@ -28,6 +28,9 @@ public:
   // Calls the driver through the dispatch table of the device that owns the first parameter,
   // without recording. Null if the command is not device-level.
   virtual PFN_vkVoidFunction GetDeviceDispatchFunction(const char* name) = 0;
+  // Called by the GITS Vulkan layer before its first LoadGlobalLevelFunctions call. Without it,
+  // the recorder runs in interceptor mode.
+  virtual void SetLayerMode() = 0;
 };
 
 } // namespace vulkan
