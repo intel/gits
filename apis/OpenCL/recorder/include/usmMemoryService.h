@@ -508,7 +508,8 @@ private:
                          const std::vector<Allocations::iterator>& surely);
   // Those of `captured` that are still kept.
   std::vector<Allocations::iterator> FindCapturedLocked(const Captured& captured);
-  void UnreserveLocked(const Captured& captured);
+  // Drops the reservations of `captured`, as Unreserve does. May unlock `lock` meanwhile.
+  void UnreserveLocked(Lock& lock, const Captured& captured);
   std::vector<Update> Capture(const Reach& reach);
   // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `capture`, adds
   // what the host wrote to it to `updates`. Reads its pages without the lock.

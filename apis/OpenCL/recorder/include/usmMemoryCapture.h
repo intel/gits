@@ -27,9 +27,11 @@
 
 namespace gits::opencl {
 
-// The memory a capture point read, which it reserved for the commands of its call
+// The memory the capture points of a call read, which they reserved for the commands of the call
 // (UsmMemoryService::Reserve) until the layer of CreateUsmMemoryLayer follows what the commands
-// write, or until the last reservation of the thread is destroyed, as when the call failed.
+// write, or until the reservation is destroyed, as when the call failed. A wrapper keeps one: the
+// driver may run a callback of the application during the call, whose calls keep their own, and
+// the layer follows only those of the call it is given.
 class [[nodiscard]] UsmReservation {
 public:
   UsmReservation();
@@ -47,6 +49,9 @@ public:
 // return until its call returned.
 UsmReservation CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue = nullptr);
 UsmReservation CaptureUsmAt(const void* address, cl_command_queue queue = nullptr);
+// The memory a copy reads at `source` and writes at `destination`, which the call reserves
+// together; neither may be memory of a memory object.
+UsmReservation CaptureUsmOfCopy(void* destination, const void* source);
 
 // Whether the driver reports `context` as the context of `queue`. An enqueue on a queue of
 // another context, or on no valid queue, fails without using memory objects, so its capture

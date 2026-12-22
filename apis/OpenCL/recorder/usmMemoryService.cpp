@@ -513,7 +513,20 @@ void UsmMemoryService::Unreserve(const Captured& captured) {
     return;
   }
   Lock lock(*this);
-  UnreserveLocked(captured);
+  UnreserveLocked(lock, captured);
+}
+
+void UsmMemoryService::UnreserveLocked(Lock& lock, const Captured& captured) {
+  for (const auto& [address, id, surely] : captured) {
+    const auto it = m_Allocations.find(address);
+    if (it == m_Allocations.end() || it->second.Id != id) {
+      continue;
+    }
+    size_t& reserved = surely ? it->second.Reserved : it->second.MaybeReserved;
+    if (reserved != 0) {
+      --reserved;
+    }
+  }
   std::vector<std::pair<uint64_t, uint64_t>> stale;
   for (const auto allocation : FindCapturedLocked(captured)) {
     if (allocation->second.Stale && allocation->second.Pending.empty()) {
@@ -527,19 +540,6 @@ void UsmMemoryService::Unreserve(const Captured& captured) {
   std::vector<Update> none;
   for (const auto& [address, id] : stale) {
     Read(lock, address, id, false, none);
-  }
-}
-
-void UsmMemoryService::UnreserveLocked(const Captured& captured) {
-  for (const auto& [address, id, surely] : captured) {
-    const auto it = m_Allocations.find(address);
-    if (it == m_Allocations.end() || it->second.Id != id) {
-      continue;
-    }
-    size_t& reserved = surely ? it->second.Reserved : it->second.MaybeReserved;
-    if (reserved != 0) {
-      --reserved;
-    }
   }
 }
 
@@ -793,10 +793,8 @@ bool UsmMemoryService::Written(const Reach& reach,
                                const Captured& reserved) {
   Lock lock(*this);
   const auto allocations = reach();
-  if (allocations.empty() || ended) {
-    UnreserveLocked(reserved);
-  }
   if (allocations.empty()) {
+    UnreserveLocked(lock, reserved);
     return true;
   }
   if (ended) {
@@ -810,6 +808,7 @@ bool UsmMemoryService::Written(const Reach& reach,
         stale.emplace_back(allocation->first, allocation->second.Id);
       }
     }
+    UnreserveLocked(lock, reserved);
     std::vector<Update> none;
     for (const auto& [address, id] : stale) {
       Read(lock, address, id, false, none);
@@ -821,11 +820,12 @@ bool UsmMemoryService::Written(const Reach& reach,
   // stands for the earlier commands of the queue.
   const bool marker = event == nullptr;
   event = HoldCommandEvent(lock, queue, event);
-  UnreserveLocked(reserved);
   if (event == nullptr) {
+    UnreserveLocked(lock, reserved);
     return false;
   }
   WrittenLocked(reach(), queue, queueKey, event, marker);
+  UnreserveLocked(lock, reserved);
   return true;
 }
 

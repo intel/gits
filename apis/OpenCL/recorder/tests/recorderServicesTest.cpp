@@ -12,6 +12,7 @@
 #include "kernelArgKindService.h"
 #include "programBinaryService.h"
 #include "referenceCountService.h"
+#include "usmCallReservations.h"
 #include "usmMemoryService.h"
 
 #include <algorithm>
@@ -1212,6 +1213,94 @@ void TestUsmSyncPointOfReservedMemory(bool hostWritesOnly) {
   Check("until the last reservation ends", Regions(usm.CaptureAt(address)) == hostWrite);
 }
 
+// The driver runs a callback of the application during an enqueue, whose copy reserves memory of
+// its own, its source and its destination together, also two places in one allocation.
+void TestUsmReservationsOfEachCall() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> source(PAGE);
+  std::vector<uint8_t> destination(PAGE);
+  usm.Allocated(AddressOf(source), source.size(), false);
+  usm.Allocated(AddressOf(destination), destination.size(), false);
+  usm.SetKernelArg(5, 0, AddressOf(source));
+  const auto copyOf = [&usm](uint64_t to, uint64_t from) {
+    UsmMemoryService::Captured captured = usm.ResolveAt(from);
+    const UsmMemoryService::Captured written = usm.ResolveAt(to);
+    captured.insert(captured.end(), written.begin(), written.end());
+    return captured;
+  };
+  UsmCallReservations calls;
+
+  const UsmMemoryService::Captured kernel = usm.ResolveKernel(5);
+  usm.Reserve(kernel);
+  calls.Enter(kernel);
+  const UsmMemoryService::Captured copy = copyOf(AddressOf(destination), AddressOf(source));
+  usm.Reserve(copy);
+  calls.Enter(copy);
+  usm.WrittenAt(AddressOf(destination), Queue(1), 11, nullptr, true, false, calls.TakeInnermost());
+  calls.Leave(usm);
+  source[0] = 1;
+  destination[0] = 2;
+  Check("the copy in the callback drops its own reservations, the enqueue keeps its own",
+        usm.CaptureAt(AddressOf(source)).empty() &&
+            Regions(usm.CaptureAt(AddressOf(destination))) == Spans{{0, PAGE}});
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false, calls.TakeInnermost());
+  calls.Leave(usm);
+  driver.Ended[1000] = true;
+  usm.Waited();
+  source[1] = 3;
+  Check("which the call that follows what its commands write drops",
+        Regions(usm.CaptureAt(AddressOf(source))) == Spans{{0, PAGE}} &&
+            calls.TakeInnermost().empty());
+
+  const UsmMemoryService::Captured within = copyOf(AddressOf(source, 100), AddressOf(source, 200));
+  usm.Reserve(within);
+  calls.Enter(within);
+  usm.WrittenAt(AddressOf(source, 100), Queue(1), 11, nullptr, true, false, calls.TakeInnermost());
+  calls.Leave(usm);
+  source[2] = 4;
+  Check("a copy within one allocation reserves it twice and drops both reservations",
+        within.size() == 2 && Regions(usm.CaptureAt(AddressOf(source))) == Spans{{0, PAGE}});
+
+  usm.Reserve(within);
+  calls.Enter(within);
+  calls.Leave(usm);
+  source[3] = 5;
+  Check("as does a copy that failed when its call leaves the wrapper",
+        Regions(usm.CaptureAt(AddressOf(source))) == Spans{{0, PAGE}});
+}
+
+// A copy, `blocking` or not, reads memory a kernel wrote, and another thread's sync point comes
+// while the copy reserves it. The call that follows what the copy writes drops the reservation of
+// the source too, so it hashes the source, and what the host writes after the call is recorded.
+void TestUsmSourceOfACopyAfterASyncPoint(bool blocking) {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  usm.SetHostWritesOnly(true, SIZE_MAX);
+  std::vector<uint8_t> source(PAGE);
+  std::vector<uint8_t> destination(PAGE);
+  usm.Allocated(AddressOf(source), source.size(), false);
+  usm.Allocated(AddressOf(destination), destination.size(), false);
+  usm.SetKernelArg(5, 0, AddressOf(source));
+  UsmMemoryService::Captured copy = usm.ResolveAt(AddressOf(source));
+  const UsmMemoryService::Captured written = usm.ResolveAt(AddressOf(destination));
+  copy.insert(copy.end(), written.begin(), written.end());
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  source[100] = 0xAA;
+  usm.Reserve(copy);
+  driver.Ended[1000] = true;
+  usm.Waited();
+  usm.WrittenAt(AddressOf(destination), Queue(1), 11, nullptr, blocking, false, copy);
+  source[200] = 1;
+  Check(blocking ? "a blocking copy hashes the source the sync point left"
+                 : "a copy that does not block hashes the source the sync point left",
+        Regions(usm.CaptureAt(AddressOf(source))) == Spans{{200, 1}} && !usm.Failure());
+}
+
 // A kernel writes a field of a page, and the host another field of it after a sync point, or in
 // a callback of an event, which the recorder runs after Waited.
 void TestUsmHostWritesOnly(bool enabled) {
@@ -2039,6 +2128,9 @@ int main() {
   TestUsmMemoryBeingFreed();
   TestUsmSyncPointOfReservedMemory(true);
   TestUsmSyncPointOfReservedMemory(false);
+  TestUsmReservationsOfEachCall();
+  TestUsmSourceOfACopyAfterASyncPoint(true);
+  TestUsmSourceOfACopyAfterASyncPoint(false);
   TestUsmHostWritesOnly(true);
   TestUsmHostWritesOnly(false);
   TestUsmChangedBytes();

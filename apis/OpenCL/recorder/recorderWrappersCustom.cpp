@@ -798,8 +798,7 @@ cl_int RecordCopy(const char* name,
                         event_wait_list, event);
   }
   CaptureManager& manager = CaptureManager::Get();
-  const UsmReservation sourceReservation = CaptureUsmAt(src_ptr);
-  const UsmReservation destinationReservation = CaptureUsmAt(dst_ptr);
+  const UsmReservation usmReservation = CaptureUsmOfCopy(dst_ptr, src_ptr);
   const uint64_t key = manager.CreateCommandKey();
   CommandT command(GetCurrentThreadId(), command_queue, blocking, dst_ptr, src_ptr, size,
                    num_events_in_wait_list, event_wait_list);

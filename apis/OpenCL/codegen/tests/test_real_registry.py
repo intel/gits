@@ -387,7 +387,7 @@ class RealRegistryTest(unittest.TestCase):
             if 'CaptureUsmAt(' in statement:
                 self.assertNotIn('command_queue', statement, name)
         custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
-        for function, statement in (('RecordCopy', 'CaptureUsmAt(src_ptr);'),
+        for function, statement in (('RecordCopy', 'CaptureUsmOfCopy(dst_ptr, src_ptr);'),
                                     ('Wrapper_clEnqueueWriteImage', 'CaptureUsmAt(ptr);'),
                                     ('Wrapper_clCreateBuffer(', 'CaptureUsmOfMemObject('),
                                     ('RecordBufferWithProperties(', 'CaptureUsmOfMemObject(')):

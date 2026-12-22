@@ -19,6 +19,7 @@
 #include "hostPtrObjectService.h"
 #include "recorderWrappers.h"
 #include "svmService.h"
+#include "usmCallReservations.h"
 #include "usmMemoryService.h"
 
 #include <windows.h>
@@ -42,14 +43,14 @@ uint64_t AddressOf(const void* pointer) {
   return reinterpret_cast<uintptr_t>(pointer);
 }
 
-// The allocations the capture points of the call of the thread reserved, and the
-// UsmReservations the wrapper keeps for them.
-thread_local UsmMemoryService::Captured t_Reserved;
-thread_local size_t t_Reservations = 0;
+// The calls of the thread that are in their wrappers, one for each UsmReservation.
+thread_local UsmCallReservations t_Reserved;
+// What the capture points of the call reserved, which its UsmReservation takes when the capture
+// function returns it.
+thread_local UsmMemoryService::Captured t_Captured;
 
-// The reservations of the call, for the call that follows what its commands write.
 UsmMemoryService::Captured TakeReservations() {
-  return std::exchange(t_Reserved, {});
+  return t_Reserved.TakeInnermost();
 }
 
 template <typename CommandT>
@@ -121,6 +122,18 @@ void Record(std::vector<UsmMemoryService::Update> updates, cl_command_queue queu
 
 bool Tracking() {
   return RecordingEnabled() && UsmMemoryService::Get().HasAllocations();
+}
+
+// What the commands of a call reach at `address`, captured and reserved (see CaptureUsmAt).
+UsmMemoryService::Captured CaptureAndReserveAt(const void* address, cl_command_queue queue) {
+  if (address == nullptr || !Tracking()) {
+    return {};
+  }
+  auto& usm = UsmMemoryService::Get();
+  UsmMemoryService::Captured captured = usm.ResolveAt(AddressOf(address));
+  Record(usm.CaptureAt(AddressOf(address), queue != nullptr), queue);
+  usm.Reserve(captured);
+  return captured;
 }
 
 // Whether `device` lets the host use memory of the capabilities `name` while a kernel uses it.
@@ -752,13 +765,11 @@ std::string DeviceReadRefusal(cl_device_id device) {
 }
 
 UsmReservation::UsmReservation() {
-  ++t_Reservations;
+  t_Reserved.Enter(std::exchange(t_Captured, {}));
 }
 
 UsmReservation::~UsmReservation() {
-  if (--t_Reservations == 0 && !t_Reserved.empty()) {
-    UsmMemoryService::Get().Unreserve(TakeReservations());
-  }
+  t_Reserved.Leave(UsmMemoryService::Get());
 }
 
 UsmReservation CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue) {
@@ -779,19 +790,20 @@ UsmReservation CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue) {
   UsmMemoryService::Captured captured = usm.ResolveKernel(key);
   Record(usm.CaptureKernel(key, memObjects), memObjects ? queue : nullptr);
   usm.Reserve(captured);
-  t_Reserved.insert(t_Reserved.end(), captured.begin(), captured.end());
+  t_Captured = std::move(captured);
   return {};
 }
 
 UsmReservation CaptureUsmAt(const void* address, cl_command_queue queue) {
-  if (address == nullptr || !Tracking()) {
-    return {};
-  }
-  auto& usm = UsmMemoryService::Get();
-  UsmMemoryService::Captured captured = usm.ResolveAt(AddressOf(address));
-  Record(usm.CaptureAt(AddressOf(address), queue != nullptr), queue);
-  usm.Reserve(captured);
-  t_Reserved.insert(t_Reserved.end(), captured.begin(), captured.end());
+  t_Captured = CaptureAndReserveAt(address, queue);
+  return {};
+}
+
+UsmReservation CaptureUsmOfCopy(void* destination, const void* source) {
+  UsmMemoryService::Captured captured = CaptureAndReserveAt(source, nullptr);
+  UsmMemoryService::Captured written = CaptureAndReserveAt(destination, nullptr);
+  captured.insert(captured.end(), written.begin(), written.end());
+  t_Captured = std::move(captured);
   return {};
 }
 
