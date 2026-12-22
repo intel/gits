@@ -863,12 +863,17 @@ bool UsmMemoryService::Written(const Reach& reach,
   // from a command enqueued after it, which the marker completes before; so the marker also
   // stands for the earlier commands of the queue.
   const bool marker = event == nullptr;
+  // Memory freed meanwhile, and that allocated at its place, are not those the command writes.
+  Captured reached;
+  for (const auto allocation : allocations) {
+    reached.push_back({allocation->first, allocation->second.Id, true});
+  }
   event = HoldCommandEvent(lock, queue, event);
   if (event == nullptr) {
     UnreserveLocked(lock, reserved);
     return false;
   }
-  WrittenLocked(reach(), queue, queueKey, event, marker);
+  WrittenLocked(FindCapturedLocked(reached), queue, queueKey, event, marker);
   UnreserveLocked(lock, reserved);
   return true;
 }
@@ -878,15 +883,17 @@ bool UsmMemoryService::ReadByCommandAt(uint64_t address,
                                        GITSKey queueKey,
                                        cl_event event) {
   Lock lock(*this);
-  if (AllocationLocked(address).empty()) {
+  const auto read = AllocationLocked(address);
+  if (read.empty()) {
     return true;
   }
   const bool marker = event == nullptr;
+  const Captured reached = {{read[0]->first, read[0]->second.Id, true}};
   event = HoldCommandEvent(lock, queue, event);
   if (event == nullptr) {
     return false;
   }
-  const auto allocations = AllocationLocked(address);
+  const auto allocations = FindCapturedLocked(reached);
   HoldLocked(event, allocations.size());
   if (allocations.empty()) {
     return true;

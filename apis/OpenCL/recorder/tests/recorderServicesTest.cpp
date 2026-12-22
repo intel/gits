@@ -1452,6 +1452,28 @@ void TestUsmMemoryBeingFreed() {
   waited.Freed(address, waited.Freeing(address));
 }
 
+// Another thread frees the memory a kernel writes, once the kernel ended, and allocates memory at
+// its place, while the service enqueues the marker of the kernel.
+void TestUsmAllocatedWhereAWrittenOneWas() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), false);
+  usm.SetKernelArg(5, 0, address);
+  uint64_t again = 0;
+  driver.OnCall = [&] {
+    driver.OnCall = nullptr;
+    usm.Freed(address, usm.Freeing(address));
+    again = usm.Allocated(address, memory.size(), false);
+  };
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  memory[0] = 1;
+  Check("the kernel does not write the memory allocated at the place of its own meanwhile",
+        again != 0 && Regions(usm.CaptureAt(address)) == Spans{{0, PAGE}});
+}
+
 // A blocking write reads memory a kernel wrote, and its sync point comes while the memory is
 // reserved, by the write itself and by an outer call of the thread whose driver ran the write in
 // a callback. The host writes the memory once the call returned.
@@ -2497,6 +2519,7 @@ int main() {
   TestUsmReservedMemory();
   TestUsmSealsOnlyMemoryProtectedThroughoutTheRead();
   TestUsmMemoryBeingFreed();
+  TestUsmAllocatedWhereAWrittenOneWas();
   TestUsmSyncPointOfReservedMemory(true);
   TestUsmSyncPointOfReservedMemory(false);
   TestUsmReservationsOfEachCall();
