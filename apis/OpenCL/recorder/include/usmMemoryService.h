@@ -127,12 +127,14 @@ struct UsmDriver {
 // touches it. The host may have written the memory after the last capture point that read it and
 // before it was moved. The service does not read protected memory from the host, which would move
 // it: a capture point reads it through a copy of a device (UsmDriver::ReadThroughDevice), after
-// which the memory is "sealed", and later capture points leave it as it is until the host touches
-// it. Memory to be hashed again once its commands ended (Stale) is left as it is while it is
-// protected, as the host has not touched it since. Faulted, which a handler that runs after that
-// of the driver calls, hashes (and copies) memory that is to be hashed again before the access
-// that faulted, so what the device wrote is not recorded; other memory keeps its hashes, by which
-// the next capture point finds what the host wrote.
+// which the memory is "sealed" if it was protected throughout the read, and later capture points
+// leave it as it is until the host touches it. Memory the host could still write when the copy
+// started is not sealed: the host may have written it after the copy without a fault. Memory to
+// be hashed again once its commands ended (Stale) is left as it is while it is protected, as the
+// host has not touched it since. Faulted, which a handler that runs after that of the driver
+// calls, hashes (and copies) memory that is to be hashed again before the access that faulted, so
+// what the device wrote is not recorded; other memory keeps its hashes, by which the next capture
+// point finds what the host wrote.
 //
 // Reservations (Reserve): the commands of an enqueue may run before the call returns, and the
 // host must not touch memory a device uses: the driver would move it back, and the device would
@@ -466,6 +468,9 @@ private:
     bool Copied{};
     // Whether the memory is read through a device, by ReadThroughDevice, and whether that failed.
     bool ThroughDevice{};
+    // Whether the memory was protected when the read started: only then can the host not have
+    // written it without a fault since the copy, and the read seal it (see Sealed).
+    bool Protected{};
     std::function<bool(uint64_t, uint8_t*, size_t, std::string&)> ReadThroughDevice;
     // Why the read through a device failed, if it did.
     std::string Failure;

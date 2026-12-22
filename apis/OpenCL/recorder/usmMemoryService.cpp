@@ -918,6 +918,7 @@ void UsmMemoryService::Read(
       return;
     }
     bool throughDevice = false;
+    bool protectedMemory = false;
     if (capture) {
       // Commands that ended without the application having waited for them: it cannot know
       // they ended, so it wrote nothing since. With host writes only, a callback of an event
@@ -942,6 +943,7 @@ void UsmMemoryService::Read(
           return;
         }
         throughDevice = true;
+        protectedMemory = !readable;
       }
     } else {
       if (!allocation.Stale || !ReadableLocked(address, allocation)) {
@@ -964,6 +966,7 @@ void UsmMemoryService::Read(
     read.Rehash = allocation.Stale;
     read.Copied = allocation.Copy != nullptr;
     read.ThroughDevice = throughDevice;
+    read.Protected = protectedMemory;
     if (throughDevice) {
       read.ReadThroughDevice = m_Driver.ReadThroughDevice;
     }
@@ -1069,7 +1072,8 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
     KeepSpareLocked(std::move(read.Copy), read.Size);
     return false;
   }
-  allocation.Sealed = read.ThroughDevice && !ReadableLocked(read.Address, allocation);
+  allocation.Sealed =
+      read.ThroughDevice && read.Protected && !ReadableLocked(read.Address, allocation);
   if (read.Rehash) {
     const bool rehashed = RehashedLocked(allocation);
     ++allocation.Generation;

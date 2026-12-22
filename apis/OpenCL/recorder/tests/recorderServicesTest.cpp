@@ -689,6 +689,8 @@ struct FakeUsmDriver {
   bool FailDeviceReads{};
   // Why the reads through a device fail, if the driver tells.
   std::string DeviceReadFailure;
+  // Called after each read through a device copied the memory. It may replace itself.
+  std::function<void()> AfterDeviceRead;
   // The values that are addresses of allocations.
   std::set<uint64_t> Addresses;
   // Called at the start of each call of the driver, other than Readable.
@@ -737,6 +739,9 @@ struct FakeUsmDriver {
         return false;
       }
       std::memcpy(destination, reinterpret_cast<const uint8_t*>(address), size);
+      if (const auto afterDeviceRead = AfterDeviceRead) {
+        afterDeviceRead();
+      }
       return true;
     };
     driver.IsAddress = [this](uint64_t value) { return Addresses.count(value) != 0; };
@@ -1089,6 +1094,33 @@ void TestUsmReservedMemory() {
   usm.Unreserve(maybe);
 }
 
+// Memory the host could still write when a read through the device started, as a capture point
+// reads memory another thread's commands only may use: the host may write it after the copy
+// without a fault, and the driver may protect it for those commands before the read ends.
+void TestUsmSealsOnlyMemoryProtectedThroughoutTheRead() {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  usm.SetIndirectAccess(5, true, true);
+  const UsmMemoryService::Captured maybe = usm.ResolveKernel(5);
+  usm.Reserve(maybe);
+  driver.AfterDeviceRead = [&] {
+    driver.AfterDeviceRead = nullptr;
+    memory[0] = 1;
+    driver.Protected.insert(address);
+  };
+  Check("the copy holds nothing the host wrote",
+        usm.CaptureAt(address).empty() && driver.DeviceReads == 1);
+  usm.Unreserve(maybe);
+  Check("and does not seal the memory, so what the host wrote after the copy is recorded",
+        Regions(usm.CaptureAt(address)) == Spans{{0, PAGE}} && driver.DeviceReads == 2);
+  Check("by a copy that seals it, as the memory was protected throughout",
+        usm.CaptureAt(address).empty() && driver.DeviceReads == 2);
+}
+
 // Another thread may free memory a capture point reaches.
 void TestUsmMemoryBeingFreed() {
   constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
@@ -1106,6 +1138,21 @@ void TestUsmMemoryBeingFreed() {
         Regions(usm.CaptureAt(address)) == Spans{{0, PAGE}});
   usm.Freed(address, usm.Freeing(address));
   Check("a free forgets it", !usm.HasAllocations() && usm.Freeing(address) == 0);
+
+  usm.Allocated(address, memory.size(), true);
+  driver.Protected.insert(address);
+  std::future<uint64_t> freeing;
+  driver.AfterDeviceRead = [&] {
+    driver.AfterDeviceRead = nullptr;
+    freeing = std::async(std::launch::async, [&usm, address] { return usm.Freeing(address); });
+    freeing.wait_for(std::chrono::milliseconds(100));
+  };
+  const bool nothing = usm.CaptureAt(address).empty();
+  const uint64_t freed = freeing.get();
+  Check("a read that a free of another thread waited for is not kept, as its update would come "
+        "after the free",
+        nothing && freed != 0 && driver.DeviceReads == 1);
+  usm.Freed(address, freed);
 
   FakeUsmDriver synced;
   UsmMemoryService waited(synced.Get());
@@ -1988,6 +2035,7 @@ int main() {
   TestUsmMemoryMovedBeforeItWasCaptured();
   TestUsmAllocationPublishedBeforeItIsFound();
   TestUsmReservedMemory();
+  TestUsmSealsOnlyMemoryProtectedThroughoutTheRead();
   TestUsmMemoryBeingFreed();
   TestUsmSyncPointOfReservedMemory(true);
   TestUsmSyncPointOfReservedMemory(false);
