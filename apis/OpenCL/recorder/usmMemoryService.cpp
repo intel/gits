@@ -512,8 +512,22 @@ void UsmMemoryService::Unreserve(const Captured& captured) {
   if (captured.empty()) {
     return;
   }
-  const Lock lock(*this);
+  Lock lock(*this);
   UnreserveLocked(captured);
+  std::vector<std::pair<uint64_t, uint64_t>> stale;
+  for (const auto allocation : FindCapturedLocked(captured)) {
+    if (allocation->second.Stale && allocation->second.Pending.empty()) {
+      stale.emplace_back(allocation->first, allocation->second.Id);
+    }
+  }
+  if (stale.empty()) {
+    return;
+  }
+  CheckMissedFaultsLocked();
+  std::vector<Update> none;
+  for (const auto& [address, id] : stale) {
+    Read(lock, address, id, false, none);
+  }
 }
 
 void UsmMemoryService::UnreserveLocked(const Captured& captured) {

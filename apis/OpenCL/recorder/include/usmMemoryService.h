@@ -140,9 +140,12 @@ struct UsmDriver {
 // after it read it and before the call: other capture points and sync points leave the memory
 // the commands surely use as it is, and Reserve waits for the reads of it other threads started.
 // The calls that follow what the commands write (WrittenByKernel, WrittenAt) drop the
-// reservations, and the caller drops them if the call failed. Shared memory the commands only may
-// use, which is not pending after the call, is read through a device meanwhile, so that the host
-// writes another thread made to it are not lost.
+// reservations, and the caller drops the others before the call returns (Unreserve). A sync point
+// leaves memory as it is while it is reserved, by the call that waited or by another; the drop of
+// the last reservation hashes it, before the host may write it: a later capture point would take
+// what the host wrote for what a device wrote. Shared memory the commands only may use, which is
+// not pending after the call, is read through a device meanwhile, so that the host writes another
+// thread made to it are not lost.
 //
 // Frees (Freeing): capture points no longer read an allocation that is to be freed, and the free
 // waits for the reads other threads started, which would read freed memory. Sync points leave it
@@ -303,7 +306,9 @@ public:
   // The commands of a capture point, which reach the `captured` allocations, are to be enqueued
   // (see above). Returns once no other thread reads them.
   void Reserve(const Captured& captured);
-  // The call that was to enqueue the commands failed.
+  // The call that reserved the `captured` allocations returns, and no call that follows what its
+  // commands write dropped them: the call failed, or its commands do not write them. Hashes again
+  // those a sync point left as they were while they were reserved (see above).
   void Unreserve(const Captured& captured);
 
   // A command of `queue`, whose key is `queueKey`, that may write the allocations `kernel`

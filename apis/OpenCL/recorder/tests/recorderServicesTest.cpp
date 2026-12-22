@@ -1124,6 +1124,47 @@ void TestUsmMemoryBeingFreed() {
   waited.Freed(address, waited.Freeing(address));
 }
 
+// A blocking write reads memory a kernel wrote, and its sync point comes while the memory is
+// reserved, by the write itself and by an outer call of the thread whose driver ran the write in
+// a callback. The host writes the memory once the call returned.
+void TestUsmSyncPointOfReservedMemory(bool hostWritesOnly) {
+  constexpr size_t PAGE = UsmMemoryService::PAGE_SIZE;
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  usm.SetHostWritesOnly(hostWritesOnly, SIZE_MAX);
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), false);
+  usm.SetKernelArg(5, 0, address);
+  const UsmMemoryService::Captured captured = usm.ResolveAt(address);
+  const Spans hostWrite = hostWritesOnly ? Spans{{200, 1}} : Spans{{0, PAGE}};
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  memory[100] = 0xAA;
+  Check("the capture point of the write leaves memory a kernel may write as it is",
+        usm.CaptureAt(address).empty());
+  usm.Reserve(captured);
+  driver.Ended[1000] = true;
+  usm.Waited();
+  usm.Unreserve(captured);
+  memory[200] = 1;
+  Check("the end of the reservation hashes what the sync point left, so what the host wrote "
+        "after the call is recorded",
+        Regions(usm.CaptureAt(address)) == hostWrite);
+
+  usm.WrittenByKernel(5, Queue(1), 11, nullptr, false);
+  memory[300] = 0xBB;
+  usm.Reserve(captured);
+  usm.Reserve(captured);
+  driver.Ended[1001] = true;
+  usm.Waited();
+  usm.Unreserve(captured);
+  Check("memory the outer call still reserves is left as it is", usm.CaptureAt(address).empty());
+  usm.Unreserve(captured);
+  memory[200] = 2;
+  Check("until the last reservation ends", Regions(usm.CaptureAt(address)) == hostWrite);
+}
+
 // A kernel writes a field of a page, and the host another field of it after a sync point, or in
 // a callback of an event, which the recorder runs after Waited.
 void TestUsmHostWritesOnly(bool enabled) {
@@ -1948,6 +1989,8 @@ int main() {
   TestUsmAllocationPublishedBeforeItIsFound();
   TestUsmReservedMemory();
   TestUsmMemoryBeingFreed();
+  TestUsmSyncPointOfReservedMemory(true);
+  TestUsmSyncPointOfReservedMemory(false);
   TestUsmHostWritesOnly(true);
   TestUsmHostWritesOnly(false);
   TestUsmChangedBytes();
