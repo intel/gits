@@ -511,7 +511,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueWriteImage(cl_command_queue command_queue,
                           input_slice_pitch, ptr, num_events_in_wait_list, event_wait_list, event);
     }
     CaptureManager& manager = CaptureManager::Get();
-    CaptureUsmAt(ptr);
+    const UsmReservation usmReservation = CaptureUsmAt(ptr);
     CaptureHostPtrOf("clEnqueueWriteImage", command_queue, image);
     const uint64_t key = manager.CreateCommandKey();
     clEnqueueWriteImageCommand command(GetCurrentThreadId(), command_queue, image, blocking_write,
@@ -669,7 +669,7 @@ void* CL_API_CALL Wrapper_clSVMAlloc(cl_context context,
     command.m_Key = manager.CreateCommandKey();
     command.m_Return.Value = reinterpret_cast<uintptr_t>(allocated);
     if (allocated != nullptr) {
-      KeepSvmAllocation(allocated, size, flags);
+      KeepSvmAllocation(context, allocated, size, flags);
     }
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
@@ -696,7 +696,7 @@ void CL_API_CALL Wrapper_clSVMFree(cl_context context, void* svm_pointer) noexce
     auto& svm = SvmService::Get();
     const uint64_t allocation = svm.AllocationAt(command.m_svm_pointer.Value);
     // The free cannot fail, and the memory is gone once it returns.
-    ForgetUsmAllocation(svm_pointer, UsmAllocationAt(svm_pointer));
+    ForgetUsmAllocation(svm_pointer, UsmFreeing(svm_pointer));
     realFunction(context, svm_pointer);
     svm.Freed(command.m_svm_pointer.Value, allocation);
     for (Layer* layer : manager.GetPostLayers()) {
@@ -738,7 +738,9 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
     SvmService::Allocations hostWritten;
     for (const uint64_t address : command.m_svm_pointers.Value) {
       allocations.emplace_back(address, svm.AllocationAt(address));
-      hostWritten.emplace_back(address, UsmAllocationAt(reinterpret_cast<void*>(address)));
+      if (pfn_free_func == nullptr) {
+        hostWritten.emplace_back(address, UsmFreeing(reinterpret_cast<void*>(address)));
+      }
     }
     // Without a callback the driver frees the memory when the command completed, which its
     // event tells; the recorder makes one where the application asks for none.
@@ -748,7 +750,11 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
         realFunction(command_queue, num_svm_pointers, svm_pointers, pfn_free_func, user_data,
                      num_events_in_wait_list, event_wait_list, completionEvent);
     CaptureEvent(manager, command.m_event, event, command.m_Return.Value == CL_SUCCESS);
-    if (command.m_Return.Value == CL_SUCCESS) {
+    if (command.m_Return.Value != CL_SUCCESS) {
+      for (const auto& [address, id] : hostWritten) {
+        UsmNotFreed(reinterpret_cast<void*>(address), id);
+      }
+    } else {
       // The application writes no memory it gave to the free.
       for (const auto& [address, id] : hostWritten) {
         ForgetUsmAllocation(reinterpret_cast<void*>(address), id);
@@ -792,8 +798,8 @@ cl_int RecordCopy(const char* name,
                         event_wait_list, event);
   }
   CaptureManager& manager = CaptureManager::Get();
-  CaptureUsmAt(src_ptr);
-  CaptureUsmAt(dst_ptr);
+  const UsmReservation sourceReservation = CaptureUsmAt(src_ptr);
+  const UsmReservation destinationReservation = CaptureUsmAt(dst_ptr);
   const uint64_t key = manager.CreateCommandKey();
   CommandT command(GetCurrentThreadId(), command_queue, blocking, dst_ptr, src_ptr, size,
                    num_events_in_wait_list, event_wait_list);
@@ -1161,7 +1167,7 @@ cl_int RecordUsmFree(RealFunction realFunction, bool blocking, cl_context contex
   }
   auto& svm = SvmService::Get();
   const uint64_t allocation = svm.AllocationAt(command.m_ptr.Value);
-  const uint64_t usmAllocation = UsmAllocationAt(ptr);
+  const uint64_t usmAllocation = UsmFreeing(ptr);
   command.m_Return.Value = realFunction(context, ptr);
   if (blocking) {
     command.m_Key = manager.CreateCommandKey();
@@ -1169,6 +1175,8 @@ cl_int RecordUsmFree(RealFunction realFunction, bool blocking, cl_context contex
   if (command.m_Return.Value == CL_SUCCESS) {
     svm.Freed(command.m_ptr.Value, allocation);
     ForgetUsmAllocation(ptr, usmAllocation);
+  } else {
+    UsmNotFreed(ptr, usmAllocation);
   }
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);

@@ -143,21 +143,24 @@ PROGRAM_BINARY_QUERIES: dict[str, tuple[str, str]] = {
 # statement that records what the host wrote to the memory the command reaches before the command
 # (see usmMemoryCapture.h). A driver may protect memory it moved, which the recorder then does not
 # read. It runs before the key of the command is reserved, so that the memory comes before the
-# command in the stream. The wrappers of copies and of buffers, written by hand, do the same.
+# command in the stream, and keeps the memory the command reaches reserved until the wrapper
+# returns. The wrappers of copies and of buffers, written by hand, do the same.
 USM_CAPTURE_POINTS: dict[str, str] = {
-    'clEnqueueNDRangeKernel': 'CaptureUsmOfKernel(kernel, command_queue);',
-    'clEnqueueTask': 'CaptureUsmOfKernel(kernel, command_queue);',
-    'clEnqueueReadBuffer': 'CaptureUsmAt(ptr);',
-    'clEnqueueReadBufferRect': 'CaptureUsmAt(ptr);',
-    'clEnqueueWriteBuffer': 'CaptureUsmAt(ptr);',
-    'clEnqueueWriteBufferRect': 'CaptureUsmAt(ptr);',
-    'clEnqueueFillBuffer': 'CaptureUsmAt(pattern);',
-    'clEnqueueReadImage': 'CaptureUsmAt(ptr);',
-    'clEnqueueSVMMemFill': 'CaptureUsmAt(svm_ptr);',
-    'clEnqueueMemFillINTEL': 'CaptureUsmAt(dst_ptr);',
-    'clEnqueueMemsetINTEL': 'CaptureUsmAt(dst_ptr);',
-    'clEnqueueMigrateMemINTEL': 'CaptureUsmAt(ptr);',
-    'clEnqueueMemAdviseINTEL': 'CaptureUsmAt(ptr);',
+    'clEnqueueNDRangeKernel':
+        'const UsmReservation usmReservation = CaptureUsmOfKernel(kernel, command_queue);',
+    'clEnqueueTask':
+        'const UsmReservation usmReservation = CaptureUsmOfKernel(kernel, command_queue);',
+    'clEnqueueReadBuffer': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
+    'clEnqueueReadBufferRect': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
+    'clEnqueueWriteBuffer': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
+    'clEnqueueWriteBufferRect': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
+    'clEnqueueFillBuffer': 'const UsmReservation usmReservation = CaptureUsmAt(pattern);',
+    'clEnqueueReadImage': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
+    'clEnqueueSVMMemFill': 'const UsmReservation usmReservation = CaptureUsmAt(svm_ptr);',
+    'clEnqueueMemFillINTEL': 'const UsmReservation usmReservation = CaptureUsmAt(dst_ptr);',
+    'clEnqueueMemsetINTEL': 'const UsmReservation usmReservation = CaptureUsmAt(dst_ptr);',
+    'clEnqueueMigrateMemINTEL': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
+    'clEnqueueMemAdviseINTEL': 'const UsmReservation usmReservation = CaptureUsmAt(ptr);',
     'clCreateImage': 'CaptureUsmOfMemObject("clCreateImage", flags, host_ptr);',
     'clCreateImageWithProperties':
         'CaptureUsmOfMemObject("clCreateImageWithProperties", flags, host_ptr);',

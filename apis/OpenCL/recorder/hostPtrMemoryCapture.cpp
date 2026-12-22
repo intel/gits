@@ -677,7 +677,8 @@ void CaptureHostPtrOf(const char* command, cl_command_queue queue, cl_mem memObj
     return;
   }
   if (memory->Followed) {
-    CaptureUsmAt(PointerTo(memory->Address), queue);
+    // The memory of memory objects takes no reservation (see UsmMemoryService::ResolveAt).
+    static_cast<void>(CaptureUsmAt(PointerTo(memory->Address), queue));
   } else {
     Check(command, object);
   }

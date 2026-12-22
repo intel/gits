@@ -384,7 +384,7 @@ class RealRegistryTest(unittest.TestCase):
                                         usm_capture_points={'clCreateBuffer': 'Capture();'})
         # A pointer into the memory of a memory object does not use the object.
         for name, statement in USM_CAPTURE_POINTS.items():
-            if statement.startswith('CaptureUsmAt('):
+            if 'CaptureUsmAt(' in statement:
                 self.assertNotIn('command_queue', statement, name)
         custom = (CODEGEN_DIR.parent / 'recorder' / 'recorderWrappersCustom.cpp').read_text()
         for function, statement in (('RecordCopy', 'CaptureUsmAt(src_ptr);'),

@@ -17,6 +17,7 @@
 #include "log.h"
 #include "recorderWrappers.h"
 #include "usmMemoryCapture.h"
+#include "usmMemoryService.h"
 
 #include <plog/Init.h>
 
@@ -29,6 +30,7 @@
 #include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 // Calls wrappers of the recorder with fake functions of a driver in the dispatch table and the
 // trace on, so that the wrappers capture the commands without a stream. A failure in a wrapper
@@ -612,6 +614,170 @@ void TestReleasedSemaphoreKeepsExportsOfOtherApis() {
   service.RemoveRecordedExports(vulkanSemaphore);
 }
 
+// A device that supports priorities of queues, with the extension last, and one that does not.
+const auto PRIORITY_DEVICE = reinterpret_cast<cl_device_id>(uintptr_t{0x1300});
+const auto PLAIN_DEVICE = reinterpret_cast<cl_device_id>(uintptr_t{0x1400});
+// One with priorities whose queries fail the first `g_FailedQueries` times.
+const auto FLAKY_DEVICE = reinterpret_cast<cl_device_id>(uintptr_t{0x1500});
+size_t g_FailedQueries = 0;
+size_t g_DeviceInfoCalls = 0;
+
+cl_int CL_API_CALL FakeGetDeviceInfo(
+    cl_device_id device, cl_device_info name, size_t size, void* value, size_t* sizeRet) {
+  ++g_DeviceInfoCalls;
+  if (name != CL_DEVICE_EXTENSIONS) {
+    return CL_INVALID_VALUE;
+  }
+  if (device == FLAKY_DEVICE && g_FailedQueries != 0) {
+    --g_FailedQueries;
+    return CL_OUT_OF_HOST_MEMORY;
+  }
+  const std::string extensions = device == PLAIN_DEVICE ? "cl_khr_throttle_hints cl_khr_fp64"
+                                                        : "cl_khr_fp64 cl_khr_priority_hints";
+  if (sizeRet != nullptr) {
+    *sizeRet = extensions.size() + 1;
+  }
+  if (value != nullptr) {
+    if (size <= extensions.size()) {
+      return CL_INVALID_VALUE;
+    }
+    std::memcpy(value, extensions.c_str(), extensions.size() + 1);
+  }
+  return CL_SUCCESS;
+}
+
+// A read of shared memory through a device copies on a queue of low priority, which a device
+// takes only with cl_khr_priority_hints.
+void TestDeviceReadsNeedPriorityHints() {
+  const auto getDeviceInfo = g_DispatchTable.clGetDeviceInfo.exchange(&FakeGetDeviceInfo);
+  g_DeviceInfoCalls = 0;
+  Check("a device with priorities of queues reads shared memory",
+        DeviceReadRefusal(PRIORITY_DEVICE).empty());
+  const std::string refusal = DeviceReadRefusal(PLAIN_DEVICE);
+  Check("one without is refused, naming the extension and what to do",
+        refusal.find("without cl_khr_priority_hints") != std::string::npos &&
+            refusal.find("Record the stream on a system") != std::string::npos);
+  Check("each device is asked once", DeviceReadRefusal(PLAIN_DEVICE) == refusal &&
+                                         DeviceReadRefusal(PRIORITY_DEVICE).empty() &&
+                                         g_DeviceInfoCalls == 4);
+  g_FailedQueries = 1;
+  const std::string unknown = DeviceReadRefusal(FLAKY_DEVICE);
+  Check("one whose query failed is refused for that, not for lacking the extension",
+        unknown.find("CL_DEVICE_EXTENSIONS failed with -6") != std::string::npos &&
+            unknown.find("without cl_khr_priority_hints") == std::string::npos);
+  Check("and asked again", DeviceReadRefusal(FLAKY_DEVICE).empty());
+  g_DispatchTable.clGetDeviceInfo.store(getDeviceInfo);
+}
+
+// The host memory of USM a read through a device copies into, and how it was freed.
+uint8_t g_Staging[16];
+bool g_StagingFreed = false;
+bool g_BlockingFree = false;
+
+void* CL_API_CALL
+FakeHostMemAlloc(cl_context, const cl_mem_properties_intel*, size_t size, cl_uint, cl_int* result) {
+  *result = size <= sizeof(g_Staging) ? CL_SUCCESS : CL_OUT_OF_HOST_MEMORY;
+  return *result == CL_SUCCESS ? g_Staging : nullptr;
+}
+
+cl_int CL_API_CALL FakeMemFree(cl_context, void* pointer) {
+  g_StagingFreed = pointer == g_Staging;
+  return CL_SUCCESS;
+}
+
+cl_int CL_API_CALL FakeMemBlockingFree(cl_context, void*) {
+  g_BlockingFree = true;
+  return CL_SUCCESS;
+}
+
+cl_int CL_API_CALL FakeEnqueueMemcpy(cl_command_queue,
+                                     cl_bool blocking,
+                                     void* destination,
+                                     const void* source,
+                                     size_t size,
+                                     cl_uint,
+                                     const cl_event*,
+                                     cl_event*) {
+  if (!blocking) {
+    return CL_INVALID_OPERATION;
+  }
+  std::memcpy(destination, source, size);
+  return CL_SUCCESS;
+}
+
+void* CL_API_CALL FakeExtensionFunction(cl_platform_id, const char* name) {
+  const std::string function = name;
+  if (function == "clHostMemAllocINTEL") {
+    return reinterpret_cast<void*>(&FakeHostMemAlloc);
+  }
+  if (function == "clMemFreeINTEL") {
+    return reinterpret_cast<void*>(&FakeMemFree);
+  }
+  if (function == "clMemBlockingFreeINTEL") {
+    return reinterpret_cast<void*>(&FakeMemBlockingFree);
+  }
+  if (function == "clEnqueueMemcpyINTEL") {
+    return reinterpret_cast<void*>(&FakeEnqueueMemcpy);
+  }
+  return nullptr;
+}
+
+// A blocking free of USM may also wait for commands of other threads, which may wait for the
+// thread that reads through a device.
+void TestDeviceReadsFreeTheirHostMemoryAtOnce() {
+  const auto lookUp =
+      g_DispatchTable.clGetExtensionFunctionAddressForPlatform.exchange(&FakeExtensionFunction);
+  const auto platform = reinterpret_cast<cl_platform_id>(uintptr_t{0x1600});
+  const uint8_t source[4] = {1, 2, 3, 4};
+  uint8_t destination[4] = {};
+  const std::string failure =
+      CopyThroughHostMemory(platform, nullptr, nullptr, source, destination, sizeof(source));
+  Check("a read through a device copies through host memory of USM",
+        failure.empty() && std::memcmp(source, destination, sizeof(source)) == 0);
+  Check("which it frees without waiting for other commands", g_StagingFreed && !g_BlockingFree);
+  g_DispatchTable.clGetExtensionFunctionAddressForPlatform.store(lookUp);
+}
+
+// Whether a capture point in the free callback found what the host wrote to the memory.
+bool g_FreeCallbackCaptured = false;
+
+void CL_CALLBACK WriteAndCapture(cl_command_queue, cl_uint, void* pointers[], void*) {
+  static_cast<uint8_t*>(pointers[0])[0] = 1;
+  g_FreeCallbackCaptured =
+      !UsmMemoryService::Get().CaptureAt(reinterpret_cast<uint64_t>(pointers[0])).empty();
+}
+
+cl_int CL_API_CALL
+FakeEnqueueSvmFree(cl_command_queue queue,
+                   cl_uint count,
+                   void* pointers[],
+                   void(CL_CALLBACK* freeFunction)(cl_command_queue, cl_uint, void*[], void*),
+                   void* userData,
+                   cl_uint,
+                   const cl_event*,
+                   cl_event*) {
+  freeFunction(queue, count, pointers, userData);
+  return CL_SUCCESS;
+}
+
+// Given a callback, which the driver may run during the enqueue, the application frees the memory
+// in it, and may use the memory until then.
+void TestSvmFreeCallbackKeepsTheMemory() {
+  auto& usm = UsmMemoryService::Get();
+  std::vector<uint8_t> memory(UsmMemoryService::PAGE_SIZE);
+  void* pointers[] = {memory.data()};
+  const auto address = reinterpret_cast<uint64_t>(memory.data());
+  const uint64_t id = usm.Allocated(address, memory.size(), false);
+  const auto enqueueSvmFree = g_DispatchTable.clEnqueueSVMFree.exchange(&FakeEnqueueSvmFree);
+  const cl_int result = Wrapper<decltype(&::clEnqueueSVMFree)>("clEnqueueSVMFree")(
+      QUEUE, 1, pointers, &WriteAndCapture, nullptr, 0, nullptr, nullptr);
+  g_DispatchTable.clEnqueueSVMFree.store(enqueueSvmFree);
+  Check("a capture point in the callback reads what the host wrote to the memory",
+        result == CL_SUCCESS && g_FreeCallbackCaptured);
+  Check("the memory is kept until the application frees it", usm.AllocationAt(address) == id);
+  usm.Freed(address, usm.Freeing(address));
+}
+
 } // namespace
 
 } // namespace gits::opencl
@@ -635,6 +801,9 @@ int main() {
   TestQueueOfContext();
   TestHostPtrChecksOnlyOnQueuesOfTheContext();
   TestTraceGivesObjectsKeys();
+  TestDeviceReadsNeedPriorityHints();
+  TestDeviceReadsFreeTheirHostMemoryAtOnce();
+  TestSvmFreeCallbackKeepsTheMemory();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

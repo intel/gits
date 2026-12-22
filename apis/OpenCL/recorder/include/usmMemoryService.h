@@ -12,6 +12,7 @@
 #include "clTypes.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -45,6 +46,11 @@ struct UsmDriver {
   // Whether the host may read the `size` bytes at `address` without a fault. Without it all
   // memory is readable.
   std::function<bool(uint64_t address, size_t size)> Readable;
+  // Copies the `size` bytes of the shared allocation at `address` to `destination` through a
+  // device, which moves no memory to the host; returns false if it could not, with why in
+  // `failure` if it can tell. Without it such memory is left as it is.
+  std::function<bool(uint64_t address, uint8_t* destination, size_t size, std::string& failure)>
+      ReadThroughDevice;
   // Whether `value` is the address of a byte of memory the stream allocated, or of its end,
   // which the player translates (SvmService::TranslateAddresses). Without it no value is.
   std::function<bool(uint64_t value)> IsAddress;
@@ -109,13 +115,39 @@ struct UsmDriver {
 // releases it. A held event takes its key when its command is enqueued, and a release when it is
 // taken, after the key of an update that waits for the event.
 //
-// Memory the driver protects: a driver may move a shared allocation to a device when a command
-// uses it and protect it from the host, as a whole, and move it back in its handler of the fault
-// when the host touches it. The service does not read an allocation the host cannot read, which
-// would move it: a capture point leaves it as it is, and a sync point does not hash it again; the
-// host cannot have written it since it was protected. Faulted, which a handler that runs after
-// that of the driver calls, hashes (and copies) it again before the access that faulted, so what
-// the device wrote is not recorded.
+// Kernels that reach an allocation only through indirect access (see below) may not use it at
+// all, and the host or other threads may write it while they run, so they are not pending on it:
+// capture points read it, and what the kernels wrote to it is recorded as if the host wrote it, at
+// a later capture point. A capture point may then record what a kernel that still runs wrote so
+// far, which the player writes again.
+//
+// Memory the driver protects: a driver may move a shared allocation to a device, as a whole, when
+// a command that reaches it is enqueued, also a kernel with indirect access that does not use it,
+// and protect it from the host, and move it back in its handler of the fault when the host
+// touches it. The host may have written the memory after the last capture point that read it and
+// before it was moved. The service does not read protected memory from the host, which would move
+// it: a capture point reads it through a copy of a device (UsmDriver::ReadThroughDevice), after
+// which the memory is "sealed", and later capture points leave it as it is until the host touches
+// it. Memory to be hashed again once its commands ended (Stale) is left as it is while it is
+// protected, as the host has not touched it since. Faulted, which a handler that runs after that
+// of the driver calls, hashes (and copies) memory that is to be hashed again before the access
+// that faulted, so what the device wrote is not recorded; other memory keeps its hashes, by which
+// the next capture point finds what the host wrote.
+//
+// Reservations (Reserve): the commands of an enqueue may run before the call returns, and the
+// host must not touch memory a device uses: the driver would move it back, and the device would
+// write a copy the host no longer sees. So a capture point reserves the memory its commands reach,
+// after it read it and before the call: other capture points and sync points leave the memory
+// the commands surely use as it is, and Reserve waits for the reads of it other threads started.
+// The calls that follow what the commands write (WrittenByKernel, WrittenAt) drop the
+// reservations, and the caller drops them if the call failed. Shared memory the commands only may
+// use, which is not pending after the call, is read through a device meanwhile, so that the host
+// writes another thread made to it are not lost.
+//
+// Frees (Freeing): capture points no longer read an allocation that is to be freed, and the free
+// waits for the reads other threads started, which would read freed memory. Sync points leave it
+// as it is too, so a free that failed (NotFreed) hashes what one left to be hashed again, before
+// the host may write it.
 //
 // Reads of memory: the service reads the pages of an allocation without its lock, as a read may
 // fault into the handler of a driver that waits for a thread that waits for the lock, such as
@@ -125,9 +157,10 @@ struct UsmDriver {
 // after the pages were read.
 //
 // A kernel reaches the allocations its pointer arguments point into, those of its lists of
-// CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and CL_KERNEL_EXEC_INFO_SVM_PTRS, and all host or all shared
-// allocations if CL_KERNEL_EXEC_INFO_INDIRECT_HOST_ACCESS_INTEL or
-// CL_KERNEL_EXEC_INFO_INDIRECT_SHARED_ACCESS_INTEL is set. Kernels are known by their keys.
+// CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL and CL_KERNEL_EXEC_INFO_SVM_PTRS, which it surely uses, and
+// all host or all shared allocations if CL_KERNEL_EXEC_INFO_INDIRECT_HOST_ACCESS_INTEL or
+// CL_KERNEL_EXEC_INFO_INDIRECT_SHARED_ACCESS_INTEL is set, through indirect access. Kernels are
+// known by their keys.
 //
 // Memory of memory objects (AllocatedForMemObject): the memory of the host a memory object was
 // created with (CL_MEM_USE_HOST_PTR) on devices that share memory with the host is kept as an
@@ -175,8 +208,13 @@ public:
   bool HasAllocations() const;
 
   // `size` bytes of host memory, or of shared memory if `shared`, were allocated at `address`
-  // (see above). An allocation of the bytes before is forgotten, as in SvmService.
-  void Allocated(uint64_t address, size_t size, bool shared);
+  // (see above). An allocation of the bytes before is forgotten, as in SvmService. Returns the
+  // identity of the allocation (see AllocationAt), which `published` is given first, under the
+  // lock, before other threads may find the allocation; it takes no lock but its own.
+  uint64_t Allocated(uint64_t address,
+                     size_t size,
+                     bool shared,
+                     const std::function<void(uint64_t)>& published = {});
 
   // Memory of the stream of another kind, such as device memory or coarse-grained shared virtual
   // memory, was allocated at the `size` bytes at `address` (see above). Allocated calls it too.
@@ -193,6 +231,12 @@ public:
   // The identity of the allocation that starts at `address`, or 0 if none does. A later
   // allocation at the same address has another identity.
   uint64_t AllocationAt(uint64_t address);
+
+  // The allocation that starts at `address` is to be freed (see above). Returns its identity once
+  // no thread reads it, or 0 if none starts there.
+  uint64_t Freeing(uint64_t address);
+  // The free of the allocation `id` at `address` failed.
+  void NotFreed(uint64_t address, uint64_t id);
 
   // The allocation `id` at `address` was freed. No-op if another allocation starts there now,
   // which another thread may have got from the driver as soon as the memory was freed.
@@ -242,20 +286,46 @@ public:
   std::vector<Update> CaptureKernel(GITSKey kernel, bool memObjects = false);
   std::vector<Update> CaptureAt(uint64_t address, bool memObjects = false);
 
+  // An allocation by its address and identity (see AllocationAt), and whether the commands surely
+  // use it, not only through indirect access.
+  struct CapturedAllocation {
+    uint64_t Address{};
+    uint64_t Id{};
+    bool Surely{};
+  };
+  using Captured = std::vector<CapturedAllocation>;
+  // The allocations `kernel` reaches now, or the allocation the byte at `address` is in, without
+  // the memory of memory objects. Taken at a capture point before CaptureKernel or CaptureAt, it
+  // holds none that the capture point did not read.
+  Captured ResolveKernel(GITSKey kernel);
+  Captured ResolveAt(uint64_t address);
+
+  // The commands of a capture point, which reach the `captured` allocations, are to be enqueued
+  // (see above). Returns once no other thread reads them.
+  void Reserve(const Captured& captured);
+  // The call that was to enqueue the commands failed.
+  void Unreserve(const Captured& captured);
+
   // A command of `queue`, whose key is `queueKey`, that may write the allocations `kernel`
-  // reaches, or the allocation at `address`, was enqueued. `event` is the event of the command,
-  // or null if the application asked for none; the service then enqueues a marker after the
-  // command. If `ended`, the command ended before the call returned, as a blocking one does. The
-  // memory of memory objects is left out of WrittenAt unless `memObjects`, for a command that
-  // writes the object (see above). Returns false if the driver refused the marker.
-  bool WrittenByKernel(
-      GITSKey kernel, cl_command_queue queue, GITSKey queueKey, cl_event event, bool ended);
+  // surely uses, or the allocation at `address`, was enqueued; the `reserved` allocations are
+  // reserved no longer (see above). `event` is the event of the command, or null if the
+  // application asked for none; the service then enqueues a marker after the command. If
+  // `ended`, the command ended before the call returned, as a blocking one does. The memory of
+  // memory objects is left out of WrittenAt unless `memObjects`, for a command that writes the
+  // object (see above). Returns false if the driver refused the marker.
+  bool WrittenByKernel(GITSKey kernel,
+                       cl_command_queue queue,
+                       GITSKey queueKey,
+                       cl_event event,
+                       bool ended,
+                       const Captured& reserved = {});
   bool WrittenAt(uint64_t address,
                  cl_command_queue queue,
                  GITSKey queueKey,
                  cl_event event,
                  bool ended,
-                 bool memObjects = false);
+                 bool memObjects = false,
+                 const Captured& reserved = {});
 
   // A command wrote, through a pointer, to the memory at `address` what it read from the memory
   // at `source`, 0 for none; `ended` if it ended before the call returned, as a blocking one
@@ -300,7 +370,7 @@ public:
   // hashed again. Does nothing on a thread that is in the service, whose own access faulted.
   // Hashes without the lock, and keeps the hashes only if the allocation was neither replaced
   // nor hashed again meanwhile. With host writes only, an access it could not take the lock for
-  // is a failure once a later call finds it in a shared allocation.
+  // is a failure once a later call finds it in a shared allocation that was to be hashed again.
   bool Faulted(uint64_t address);
 
 private:
@@ -327,11 +397,23 @@ private:
     // With host writes only, the Size bytes of the pages of Hashes once a device may have written
     // the allocation; null before.
     std::unique_ptr<uint8_t[]> Copy;
-    // Counts the changes of Hashes, which a read checks after it hashed without the lock.
+    // Counts the changes of Hashes, and the faults of the host in the allocation, which a read
+    // checks after it hashed without the lock.
     uint64_t Generation{};
     // Whether the commands that may have written the allocation ended since it was last hashed,
     // so that it is to be hashed again rather than compared (see above).
     bool Stale{};
+    // Whether a read through a device found the bytes of Hashes in the protected memory, which
+    // the host has not touched since (see above).
+    bool Sealed{};
+    // The capture points that reserved the allocation (see Reserve), whose commands surely use it
+    // or only may use it.
+    size_t Reserved{};
+    size_t MaybeReserved{};
+    // Whether it is being freed (see Freeing).
+    bool Freeing{};
+    // The reads of its memory without the lock, from the host or through a device.
+    size_t Reads{};
     // Whether a command wrote through a pointer to the memory of a memory object what it read
     // from other memory since a capture point last recorded it, and whether such a command did
     // not end before its call returned (see WrittenThroughPointer).
@@ -377,6 +459,11 @@ private:
     bool Rehash{};
     // Whether the allocation had a copy.
     bool Copied{};
+    // Whether the memory is read through a device, by ReadThroughDevice, and whether that failed.
+    bool ThroughDevice{};
+    std::function<bool(uint64_t, uint8_t*, size_t, std::string&)> ReadThroughDevice;
+    // Why the read through a device failed, if it did.
+    std::string Failure;
     // The memory allocated again that the words of a compared allocation are checked for, and
     // the number of times memory was allocated again then (see Allocation::Reused).
     std::vector<std::pair<uint64_t, uint64_t>> Reused;
@@ -403,13 +490,26 @@ private:
   // `allocations`, without the memory of memory objects unless `memObjects`.
   static std::vector<Allocations::iterator> MemObjectsIf(
       bool memObjects, std::vector<Allocations::iterator> allocations);
-  std::vector<Allocations::iterator> ReachLocked(GITSKey kernel);
+  // What `kernel` reaches, or if `surelyOnly` only what it surely uses (see above).
+  std::vector<Allocations::iterator> ReachLocked(GITSKey kernel, bool surelyOnly = false);
+  // The allocations `reach` reaches, as a capture point resolves them (see ResolveKernel), which
+  // it surely uses if `surely` does too.
+  Captured ResolveLocked(const std::vector<Allocations::iterator>& reach,
+                         const std::vector<Allocations::iterator>& surely);
+  // Those of `captured` that are still kept.
+  std::vector<Allocations::iterator> FindCapturedLocked(const Captured& captured);
+  void UnreserveLocked(const Captured& captured);
   std::vector<Update> Capture(const Reach& reach);
   // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `capture`, adds
   // what the host wrote to it to `updates`. Reads its pages without the lock.
   void Read(Lock& lock, uint64_t address, uint64_t id, bool capture, std::vector<Update>& updates);
   // Reads the pages of `read` without the lock.
   void ReadPages(Lock& lock, PageRead& read);
+  // A read of the allocation `id` at `address` without the lock ended.
+  void EndReadLocked(uint64_t address, uint64_t id);
+  // If no device may have written `allocation` since it was hashed, what a fault of the host in
+  // it changes the host wrote: unseals it and changes its Generation, and returns true.
+  static bool HostFaultedLocked(Allocation& allocation);
   // Keeps `read`, adding an update to `updates`; returns false if another thread hashed the
   // allocation again since the read started, or if it is to be compared after a rehash that kept
   // the hashes.
@@ -419,8 +519,12 @@ private:
   // pages the next capture point records then. Records the failure if such a command may still
   // write.
   bool RehashedLocked(Allocation& allocation);
-  bool Written(
-      const Reach& reach, cl_command_queue queue, GITSKey queueKey, cl_event event, bool ended);
+  bool Written(const Reach& reach,
+               cl_command_queue queue,
+               GITSKey queueKey,
+               cl_event event,
+               bool ended,
+               const Captured& reserved);
   // The event the service holds for a command of `queue` that does not block: a reference to
   // `event`, or a marker it enqueues after the command if `event` is null. Null if the driver
   // refused the marker. Calls the driver without the lock.
@@ -504,10 +608,15 @@ private:
   std::unique_ptr<uint8_t[]> m_Spare;
   size_t m_SpareSize{};
   std::optional<std::string> m_Failure;
-  // The addresses of the accesses Faulted could not take m_Mutex for, and the copies it made
-  // for them, which become spare ones. The lock of these is held for no other call.
+  // Signalled when the last read of an allocation without the lock ended.
+  std::condition_variable m_ReadsEnded;
+  // The addresses of the accesses Faulted could not take m_Mutex for, each with whether it found
+  // the allocation to be hashed again, the allocations, by their addresses and identities,
+  // whose read then did not end, and the copies it made for them, which become spare ones. The
+  // lock of these is held for no other call.
   std::mutex m_MissedMutex;
-  std::vector<uint64_t> m_MissedFaults;
+  std::vector<std::pair<uint64_t, bool>> m_MissedFaults;
+  std::vector<std::pair<uint64_t, uint64_t>> m_MissedReads;
   std::vector<std::pair<std::unique_ptr<uint8_t[]>, size_t>> m_MissedCopies;
 };
 

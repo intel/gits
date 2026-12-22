@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 
 // What the recorder does with host and shared memory of cl_intel_unified_shared_memory and with
 // fine-grained shared virtual memory, which the host writes without a command, when a stream is
@@ -26,14 +27,26 @@
 
 namespace gits::opencl {
 
+// The memory a capture point read, which it reserved for the commands of its call
+// (UsmMemoryService::Reserve) until the layer of CreateUsmMemoryLayer follows what the commands
+// write, or until the last reservation of the thread is destroyed, as when the call failed.
+class [[nodiscard]] UsmReservation {
+public:
+  UsmReservation();
+  ~UsmReservation();
+  UsmReservation(const UsmReservation&) = delete;
+  UsmReservation& operator=(const UsmReservation&) = delete;
+};
+
 // The memory `kernel` reaches, and the allocation the byte at `address` is in, for a command of
 // `queue`. Without a queue the memory of memory objects is left out (see
 // UsmMemoryService::AllocatedForMemObject), whose updates the stream writes on the queue; a
 // command that only takes a pointer into such memory passes none, as it does not use the object,
 // which may belong to another context. They are left out as well for a kernel of another context
-// than that of `queue`, whose enqueue fails (see QueueOfContext).
-void CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue = nullptr);
-void CaptureUsmAt(const void* address, cl_command_queue queue = nullptr);
+// than that of `queue`, whose enqueue fails (see QueueOfContext). The wrapper keeps what they
+// return until its call returned.
+UsmReservation CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue = nullptr);
+UsmReservation CaptureUsmAt(const void* address, cl_command_queue queue = nullptr);
 
 // Whether the driver reports `context` as the context of `queue`. An enqueue on a queue of
 // another context, or on no valid queue, fails without using memory objects, so its capture
@@ -41,6 +54,22 @@ void CaptureUsmAt(const void* address, cl_command_queue queue = nullptr);
 // checks of hostPtrMemoryCapture.h leave them to it as well, and the driver returns its error to
 // the application. Every capture point and check of memory objects before an enqueue asks this.
 bool QueueOfContext(cl_command_queue queue, cl_context context);
+
+// Why the recorder cannot read shared memory through `device`, or nothing if it can; the device is
+// asked once, again only if the query failed. A read through the device reports it in place of
+// the copy.
+std::string DeviceReadRefusal(cl_device_id device);
+
+// Copies the `size` bytes at `source` on `queue` of `context` of `platform` into host memory of
+// USM, and then to `destination`. Returns why it could not, or nothing if it did. The copy blocks,
+// so the host memory is freed without clMemBlockingFreeINTEL, which may also wait for commands of
+// other threads that wait for the caller.
+std::string CopyThroughHostMemory(cl_platform_id platform,
+                                  cl_context context,
+                                  cl_command_queue queue,
+                                  const void* source,
+                                  uint8_t* destination,
+                                  size_t size);
 
 // A command `command` of `queue`, whose key is `queueKey`, that may write the memory at
 // `address` of a memory object (see UsmMemoryService::WrittenAt) was enqueued, with the event
@@ -69,8 +98,8 @@ void CaptureUsmOfMemObject(const char* command, cl_mem_flags flags, const void* 
 
 // Keeps the memory `allocated` of `size` bytes and of the type `type`, which an allocation of
 // `context` and `device` returned (see svmService.h); host or shared memory is kept by
-// UsmMemoryService when a stream is recorded, which does not touch it. `device` is null for host
-// memory.
+// UsmMemoryService when a stream is recorded, which does not touch it, and reads shared memory
+// the driver protects through `device`, or the first device of `context` if it is null.
 void KeepUsmAllocation(cl_context context,
                        cl_device_id device,
                        void* allocated,
@@ -83,19 +112,21 @@ void KeepUsmAllocation(cl_context context,
 // device with concurrent access.
 void CheckSvmAllocation(cl_svm_mem_flags flags);
 
-// Keeps the shared virtual memory `allocated` of `size` bytes and `flags` (see svmService.h).
-// When a stream is recorded, fine-grained memory (CL_MEM_SVM_FINE_GRAIN_BUFFER), which the host
-// writes without a command as shared memory of USM, is kept as such; of other memory
-// UsmMemoryService::Placed learns the addresses.
-void KeepSvmAllocation(void* allocated, size_t size, cl_svm_mem_flags flags);
+// Keeps the shared virtual memory `allocated` of `size` bytes and `flags` of `context` (see
+// svmService.h). When a stream is recorded, fine-grained memory (CL_MEM_SVM_FINE_GRAIN_BUFFER),
+// which the host writes without a command as shared memory of USM, is kept as such; of other
+// memory UsmMemoryService::Placed learns the addresses.
+void KeepSvmAllocation(cl_context context, void* allocated, size_t size, cl_svm_mem_flags flags);
 
 // Whether the byte at `address` is in memory whose host writes the capture points record, which
 // a command that copies the memory the host wrote need not hold.
 bool KeepsHostWritesAt(const void* address);
 
-// The identity of the allocation that starts at `address`, taken before a free (see
-// UsmMemoryService::AllocationAt).
-uint64_t UsmAllocationAt(const void* address);
+// The identity of the allocation that starts at `address`, taken before a free, once no other
+// thread reads it (see UsmMemoryService::Freeing).
+uint64_t UsmFreeing(const void* address);
+// The free of the allocation `id` at `address` failed.
+void UsmNotFreed(const void* address, uint64_t id);
 
 // The allocation `id` at `address` was freed.
 void ForgetUsmAllocation(const void* address, uint64_t id);

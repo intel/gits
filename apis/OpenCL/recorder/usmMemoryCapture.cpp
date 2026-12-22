@@ -26,7 +26,9 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -38,6 +40,16 @@ namespace {
 
 uint64_t AddressOf(const void* pointer) {
   return reinterpret_cast<uintptr_t>(pointer);
+}
+
+// The allocations the capture points of the call of the thread reserved, and the
+// UsmReservations the wrapper keeps for them.
+thread_local UsmMemoryService::Captured t_Reserved;
+thread_local size_t t_Reservations = 0;
+
+// The reservations of the call, for the call that follows what its commands write.
+UsmMemoryService::Captured TakeReservations() {
+  return std::exchange(t_Reserved, {});
 }
 
 template <typename CommandT>
@@ -404,7 +416,8 @@ private:
       return;
     }
     if (!m_Usm.WrittenByKernel(command.m_kernel.Key, command.m_command_queue.Value,
-                               command.m_command_queue.Key, EventOf(command), false)) {
+                               command.m_command_queue.Key, EventOf(command), false,
+                               TakeReservations())) {
       RefuseWithoutMarker(name);
     }
     RecordWriterEvents(true);
@@ -425,7 +438,7 @@ private:
       m_Usm.WrittenThroughPointer(address, source, blocking != CL_FALSE);
     }
     if (!m_Usm.WrittenAt(address, command.m_command_queue.Value, command.m_command_queue.Key,
-                         EventOf(command), blocking != CL_FALSE)) {
+                         EventOf(command), blocking != CL_FALSE, false, TakeReservations())) {
       RefuseWithoutMarker(name);
     }
     RecordWriterEvents(blocking == CL_FALSE);
@@ -462,6 +475,129 @@ private:
 
   UsmMemoryService& m_Usm = UsmMemoryService::Get();
 };
+
+// A shared allocation of USM, or of fine-grained shared virtual memory if not `Usm`, which the
+// recorder reads through `Device` of `Context`, or the first device of the context if null, and
+// the identity UsmMemoryService gave it.
+struct SharedAllocation {
+  cl_context Context{};
+  cl_device_id Device{};
+  bool Usm{};
+  uint64_t Id{};
+};
+
+// The shared allocations by their addresses. UsmMemoryService::Allocated keeps them under its
+// lock, so nothing is locked under this one.
+std::mutex g_SharedMutex;
+std::map<uint64_t, SharedAllocation> g_Shared;
+
+void KeepShared(uint64_t address, const SharedAllocation& allocation) {
+  const std::lock_guard lock(g_SharedMutex);
+  g_Shared[address] = allocation;
+}
+
+void ForgetShared(uint64_t address, uint64_t id) {
+  const std::lock_guard lock(g_SharedMutex);
+  const auto it = g_Shared.find(address);
+  if (it != g_Shared.end() && it->second.Id == id) {
+    g_Shared.erase(it);
+  }
+}
+
+std::optional<SharedAllocation> FindShared(uint64_t address) {
+  const std::lock_guard lock(g_SharedMutex);
+  const auto it = g_Shared.find(address);
+  if (it == g_Shared.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+// The functions of cl_intel_unified_shared_memory a device read calls, of a platform.
+struct UsmFunctions {
+  clHostMemAllocINTEL_fn HostMemAlloc{};
+  clMemFreeINTEL_fn MemFree{};
+  clEnqueueMemcpyINTEL_fn EnqueueMemcpy{};
+};
+
+UsmFunctions UsmFunctionsOf(cl_platform_id platform) {
+  static std::mutex mutex;
+  static std::map<cl_platform_id, UsmFunctions> known;
+  const std::lock_guard lock(mutex);
+  const auto it = known.find(platform);
+  if (it != known.end()) {
+    return it->second;
+  }
+  const auto lookUp =
+      g_DispatchTable.clGetExtensionFunctionAddressForPlatform.load(std::memory_order_acquire);
+  UsmFunctions functions;
+  functions.HostMemAlloc =
+      reinterpret_cast<clHostMemAllocINTEL_fn>(lookUp(platform, "clHostMemAllocINTEL"));
+  functions.MemFree = reinterpret_cast<clMemFreeINTEL_fn>(lookUp(platform, "clMemFreeINTEL"));
+  functions.EnqueueMemcpy =
+      reinterpret_cast<clEnqueueMemcpyINTEL_fn>(lookUp(platform, "clEnqueueMemcpyINTEL"));
+  known[platform] = functions;
+  return functions;
+}
+
+// Copies the `size` bytes of the shared allocation at `address` through a queue of its device,
+// which the recorder makes for the copy, into host memory of USM, and then to `destination`.
+// The queue has a low priority, for which the driver copies on a queue of compute rather than
+// on a copy engine, which its handler of faults stops while other threads may wait for the
+// lock it holds; a device without priorities is refused (DeviceReadRefusal).
+bool ReadThroughDevice(uint64_t address, uint8_t* destination, size_t size, std::string& failure) {
+  const auto fail = [&failure](const std::string& why) {
+    failure = "The OpenCL recorder could not copy shared memory the driver moved to a device back "
+              "through the device, so it cannot record what the host wrote to the memory before: " +
+              why + ".";
+    return false;
+  };
+  const std::optional<SharedAllocation> shared = FindShared(address);
+  if (!shared) {
+    return fail("the recorder knows no context of the memory");
+  }
+  const SharedAllocation& allocation = *shared;
+  cl_device_id device = allocation.Device;
+  if (device == nullptr) {
+    const std::vector<cl_device_id> devices = ContextDevices(allocation.Context);
+    if (devices.empty()) {
+      return fail("clGetContextInfo returned no device of the context of the memory");
+    }
+    device = devices[0];
+  }
+  failure = DeviceReadRefusal(device);
+  if (!failure.empty()) {
+    return false;
+  }
+  cl_platform_id platform = nullptr;
+  cl_int result = g_DispatchTable.clGetDeviceInfo.load(std::memory_order_acquire)(
+      device, CL_DEVICE_PLATFORM, sizeof(platform), &platform, nullptr);
+  if (result != CL_SUCCESS) {
+    return fail("clGetDeviceInfo of CL_DEVICE_PLATFORM failed with " + std::to_string(result));
+  }
+  const cl_queue_properties properties[] = {CL_QUEUE_PRIORITY_KHR, CL_QUEUE_PRIORITY_LOW_KHR, 0};
+  const cl_command_queue queue = g_DispatchTable.clCreateCommandQueueWithProperties.load(
+      std::memory_order_acquire)(allocation.Context, device, properties, &result);
+  if (queue == nullptr || result != CL_SUCCESS) {
+    return fail("clCreateCommandQueueWithProperties failed with " + std::to_string(result));
+  }
+  const void* source = reinterpret_cast<const void*>(static_cast<uintptr_t>(address));
+  std::string why;
+  if (allocation.Usm) {
+    why = CopyThroughHostMemory(platform, allocation.Context, queue, source, destination, size);
+  } else {
+    result = g_DispatchTable.clEnqueueSVMMemcpy.load(std::memory_order_acquire)(
+        queue, CL_TRUE, destination, source, size, 0, nullptr, nullptr);
+    if (result != CL_SUCCESS) {
+      why = "clEnqueueSVMMemcpy failed with " + std::to_string(result);
+    }
+  }
+  g_DispatchTable.clReleaseCommandQueue.load(std::memory_order_acquire)(queue);
+  if (!why.empty()) {
+    return fail(why);
+  }
+  return true;
+}
 
 UsmDriver RealDriver() {
   UsmDriver driver;
@@ -507,6 +643,7 @@ UsmDriver RealDriver() {
     }
     return true;
   };
+  driver.ReadThroughDevice = ReadThroughDevice;
   driver.IsAddress = [](uint64_t value) {
     return SvmService::Get().FindIncludingEnd(value) != nullptr;
   };
@@ -549,13 +686,88 @@ bool QueueOfContext(cl_command_queue queue, cl_context context) {
          queueContext == context;
 }
 
-void CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue) {
+std::string CopyThroughHostMemory(cl_platform_id platform,
+                                  cl_context context,
+                                  cl_command_queue queue,
+                                  const void* source,
+                                  uint8_t* destination,
+                                  size_t size) {
+  const UsmFunctions usm = UsmFunctionsOf(platform);
+  if (!usm.HostMemAlloc || !usm.MemFree || !usm.EnqueueMemcpy) {
+    return "the platform returned no clHostMemAllocINTEL, clMemFreeINTEL or clEnqueueMemcpyINTEL";
+  }
+  cl_int result = CL_SUCCESS;
+  void* staging = usm.HostMemAlloc(context, nullptr, size, 0, &result);
+  if (staging == nullptr) {
+    return "clHostMemAllocINTEL of " + std::to_string(size) + " bytes failed with " +
+           std::to_string(result);
+  }
+  result = usm.EnqueueMemcpy(queue, CL_TRUE, staging, source, size, 0, nullptr, nullptr);
+  if (result == CL_SUCCESS) {
+    std::memcpy(destination, staging, size);
+  }
+  usm.MemFree(context, staging);
+  if (result != CL_SUCCESS) {
+    return "clEnqueueMemcpyINTEL failed with " + std::to_string(result);
+  }
+  return {};
+}
+
+std::string DeviceReadRefusal(cl_device_id device) {
+  static std::mutex mutex;
+  static std::map<cl_device_id, bool> priorityHints;
+  const std::lock_guard lock(mutex);
+  auto it = priorityHints.find(device);
+  if (it == priorityHints.end()) {
+    const auto getDeviceInfo = g_DispatchTable.clGetDeviceInfo.load(std::memory_order_acquire);
+    size_t size = 0;
+    cl_int result = getDeviceInfo(device, CL_DEVICE_EXTENSIONS, 0, nullptr, &size);
+    std::string extensions(size, '\0');
+    if (result == CL_SUCCESS) {
+      result = getDeviceInfo(device, CL_DEVICE_EXTENSIONS, size, extensions.data(), nullptr);
+    }
+    if (result != CL_SUCCESS) {
+      return "The OpenCL recorder is to read shared memory of cl_intel_unified_shared_memory or "
+             "fine-grained shared virtual memory through a device whose extensions it could not "
+             "query (clGetDeviceInfo of CL_DEVICE_EXTENSIONS failed with " +
+             std::to_string(result) +
+             "), so it cannot tell whether the device supports cl_khr_priority_hints, which the "
+             "read needs.";
+    }
+    extensions.resize(std::strlen(extensions.c_str()));
+    const bool supported =
+        (" " + extensions + " ").find(" cl_khr_priority_hints ") != std::string::npos;
+    it = priorityHints.emplace(device, supported).first;
+  }
+  if (it->second) {
+    return {};
+  }
+  return "The OpenCL recorder is to read shared memory of cl_intel_unified_shared_memory or "
+         "fine-grained shared virtual memory through a device without cl_khr_priority_hints, as "
+         "the driver moved the memory to the device or commands of another thread may use it. "
+         "The recorder copies such memory on a queue of low priority (CL_QUEUE_PRIORITY_LOW_KHR), "
+         "for which the driver copies on a queue of compute rather than on a copy engine, which "
+         "its handler of faults may stop while other threads wait for the lock it holds. Record "
+         "the stream on a system whose devices support cl_khr_priority_hints.";
+}
+
+UsmReservation::UsmReservation() {
+  ++t_Reservations;
+}
+
+UsmReservation::~UsmReservation() {
+  if (--t_Reservations == 0 && !t_Reserved.empty()) {
+    UsmMemoryService::Get().Unreserve(TakeReservations());
+  }
+}
+
+UsmReservation CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue) {
   if (!Tracking()) {
-    return;
+    return {};
   }
   const GITSKey key = HandleMapService::Get().TryGetKey(kernel);
   if (key == 0) {
-    return;
+    return {};
   }
   cl_context context = nullptr;
   if (queue != nullptr && HostPtrObjectService::Get().HasObjects()) {
@@ -563,13 +775,24 @@ void CaptureUsmOfKernel(cl_kernel kernel, cl_command_queue queue) {
         kernel, CL_KERNEL_CONTEXT, sizeof(context), &context, nullptr);
   }
   const bool memObjects = QueueOfContext(queue, context);
-  Record(UsmMemoryService::Get().CaptureKernel(key, memObjects), memObjects ? queue : nullptr);
+  auto& usm = UsmMemoryService::Get();
+  UsmMemoryService::Captured captured = usm.ResolveKernel(key);
+  Record(usm.CaptureKernel(key, memObjects), memObjects ? queue : nullptr);
+  usm.Reserve(captured);
+  t_Reserved.insert(t_Reserved.end(), captured.begin(), captured.end());
+  return {};
 }
 
-void CaptureUsmAt(const void* address, cl_command_queue queue) {
-  if (address != nullptr && Tracking()) {
-    Record(UsmMemoryService::Get().CaptureAt(AddressOf(address), queue != nullptr), queue);
+UsmReservation CaptureUsmAt(const void* address, cl_command_queue queue) {
+  if (address == nullptr || !Tracking()) {
+    return {};
   }
+  auto& usm = UsmMemoryService::Get();
+  UsmMemoryService::Captured captured = usm.ResolveAt(AddressOf(address));
+  Record(usm.CaptureAt(AddressOf(address), queue != nullptr), queue);
+  usm.Reserve(captured);
+  t_Reserved.insert(t_Reserved.end(), captured.begin(), captured.end());
+  return {};
 }
 
 void UsmWrittenAt(const char* command,
@@ -613,7 +836,8 @@ void CaptureUsmOfMemObject(const char* command, cl_mem_flags flags, const void* 
                     GIVEN_TO_LAYERS_AS_USUAL);
     return;
   }
-  CaptureUsmAt(hostPtr);
+  // The command enqueues nothing, so the memory needs no reservation.
+  Record(UsmMemoryService::Get().CaptureAt(AddressOf(hostPtr)));
 }
 
 void KeepUsmAllocation(cl_context context,
@@ -631,8 +855,12 @@ void KeepUsmAllocation(cl_context context,
   }
   if (type == CL_MEM_TYPE_SHARED_INTEL) {
     WatchUsmAccesses();
+    UsmMemoryService::Get().Allocated(AddressOf(allocated), size, true, [&](uint64_t id) {
+      KeepShared(AddressOf(allocated), {context, device, true, id});
+    });
+  } else {
+    UsmMemoryService::Get().Allocated(AddressOf(allocated), size, false);
   }
-  UsmMemoryService::Get().Allocated(AddressOf(allocated), size, type == CL_MEM_TYPE_SHARED_INTEL);
   WarnOfConcurrentAccess(context, device, type);
 }
 
@@ -658,7 +886,7 @@ void CheckSvmAllocation(cl_svm_mem_flags flags) {
   }
 }
 
-void KeepSvmAllocation(void* allocated, size_t size, cl_svm_mem_flags flags) {
+void KeepSvmAllocation(cl_context context, void* allocated, size_t size, cl_svm_mem_flags flags) {
   SvmService::Get().Allocated(AddressOf(allocated), size, allocated);
   if (!RecordingEnabled()) {
     return;
@@ -669,18 +897,25 @@ void KeepSvmAllocation(void* allocated, size_t size, cl_svm_mem_flags flags) {
   }
   // The driver may move fine-grained memory to a device as it moves shared memory of USM.
   WatchUsmAccesses();
-  UsmMemoryService::Get().Allocated(AddressOf(allocated), size, true);
+  UsmMemoryService::Get().Allocated(AddressOf(allocated), size, true, [&](uint64_t id) {
+    KeepShared(AddressOf(allocated), {context, nullptr, false, id});
+  });
 }
 
 bool KeepsHostWritesAt(const void* address) {
   return address != nullptr && Tracking() && UsmMemoryService::Get().Contains(AddressOf(address));
 }
 
-uint64_t UsmAllocationAt(const void* address) {
-  return UsmMemoryService::Get().AllocationAt(AddressOf(address));
+uint64_t UsmFreeing(const void* address) {
+  return UsmMemoryService::Get().Freeing(AddressOf(address));
+}
+
+void UsmNotFreed(const void* address, uint64_t id) {
+  UsmMemoryService::Get().NotFreed(AddressOf(address), id);
 }
 
 void ForgetUsmAllocation(const void* address, uint64_t id) {
+  ForgetShared(AddressOf(address), id);
   UsmMemoryService::Get().Freed(AddressOf(address), id);
 }
 

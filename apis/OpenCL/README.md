@@ -673,7 +673,14 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     these get a warning once, and what the host writes while kernels run is not recorded;
   - with `OpenCL.Recorder.UsmHostWritesOnly`, where the copies would take more than half the
     physical memory, and where the handler of a fault cannot copy an allocation because another
-    thread keeps the recorder busy; the error asks for a system with more memory;
+    thread keeps the recorder busy; the error asks for a system with more memory. With the
+    option set to `false`, where the handler cannot hash for that reason an allocation that
+    commands the application waited for may have written;
+  - where the recorder is to read shared memory through a device without
+    `cl_khr_priority_hints`, as the driver moved it to the device or commands of another thread
+    may use it: the recorder copies on a queue of low priority, for which the driver copies on a
+    queue of compute rather than on a copy engine that its handler of faults may stop. The error
+    asks for a system whose devices support the extension;
   - at a buffer or image created with `CL_MEM_USE_HOST_PTR` in host, shared or fine-grained
     memory, which commands write through the object and the host writes without one;
   - at the first command that uses a buffer or image created with `CL_MEM_USE_HOST_PTR` in
