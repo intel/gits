@@ -21,6 +21,23 @@
 namespace gits {
 namespace DirectX {
 
+namespace {
+
+// Pooled buffers have decayed to COMMON by the time they are reused, so the first copy into them
+// would promote them to COPY_DEST. The transition is explicit nevertheless: without it, replay
+// was observed to end in a TDR when the buffer held the instances of a TLAS build.
+void TransitionPooledBufferToCopyDest(ID3D12GraphicsCommandList* commandList,
+                                      ID3D12Resource* buffer) {
+  D3D12_RESOURCE_BARRIER barrier{};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = buffer;
+  barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+  barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+  commandList->ResourceBarrier(1, &barrier);
+}
+
+} // namespace
+
 GpuPatchLayer::GpuPatchLayer(PlayerManager& manager)
     : Layer("RaytracingGpuPatch"),
       m_Manager(manager),
@@ -213,6 +230,8 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
     unsigned patchBufferIndex = GetPatchBufferIndex(c.m_Object.Key, c.m_Object.Value, size);
 
     {
+      TransitionPooledBufferToCopyDest(commandList, m_PatchBuffers[patchBufferIndex].Get());
+
       D3D12_RESOURCE_STATES expectedState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
       D3D12_RESOURCE_DESC desc = instanceDescs->GetDesc();
       if (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) {
@@ -352,6 +371,8 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
     c.m_pDesc.Value->Inputs.InstanceDescs = patchBufferAddress;
 
     {
+      TransitionPooledBufferToCopyDest(commandList, m_PatchBuffers[patchBufferIndex].Get());
+
       commandList->CopyBufferRegion(m_PatchBuffers[patchBufferIndex].Get(), 0,
                                     m_InstancesAopStagingBuffers[instancesAoPBufferIndex], 0, size);
 
@@ -413,6 +434,8 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandList4BuildRaytracingAccelerationStr
       }
 
       {
+        TransitionPooledBufferToCopyDest(commandList, m_InstancesAopPatchBuffers[patchBufferIndex]);
+
         D3D12_RESOURCE_STATES expectedState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         D3D12_RESOURCE_DESC desc = instanceInfo.resource->GetDesc();
         if (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) {
@@ -519,7 +542,7 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
   D3D12_GPU_VIRTUAL_ADDRESS patchBufferAddress =
       m_PatchBuffers[patchBufferIndex]->GetGPUVirtualAddress();
   unsigned patchBufferOffset = 0;
-  // The patch buffer is promoted to COPY_DEST by the first copy and is in UNORDERED_ACCESS after
+  // The patch buffer is in COMMON before the first copy and in UNORDERED_ACCESS after
   bool patchBufferCopied = false;
 
   auto patchBindingTable = [&](D3D12_GPU_VIRTUAL_ADDRESS& startAddress, UINT64 sizeInBytes,
@@ -547,6 +570,8 @@ void GpuPatchLayer::PatchDispatchRays(ID3D12GraphicsCommandList* commandList,
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
         commandList->ResourceBarrier(1, &barrier);
+      } else {
+        TransitionPooledBufferToCopyDest(commandList, m_PatchBuffers[patchBufferIndex].Get());
       }
       patchBufferCopied = true;
 
@@ -1373,6 +1398,8 @@ void GpuPatchLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand& c) {
   unsigned mappingBufferIndex = PrepareMappingBuffers(c.m_Object.Key, commandList, raytracing);
 
   {
+    TransitionPooledBufferToCopyDest(commandList, m_PatchBuffers[patchBufferIndex].Get());
+
     BarrierState argumentBufferState =
         GetAdjustedCurrentState(m_ResourceStateTracker, m_AddressService, commandList,
                                 c.m_pArgumentBuffer.Value, c.m_ArgumentBufferOffset.Value,
