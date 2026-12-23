@@ -88,6 +88,8 @@ private:
   };
   std::unordered_map<ObjectKey, std::vector<RestoredBufferRegion>> m_RestoredBufferRegions;
   std::unordered_map<ObjectKey, std::unordered_set<unsigned>> m_TiledResourceUpdatesRestored;
+  std::unordered_map<ObjectKey, std::vector<ReservedResourcesService::Tile>>
+      m_TiledResourceTilesRestored;
 
   ObjectKey m_CommandQueueKey{};
   ObjectKey m_CommandAllocatorKey{};
@@ -136,6 +138,8 @@ private:
   BufferInputDump m_BufferInputDump;
 
 private:
+  void RestoreTileMappings(ObjectKey bufferKey,
+                           ReservedResourcesService::TiledResource& tiledResource);
   size_t RestoreBuffer(const BufferInputDump::InputBuffer& restoreInfo, size_t uploadBufferOffset);
 };
 

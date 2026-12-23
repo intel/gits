@@ -234,6 +234,11 @@ void AccelerationStructuresInputBuffersService::RestoreBuffers(CommandKey comman
   std::unordered_set<ObjectKey> restoredBuffers;
   size_t uploadBufferOffset{};
   for (BufferInputDump::InputBuffer& info : inputBufferDumps) {
+    auto itTiledResource = inputBuffers->TiledResources.find(info.BufferKey);
+    if (itTiledResource != inputBuffers->TiledResources.end()) {
+      RestoreTileMappings(info.BufferKey, itTiledResource->second);
+    }
+
     const uint64_t start = info.Offset;
     const uint64_t end = start + (info.BufferData ? info.BufferData->size() : 0);
     auto& restoredRegions = m_RestoredBufferRegions[info.BufferKey];
@@ -249,16 +254,6 @@ void AccelerationStructuresInputBuffersService::RestoreBuffers(CommandKey comman
     });
     restoredRegions.push_back({start, end, info.BufferHash});
     restoredBuffers.insert(info.BufferKey);
-
-    for (auto& itTiledResource : inputBuffers->TiledResources) {
-      auto it = m_TiledResourceUpdatesRestored.find(info.BufferKey);
-      if (it == m_TiledResourceUpdatesRestored.end() ||
-          it->second.find(itTiledResource.second.UpdateId) == it->second.end()) {
-        m_ReservedResourcesService.UpdateTileMappings(itTiledResource.second, m_CommandQueueKey,
-                                                      nullptr);
-        m_TiledResourceUpdatesRestored[info.BufferKey].insert(itTiledResource.second.UpdateId);
-      }
-    }
 
     uploadBufferOffset += RestoreBuffer(info, uploadBufferOffset);
   }
@@ -357,6 +352,40 @@ void AccelerationStructuresInputBuffersService::RestoreBuffersCleanup() {
     releaseUploadBuffer.m_Object.Key = m_UploadBufferKey;
     m_StateService.GetRecorder().Record(IUnknownReleaseSerializer(releaseUploadBuffer));
   }
+}
+
+void AccelerationStructuresInputBuffersService::RestoreTileMappings(
+    ObjectKey bufferKey, ReservedResourcesService::TiledResource& tiledResource) {
+  if (!m_TiledResourceUpdatesRestored[bufferKey].insert(tiledResource.UpdateId).second) {
+    return;
+  }
+  m_ReservedResourcesService.UpdateTileMappings(tiledResource, m_CommandQueueKey, nullptr);
+
+  // Data restored through a tile is lost once the tile is mapped to another heap location.
+  std::vector<ReservedResourcesService::Tile>& restoredTiles =
+      m_TiledResourceTilesRestored[bufferKey];
+  const std::vector<ReservedResourcesService::Tile>& tiles = tiledResource.Tiles;
+  auto isRemapped = [&](uint64_t tileIndex) {
+    if (tileIndex >= restoredTiles.size() || tileIndex >= tiles.size()) {
+      return true;
+    }
+    return restoredTiles[tileIndex].HeapKey != tiles[tileIndex].HeapKey ||
+           restoredTiles[tileIndex].HeapOffset != tiles[tileIndex].HeapOffset;
+  };
+  std::erase_if(m_RestoredBufferRegions[bufferKey], [&](const RestoredBufferRegion& region) {
+    if (region.Start == region.End) {
+      return false;
+    }
+    const uint64_t firstTile = region.Start / D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    const uint64_t lastTile = (region.End - 1) / D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    for (uint64_t tileIndex = firstTile; tileIndex <= lastTile; ++tileIndex) {
+      if (isRemapped(tileIndex)) {
+        return true;
+      }
+    }
+    return false;
+  });
+  restoredTiles = tiles;
 }
 
 size_t AccelerationStructuresInputBuffersService::RestoreBuffer(
