@@ -15,6 +15,7 @@
 #include <map>
 #include <unordered_map>
 #include <set>
+#include <limits>
 
 namespace gits {
 namespace DirectX {
@@ -49,7 +50,7 @@ private:
   void GetSubresourceSizes(
       ID3D12Device* device,
       D3D12_RESOURCE_DESC& desc,
-      std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes);
+      std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes);
   void InitRestoreUnmappableResources(bool backBuffer);
   UINT64 GetAlignedSize(UINT64 size);
   bool IsBarrierRestricted(ObjectKey resourceKey);
@@ -62,6 +63,9 @@ private:
 private:
   static constexpr size_t m_TexturesMaxBatchSize{0x1000};
   static constexpr size_t m_BuffersMaxBatchSize{0x100000};
+  // Content is recorded in a single command and encoded command size is 32-bit.
+  // Leaves room for the remaining command arguments.
+  static constexpr UINT64 m_ContentMaxSize{std::numeric_limits<unsigned>::max() - 0x1000};
 
   StateTrackingService& m_StateService;
   std::unordered_map<ObjectKey, ResourceInfo> m_MappableResourceStates;

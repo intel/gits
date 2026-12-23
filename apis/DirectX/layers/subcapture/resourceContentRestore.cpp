@@ -144,6 +144,10 @@ void ResourceContentRestore::RestoreContent(const std::vector<ObjectKey>& resour
 void ResourceContentRestore::RestoreMappableResources(
     const std::vector<ResourceInfo>& resourceInfos) {
   for (const ResourceInfo& state : resourceInfos) {
+    const UINT64 size = state.Resource->GetDesc().Width;
+    GITS_ASSERT(size <= m_ContentMaxSize,
+                "Subcapture - Restoring resource contents of 4 GB or more is not supported.");
+
     void* mappedData = nullptr;
     HRESULT hr = state.Resource->Map(0, nullptr, &mappedData);
     GITS_ASSERT(hr == S_OK);
@@ -163,7 +167,7 @@ void ResourceContentRestore::RestoreMappableResources(
     metaCommand.m_mappedAddress.Value = mapCommand.m_ppData.CaptureValue;
     metaCommand.m_offset.Value = 0;
     metaCommand.m_data.Value = mappedData;
-    metaCommand.m_data.Size = state.Resource->GetDesc().Width;
+    metaCommand.m_data.Size = size;
     m_StateService.GetRecorder().Record(MappedDataMetaSerializer(metaCommand));
 
     ID3D12ResourceUnmapCommand unmapCommand;
@@ -187,7 +191,7 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
 
   // get resource sizes
 
-  std::vector<std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>> resourceSizes(
+  std::vector<std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>> resourceSizes(
       unmappableResourceStates.size() - resourceStartIndex);
   for (unsigned i = 0; i < resourceSizes.size(); ++i) {
     ResourceInfo& state = unmappableResourceStates[i + resourceStartIndex];
@@ -218,6 +222,8 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
     ++resourcesCount;
   }
 
+  GITS_ASSERT(totalSizeRestored <= m_ContentMaxSize,
+              "Subcapture - Restoring resource contents of 4 GB or more is not supported.");
   GITS_ASSERT(totalSizeRestored <= m_UploadResourceSize);
 
   // make resources resident if residency changed
@@ -294,7 +300,7 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
   }
 
   std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> auxiliaryPlacedResources;
-  unsigned offsetReadback = 0;
+  UINT64 offsetReadback = 0;
   for (unsigned resourceIndex = 0; resourceIndex < resourcesCount; ++resourceIndex) {
     ResourceInfo& state = unmappableResourceStates[resourceIndex + resourceStartIndex];
     ID3D12Resource* resource = state.Resource;
@@ -306,7 +312,7 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
     D3D12_RESOURCE_DESC desc = resource->GetDesc();
     for (unsigned subresourceIndex = 0; subresourceIndex < resourceSizes[resourceIndex].size();
          ++subresourceIndex) {
-      unsigned subresourceSize = resourceSizes[resourceIndex][subresourceIndex].first;
+      UINT64 subresourceSize = resourceSizes[resourceIndex][subresourceIndex].first;
       if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
         m_CommandList->CopyBufferRegion(readbackResource.Get(), offsetReadback, resource, 0,
                                         subresourceSize);
@@ -407,7 +413,7 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
 
   // restore resources contents from upload resource in subcaptured stream
 
-  unsigned offsetUpload = 0;
+  UINT64 offsetUpload = 0;
   std::vector<ObjectKey> auxiliaryPlacedResourceKeys;
   for (unsigned resourceIndex = 0; resourceIndex < resourcesCount; ++resourceIndex) {
     ResourceInfo& state = unmappableResourceStates[resourceIndex + resourceStartIndex];
@@ -420,7 +426,7 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
 
     for (unsigned subresourceIndex = 0; subresourceIndex < resourceSizes[resourceIndex].size();
          ++subresourceIndex) {
-      unsigned subresourceSize = resourceSizes[resourceIndex][subresourceIndex].first;
+      UINT64 subresourceSize = resourceSizes[resourceIndex][subresourceIndex].first;
       if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
 
         ID3D12GraphicsCommandListCopyBufferRegionCommand copyBufferRegion;
@@ -514,7 +520,7 @@ unsigned ResourceContentRestore::RestoreUnmappableResources(
 void ResourceContentRestore::GetSubresourceSizes(
     ID3D12Device* device,
     D3D12_RESOURCE_DESC& desc_,
-    std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes) {
+    std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes) {
 
   D3D12_RESOURCE_DESC desc = desc_;
   desc.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -549,7 +555,7 @@ void ResourceContentRestore::InitRestoreUnmappableResources(bool backBuffer) {
 
   size_t maxUploadSize = std::max(m_BuffersMaxBatchSize, m_TexturesMaxBatchSize);
   for (const auto& textureInfo : m_UnmappableResourceTextures) {
-    std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> subresourceSizes;
+    std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> subresourceSizes;
     D3D12_RESOURCE_DESC desc = textureInfo.second.Resource->GetDesc();
     GetSubresourceSizes(m_Device, desc, subresourceSizes);
     size_t uploadSize = 0;
