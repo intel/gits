@@ -206,7 +206,7 @@ void LogPanel::RenderTable() {
                                                 ImGuiMultiSelectFlags_BoxSelect1d,
                                             m_Selection.Size, count);
   m_Selection.ApplyRequests(selection);
-  for (int index = 0; index < count; ++index) {
+  for (size_t index = 0; index < m_Visible.size(); ++index) {
     const auto& row = m_Rows[m_Visible[index]];
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(3);
