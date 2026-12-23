@@ -317,6 +317,7 @@ D3D12_RESOURCE_STATES ResourceStateTrackingService::GetResourceState(ObjectKey r
     if (!logged) {
       LOG_WARNING << "ResourceStateTrackingService - converting enhanced barrier layout to legacy "
                      "barrier state.";
+      logged = true;
     }
     return GetResourceState(states.SubresourceStates[0].Layout);
   }
@@ -330,6 +331,7 @@ D3D12_BARRIER_LAYOUT ResourceStateTrackingService::GetResourceLayout(ObjectKey r
     if (!logged) {
       LOG_WARNING << "ResourceStateTrackingService - converting legacy barrier state to enhanced "
                      "barrier layout.";
+      logged = true;
     }
     return GetResourceLayout(states.SubresourceStates[0].State);
   }
@@ -388,7 +390,7 @@ void ResourceStateTrackingService::RestoreResourceStates(
   createFence.m_ppFence.Key = fenceKey;
   m_StateService.GetRecorder().Record(ID3D12DeviceCreateFenceSerializer(createFence));
 
-  ResourceResidencyService residencyService(m_StateService, m_DeviceKey);
+  ResourceResidencyService residencyService(m_StateService, deviceKey);
 
   for (ObjectKey resourceKey : orderedResources) {
     if (m_RecreateStateResources.find(resourceKey) == m_RecreateStateResources.end()) {
@@ -587,11 +589,31 @@ void ResourceStateTrackingService::RestoreBackBufferState(ObjectKey commandQueue
               "Device key must be available for back buffer state restore");
 
   ResourceStates& resourceStates = GetResourceStates(resourceKey);
-  D3D12_RESOURCE_STATES afterState = D3D12_RESOURCE_STATE_COMMON;
-  if (!resourceStates.SubresourceStates[0].Enhanced) {
-    afterState = resourceStates.SubresourceStates[0].State;
+  std::vector<D3D12_RESOURCE_BARRIER> barriers;
+  auto addBarrier = [&](unsigned subresource, const SubresourceState& subresourceState) {
+    const D3D12_RESOURCE_STATES afterState = subresourceState.Enhanced
+                                                 ? GetResourceState(subresourceState.Layout)
+                                                 : subresourceState.State;
+    if (afterState == beforeState) {
+      return;
+    }
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    barrier.Transition.Subresource = subresource;
+    barrier.Transition.StateBefore = beforeState;
+    barrier.Transition.StateAfter = afterState;
+    barriers.push_back(barrier);
+  };
+  if (resourceStates.AllEqual) {
+    addBarrier(D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, resourceStates.SubresourceStates[0]);
   } else {
-    afterState = GetResourceState(resourceStates.SubresourceStates[0].Layout);
+    for (unsigned i = 0; i < resourceStates.SubresourceStates.size(); ++i) {
+      addBarrier(i, resourceStates.SubresourceStates[i]);
+    }
+  }
+  if (barriers.empty()) {
+    return;
   }
 
   ObjectKey commandAllocatorKey = m_StateService.GetUniqueObjectKey();
@@ -629,18 +651,11 @@ void ResourceStateTrackingService::RestoreBackBufferState(ObjectKey commandQueue
   ID3D12GraphicsCommandListResourceBarrierCommand barrierCommand;
   barrierCommand.Key = m_StateService.GetUniqueCommandKey();
   barrierCommand.m_Object.Key = commandListKey;
-  barrierCommand.m_NumBarriers.Value = 1;
-  D3D12_RESOURCE_BARRIER barrier{};
-  barrierCommand.m_pBarriers.Value = &barrier;
-  barrierCommand.m_pBarriers.Size = 1;
-  barrierCommand.m_pBarriers.ResourceKeys.resize(1);
-  barrierCommand.m_pBarriers.ResourceAfterKeys.resize(1);
-  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-  barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-  barrier.Transition.Subresource = 0;
-  barrier.Transition.StateBefore = beforeState;
-  barrier.Transition.StateAfter = afterState;
-  barrierCommand.m_pBarriers.ResourceKeys[0] = resourceKey;
+  barrierCommand.m_NumBarriers.Value = static_cast<UINT>(barriers.size());
+  barrierCommand.m_pBarriers.Value = barriers.data();
+  barrierCommand.m_pBarriers.Size = barriers.size();
+  barrierCommand.m_pBarriers.ResourceKeys.assign(barriers.size(), resourceKey);
+  barrierCommand.m_pBarriers.ResourceAfterKeys.resize(barriers.size());
   m_StateService.GetRecorder().Record(
       ID3D12GraphicsCommandListResourceBarrierSerializer(barrierCommand));
 
