@@ -122,6 +122,9 @@ void ResourceStateTrackingService::ResourceBarrier(std::vector<D3D12_TEXTURE_BAR
       D3D12_RESOURCE_DESC desc = barriers[i].pResource->GetDesc();
       unsigned arraySize =
           desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : desc.DepthOrArraySize;
+      const size_t rangeSize =
+          static_cast<size_t>(range.NumPlanes) * range.NumArraySlices * range.NumMipLevels;
+      states.AllEqual = rangeSize == states.SubresourceStates.size();
       for (unsigned planeSlice = range.FirstPlane; planeSlice < range.FirstPlane + range.NumPlanes;
            ++planeSlice) {
         for (unsigned arraySlice = range.FirstArraySlice;
