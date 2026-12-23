@@ -139,6 +139,7 @@ private:
   void RestoreCommand(NvAPIBuildRaytracingAccelerationStructureExCommand* command);
   void RestoreCommand(NvAPIBuildRaytracingOpacityMicromapArrayCommand* command);
   void RecordExecuteCommandLists();
+  void KeepBufferAlive(ObjectKey bufferKey);
 
 private:
   class OptimizationService {

@@ -1030,6 +1030,7 @@ void AccelerationStructuresBuildService::RestoreCommand(
   residencyService.RecordMakeResident();
 
   m_InputBuffersService.RestoreBuffers(command->Key, m_CommandListKey);
+  KeepBufferAlive(command->Desc->DestAccelerationStructureKey);
 
   command->Desc->ScratchAccelerationStructureKey = m_ScratchResourceKey;
   command->Desc->ScratchAccelerationStructureOffset = 0;
@@ -1066,6 +1067,8 @@ void AccelerationStructuresBuildService::RestoreCommand(
   residencyService.AddResource(command->SourceKey);
   residencyService.RecordMakeResident();
 
+  KeepBufferAlive(command->DestKey);
+
   ID3D12GraphicsCommandList4CopyRaytracingAccelerationStructureCommand copy;
   copy.Key = command->Key;
   copy.m_Object.Key = m_CommandListKey;
@@ -1093,6 +1096,7 @@ void AccelerationStructuresBuildService::RestoreCommand(
   residencyService.RecordMakeResident();
 
   m_InputBuffersService.RestoreBuffers(command->Key, m_CommandListKey);
+  KeepBufferAlive(command->Desc->DestAccelerationStructureKey);
 
   command->Desc->ScratchAccelerationStructureKey = m_ScratchResourceKey;
   command->Desc->ScratchAccelerationStructureOffset = 0;
@@ -1136,6 +1140,7 @@ void AccelerationStructuresBuildService::RestoreCommand(
   residencyService.RecordMakeResident();
 
   m_InputBuffersService.RestoreBuffers(command->Key, m_CommandListKey);
+  KeepBufferAlive(command->Desc->DestOpacityMicromapArrayDataKey);
 
   command->Desc->ScratchOpacityMicromapArrayDataKey = m_ScratchResourceKey;
   command->Desc->ScratchOpacityMicromapArrayDataOffset = 0;
@@ -1207,6 +1212,16 @@ void AccelerationStructuresBuildService::RecordExecuteCommandLists() {
   commandListReset.m_pAllocator.Key = m_CommandAllocatorKey;
   commandListReset.m_pInitialState.Key = ObjectKey{};
   m_StateService.GetRecorder().Record(ID3D12GraphicsCommandListResetSerializer(commandListReset));
+}
+
+// Workaround for improperly identified overlapping AS destination buffers
+void AccelerationStructuresBuildService::KeepBufferAlive(ObjectKey bufferKey) {
+  if (bufferKey) {
+    ResourceState* bufferState = dynamic_cast<ResourceState*>(m_StateService.GetState(bufferKey));
+    if (bufferState && bufferState->HeapKey) {
+      bufferState->Destroyed = false;
+    }
+  }
 }
 
 void AccelerationStructuresBuildService::OptimizationService::OnExecute(
