@@ -2335,6 +2335,7 @@ void StateTrackingLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
   state->Commands.push_back(command);
 
   m_ResourceUsageTrackingService.CommandListReset(state->Key);
+  m_ResourceStateTrackingService.CommandListReset(state->Key);
 }
 
 void StateTrackingLayer::Post(ID3D12GraphicsCommandListCloseCommand& c) {

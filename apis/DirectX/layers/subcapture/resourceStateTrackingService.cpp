@@ -73,6 +73,10 @@ void ResourceStateTrackingService::ExecuteCommandLists(std::vector<ObjectKey>& c
   }
 }
 
+void ResourceStateTrackingService::CommandListReset(ObjectKey commandListKey) {
+  m_BarriersByCommandList.erase(commandListKey);
+}
+
 void ResourceStateTrackingService::ResourceBarrier(std::vector<D3D12_RESOURCE_BARRIER>& barriers,
                                                    std::vector<ObjectKey>& resourceKeys,
                                                    std::vector<ObjectKey>& resourceAfterKeys) {

@@ -56,6 +56,7 @@ public:
                        unsigned barriersNum,
                        std::vector<ObjectKey>& objectKeys);
   void ExecuteCommandLists(std::vector<ObjectKey>& commandListKeys);
+  void CommandListReset(ObjectKey commandListKey);
   void DestroyResource(ObjectKey resourceKey);
   ResourceStates& GetResourceStates(ObjectKey resourceKey);
   D3D12_RESOURCE_STATES GetResourceState(ObjectKey resourceKey);
