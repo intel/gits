@@ -274,6 +274,38 @@ D3D12_BARRIER_LAYOUT ResourceStateTrackingService::GetResourceLayout(D3D12_RESOU
   case D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE:
     layout = D3D12_BARRIER_LAYOUT_SHADING_RATE_SOURCE;
     break;
+  default: {
+    // Read states can be combined. The buffer-only bits, which are part of
+    // D3D12_RESOURCE_STATE_GENERIC_READ, have no layout.
+    constexpr D3D12_RESOURCE_STATES bufferStates = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
+                                                   D3D12_RESOURCE_STATE_INDEX_BUFFER |
+                                                   D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+    constexpr D3D12_RESOURCE_STATES shaderResource =
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr D3D12_RESOURCE_STATES genericRead = shaderResource | D3D12_RESOURCE_STATE_COPY_SOURCE;
+    constexpr D3D12_RESOURCE_STATES directQueueGenericRead =
+        genericRead | D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_RESOLVE_SOURCE |
+        D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
+    const D3D12_RESOURCE_STATES readState = state & ~bufferStates;
+    const auto isSubsetOf = [readState](D3D12_RESOURCE_STATES states) {
+      return readState && !(readState & ~states);
+    };
+    if (isSubsetOf(shaderResource)) {
+      layout = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
+    } else if (isSubsetOf(genericRead)) {
+      layout = D3D12_BARRIER_LAYOUT_GENERIC_READ;
+    } else if (isSubsetOf(directQueueGenericRead)) {
+      layout = readState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                   ? D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ_COMPUTE_QUEUE_ACCESSIBLE
+                   : D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ;
+    } else {
+      static bool logged = false;
+      if (!logged) {
+        LOG_ERROR << "Resource state not handled " << state << "!";
+        logged = true;
+      }
+    }
+  }
   }
   return layout;
 }
