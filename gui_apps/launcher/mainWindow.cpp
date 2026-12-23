@@ -376,7 +376,7 @@ void MainWindow::FileMenu() {
     ImGui::Separator();
     if (ImGui::BeginMenu(Labels::GITS_BASE_PATHS_MENU)) {
       if (ImGui::MenuItem(MnuLbl::DETECT_BASE_PATHS)) {
-        context.ResetBasePaths();
+        gui_actions::ResetBasePaths();
       }
       ImGui::SetItemTooltip(MnuLbl::DETECT_BASE_PATHS_HINT);
 

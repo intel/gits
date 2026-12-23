@@ -30,7 +30,7 @@ LauncherConfig* LauncherApp::InitializeApp() {
 void LauncherApp::CreateUI() {
   auto& context = LauncherContext::GetInstance();
 
-  context.DetectBasePaths();
+  gui_actions::DetectBasePaths();
 
   SetAllConfigsFromBasePath();
 

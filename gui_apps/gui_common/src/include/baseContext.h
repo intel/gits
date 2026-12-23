@@ -98,9 +98,6 @@ public:
   std::filesystem::path GetRecorderConfigPathForApi(Api api) const;
   std::filesystem::path GetPlayerConfigPath() const;
 
-  bool DetectBasePaths();
-  void ResetBasePaths();
-
   void SetGITSLogText(std::string text);
   std::string GetGITSLogText() const;
   void AddGITSLogText(std::string msg);

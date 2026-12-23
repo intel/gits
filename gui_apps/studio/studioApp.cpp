@@ -33,7 +33,7 @@ void StudioApp::CreateUI() {
   context.SetPath("", Path::INPUT_STREAM, GitsAction::PLAYBACK, false);
   context.SetPath("", Path::CAPTURE_TARGET, GitsAction::CAPTURE, false);
 
-  context.ResetBasePaths();
+  gui_actions::ResetBasePaths();
 
   mainWindow = std::make_shared<MainWindow>(m_LogPanel);
   context.TheMainWindow = mainWindow;

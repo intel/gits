@@ -34,6 +34,7 @@ bool WaitForSteamToExit(std::chrono::seconds timeout = std::chrono::seconds(10))
 
 void RestoreOriginalConfigIfNeeded(const TemporaryConfigInfo& tmpConfigInfo);
 bool IsValidGITSBasePath(const std::filesystem::path& path);
+// Prefer the executable directory, then build distributions, then the last valid base path.
 bool DetectBasePaths();
 void ResetBasePaths();
 

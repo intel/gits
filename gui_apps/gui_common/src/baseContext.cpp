@@ -421,66 +421,6 @@ std::filesystem::path BaseContext::GetPlayerConfigPath() const {
   return "";
 }
 
-bool BaseContext::DetectBasePaths() {
-  // the parent folder of the folder in which the executable being run is:
-  // Get the parent folder of the folder in which the executable is being run
-#ifdef _WIN32
-  char exePath[MAX_PATH];
-  GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-  std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
-#else
-  char exePath[PATH_MAX];
-  ssize_t count = readlink("/proc/self/exe", exePath, PATH_MAX);
-  std::filesystem::path exeDir =
-      std::filesystem::path(std::string(exePath, (count > 0) ? count : 0)).parent_path();
-#endif
-  auto detected = !Paths.BasePath.empty() && IsValidGITSBasePath(Paths.BasePath);
-  if (!detected) {
-    detected = IsValidGITSBasePath(exeDir);
-    if (detected) {
-      Paths.BasePath = exeDir;
-      LOG_DEBUG << "Detected base path from executable location: " << Paths.BasePath;
-    }
-  }
-  if (!detected) {
-    const auto buildDir = exeDir.parent_path().parent_path().parent_path();
-    auto possibleDistFoldernames = {"dist",      "install",      "dist_debug",
-                                    "distDebug", "dist_release", "distRelease"};
-    for (const auto& distFoldername : possibleDistFoldernames) {
-      const auto distDir = buildDir / distFoldername;
-      detected = IsValidGITSBasePath(distDir);
-      if (detected) {
-        Paths.BasePath = distDir;
-        LOG_DEBUG << "Detected base path from build/dist relative location: " << Paths.BasePath;
-        break;
-      }
-    }
-  }
-  if (!detected) {
-    LOG_WARNING << "Could not detect GITS base path. Please set it manually.";
-    Paths.BasePath = "";
-  } else {
-    const auto playerConfigPath =
-        Paths.BasePath / "Player" / filesystem_names::PLAYER_CONFIG_FILENAME;
-    if (!std::filesystem::exists(Paths.Playback.ConfigPath)) {
-      Paths.Playback.ConfigPath = playerConfigPath;
-    }
-    if (!std::filesystem::exists(Paths.Subcapture.ConfigPath)) {
-      Paths.Subcapture.ConfigPath = playerConfigPath;
-    }
-  }
-
-  return detected;
-}
-
-void BaseContext::ResetBasePaths() {
-  Paths.BasePath = "";
-  DetectBasePaths();
-  SendAllPathsSetEvents();
-
-  gui_actions::LoadConfigFile(SelectedAction);
-}
-
 BaseContext::GitsActionConfiguration& BaseContext::ConfigurationForAction(
     std::optional<GitsAction> gitsAction) {
   if (!gitsAction.has_value()) {

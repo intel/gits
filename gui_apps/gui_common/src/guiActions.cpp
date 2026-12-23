@@ -642,9 +642,18 @@ bool IsValidGITSBasePath(const std::filesystem::path& path) {
   return std::filesystem::exists(playerExecutablePath) && std::filesystem::exists(recorderDLLPath);
 }
 
+static void SetMissingPlayerConfigPaths() {
+  auto& context = BaseContext::GetBaseInstance();
+  const auto playerConfigPath =
+      context.GetPathSafe(Path::GITS_BASE) / "Player" / filesystem_names::PLAYER_CONFIG_FILENAME;
+  for (const auto action : {GitsAction::PLAYBACK, GitsAction::SUBCAPTURE}) {
+    if (!std::filesystem::exists(context.GetPathSafe(Path::CONFIG, action))) {
+      context.SetPath(playerConfigPath, Path::CONFIG, action);
+    }
+  }
+}
+
 bool DetectBasePaths() {
-  // the parent folder of the folder in which the executable being run is:
-  // Get the parent folder of the folder in which the executable is being run
 #ifdef _WIN32
   char exePath[MAX_PATH];
   GetModuleFileNameA(nullptr, exePath, MAX_PATH);
@@ -656,17 +665,12 @@ bool DetectBasePaths() {
       std::filesystem::path(std::string(exePath, (count > 0) ? count : 0)).parent_path();
 #endif
   auto& context = BaseContext::GetBaseInstance();
-  auto basePath = context.GetPathSafe(Path::GITS_BASE);
-  auto detected = !basePath.empty() && IsValidGITSBasePath(basePath);
-  if (!detected) {
-    detected = IsValidGITSBasePath(exeDir);
-    if (detected) {
-      context.SetPath(exeDir, Path::GITS_BASE);
-      LOG_DEBUG << "Detected base path from executable location: " << exeDir;
-    }
-  }
-  if (!detected) {
-    const auto buildDir = exeDir.parent_path().parent_path();
+  auto detected = IsValidGITSBasePath(exeDir);
+  if (detected) {
+    context.SetPath(exeDir, Path::GITS_BASE);
+    LOG_DEBUG << "Detected base path from executable location: " << exeDir;
+  } else {
+    const auto buildDir = exeDir.parent_path().parent_path().parent_path();
     auto possibleDistFoldernames = {"dist",      "install",      "dist_debug",
                                     "distDebug", "dist_release", "distRelease"};
     for (const auto& distFoldername : possibleDistFoldernames) {
@@ -679,29 +683,19 @@ bool DetectBasePaths() {
       }
     }
   }
-  if (!detected) {
+  if (!detected && !IsValidGITSBasePath(context.GetPathSafe(Path::GITS_BASE))) {
     LOG_WARNING << "Could not detect GITS base path. Please set it manually.";
     context.SetPath("", Path::GITS_BASE);
-  } else {
-    const auto playerConfigPath =
-        context.GetPathSafe(Path::GITS_BASE) / "Player" / filesystem_names::PLAYER_CONFIG_FILENAME;
-    if (!std::filesystem::exists(context.GetPathSafe(Path::CONFIG, GitsAction::PLAYBACK))) {
-      context.SetPath(playerConfigPath, Path::CONFIG, GitsAction::PLAYBACK);
-    }
-    if (!std::filesystem::exists(context.GetPathSafe(Path::CONFIG, GitsAction::SUBCAPTURE))) {
-      context.SetPath(playerConfigPath, Path::CONFIG, GitsAction::SUBCAPTURE);
-    }
+    context.SetStatusMessage("Could not detect GITS base path. Please set it manually.");
+    return false;
   }
 
-  if (!detected) {
-    context.SetStatusMessage("Could not detect GITS base path. Please set it manually.");
-  }
-  return detected;
+  SetMissingPlayerConfigPaths();
+  return true;
 }
 
 void ResetBasePaths() {
   auto& context = BaseContext::GetBaseInstance();
-  context.SetPath("", Path::GITS_BASE);
   DetectBasePaths();
   context.SendAllPathsSetEvents();
 
@@ -809,7 +803,11 @@ std::optional<PathEvent> FileDialogs() {
   auto event = PathEvent(key.Path, key.GitsAction, path);
   if (key.Path == Path::GITS_BASE) {
     context.SetPath(path, Path::GITS_BASE);
-    DetectBasePaths();
+    if (IsValidGITSBasePath(path)) {
+      SetMissingPlayerConfigPaths();
+    } else {
+      DetectBasePaths();
+    }
     context.SendAllPathsSetEvents();
   } else if (key.Path == Path::GITS_LOG) {
     if (!context.SaveLogToFile(path)) {

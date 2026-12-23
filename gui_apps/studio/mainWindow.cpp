@@ -108,7 +108,7 @@ void MainWindow::RenderMainMenu() {
       context_helper::RenderRecentMenu();
       ImGui::Separator();
       if (ImGui::MenuItem(MnuLbl::DETECT_BASE_PATHS)) {
-        context.ResetBasePaths();
+        gui_actions::ResetBasePaths();
       }
       ImGui::SetItemTooltip(MnuLbl::DETECT_BASE_PATHS_HINT);
       ImGui::Separator();
