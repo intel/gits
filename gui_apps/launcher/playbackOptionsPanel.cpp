@@ -174,10 +174,10 @@ void PlaybackOptionsPanel::ContextCallback(const Event& e) {
   const ContextEvent& contextEvent = static_cast<const ContextEvent&>(e);
 
   auto& context = LauncherContext::GetInstance();
-
   if (contextEvent.Mode == GitsAction::PLAYBACK &&
       (contextEvent.EventType == ContextEvent::Type::MetadataLoaded ||
        contextEvent.EventType == ContextEvent::Type::ConfigFileLoaded)) {
+    bool originalExecutableNameFound = true;
     try {
       const auto& recorderDiags =
           context.ConfigurationForAction(GitsAction::PLAYBACK).MetaData.RecorderDiags;
@@ -187,13 +187,17 @@ void PlaybackOptionsPanel::ContextCallback(const Event& e) {
             recorderDiags.at(originalAppNamePtr).get<std::string>();
         context.UpdateInMemoryConfig(GitsAction::PLAYBACK);
       } else {
-        LOG_ERROR
-            << "Failed to set executable name override, original application name not found in "
-               "metadata.";
+        originalExecutableNameFound = false;
       }
     } catch (...) {
-      LOG_ERROR << "Failed to set executable name override, original application name not found in "
-                   "metadata.";
+      originalExecutableNameFound = false;
+    }
+    if (!originalExecutableNameFound &&
+        contextEvent.EventType == ContextEvent::Type::MetadataLoaded) {
+      LOG_ERROR << "Failed to set executable name override, original application name not "
+                   "found in playback stream metadata.";
+      config_options::ExecutableNameOverrideCustomName(GitsAction::SUBCAPTURE) = "";
+      context.UpdateInMemoryConfig(GitsAction::SUBCAPTURE);
     }
   }
 

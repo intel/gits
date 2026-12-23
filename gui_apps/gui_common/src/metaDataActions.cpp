@@ -115,6 +115,7 @@ STREAM_META_DATA GetStreamMetaData(const stream::StreamHeader& streamHeader) {
 } // namespace
 
 STREAM_META_DATA LoadStreamMetaData(std::filesystem::path streamPath) {
+  LOG_INFO << "Loading stream metadata from: " << streamPath;
   auto normalizedPath = normalizeStreamPath(std::move(streamPath));
   if (!normalizedPath) {
     return STREAM_META_DATA();
