@@ -9,6 +9,7 @@
 #pragma once
 
 #include "basePanel.h"
+#include "imgui.h"
 #include "uiLog.h"
 
 #include <set>
@@ -23,11 +24,15 @@ public:
 private:
   bool RenderFilters();
   bool RenderSearch();
-  void RenderTable() const;
-  std::string VisibleText() const;
+  void RenderTable();
+  std::string VisibleText(bool selectedOnly = false) const;
 
   std::vector<UiLogEntry> m_Rows;
   std::vector<size_t> m_Visible;
+  ImGuiSelectionBasicStorage m_Selection;
+  std::vector<float> m_RowHeights;
+  float m_MessageWidth = 0;
+  float m_FontSize = 0;
   std::set<std::string> m_Sources;
   std::string m_Source;
   int m_Severity;

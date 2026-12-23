@@ -64,15 +64,23 @@ void LogPanel::Render() {
   if (ImGui::BeginTable("LogToolbar", 3,
                         ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoPadOuterX)) {
     const auto& style = ImGui::GetStyle();
-    const float actionsWidth = ImGui::CalcTextSize(ICON_MDI_EXPORT).x +
+    const float actionsWidth = ImGui::CalcTextSize(ICON_MDI_CONTENT_COPY).x +
+                               ImGui::CalcTextSize(ICON_MDI_EXPORT).x +
                                ImGui::CalcTextSize(ICON_MDI_EMAIL_ARROW_RIGHT).x +
-                               4 * style.FramePadding.x + style.ItemSpacing.x;
+                               6 * style.FramePadding.x + 2 * style.ItemSpacing.x;
     ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, sourceWidth);
     ImGui::TableSetupColumn("Severity", ImGuiTableColumnFlags_WidthStretch, 1.4f);
     ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, actionsWidth);
     ImGui::TableNextRow();
     filtersChanged = RenderFilters();
     ImGui::TableNextColumn();
+    ImGui::BeginDisabled(m_Selection.Size == 0);
+    if (ImGui::Button(ICON_MDI_CONTENT_COPY "##Copy")) {
+      ImGui::SetClipboardText(VisibleText(true).c_str());
+    }
+    ImGui::SetItemTooltip("Copy selected rows (Ctrl+C)");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
     exportRequested = ImGui::Button(ICON_MDI_EXPORT "##Export");
     ImGui::SetItemTooltip("Export");
     ImGui::SameLine();
@@ -86,6 +94,8 @@ void LogPanel::Render() {
   if (filtersChanged) {
     first = 0;
     m_Visible.clear();
+    m_Selection.Clear();
+    m_RowHeights.clear();
   }
   const std::string_view query(m_SearchText);
   for (size_t index = first; index < m_Rows.size(); ++index) {
@@ -179,10 +189,10 @@ bool LogPanel::RenderSearch() {
   return changed;
 }
 
-void LogPanel::RenderTable() const {
-  if (!ImGui::BeginTable("LogRows", 4,
-                         ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
-                             ImGuiTableFlags_ScrollY)) {
+void LogPanel::RenderTable() {
+  if (!ImGui::BeginTable(
+          "LogRows", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY,
+          ImGui::GetContentRegionAvail())) {
     return;
   }
   ImGui::TableSetupScrollFreeze(0, 1);
@@ -191,29 +201,62 @@ void LogPanel::RenderTable() const {
   ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 125);
   ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthStretch);
   ImGui::TableHeadersRow();
-  ImGuiListClipper clipper;
-  clipper.Begin(static_cast<int>(m_Visible.size()));
-  while (clipper.Step()) {
-    for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {
-      const auto& row = m_Rows[m_Visible[index]];
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(row.Time.c_str());
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(SeverityLabel(row.Severity));
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(row.Source.c_str());
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(row.Message.c_str());
+  const int count = static_cast<int>(m_Visible.size());
+  auto* selection = ImGui::BeginMultiSelect(ImGuiMultiSelectFlags_ClearOnEscape |
+                                                ImGuiMultiSelectFlags_BoxSelect1d,
+                                            m_Selection.Size, count);
+  m_Selection.ApplyRequests(selection);
+  for (int index = 0; index < count; ++index) {
+    const auto& row = m_Rows[m_Visible[index]];
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(3);
+    // Wrapped rows have variable heights. Cache their measurements even when off-screen.
+    if (index == 0) {
+      const float width = ImGui::GetContentRegionAvail().x;
+      if (width != m_MessageWidth || m_FontSize != ImGui::GetFontSize()) {
+        m_MessageWidth = width;
+        m_FontSize = ImGui::GetFontSize();
+        m_RowHeights.clear();
+      }
     }
+    if (index == m_RowHeights.size()) {
+      const float height =
+          ImGui::CalcTextSize(row.Message.c_str(), nullptr, false, m_MessageWidth).y;
+      m_RowHeights.push_back(std::max(height, ImGui::GetTextLineHeight()));
+    }
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    ImGui::PushID(index);
+    ImGui::SetNextItemSelectionUserData(index);
+    ImGui::Selectable("##Row", m_Selection.Contains(index), ImGuiSelectableFlags_SpanAllColumns,
+                      ImVec2(0, m_RowHeights[index]));
+    ImGui::PopID();
+    if (ImGui::IsItemVisible()) {
+      ImGui::SetCursorScreenPos(start);
+      ImGui::PushTextWrapPos(0);
+      ImGui::TextUnformatted(row.Message.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::TextUnformatted(row.Time.c_str());
+      ImGui::TableSetColumnIndex(1);
+      ImGui::TextUnformatted(SeverityLabel(row.Severity));
+      ImGui::TableSetColumnIndex(2);
+      ImGui::TextUnformatted(row.Source.c_str());
+    }
+  }
+  m_Selection.ApplyRequests(ImGui::EndMultiSelect());
+  if (m_Selection.Size > 0 && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C)) {
+    ImGui::SetClipboardText(VisibleText(true).c_str());
   }
   ImGui::EndTable();
 }
 
-std::string LogPanel::VisibleText() const {
+std::string LogPanel::VisibleText(bool selectedOnly) const {
   std::ostringstream text;
-  for (auto index : m_Visible) {
-    const auto& row = m_Rows[index];
+  for (size_t index = 0; index < m_Visible.size(); ++index) {
+    if (selectedOnly && !m_Selection.Contains(static_cast<ImGuiID>(index))) {
+      continue;
+    }
+    const auto& row = m_Rows[m_Visible[index]];
     text << row.Time << '\t' << SeverityLabel(row.Severity) << '\t' << row.Source << '\t'
          << row.Message << '\n';
   }
