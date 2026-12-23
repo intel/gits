@@ -1001,7 +1001,7 @@ void ResourceContentRestore::CopySourceBarrier(ResourceInfo& state, bool restore
         barrier->LayoutAfter =
             restoreState ? resourceStates.SubresourceStates[0].Layout : copySourceLayout;
         barrier->pResource = state.Resource;
-        barrier->Subresources.IndexOrFirstMipLevel = 0;
+        barrier->Subresources.IndexOrFirstMipLevel = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         enhancedBarriers.emplace_back(barrier);
         D3D12_BARRIER_GROUP barrierGroup{};
         barrierGroup.Type = D3D12_BARRIER_TYPE_TEXTURE;
