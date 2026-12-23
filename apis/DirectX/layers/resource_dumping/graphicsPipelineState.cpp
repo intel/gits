@@ -55,6 +55,7 @@ void GraphicsPipelineState::SetRootSignature(ObjectKey rootSignatureKey,
 void GraphicsPipelineState::IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndexBufferCommand& c) {
   m_IndexBufferKey = c.m_pView.BufferLocationKey;
   m_IndexBufferOffset = c.m_pView.BufferLocationOffset;
+  m_IndexBufferSize = c.m_pView.Value->SizeInBytes;
 }
 
 void GraphicsPipelineState::IASetVertexBuffers(
@@ -241,7 +242,8 @@ void GraphicsPipelineState::DumpState(const std::wstring& dumpDir) {
 void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
   if (m_IndexBufferKey) {
-    stream << "IndexBuffer O" << m_IndexBufferKey << " offset " << m_IndexBufferOffset << "\n";
+    stream << "IndexBuffer O" << m_IndexBufferKey << " offset " << m_IndexBufferOffset << " size "
+           << m_IndexBufferSize << "\n";
   }
   for (unsigned i = 0; i < m_VertexBuffers.size(); ++i) {
     if (m_VertexBuffers[i].Key) {

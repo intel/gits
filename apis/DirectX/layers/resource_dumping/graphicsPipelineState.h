@@ -109,6 +109,7 @@ private:
   D3D12_ROOT_SIGNATURE_DESC2* m_RootSignatureDesc{};
   ObjectKey m_IndexBufferKey{};
   unsigned m_IndexBufferOffset{};
+  unsigned m_IndexBufferSize{};
 
   struct VertexBuffer {
     ObjectKey Key{};
