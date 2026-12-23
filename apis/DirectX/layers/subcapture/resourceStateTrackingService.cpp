@@ -488,12 +488,14 @@ void ResourceStateTrackingService::RestoreResourceStates(
 
     ResourceStates& resourceStates = GetResourceStates(resourceKey);
     const D3D12_BARRIER_LAYOUT copyDestLayout = GetCopyDestLayout(resourceStates.Flags);
+    // Buffers are created in the common state and decay back to it after the content copy.
+    const D3D12_RESOURCE_STATES copyDestState =
+        resourceStates.IsBuffer ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST;
 
     if (resourceStates.AllEqual) {
       if (!resourceStates.SubresourceStates[0].Enhanced) {
-        if (resourceStates.SubresourceStates[0].State != D3D12_RESOURCE_STATE_COPY_DEST) {
-          writeResourceBarrier(D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                               D3D12_RESOURCE_STATE_COPY_DEST,
+        if (resourceStates.SubresourceStates[0].State != copyDestState) {
+          writeResourceBarrier(D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, copyDestState,
                                resourceStates.SubresourceStates[0].State);
         }
       } else {
@@ -507,9 +509,8 @@ void ResourceStateTrackingService::RestoreResourceStates(
     } else {
       for (unsigned i = 0; i < resourceStates.SubresourceStates.size(); ++i) {
         if (!resourceStates.SubresourceStates[i].Enhanced) {
-          if (resourceStates.SubresourceStates[i].State != D3D12_RESOURCE_STATE_COPY_DEST) {
-            writeResourceBarrier(i, D3D12_RESOURCE_STATE_COPY_DEST,
-                                 resourceStates.SubresourceStates[i].State);
+          if (resourceStates.SubresourceStates[i].State != copyDestState) {
+            writeResourceBarrier(i, copyDestState, resourceStates.SubresourceStates[i].State);
           }
         } else {
           if (!resourceStates.IsBuffer &&
