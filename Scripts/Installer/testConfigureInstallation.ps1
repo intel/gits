@@ -26,6 +26,14 @@ try {
     [System.IO.File]::WriteAllText($yamlPath, 'InstallationPath: ''${Gits_install_dir}\Recorder''', $utf8WithBom)
     [System.IO.File]::WriteAllText($textPath, 'path=${Gits_install_dir}\Recorder', $utf8WithoutBom)
 
+    $innoHooks = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'innoInstaller.iss') -Raw
+    foreach ($app in @('Studio', 'Launcher')) {
+        $shortcut = 'Name: "{autoprograms}\{#GitsFullFolder}\GITS ' + $app + '"; Filename: "{app}\gits' + $app + '.exe"'
+        if (-not $innoHooks.Contains($shortcut)) {
+            throw "Missing versioned Start menu shortcut for GITS $app."
+        }
+    }
+
     if ($BuildInstaller) {
         $playerDirectory = Join-Path $installDirectory 'Player'
         $null = New-Item -ItemType Directory -Path $playerDirectory
@@ -48,8 +56,8 @@ public class TestPlayer {
         [System.IO.File]::WriteAllText((Join-Path $layerDirectory 'VkLayer_vulkan_GITS_recorder.json'), '{}')
         $outputDirectory = Join-Path $testRoot 'output'
         $cases = @(
-            @{ Architecture = 'x64'; Version = '3.0.12'; Label = 'GITS_3.0.12'; FileVersion = '3.0.12.0' },
-            @{ Architecture = 'x86'; Version = '3.0.999-dev+pr-456.sha-abc1234'; Label = 'GITS_development_pr-456.sha-abc1234'; FileVersion = '3.0.999.0' }
+            @{ Architecture = 'x64'; Version = '3.0.12'; Label = ''; FileVersion = '3.0.12.0'; Name = 'GITS_3.0.12_x64' },
+            @{ Architecture = 'x86'; Version = '3.0.999-dev+pr-456.sha-abc1234'; Label = 'Nightly_456'; FileVersion = '3.0.999.0'; Name = 'Nightly_456_x86' }
         )
         foreach ($case in $cases) {
             $architecture = $case.Architecture
@@ -58,7 +66,8 @@ public class TestPlayer {
             $displayVersion = if ($case.Display) { $case.Display } else { $case.Version }
             & (Join-Path $PSScriptRoot 'makeInstaller.ps1') -Architecture $architecture `
                 -StageDirectory $installDirectory -PackageLabel $case.Label -OutputDirectory $outputDirectory
-            $installerPath = Join-Path $outputDirectory "$($case.Label)_$architecture.exe"
+            $packageName = $case.Name
+            $installerPath = Join-Path $outputDirectory "$packageName.exe"
             if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
                 throw "Installer was not created: $installerPath"
             }
@@ -69,25 +78,29 @@ public class TestPlayer {
             }
             $packageDirectory = Join-Path $outputDirectory '_CPack_Packages\INNOSETUP'
             $innoScript = Get-Content -LiteralPath (Join-Path $packageDirectory 'ISScript.iss') -Raw
-            $expectedInstallFolder = "$($case.Label)_$architecture"
-            if (-not $innoScript.Contains("DefaultDirName={autopf}\$expectedInstallFolder")) {
-                throw 'The installer default directory does not include the GITS versioned package label.'
+            $directives = $innoScript -split '\r?\n'
+            if ($directives -cnotcontains "DefaultDirName={%USERPROFILE}\GITS\$packageName" -or
+                $directives -cnotcontains "AppId=GITS-Inno-$packageName" -or
+                $directives -notcontains 'PrivilegesRequired=lowest' -or
+                ($directives -match '^PrivilegesRequiredOverridesAllowed=')) {
+                throw 'Setup must install only for the current user and default to the user profile.'
             }
-            if (-not $innoScript.Contains('AppVersion=' + $displayVersion)) {
+            if (-not $innoScript.Contains('AppVersion=' + $displayVersion) -or
+                -not $innoScript.Contains("AppVerName=GITS $displayVersion $architecture")) {
                 throw 'The installer did not retain the full GITS version.'
             }
             if (-not $innoScript.Contains('innoInstaller.iss') -or
                 -not $innoScript.Contains('Player\gitsPlayer.exe')) {
                 throw 'The installer is missing its hooks or player payload.'
             }
-            $packagePlayer = Join-Path $packageDirectory "$($case.Label)_$architecture\Player\gitsPlayer.exe"
+            $packagePlayer = Join-Path $packageDirectory "$packageName\Player\gitsPlayer.exe"
             if ((Get-FileHash -LiteralPath $packagePlayer).Hash -ne $payloadHash) {
                 throw 'CPack staging changed the player binary.'
             }
         }
-        $innoHooks = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'innoInstaller.iss') -Raw
-        if (-not $innoHooks.Contains('Subkey: ".gits"') -or
-            -not $innoHooks.Contains('Subkey: ".gits2"') -or
+        if (-not $innoHooks.Contains('Root: HKCU; Subkey: "Software\Classes\.gits"') -or
+            -not $innoHooks.Contains('Root: HKCU; Subkey: "Software\Classes\.gits2"') -or
+            -not $innoHooks.Contains('Root: HKCU; Subkey: "SOFTWARE\Khronos\Vulkan\ExplicitLayers"') -or
             -not $innoHooks.Contains('Tasks: registervulkanlayer')) {
             throw 'The installer is missing an association or Vulkan registration task.'
         }
@@ -95,20 +108,20 @@ public class TestPlayer {
         $env:GITS_TEST_ARCH = 'x64'
         & (Join-Path $PSScriptRoot 'makeInstaller.ps1') -Architecture x64 `
             -StageDirectory $installDirectory -OutputDirectory $outputDirectory
-        $inferredInstaller = Join-Path $outputDirectory 'GITS_development_local.sha-abc1234_x64.exe'
+        $inferredInstaller = Join-Path $outputDirectory 'GITS_dev_3.0.999_x64.exe'
         if (-not (Test-Path -LiteralPath $inferredInstaller -PathType Leaf) -or
             (Get-Item -LiteralPath $inferredInstaller).VersionInfo.ProductVersion.Trim() -ne '3.0.999-dev+local.sha-abc1234') {
             throw 'The installer did not use the staged player version.'
         }
-        $mismatchedLabelRejected = $false
+        $invalidLabelRejected = $false
         try {
             & (Join-Path $PSScriptRoot 'makeInstaller.ps1') -Architecture x64 `
-                -StageDirectory $installDirectory -PackageLabel 'GITS_3.0.12' -OutputDirectory $outputDirectory
+                -StageDirectory $installDirectory -PackageLabel '..\outside' -OutputDirectory $outputDirectory
         } catch {
-            $mismatchedLabelRejected = $true
+            $invalidLabelRejected = $_ -match 'Package label must be a filename stem'
         }
-        if (-not $mismatchedLabelRejected) {
-            throw 'A package label that differs from the player version was accepted.'
+        if (-not $invalidLabelRejected) {
+            throw 'A path was accepted as a package label.'
         }
         $env:GITS_TEST_VERSION = 'GITS_02.00.13.999'
         $env:GITS_TEST_ARCH = 'x64'
@@ -134,8 +147,7 @@ public class TestPlayer {
             $env:GITS_PACKAGE_DIRECTORY = $smokeStage
             $env:GITS_PACKAGE_NAME = "GITS_smoke_$([guid]::NewGuid().ToString('N'))"
             $smokeOutput = Join-Path $testRoot 'smoke-output'
-            & cpack --config (Join-Path $PSScriptRoot 'CPackConfig.cmake') `
-                -D CPACK_INNOSETUP_SETUP_PrivilegesRequired=lowest -B $smokeOutput
+            & cpack --config (Join-Path $PSScriptRoot 'CPackConfig.cmake') -B $smokeOutput
             if ($LASTEXITCODE -ne 0) {
                 throw 'Could not build the non-elevated installation test.'
             }
@@ -146,19 +158,23 @@ public class TestPlayer {
             $smokeInstall = Join-Path $testRoot "installed user's GITS"
             $smokeInstaller = Join-Path $smokeOutput "$($env:GITS_PACKAGE_NAME).exe"
             $uninstaller = Join-Path $smokeInstall 'unins000.exe'
-            foreach ($existingUninstaller in @('Uninstall.exe', 'unins000.exe')) {
-                $existingInstall = Join-Path $testRoot "existing-$existingUninstaller"
+            foreach ($existingName in @('Uninstall.exe', 'unins000.exe', 'notes.txt', 'dump')) {
+                $existingInstall = Join-Path $testRoot "existing-$existingName"
                 $null = New-Item -ItemType Directory -Path $existingInstall
-                $existingFile = Join-Path $existingInstall $existingUninstaller
+                $existingFile = Join-Path $existingInstall $existingName
                 [System.IO.File]::WriteAllText($existingFile, 'existing installation')
                 $process = Start-Process -FilePath $smokeInstaller -Wait -PassThru `
                     -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$existingInstall`""
                 if ($process.ExitCode -eq 0 -or
                     [System.IO.File]::ReadAllText($existingFile) -ne 'existing installation' -or
                     (Test-Path -LiteralPath (Join-Path $existingInstall 'Player\gitsPlayer.exe'))) {
-                    throw 'The installer did not protect an existing installation.'
+                    throw "The installer did not protect the directory containing $existingName."
                 }
             }
+            $savedDirectory = New-Item -ItemType Directory -Path (Join-Path $smokeInstall 'dump\nested')
+            $savedConfig = Join-Path $savedDirectory.FullName 'gits_config.yml'
+            Copy-Item -LiteralPath $yamlPath -Destination $savedConfig
+            $savedHash = (Get-FileHash -LiteralPath $savedConfig).Hash
             try {
                 $process = Start-Process -FilePath $smokeInstaller -Wait -PassThru `
                     -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$smokeInstall`""
@@ -182,10 +198,20 @@ public class TestPlayer {
                     }
                 }
             }
+            if ((Get-FileHash -LiteralPath $savedConfig).Hash -ne $savedHash) {
+                throw 'Installation or uninstallation changed the dump folder.'
+            }
         }
     }
 
+    $dumpDirectory = New-Item -ItemType Directory -Path (Join-Path $installDirectory 'dump\nested')
+    $dumpConfig = Join-Path $dumpDirectory.FullName 'gits_config.yml'
+    Copy-Item -LiteralPath $yamlPath -Destination $dumpConfig
+    $dumpHash = (Get-FileHash -LiteralPath $dumpConfig).Hash
     & (Join-Path $PSScriptRoot 'configureInstallation.ps1') -InstallDirectory $installDirectory
+    if ((Get-FileHash -LiteralPath $dumpConfig).Hash -ne $dumpHash) {
+        throw 'Configuration changed a file in the dump folder.'
+    }
     $expectedYaml = "InstallationPath: '$($installDirectory.Replace("'", "''"))\Recorder'"
     $expectedText = 'path=' + $installDirectory.Replace('\', '\\') + '\Recorder'
     if ([System.IO.File]::ReadAllText($yamlPath) -ne $expectedYaml -or

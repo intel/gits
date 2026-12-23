@@ -24,16 +24,37 @@ x86 build, use `-Architecture x86`. Staging skips Vulkan layer registration and 
 configs are not usable until installed. If signing is required, sign the staged
 binaries before running the packaging script.
 
-The installer is written to `Scripts/Installer/Output`. Its name and version come from
-the staged player, which must run on the packaging machine.
+The installer is written to `Scripts/Installer/Output` as
+`<label>_<architecture>.exe`. An explicit `-PackageLabel` always takes precedence.
+For example, `-PackageLabel Nightly_456 -Architecture x64` produces `Nightly_456_x64.exe`.
+Supply the label without the architecture or extension. Without a label, development
+builds use `GITS_dev_3.0.999_x64.exe` and releases use `GITS_3.0.12_x64.exe`, for example.
+The full version always comes from the staged player, which must run on the packaging
+machine. Packaging uses solid LZMA2 compression with eight block threads.
 
-Run the resulting `.exe` to install GITS; it requests administrator privileges for
-system registration.
+Run the resulting `.exe` to install GITS for the current user without administrator
+privileges. Setup displays the full version and architecture. File associations and
+Start menu shortcuts apply only to the current user.
 
-The installer registers the VulkanLegacy layer and offers to register the newer
-Vulkan layer when their manifests are present. Uninstall an existing installation
-before installing into the same directory. Uninstall older versions before registering
-new Vulkan layers to avoid duplicate registrations for the same layer.
+Setup defaults to `%USERPROFILE%\GITS\<label>_<architecture>`, for example
+`C:\Users\Alex\GITS\GITS_dev_3.0.999_x64`. You can choose another writable directory.
+
+Setup creates Start menu shortcuts for **GITS Studio** and **GITS Launcher** when
+their executables are included. The Start menu folder always uses the full version
+and architecture, for example `GITS_3.1.12_x64`, regardless of the installation path.
+
+Setup preserves the top-level `dump` folder
+and all its contents during installation, replacement and uninstallation. Do not
+include `dump` in the staging directory when building an installer.
+
+If Setup recognizes a registered GITS installation at the selected path, it offers to
+uninstall it first. Back up any changes to installed files before confirming.
+Setup stops if removal fails or anything other than the `dump` folder remains.
+Silent installs require a new directory or one empty except for `dump` up front.
+
+When the manifest is present, Setup offers to register the Vulkan GITS recorder layer
+for the current user. The Vulkan loader ignores this registration for elevated applications.
+Register the layer from only one installation to avoid duplicate registrations.
 
 
 ## Linux Installer

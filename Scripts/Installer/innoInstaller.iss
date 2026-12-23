@@ -6,35 +6,42 @@
 ;
 ; ===================== end_copyright_notice ==============================
 
+[LangOptions]
+DialogFontName=Segoe UI
+DialogFontSize=10
+
 [Files]
 Source: "{#GitsConfigScript}"; Flags: dontcopy
 
+[Icons]
+Name: "{autoprograms}\{#GitsFullFolder}\GITS Studio"; Filename: "{app}\gitsStudio.exe"; WorkingDir: "{app}"; Flags: createonlyiffileexists
+Name: "{autoprograms}\{#GitsFullFolder}\GITS Launcher"; Filename: "{app}\gitsLauncher.exe"; WorkingDir: "{app}"; Flags: createonlyiffileexists
+
 [Tasks]
 #if GitsHasNewLayer
-Name: "registervulkanlayer"; Description: "Register the Vulkan GITS recorder layer alongside the VulkanLegacy layer"
+Name: "registervulkanlayer"; Description: "Register the Vulkan GITS recorder layer for the current user"
 #endif
 
 [Registry]
-Root: HKLM; Subkey: "SOFTWARE\Khronos\Vulkan\ExplicitLayers"; ValueType: dword; ValueName: "{app}\Recorder\VulkanLayerLegacy\VkLayer_vulkan_GITS_recorder_legacy.json"; ValueData: 0; Flags: uninsdeletevalue; Check: HasLegacyLayer
 #if GitsHasNewLayer
-Root: HKLM; Subkey: "SOFTWARE\Khronos\Vulkan\ExplicitLayers"; ValueType: dword; ValueName: "{app}\Recorder\VulkanLayer\VkLayer_vulkan_GITS_recorder.json"; ValueData: 0; Flags: uninsdeletevalue; Tasks: registervulkanlayer; Check: HasNewLayer
+Root: HKCU; Subkey: "SOFTWARE\Khronos\Vulkan\ExplicitLayers"; ValueType: dword; ValueName: "{app}\Recorder\VulkanLayer\VkLayer_vulkan_GITS_recorder.json"; ValueData: 0; Flags: uninsdeletevalue; Tasks: registervulkanlayer; Check: HasNewLayer
 #endif
-Root: HKCR; Subkey: ".gits"; ValueType: string; ValueName: ""; ValueData: "GITSLauncher.gits"; Check: HasLauncher
-Root: HKCR; Subkey: "GITSLauncher.gits"; ValueType: string; ValueName: ""; ValueData: "GITS Stream"; Check: HasLauncher
-Root: HKCR; Subkey: "GITSLauncher.gits\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gitsLauncher.exe,1"; Check: HasLauncher
-Root: HKCR; Subkey: "GITSLauncher.gits\Shell\Open\Command"; ValueType: string; ValueName: ""; ValueData: """{app}\gitsLauncher.exe"" ""%1"""; Check: HasLauncher
-Root: HKCR; Subkey: ".gits2"; ValueType: string; ValueName: ""; ValueData: "GITSLauncher.gits2"; Check: HasLauncher
-Root: HKCR; Subkey: "GITSLauncher.gits2"; ValueType: string; ValueName: ""; ValueData: "GITS Stream"; Check: HasLauncher
-Root: HKCR; Subkey: "GITSLauncher.gits2\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gitsLauncher.exe,1"; Check: HasLauncher
-Root: HKCR; Subkey: "GITSLauncher.gits2\Shell\Open\Command"; ValueType: string; ValueName: ""; ValueData: """{app}\gitsLauncher.exe"" ""%1"""; Check: HasLauncher
-Root: HKCR; Subkey: "Applications\gitsLauncher.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "GITS Launcher"; Check: HasLauncher
-Root: HKCR; Subkey: "Applications\gitsLauncher.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gitsLauncher.exe"" ""%1"""; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\.gits"; ValueType: string; ValueName: ""; ValueData: "GITSLauncher.gits"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\GITSLauncher.gits"; ValueType: string; ValueName: ""; ValueData: "GITS Stream"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\GITSLauncher.gits\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gitsLauncher.exe,1"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\GITSLauncher.gits\Shell\Open\Command"; ValueType: string; ValueName: ""; ValueData: """{app}\gitsLauncher.exe"" ""%1"""; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\.gits2"; ValueType: string; ValueName: ""; ValueData: "GITSLauncher.gits2"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\GITSLauncher.gits2"; ValueType: string; ValueName: ""; ValueData: "GITS Stream"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\GITSLauncher.gits2\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\gitsLauncher.exe,1"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\GITSLauncher.gits2\Shell\Open\Command"; ValueType: string; ValueName: ""; ValueData: """{app}\gitsLauncher.exe"" ""%1"""; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\Applications\gitsLauncher.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "GITS Launcher"; Check: HasLauncher
+Root: HKCU; Subkey: "Software\Classes\Applications\gitsLauncher.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\gitsLauncher.exe"" ""%1"""; Check: HasLauncher
 
 [Code]
-function HasLegacyLayer: Boolean;
-begin
-  Result := FileExists(ExpandConstant('{app}\Recorder\VulkanLayerLegacy\VkLayer_vulkan_GITS_recorder_legacy.json'));
-end;
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall';
+
+  ClassesKey = 'Software\Classes\';
 
 function HasNewLayer: Boolean;
 begin
@@ -46,16 +53,77 @@ begin
   Result := FileExists(ExpandConstant('{app}\gitsLauncher.exe'));
 end;
 
+function RegisteredGitsUninstaller(const Directory: String): String;
+var
+  Names: TArrayOfString;
+  Index: Integer;
+  Key, Location, Publisher, Command, Expected: String;
+begin
+  Result := '';
+  Expected := AddBackslash(Directory) + 'unins000.exe';
+  if not FileExists(Expected) or not RegGetSubkeyNames(HKA, UninstallKey, Names) then
+    Exit;
+  for Index := 0 to GetArrayLength(Names) - 1 do begin
+    if Pos('GITS-Inno-', Names[Index]) <> 1 then
+      Continue;
+    Key := UninstallKey + '\' + Names[Index];
+    if RegQueryStringValue(HKA, Key, 'Publisher', Publisher) and (Publisher = 'Intel') and
+       RegQueryStringValue(HKA, Key, 'InstallLocation', Location) and
+       (CompareText(AddBackslash(Location), AddBackslash(Directory)) = 0) and
+       RegQueryStringValue(HKA, Key, 'UninstallString', Command) and
+       (CompareText(RemoveQuotes(Command), Expected) = 0) then begin
+      Result := Expected;
+      Exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   FindRec: TFindRec;
+  Uninstaller: String;
+  ExitCode, Attempt: Integer;
 begin
   Result := '';
-  if FileExists(ExpandConstant('{app}\Uninstall.exe')) then
-    Result := 'An installation already exists in this directory. Uninstall it first or choose another directory.'
-  else if FindFirst(ExpandConstant('{app}\unins*.exe'), FindRec) then begin
+  if not WizardSilent then
+    Uninstaller := RegisteredGitsUninstaller(WizardDirValue);
+  if Uninstaller <> '' then begin
+    if SuppressibleMsgBox('Uninstall the existing GITS installation in ' + WizardDirValue +
+      ' before installing this build? Changes to installed files will be lost.',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then begin
+      Result := 'Choose a different directory or uninstall the existing GITS installation first.';
+      Exit;
+    end;
+    if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE,
+      ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then begin
+      Result := 'GITS could not be uninstalled. Close all GITS applications and try again.';
+      Exit;
+    end;
+    for Attempt := 1 to 50 do begin
+      if not FileExists(Uninstaller) then
+        Break;
+      Sleep(100);
+    end;
+  end;
+  if not DirExists(WizardDirValue) then
+    Exit;
+  if not FindFirst(AddBackslash(WizardDirValue) + '*', FindRec) then begin
+    Result := 'Setup could not inspect the destination. Choose another directory.';
+    Exit;
+  end;
+  try
+    repeat
+      if (FindRec.Name = '.') or (FindRec.Name = '..') then
+        Continue;
+      if (CompareText(FindRec.Name, 'dump') = 0) and
+         DirExists(AddBackslash(WizardDirValue) + FindRec.Name) then
+        Continue;
+      Result := 'Setup requires an empty directory except for the dump folder. ' +
+        'Move any other files or choose another directory.';
+      Exit;
+    until not FindNext(FindRec);
+  finally
     FindClose(FindRec);
-    Result := 'An installation already exists in this directory. Uninstall it first or choose another directory.';
   end;
 end;
 
@@ -80,11 +148,11 @@ var
   Command, CurrentValue: String;
 begin
   Command := '"' + ExpandConstant('{app}\gitsLauncher.exe') + '" "%1"';
-  if RegQueryStringValue(HKCR, ProgId + '\Shell\Open\Command', '', CurrentValue) and
+  if RegQueryStringValue(HKCU, ClassesKey + ProgId + '\Shell\Open\Command', '', CurrentValue) and
     (CurrentValue = Command) then begin
-    if RegQueryStringValue(HKCR, Extension, '', CurrentValue) and (CurrentValue = ProgId) then
-      RegDeleteValue(HKCR, Extension, '');
-    RegDeleteKeyIncludingSubkeys(HKCR, ProgId);
+    if RegQueryStringValue(HKCU, ClassesKey + Extension, '', CurrentValue) and (CurrentValue = ProgId) then
+      RegDeleteValue(HKCU, ClassesKey + Extension, '');
+    RegDeleteKeyIncludingSubkeys(HKCU, ClassesKey + ProgId);
   end;
 end;
 
@@ -96,8 +164,8 @@ begin
     RemoveAssociation('.gits', 'GITSLauncher.gits');
     RemoveAssociation('.gits2', 'GITSLauncher.gits2');
     Command := '"' + ExpandConstant('{app}\gitsLauncher.exe') + '" "%1"';
-    if RegQueryStringValue(HKCR, 'Applications\gitsLauncher.exe\shell\open\command', '', CurrentValue) and
+    if RegQueryStringValue(HKCU, ClassesKey + 'Applications\gitsLauncher.exe\shell\open\command', '', CurrentValue) and
       (CurrentValue = Command) then
-      RegDeleteKeyIncludingSubkeys(HKCR, 'Applications\gitsLauncher.exe');
+      RegDeleteKeyIncludingSubkeys(HKCU, ClassesKey + 'Applications\gitsLauncher.exe');
   end;
 end;

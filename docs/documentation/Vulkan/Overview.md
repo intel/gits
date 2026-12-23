@@ -22,7 +22,8 @@ GITS registers as a Khronos **explicit layer** named
 `VK_LAYER_INTEL_vulkan_GITS_recorder` (installed under `Recorder/VulkanLayer`).
 Because it is explicit, it records nothing until you enable it:
 
-- **Windows:** the installer registers the layer, so enabling it in **Vulkan
+- **Windows:** the installer registers the layer for the current user by default.
+  Elevated applications ignore per-user registration. For non-elevated apps, enabling it in **Vulkan
   Configurator** (set this layer's control to *Enable*) or setting
   `VK_INSTANCE_LAYERS=VK_LAYER_INTEL_vulkan_GITS_recorder` is enough. If you use a
   portable build that was not installed (so the layer isn't registered), also set

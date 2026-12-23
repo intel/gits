@@ -39,10 +39,9 @@ if ("$playerVersion" -match 'gitsPlayer version (\d+)\.(\d+)\.(\d+)(-dev(?:\+([0
     $versionNumbers = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], 0)
     $displayVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3])$($Matches[4])"
     $playerArchitecture = $Matches[6]
-    if ($Matches[4]) {
-        $detectedLabel = if ($Matches[5]) { "GITS_development_$($Matches[5])" } else { 'GITS_development' }
-    } else {
-        $detectedLabel = "GITS_$displayVersion"
+    if (-not $PackageLabel) {
+        $prefix = if ($Matches[4]) { 'GITS_dev' } else { 'GITS' }
+        $PackageLabel = "${prefix}_$($versionNumbers[0..2] -join '.')"
     }
 } else {
     throw "Could not determine the version and architecture from the staged GITS player: $playerVersion"
@@ -53,8 +52,8 @@ if ($playerArchitecture -ne $Architecture) {
 if ($versionNumbers | Where-Object { $_ -lt 0 -or $_ -gt 65535 }) {
     throw 'Each version component must be between 0 and 65535.'
 }
-if ($PackageLabel -and $PackageLabel -cne $detectedLabel) {
-    throw "Package label '$PackageLabel' does not match the staged player label '$detectedLabel'."
+if ($PackageLabel -notmatch '\A[A-Za-z0-9_][A-Za-z0-9_.+-]*\z') {
+    throw 'Package label must be a filename stem containing only letters, digits, _, ., + or -.'
 }
 
 $compilerPaths = @()
@@ -79,7 +78,7 @@ if (-not $innoCompiler) {
 
 $env:GITS_PACKAGE_VERSION = $versionNumbers -join '.'
 $env:GITS_PACKAGE_DISPLAY_VERSION = $displayVersion
-$env:GITS_PACKAGE_NAME = "${detectedLabel}_$Architecture"
+$env:GITS_PACKAGE_NAME = "${PackageLabel}_$Architecture"
 $env:GITS_PACKAGE_ARCH = $Architecture
 $env:GITS_PACKAGE_DIRECTORY = $stage
 $env:GITS_INNO_COMPILER = $innoCompiler

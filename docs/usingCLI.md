@@ -38,7 +38,7 @@ For information on how to adjust parameters please see the [configuration sectio
 
 ## Per-OS notes
 
-- **Windows**: the Vulkan layer is registered automatically at install time (see the `REGISTER_VULKAN_LAYER` [CMake option](building.md#optional-cmake-options)).
+- **Windows**: the Vulkan layer is registered by default at install time (see the `REGISTER_VULKAN_LAYER` [CMake option](building.md#optional-cmake-options)).
 - **Linux**: point the loader at the layer:
 
   ``` bash

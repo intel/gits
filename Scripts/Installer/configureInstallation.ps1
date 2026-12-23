@@ -13,8 +13,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $placeholder = '${Gits_install_dir}'
-$configFiles = Get-ChildItem -LiteralPath $InstallDirectory -Recurse -File |
-    Where-Object { $_.Name -in @('gits_config.yml', 'gits_config.txt') }
+$configFiles = Get-ChildItem -LiteralPath $InstallDirectory | ForEach-Object {
+    if (-not $_.PSIsContainer) {
+        $_
+    } elseif ($_.Name -ne 'dump') {
+        Get-ChildItem -LiteralPath $_.FullName -Recurse -File
+    }
+} | Where-Object { $_.Name -in @('gits_config.yml', 'gits_config.txt') }
 
 if (-not $configFiles) {
     throw 'No GITS configuration files were found.'

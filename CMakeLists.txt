@@ -50,7 +50,7 @@ option(REGISTER_VULKAN_LAYER "Register the Vulkan GITS recorder layer at install
 set(GITS_SKIP_INSTALL_PATH_DEFAULT OFF)
 option(SKIP_INSTALL_PATH "Leave installation path placeholders in staged configs" ${GITS_SKIP_INSTALL_PATH_DEFAULT})
 
-# Experimental, work-in-progress new OpenGL backend (see OpenGL/). Built by
+# Experimental, work-in-progress new OpenGL backend (see apis/OpenGL/). Built by
 # default on Windows x64 and x86-64 Linux, the platforms it can be tested on.
 # ARCH, not CMAKE_SIZEOF_VOID_P, tells a 32-bit Linux build on a 64-bit host.
 if(WIN64 OR (UNIX AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
