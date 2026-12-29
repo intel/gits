@@ -80,6 +80,7 @@ nav:
     - Common: 'configuration/CommonAuto.md'
     - DirectX: 'configuration/DirectXAuto.md'
     - OpenCL: 'configuration/OpenCLAuto.md'
+    - Level Zero: 'configuration/LevelZeroAuto.md'
     - OpenGL: 'configuration/OpenGLAuto.md'
     - Vulkan: 'configuration/VulkanAuto.md'
     - Enums: 'configuration/EnumsAuto.md'
@@ -114,6 +115,9 @@ nav:
         - 'documentation/OpenCL/Overview.md'
         - 'documentation/OpenCL/Plugins.md'
         - 'documentation/OpenCL/Subcapture.md'
+      - Level Zero:
+        - 'documentation/LevelZero/Overview.md'
+        - 'documentation/LevelZero/Plugins.md'
   - Development:
     - 'development/project.md'
     - Codebase:

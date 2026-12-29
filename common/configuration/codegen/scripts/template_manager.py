@@ -76,6 +76,8 @@ class TemplateManager:
             ('documentationConfigAuto.md.mako',
              os.path.join('Auto.md'), ('OpenCL', 'octicons/cpu-24')),
             ('documentationConfigAuto.md.mako',
+             os.path.join('Auto.md'), ('LevelZero', 'octicons/cpu-24')),
+            ('documentationConfigAuto.md.mako',
              os.path.join('Auto.md'), ('Vulkan', 'simple/vulkan')),
         ]
 

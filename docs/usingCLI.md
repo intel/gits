@@ -27,10 +27,13 @@ The **Recorder** is split into multiple folders one per supported API:
 | :simple-vulkan: Vulkan Layer       | `VulkanLayer`             | `VulkanLayer`       |
 | :octicons-cpu-24: OpenCL           | `FilesToCopyOCL`          | ---                 |
 | :octicons-cpu-24: OpenCL Layer     | `OpenCLLayer`             | ---                 |
+| :octicons-cpu-24: Level Zero       | `FilesToCopyL0`           | ---                 |
 
-The **OpenGL** backend is new and experimental. Streams recorded with the removed OpenGLLegacy, VulkanLegacy, OpenCLLegacy and Level Zero backends can only be replayed with an older GITS release. OpenGL ES applications were recorded with OpenGLLegacy and can no longer be recorded.
+The **OpenGL** backend is new and experimental. Streams recorded with the removed OpenGLLegacy, VulkanLegacy and OpenCLLegacy backends can only be replayed with an older GITS release. OpenGL ES applications were recorded with OpenGLLegacy and can no longer be recorded.
 
 The new **OpenCL** backend is work in progress: it records the calls of an application into a stream, which `gitsPlayer` can replay and trace. See the [OpenCL overview](documentation/OpenCL/Overview.md).
+
+The new **Level Zero** backend is work in progress: it records the calls of an application into a stream, which `gitsPlayer` can replay and trace. See the [Level Zero overview](documentation/LevelZero/Overview.md).
 
 --8<-- "recorder_steps.md"
 
