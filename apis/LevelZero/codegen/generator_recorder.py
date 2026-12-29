@@ -53,9 +53,9 @@ WAITING_COMMANDS: frozenset[str] = frozenset({
 @dataclass(frozen=True, kw_only=True)
 class MemoryUse:
     """What an append to a command list does with the host and shared memory the recorder
-    follows (see recorder/include/usmMemoryCapture.h): the parameters with addresses it reads
-    and writes, the kernels it launches, which may read and write all they reach, and whether
-    it may use any memory."""
+    follows (see recorder/include/usmMemoryCapture.h): the memory it reads and writes, as C
+    expressions of UsmRange, the kernels it launches, which may read and write all they reach,
+    and whether it may use any memory."""
 
     reads: tuple[str, ...] = ()
     writes: tuple[str, ...] = ()
@@ -65,37 +65,59 @@ class MemoryUse:
     command_list: str = 'hCommandList'
 
 
+def usm_range(pointer: str, size: str = '0') -> str:
+    """The C expression of the UsmRange of the `size` bytes at `pointer`; a size of 0 is that
+    of memory that may only be allocated through Level Zero."""
+    return f'UsmRange{{{pointer}, {size}}}'
+
+
+def _region(pointer: str, prefix: str) -> str:
+    return (f'UsmRegionRange({pointer}, {prefix}Region, {prefix}Pitch, '
+            f'{prefix}SlicePitch)')
+
+
+def _image_memory(pointer: str) -> str:
+    # The bytes an image copy uses depend on the format of the image, which the recorder does
+    # not follow.
+    return usm_range(pointer, 'USM_UNKNOWN_SIZE')
+
+
 _ONE_KERNEL = ('&hKernel', '1')
+_COPY = {'reads': (usm_range('srcptr', 'size'),), 'writes': (usm_range('dstptr', 'size'),)}
 
 # The appends through which a device may read or write memory the host writes without a
 # command. Before each one, what the host wrote to the memory goes into the stream; on an
 # immediate command list at once, on another one when it is executed.
 MEMORY_USES: dict[str, MemoryUse] = {
-    'zeCommandListAppendMemoryCopy': MemoryUse(reads=('srcptr',), writes=('dstptr',)),
-    'zeCommandListAppendMemoryCopyWithParameters': MemoryUse(reads=('srcptr',),
-                                                            writes=('dstptr',)),
-    'zeCommandListAppendMemoryCopyRegion': MemoryUse(reads=('srcptr',), writes=('dstptr',)),
-    'zeCommandListAppendMemoryCopyFromContext': MemoryUse(reads=('srcptr',), writes=('dstptr',)),
-    'zeCommandListAppendMemoryFill': MemoryUse(writes=('ptr',)),
-    'zeCommandListAppendMemoryFillWithParameters': MemoryUse(writes=('ptr',)),
-    'zeCommandListAppendImageCopyToMemory': MemoryUse(writes=('dstptr',)),
-    'zeCommandListAppendImageCopyToMemoryExt': MemoryUse(writes=('dstptr',)),
-    'zeCommandListAppendImageCopyFromMemory': MemoryUse(reads=('srcptr',)),
-    'zeCommandListAppendImageCopyFromMemoryExt': MemoryUse(reads=('srcptr',)),
-    'zeCommandListAppendWriteGlobalTimestamp': MemoryUse(writes=('dstptr',)),
-    'zeCommandListAppendQueryKernelTimestamps': MemoryUse(writes=('dstptr',)),
-    'zeRTASBuilderCommandListAppendCopyExt': MemoryUse(reads=('srcptr',), writes=('dstptr',)),
+    'zeCommandListAppendMemoryCopy': MemoryUse(**_COPY),
+    'zeCommandListAppendMemoryCopyWithParameters': MemoryUse(**_COPY),
+    'zeCommandListAppendMemoryCopyRegion': MemoryUse(reads=(_region('srcptr', 'src'),),
+                                                     writes=(_region('dstptr', 'dst'),)),
+    'zeCommandListAppendMemoryCopyFromContext': MemoryUse(**_COPY),
+    'zeCommandListAppendMemoryFill': MemoryUse(writes=(usm_range('ptr', 'size'),)),
+    'zeCommandListAppendMemoryFillWithParameters': MemoryUse(writes=(usm_range('ptr', 'size'),)),
+    'zeCommandListAppendImageCopyToMemory': MemoryUse(writes=(_image_memory('dstptr'),)),
+    'zeCommandListAppendImageCopyToMemoryExt': MemoryUse(writes=(_image_memory('dstptr'),)),
+    'zeCommandListAppendImageCopyFromMemory': MemoryUse(reads=(_image_memory('srcptr'),)),
+    'zeCommandListAppendImageCopyFromMemoryExt': MemoryUse(reads=(_image_memory('srcptr'),)),
+    'zeCommandListAppendWriteGlobalTimestamp': MemoryUse(
+        writes=(usm_range('dstptr', 'sizeof(uint64_t)'),)),
+    # The memory of both must be accessible by the device.
+    'zeCommandListAppendQueryKernelTimestamps': MemoryUse(reads=(usm_range('pOffsets'),),
+                                                          writes=(usm_range('dstptr'),)),
+    'zeRTASBuilderCommandListAppendCopyExt': MemoryUse(**_COPY),
     # A shared allocation the driver moves to a device is hashed again when it comes back,
     # which would take what the host wrote before for what the device wrote.
-    'zeCommandListAppendMemoryPrefetch': MemoryUse(reads=('ptr',)),
-    'zeCommandListAppendMemAdvise': MemoryUse(reads=('ptr',)),
+    'zeCommandListAppendMemoryPrefetch': MemoryUse(reads=(usm_range('ptr'),)),
+    'zeCommandListAppendMemAdvise': MemoryUse(reads=(usm_range('ptr'),)),
     'zeCommandListAppendLaunchKernel': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchKernelWithParameters': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchCooperativeKernel': MemoryUse(kernels=_ONE_KERNEL),
-    'zeCommandListAppendLaunchKernelIndirect': MemoryUse(reads=('pLaunchArgumentsBuffer',),
-                                                         kernels=_ONE_KERNEL),
+    'zeCommandListAppendLaunchKernelIndirect': MemoryUse(
+        reads=(usm_range('pLaunchArgumentsBuffer'),), kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchMultipleKernelsIndirect': MemoryUse(
-        reads=('pCountBuffer', 'pLaunchArgumentsBuffer'), kernels=('phKernels', 'numKernels')),
+        reads=(usm_range('pCountBuffer'), usm_range('pLaunchArgumentsBuffer')),
+        kernels=('phKernels', 'numKernels')),
     # GITS does not follow the commands of a graph.
     'zeCommandListAppendGraphExt': MemoryUse(everything=True),
 }
@@ -123,9 +145,9 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
     'zeKernelSetIndirectAccess': ((), ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',)),
     'zeKernelDestroy': ((), ('UsmKernelDestroyed(command.m_hKernel.Key);',)),
-    'zeCommandListCreate': ((), (
+    'zeCommandListCreate': (('CheckUsmDevice(hDevice);',), (
         'UsmCommandListCreated(*phCommandList, hContext);',)),
-    'zeCommandListCreateImmediate': ((), (
+    'zeCommandListCreateImmediate': (('CheckUsmDevice(hDevice);',), (
         'UsmCommandListCreated(*phCommandList, hContext, altdesc->mode);',)),
     'zeCommandListCreateCloneExp': ((), ('UsmCommandListCloned(hCommandList, '
                                          '*phClonedCommandList);',)),
@@ -140,7 +162,7 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeCommandListBeginGraphCaptureExt': ((), ('UsmGraphCapture(hCommandList, true);',)),
     'zeCommandListBeginCaptureIntoGraphExt': ((), ('UsmGraphCapture(hCommandList, true);',)),
     'zeCommandListEndGraphCaptureExt': ((), ('UsmGraphCapture(hCommandList, false);',)),
-    'zeCommandQueueCreate': ((), (
+    'zeCommandQueueCreate': (('CheckUsmDevice(hDevice);',), (
         'UsmQueueCreated(*phCommandQueue, hContext, hDevice, desc->ordinal, desc->mode);',)),
     'zeCommandQueueDestroy': (
         ('const uint64_t usmQueueId = UsmBeforeQueueDestroy(hCommandQueue);',),

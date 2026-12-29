@@ -36,6 +36,9 @@ uint64_t ZeroHash(size_t size) {
   return HashPage(zeros, size);
 }
 
+// The hash of a page whose bytes are not known, which no page is taken to have.
+constexpr uint64_t UNKNOWN_HASH = 0;
+
 size_t PageCount(size_t size) {
   return (size + UsmMemoryService::PAGE_SIZE - 1) / UsmMemoryService::PAGE_SIZE;
 }
@@ -288,6 +291,41 @@ void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared) {
   m_Count.store(m_Allocations.size(), std::memory_order_relaxed);
 }
 
+void UsmMemoryService::PlainUsed(uint64_t address, size_t size) {
+  const Lock lock(*this);
+  const uint64_t end = address + size;
+  auto it = m_Allocations.upper_bound(address);
+  if (it != m_Allocations.begin() && address - std::prev(it)->first < std::prev(it)->second.Size) {
+    --it;
+  }
+  std::vector<std::pair<uint64_t, size_t>> gaps;
+  uint64_t covered = address;
+  while (it != m_Allocations.end() && it->first < end) {
+    if (it->second.Plain && !ReadableLocked(it->first, it->second)) {
+      it = EraseLocked(it);
+      continue;
+    }
+    if (it->first > covered) {
+      gaps.emplace_back(covered, it->first - covered);
+    }
+    covered = std::max<uint64_t>(covered, it->first + it->second.Size);
+    ++it;
+  }
+  if (covered < end) {
+    gaps.emplace_back(covered, end - covered);
+  }
+  for (const auto& [start, bytes] : gaps) {
+    Allocation fragment;
+    fragment.Size = bytes;
+    fragment.Plain = true;
+    fragment.Id = ++m_LastId;
+    fragment.Reused = m_ReusedBase + m_Reused.size();
+    fragment.Hashes.assign(PageCount(bytes), UNKNOWN_HASH);
+    m_Allocations[start] = std::move(fragment);
+  }
+  m_Count.store(m_Allocations.size(), std::memory_order_relaxed);
+}
+
 void UsmMemoryService::Placed(uint64_t address, size_t size) {
   const Lock lock(*this);
   PlacedLocked(address, size);
@@ -376,7 +414,8 @@ Reach UsmMemoryService::KernelReach(uint64_t kernel) {
     return reach;
   }
   for (const auto& [index, value] : it->second.Values) {
-    if (FindLocked(value) != m_Allocations.end()) {
+    const auto allocation = FindLocked(value);
+    if (allocation != m_Allocations.end() && !allocation->second.Plain) {
       reach.Addresses.push_back(value);
     }
   }
@@ -499,7 +538,7 @@ bool UsmMemoryService::Faulted(uint64_t address) {
     return missed(nullptr, 0);
   }
   auto it = FindLocked(address);
-  if (it == m_Allocations.end() || !ReadableLocked(it->first, it->second)) {
+  if (it == m_Allocations.end() || !it->second.Shared || !ReadableLocked(it->first, it->second)) {
     return false;
   }
   const uint64_t start = it->first;
@@ -561,9 +600,18 @@ UsmMemoryService::Reached UsmMemoryService::ReachLocked(const Reach& reach) {
   for (const uint64_t address : reach.Addresses) {
     add(FindLocked(address));
   }
+  for (const auto& [begin, end] : reach.Ranges) {
+    auto it = m_Allocations.upper_bound(begin);
+    if (it != m_Allocations.begin() && begin - std::prev(it)->first < std::prev(it)->second.Size) {
+      --it;
+    }
+    for (; it != m_Allocations.end() && it->first < end; ++it) {
+      add(it);
+    }
+  }
   if (reach.IndirectHost || reach.IndirectShared) {
     for (auto it = m_Allocations.begin(); it != m_Allocations.end(); ++it) {
-      if (it->second.Shared ? reach.IndirectShared : reach.IndirectHost) {
+      if (!it->second.Plain && (it->second.Shared ? reach.IndirectShared : reach.IndirectHost)) {
         add(it);
       }
     }
@@ -585,7 +633,15 @@ void UsmMemoryService::Read(
       // Commands that ended without the application having waited for them: it cannot know
       // they ended, so it wrote nothing since.
       const bool hadPending = !allocation.Pending.empty();
-      if ((hadPending && PollLocked(allocation)) || !ReadableLocked(address, allocation)) {
+      if (hadPending && PollLocked(allocation)) {
+        return;
+      }
+      if (!ReadableLocked(address, allocation)) {
+        if (allocation.Plain && !m_Failure) {
+          m_Failure = "A command uses host memory the application did not allocate through Level "
+                      "Zero that the host cannot read, so the Level Zero recorder cannot record "
+                      "what the host wrote to it.";
+        }
         return;
       }
       if (hadPending) {

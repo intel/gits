@@ -51,20 +51,23 @@ struct UsmDriver {
 };
 
 // What a command may read or write of the memory the service keeps: the allocations the bytes at
-// Addresses are in, and all host or all shared allocations if a kernel accesses them indirectly
+// Addresses are in, those that share bytes with Ranges, from the first address to the end, and
+// all host or all shared allocations if a kernel accesses them indirectly
 // (zeKernelSetIndirectAccess).
 struct Reach {
   std::vector<uint64_t> Addresses;
+  std::vector<std::pair<uint64_t, uint64_t>> Ranges;
   bool IndirectHost{};
   bool IndirectShared{};
 
   void Add(const Reach& other) {
     Addresses.insert(Addresses.end(), other.Addresses.begin(), other.Addresses.end());
+    Ranges.insert(Ranges.end(), other.Ranges.begin(), other.Ranges.end());
     IndirectHost = IndirectHost || other.IndirectHost;
     IndirectShared = IndirectShared || other.IndirectShared;
   }
   bool Empty() const {
-    return Addresses.empty() && !IndirectHost && !IndirectShared;
+    return Addresses.empty() && Ranges.empty() && !IndirectHost && !IndirectShared;
   }
 };
 
@@ -121,6 +124,15 @@ struct Reach {
 // A kernel reaches the allocations its arguments of the size of an address point into, and all
 // host or all shared allocations if it accesses them indirectly. Kernels are known by their
 // handles, which the recorder forgets when the application destroys them.
+//
+// Host memory the application did not allocate through Level Zero, such as that of malloc,
+// which a copy may read or write (PlainUsed): the service keeps the bytes commands use as
+// allocations of their own ("fragments"), apart from each other, which it never forgets, as it
+// does not see the memory freed. Neither does it know what the memory held, so the first capture
+// point records the pages of a fragment whole, also those that are zero. A fragment a later
+// command uses that the host can no longer read wholly was freed and is replaced by those of
+// the bytes the command uses; the host cannot have written the bytes that are gone. Kernels
+// reach no fragment: the recorder refuses devices whose kernels may access such memory.
 class UsmMemoryService {
 public:
   // Constructed by the first call that asks for it and never destroyed: other threads may
@@ -153,6 +165,10 @@ public:
   // Memory of the stream of another kind, such as device memory, was allocated at the `size`
   // bytes at `address` (see above). Allocated calls it too.
   void Placed(uint64_t address, size_t size);
+
+  // A command uses the `size` bytes at `address` of host memory the application did not
+  // allocate through Level Zero (see above). The bytes no fragment holds become fragments.
+  void PlainUsed(uint64_t address, size_t size);
 
   // The identity of the allocation that starts at `address`, or 0 if none does. A later
   // allocation at the same address has another identity.
@@ -203,8 +219,8 @@ public:
   void Waited();
 
   // An access of the host to the memory at `address` faulted, and the handler of the driver made
-  // the memory readable (see above). Returns whether the address is in an allocation that was
-  // hashed again. Does nothing on a thread that is in the service, whose own access faulted.
+  // the memory readable (see above). Returns whether the address is in a shared allocation that
+  // was hashed again. Does nothing on a thread that is in the service, whose own access faulted.
   // Hashes without the lock, and keeps the hashes only if the allocation was neither replaced
   // nor hashed again meanwhile. An access it could not take the lock for is a failure once a
   // later call finds it in a shared allocation.
@@ -222,6 +238,8 @@ private:
   struct Allocation {
     size_t Size{};
     bool Shared{};
+    // Whether it is a fragment (see PlainUsed).
+    bool Plain{};
     // See AllocationAt.
     uint64_t Id{};
     std::vector<uint64_t> Hashes;

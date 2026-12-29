@@ -44,8 +44,30 @@
 // Commands appended while a command list captures them into a graph do not run; appending a
 // graph may use any memory. An update of the commands of a mutable command list may change
 // the arguments of its kernels, so the list may use any memory from then on.
+//
+// A copy may also read or write host memory the application did not allocate through Level
+// Zero, such as that of malloc, which the recorder follows by the bytes the copy uses (see
+// UsmMemoryService::PlainUsed), with the same capture and sync points.
 
 namespace gits::levelzero {
+
+// The bytes a command uses at an address. The Size of an address that may only be in memory
+// allocated through Level Zero, which is followed as a whole, is 0.
+struct UsmRange {
+  const void* Address{};
+  size_t Size{};
+};
+
+// The Size of bytes of host memory the application did not allocate through Level Zero that the
+// recorder cannot tell, which it refuses.
+constexpr size_t USM_UNKNOWN_SIZE = SIZE_MAX;
+
+// The bytes of `region` of the memory at `address`, with `pitch` bytes in a row and
+// `slicePitch` in a slice.
+UsmRange UsmRegionRange(const void* address,
+                        const ze_copy_region_t* region,
+                        uint32_t pitch,
+                        uint32_t slicePitch);
 
 // What an append reads and writes: Writes holds what its kernels reach.
 struct UsmUse {
@@ -53,10 +75,10 @@ struct UsmUse {
   Reach Writes;
 };
 
-// The use of the memory at the addresses `reads` and `writes` and of the memory `kernels`
-// reach now, or of any memory if `everything`.
-UsmUse UsmUseOf(std::initializer_list<const void*> reads,
-                std::initializer_list<const void*> writes,
+// The use of the memory of `reads` and `writes` and of the memory `kernels` reach now, or of any
+// memory if `everything`.
+UsmUse UsmUseOf(std::initializer_list<UsmRange> reads,
+                std::initializer_list<UsmRange> writes,
                 std::span<const ze_kernel_handle_t> kernels,
                 bool everything);
 
@@ -124,6 +146,11 @@ void UsmFreed(const void* address, uint64_t id);
 void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value);
 void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t flags);
 void UsmKernelDestroyed(GITSKey kernel);
+
+// Before a command list or queue for `device` is created: refuses a device whose kernels may
+// access host memory the application did not allocate through Level Zero, which the recorder
+// cannot follow.
+void CheckUsmDevice(ze_device_handle_t device);
 
 // Only immediate command lists have a queue mode.
 void UsmCommandListCreated(ze_command_list_handle_t commandList,

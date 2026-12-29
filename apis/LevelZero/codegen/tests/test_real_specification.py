@@ -144,22 +144,22 @@ class RealSpecificationTest(unittest.TestCase):
                                waits, memory)
 
     def test_memory_uses_name_parameters_of_their_commands(self):
+        not_parameters = {'UsmRange', 'UsmRegionRange', 'USM_UNKNOWN_SIZE', 'sizeof', 'uint64_t'}
         for name, use in MEMORY_USES.items():
             with self.subTest(name):
                 params = {param.name for param in self.registry.command(name).params}
-                named = {*use.reads, *use.writes, use.command_list}
-                if use.kernels is not None:
-                    named.add(use.kernels[0].lstrip('&'))
-                    if not use.kernels[1].isdigit():
-                        named.add(use.kernels[1])
-                self.assertLessEqual(named, params)
+                expressions = [*use.reads, *use.writes, use.command_list, *(use.kernels or ())]
+                named = {word for expression in expressions
+                         for word in re.findall(r'[A-Za-z_]\w*', expression)}
+                self.assertLessEqual(named - not_parameters, params)
 
     def test_wrappers_follow_memory(self):
         hooks = memory_hooks(WAITING_COMMANDS)
         copy = self.wrapper('zeCommandListAppendMemoryCopy',
                             memory=hooks['zeCommandListAppendMemoryCopy'])
         self.assertEqual(copy.before_key,
-                         ('const UsmUse usmUse = UsmUseOf({srcptr}, {dstptr}, {}, false);',
+                         ('const UsmUse usmUse = UsmUseOf({UsmRange{srcptr, size}}, '
+                          '{UsmRange{dstptr, size}}, {}, false);',
                           'CaptureUsmBeforeAppend(hCommandList, usmUse);'))
         self.assertEqual(copy.after_success[-1], 'UsmAppended(hCommandList, usmUse);')
         allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
@@ -167,6 +167,11 @@ class RealSpecificationTest(unittest.TestCase):
                          ('command.CaptureWritten(pptr);',
                           'if (pptr != nullptr) {',
                           '  UsmAllocated(*pptr, size, false, nullptr);', '}'))
+        for name in ('zeCommandQueueCreate', 'zeCommandListCreate',
+                     'zeCommandListCreateImmediate'):
+            with self.subTest(name):
+                self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
+                                 ('CheckUsmDevice(hDevice);',))
         destroy = self.wrapper('zeCommandListDestroy', memory=hooks['zeCommandListDestroy'])
         self.assertEqual(destroy.before_key,
                          ('const uint64_t usmListId = UsmCommandListId(hCommandList);',))

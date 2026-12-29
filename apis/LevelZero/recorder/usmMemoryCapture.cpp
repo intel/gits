@@ -19,6 +19,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -75,16 +76,19 @@ struct QueueInfo {
 // whether they access host or shared memory indirectly.
 struct ListReach {
   std::unordered_set<uint64_t> Addresses;
+  std::set<std::pair<uint64_t, uint64_t>> Ranges;
   bool IndirectHost{};
   bool IndirectShared{};
 
   void Add(const Reach& reach) {
     Addresses.insert(reach.Addresses.begin(), reach.Addresses.end());
+    Ranges.insert(reach.Ranges.begin(), reach.Ranges.end());
     IndirectHost = IndirectHost || reach.IndirectHost;
     IndirectShared = IndirectShared || reach.IndirectShared;
   }
   void AddTo(Reach& reach) const {
     reach.Addresses.insert(reach.Addresses.end(), Addresses.begin(), Addresses.end());
+    reach.Ranges.insert(reach.Ranges.end(), Ranges.begin(), Ranges.end());
     reach.IndirectHost = reach.IndirectHost || IndirectHost;
     reach.IndirectShared = reach.IndirectShared || IndirectShared;
   }
@@ -123,14 +127,16 @@ void ForgetRange(const void* address) {
   g_Ranges.erase(AddressOf(address));
 }
 
-bool IsAddressInRange(uint64_t value) {
+// Whether `value` is the address of a byte of memory the stream allocated, or of its end if
+// `orEnd`.
+bool IsAddressInRange(uint64_t value, bool orEnd = true) {
   const std::lock_guard lock(g_RangesMutex);
   auto it = g_Ranges.upper_bound(value);
   if (it == g_Ranges.begin()) {
     return false;
   }
   --it;
-  return value - it->first <= it->second;
+  return orEnd ? value - it->first <= it->second : value - it->first < it->second;
 }
 
 [[noreturn]] void RefuseMarker(const char* command) {
@@ -363,7 +369,7 @@ UsmMemoryService& Service() {
     driver.Ended = MarkerEnded;
     driver.ReleaseMarker = ReleaseMarker;
     driver.Readable = Readable;
-    driver.IsAddress = IsAddressInRange;
+    driver.IsAddress = [](uint64_t value) { return IsAddressInRange(value); };
     auto& service = UsmMemoryService::Get();
     service.SetDriver(std::move(driver));
     // Copies take at most half the physical memory of the system.
@@ -461,22 +467,57 @@ void WatchUsmAccesses() {
 
 } // namespace
 
-UsmUse UsmUseOf(std::initializer_list<const void*> reads,
-                std::initializer_list<const void*> writes,
+UsmRange UsmRegionRange(const void* address,
+                        const ze_copy_region_t* region,
+                        uint32_t pitch,
+                        uint32_t slicePitch) {
+  if (address == nullptr || region == nullptr) {
+    return {address, USM_UNKNOWN_SIZE};
+  }
+  const uint64_t offset =
+      region->originX + uint64_t{region->originY} * pitch + uint64_t{region->originZ} * slicePitch;
+  const uint64_t rows = std::max(region->height, 1u) - 1;
+  const uint64_t slices = std::max(region->depth, 1u) - 1;
+  const uint64_t size = region->width == 0 ? 0 : region->width + rows * pitch + slices * slicePitch;
+  return {static_cast<const uint8_t*>(address) + offset, static_cast<size_t>(size)};
+}
+
+namespace {
+
+// Adds the memory of `range` to `reach`.
+void AddRange(UsmMemoryService& service, Reach& reach, const UsmRange& range) {
+  if (range.Address == nullptr) {
+    return;
+  }
+  const uint64_t address = AddressOf(range.Address);
+  if (range.Size == 0 || IsAddressInRange(address, false)) {
+    reach.Addresses.push_back(address);
+    return;
+  }
+  if (range.Size == USM_UNKNOWN_SIZE) {
+    throw std::runtime_error(
+        "The command uses host memory the application did not allocate through Level Zero, and "
+        "the Level Zero recorder cannot tell how many bytes of it, so it cannot record what the "
+        "host wrote to it.");
+  }
+  service.PlainUsed(address, range.Size);
+  reach.Ranges.emplace_back(address, address + range.Size);
+}
+
+} // namespace
+
+UsmUse UsmUseOf(std::initializer_list<UsmRange> reads,
+                std::initializer_list<UsmRange> writes,
                 std::span<const ze_kernel_handle_t> kernels,
                 bool everything) {
-  UsmUse use;
-  for (const void* address : reads) {
-    if (address != nullptr) {
-      use.Reads.Addresses.push_back(AddressOf(address));
-    }
-  }
-  for (const void* address : writes) {
-    if (address != nullptr) {
-      use.Writes.Addresses.push_back(AddressOf(address));
-    }
-  }
   auto& service = Service();
+  UsmUse use;
+  for (const UsmRange& range : reads) {
+    AddRange(service, use.Reads, range);
+  }
+  for (const UsmRange& range : writes) {
+    AddRange(service, use.Writes, range);
+  }
   for (const ze_kernel_handle_t kernel : kernels) {
     // Before the wrapper fills in the command arguments. A kernel without a key has not
     // had any arguments or indirect access set through the recorder.
@@ -625,6 +666,34 @@ void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t f
 
 void UsmKernelDestroyed(GITSKey kernel) {
   Service().RemoveKernel(kernel);
+}
+
+void CheckUsmDevice(ze_device_handle_t device) {
+  static std::mutex mutex;
+  static std::unordered_set<ze_device_handle_t> checked;
+  {
+    const std::lock_guard lock(mutex);
+    if (device == nullptr || checked.contains(device)) {
+      return;
+    }
+  }
+  ze_device_memory_access_properties_t properties{
+      ZE_STRUCTURE_TYPE_DEVICE_MEMORY_ACCESS_PROPERTIES};
+  const ze_result_t result = g_DispatchTable.zeDeviceGetMemoryAccessProperties.load(
+      std::memory_order_acquire)(device, &properties);
+  if (result != ZE_RESULT_SUCCESS) {
+    throw std::runtime_error("The Level Zero driver did not tell the recorder whether kernels of "
+                             "the device may access host memory the application did not allocate "
+                             "through Level Zero.");
+  }
+  if (properties.sharedSystemAllocCapabilities != 0) {
+    throw std::runtime_error(
+        "Kernels of the device may access host memory the application did not allocate through "
+        "Level Zero, such as that of malloc (sharedSystemAllocCapabilities), which the Level Zero "
+        "recorder cannot follow. Record the stream on a device without that capability.");
+  }
+  const std::lock_guard lock(mutex);
+  checked.insert(device);
 }
 
 void UsmCommandListCreated(ze_command_list_handle_t commandList,

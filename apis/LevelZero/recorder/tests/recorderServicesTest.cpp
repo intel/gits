@@ -412,9 +412,9 @@ void TestUsmCopiesFailClearly() {
   Check("a fault the service had no lock for is a failure", faulted.Failure().has_value());
 }
 
-// A fault the service had no lock for once it read the memory leaves its copy as the spare one,
-// which the next fault copies into, so its bytes count once.
-void TestUsmMissedFaultKeepsItsCopy() {
+// A fault the service had no lock for once it read the memory keeps nothing it read, and the
+// recording stops.
+void TestUsmFaultReadWithoutTheLock() {
   constexpr size_t SIZE = 16 << 20;
   FakeUsmDriver driver;
   UsmDriver usmDriver = driver.Get();
@@ -438,13 +438,13 @@ void TestUsmMissedFaultKeepsItsCopy() {
   UsmMemoryService usm(usmDriver);
   service = &usm;
   usm.SetCopyLimit(SIZE);
-  usm.Allocated(AddressOf(memory), SIZE, false);
+  usm.Allocated(AddressOf(memory), SIZE, true);
   hold = true;
   Check("a fault the service had no lock for after the read keeps no hashes",
         !usm.Faulted(AddressOf(memory)));
   holder.join();
-  Check("its copy is the spare one, into which the next fault copies",
-        !usm.Failure() && usm.Faulted(AddressOf(memory)) && !usm.Failure());
+  const auto failure = usm.Failure();
+  Check("and is a failure", failure && failure->find("busy") != std::string::npos);
 }
 
 #ifdef _WIN32
@@ -566,6 +566,70 @@ void TestUsmReachOfKernels() {
   Check("a removed kernel reaches nothing", usm.KernelReach(7).Empty());
 }
 
+Reach Range(uint64_t address, size_t size) {
+  Reach reach;
+  reach.Ranges.emplace_back(address, address + size);
+  return reach;
+}
+
+// Host memory of malloc that copies read and write, used by ranges that grow.
+void TestPlainHostMemory() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(3 * PAGE);
+  const uint64_t address = AddressOf(memory);
+  const uint64_t used = address + 100;
+  usm.PlainUsed(used, 2 * PAGE);
+  const auto first = usm.Capture(Range(used, 2 * PAGE));
+  Check("the first capture point records the bytes a command uses whole, also zero pages",
+        Regions(first) == Spans{{0, 2 * PAGE}} && first[0].Address == used);
+  Check("and the next one what changed", usm.Capture(Range(used, 2 * PAGE)).empty());
+  memory[105] = 1;
+  Check("pages no device wrote are recorded whole, with the word they share with the next page",
+        Regions(usm.Capture(Range(used, 2 * PAGE))) == Spans{{0, PAGE + 4}});
+
+  usm.PlainUsed(address, memory.size());
+  const auto grown = usm.Capture(Range(address, memory.size()));
+  Check("bytes a later command uses that no fragment holds become fragments of their own",
+        grown.size() == 2 && grown[0].Address == address && grown[1].Address == used + 2 * PAGE &&
+            grown[0].Regions[0].Data.size() == 100 &&
+            grown[1].Regions[0].Data.size() == PAGE - 100);
+
+  Check("a copy that writes the memory gets a marker",
+        usm.Written(Range(address + 200, 8), 1, true, false) && driver.Timelines[1000] == 1);
+  memory[200] = 7;
+  Check("memory a running copy may write is not captured",
+        usm.Capture(Range(address, memory.size())).empty());
+  driver.Ended[1000] = true;
+  usm.Waited();
+  memory[300] = 8;
+  Check("after a sync point only the bytes the host wrote are recorded",
+        Regions(usm.Capture(Range(address, memory.size()))) == Spans{{200, 1}});
+
+  usm.SetKernelArg(5, 0, used);
+  usm.SetIndirectAccess(5, true, true);
+  memory[400] = 9;
+  Check("kernels reach no fragment",
+        usm.KernelReach(5).Addresses.empty() && usm.Capture(usm.KernelReach(5)).empty());
+  Check("a fault in a fragment hashes nothing", !usm.Faulted(used));
+
+  // The memory was freed and its first bytes are no longer readable.
+  driver.Protected.insert(used);
+  usm.PlainUsed(used, 16);
+  Check("a fragment that cannot be read wholly is replaced by the bytes a command uses",
+        usm.Contains(used) && !usm.Contains(used + 16) && usm.Contains(address));
+  usm.Capture(Range(used, 16));
+  const auto failure = usm.Failure();
+  Check("memory a command uses that cannot be read is a failure",
+        failure && failure->find("cannot read") != std::string::npos);
+
+  UsmMemoryService allocated(driver.Get());
+  allocated.PlainUsed(address, memory.size());
+  allocated.Allocated(address + PAGE, PAGE, false);
+  Check("memory allocated through Level Zero replaces the fragment of its bytes",
+        allocated.AllocationAt(address) == 0 && allocated.AllocationAt(address + PAGE) != 0);
+}
+
 void TestUsmFreeOfAnotherAllocation() {
   UsmMemoryService usm;
   std::vector<uint8_t> memory(64);
@@ -600,12 +664,13 @@ int main() {
   TestUsmReusedAddresses(false);
   TestUsmReusedAddresses(true);
   TestUsmCopiesFailClearly();
-  TestUsmMissedFaultKeepsItsCopy();
+  TestUsmFaultReadWithoutTheLock();
 #ifdef _WIN32
   TestUsmReadsWithoutTheLock();
 #endif
   TestUsmReachOfKernels();
   TestUsmFreeOfAnotherAllocation();
+  TestPlainHostMemory();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;
