@@ -602,8 +602,15 @@ void TestAllocations() {
   service.Add(DEVICE, device, sizeof(device), AllocationKind::Device);
   Check("allocations: an address inside", service.Use(HOST + 16, 8) == host + 16);
   Check("allocations: the end stands for the allocation", service.Use(HOST + 64, 0) == host + 64);
+  Check("allocations: of an unknown size", service.Use(HOST + 8, UNKNOWN_BYTES) == host + 8);
+  Check("allocations: the last byte", service.Use(HOST + 63, 1) == host + 63);
+  Check("allocations: no bytes beyond the end of host memory",
+        Throws([&] { service.Use(HOST + 60, 32); }) && Throws([&] { service.Use(HOST, 65); }));
+  Check("allocations: no bytes beyond the end of device memory",
+        Throws([&] { service.Use(DEVICE + 24, 16); }));
   Check("allocations: null", service.Use(0, 0) == nullptr);
-  Check("allocations: unknown memory of no size", Throws([&] { service.Use(0x150000, 0); }));
+  Check("allocations: unknown memory of an unknown size",
+        Throws([&] { service.Use(0x150000, UNKNOWN_BYTES); }));
   Check("allocations: updates of host memory", service.UpdateTarget(HOST + 8, 8) == host + 8);
   Check("allocations: no updates beyond the end",
         Throws([&] { service.UpdateTarget(HOST + 60, 8); }));
@@ -611,7 +618,7 @@ void TestAllocations() {
         Throws([&] { service.UpdateTarget(DEVICE, 8); }));
 
   service.Remove(DEVICE);
-  Check("allocations: freed", Throws([&] { service.Use(DEVICE + 4, 0); }));
+  Check("allocations: freed", Throws([&] { service.Use(DEVICE + 4, UNKNOWN_BYTES); }));
   service.Add(DEVICE, device, sizeof(device), AllocationKind::Device);
 }
 
@@ -710,6 +717,14 @@ void TestPlainMemory() {
 
   auto* updated = service.UpdateTarget(0x300000, 16);
   Check("plain: placed by an update first", service.Use(0x300000, 16) == updated);
+
+  constexpr uint64_t UNUSED = 0x400008;
+  auto* none = static_cast<uint8_t*>(service.Use(UNUSED, 0));
+  Check("plain: no bytes, in committed memory where they would be",
+        none != nullptr && reinterpret_cast<uintptr_t>(none) % 4096 == UNUSED % 4096 && *none == 0);
+  Check("plain: no bytes are not held", Throws([&] { service.Use(UNUSED, UNKNOWN_BYTES); }));
+  Check("plain: bytes used later where no bytes were", service.Use(UNUSED, 8) == none);
+  Check("plain: no bytes at the start of a window", service.Use(WINDOW, 0) != nullptr);
 
   // A size from a damaged stream must not wrap the end of the bytes around the address space,
   // where it would sort before their start.
@@ -1050,7 +1065,7 @@ void TestImageCopies() {
   images.Destroyed(image);
   ResolveImageCopy(resolver, memory, image, nullptr, 0, 0);
   Check("image copies: an unknown image",
-        resolver.Addresses.size() == 2 && resolver.Addresses[1].second == 0);
+        resolver.Addresses.size() == 2 && resolver.Addresses[1].second == UNKNOWN_BYTES);
 
   images.Created(image, ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_8_8, 16, 8, 1, 0), 1);
   images.Created(image, ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_8_8, 32, 8, 1, 0), 2);

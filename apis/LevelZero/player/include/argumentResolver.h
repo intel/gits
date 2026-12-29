@@ -19,6 +19,10 @@
 
 namespace gits::levelzero {
 
+// The size of memory a command uses, for memory of which the stream does not tell how many
+// bytes the command uses.
+constexpr size_t UNKNOWN_BYTES = SIZE_MAX;
+
 // What turning the arguments of a command back into what the driver takes needs from the
 // player: the handle of each object a stream names by its key, the address in this process
 // of memory a stream names by its address in the process that recorded it, the identifier
@@ -36,7 +40,7 @@ public:
   virtual void* ResolveHandle(std::type_index type, GITSKey key) = 0;
 
   // The address in this process of the memory at `address` in the stream, of which the
-  // command uses `size` bytes, or 0 if it does not tell; null for 0.
+  // command uses `size` bytes, or UNKNOWN_BYTES; null for 0.
   virtual void* ResolveAddress(uint64_t address, size_t size) = 0;
 
   // `value`, which the stream holds where an address may be, as an address in this process if

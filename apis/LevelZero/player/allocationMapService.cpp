@@ -95,11 +95,19 @@ void* AllocationMapService::Use(uint64_t recorded, size_t size) {
     CheckEnd(recorded, size);
   }
   const auto it = Containing(recorded, size == 0);
-  if (it != m_Allocations.end() && (it->second.Kind != AllocationKind::Plain ||
-                                    recorded + size <= it->first + it->second.Size)) {
-    return it->second.Replay + (recorded - it->first);
+  if (it != m_Allocations.end()) {
+    if (size == UNKNOWN_BYTES || recorded + size <= it->first + it->second.Size) {
+      return it->second.Replay + (recorded - it->first);
+    }
+    // Bytes of plain memory that run past a buffer are placed apart from it, below.
+    if (it->second.Kind != AllocationKind::Plain) {
+      throw std::runtime_error("A Level Zero command of the stream uses the " +
+                               std::to_string(size) + " bytes of memory at " + Hex(recorded) +
+                               ", which run past the end of its allocation; the stream is "
+                               "damaged.");
+    }
   }
-  if (size == 0) {
+  if (size == UNKNOWN_BYTES) {
     throw std::runtime_error("A Level Zero command of the stream uses memory at " + Hex(recorded) +
                              ", which the stream did not allocate or freed before, and which "
                              "no earlier command or memory update used.");
@@ -227,7 +235,7 @@ AllocationMapService::Allocations::const_iterator AllocationMapService::Allocate
 
 uint8_t* AllocationMapService::PlacePlain(uint64_t recorded, size_t size) {
   const uint64_t window = recorded / PLAIN_WINDOW_SIZE;
-  if ((recorded + size - 1) / PLAIN_WINDOW_SIZE != window) {
+  if (size != 0 && (recorded + size - 1) / PLAIN_WINDOW_SIZE != window) {
     throw std::runtime_error("A Level Zero command of the stream uses the " + std::to_string(size) +
                              " bytes of host memory at " + Hex(recorded) +
                              ", which the application did not allocate through Level Zero and "
@@ -247,10 +255,13 @@ uint8_t* AllocationMapService::PlacePlain(uint64_t recorded, size_t size) {
     }
   }
   uint8_t* replay = base + recorded % PLAIN_WINDOW_SIZE;
-  if (VirtualAlloc(replay, size, MEM_COMMIT, PAGE_READWRITE) == nullptr) {
+  if (VirtualAlloc(replay, std::max<size_t>(size, 1), MEM_COMMIT, PAGE_READWRITE) == nullptr) {
     throw std::runtime_error("Could not commit the " + std::to_string(size) +
                              " bytes of host memory of the stream at " + Hex(recorded) +
                              ": error " + std::to_string(GetLastError()));
+  }
+  if (size == 0) {
+    return replay;
   }
 
   // The plain memory that touches the bytes in the same window becomes one with them.

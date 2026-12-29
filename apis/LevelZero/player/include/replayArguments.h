@@ -258,8 +258,10 @@ inline uint64_t* ResolveCommandIds(ArgumentResolver& resolver, const ArrayArgume
   return ids;
 }
 
-// Memory of which the command uses `size` bytes, or an unknown count for 0.
-inline void* Resolve(ArgumentResolver& resolver, const MemoryArgument& arg, size_t size = 0) {
+// Memory of which the command uses `size` bytes, or UNKNOWN_BYTES.
+inline void* Resolve(ArgumentResolver& resolver,
+                     const MemoryArgument& arg,
+                     size_t size = UNKNOWN_BYTES) {
   return resolver.ResolveAddress(arg.Value, size);
 }
 
@@ -277,7 +279,7 @@ inline void* ResolveRegion(ArgumentResolver& resolver,
                            uint32_t pitch,
                            uint32_t slicePitch) {
   if (arg.Value == 0 || region == nullptr) {
-    return resolver.ResolveAddress(arg.Value, 0);
+    return resolver.ResolveAddress(arg.Value, UNKNOWN_BYTES);
   }
   const auto [offset, size] = CopyRegionHostBytes(*region, pitch, slicePitch);
   auto* first =
@@ -295,7 +297,7 @@ inline void* ResolveImageCopy(ArgumentResolver& resolver,
                               uint32_t rowPitch,
                               uint32_t slicePitch) {
   const size_t size = ImageService::Get().HostBytes(image, region, rowPitch, slicePitch);
-  return resolver.ResolveAddress(arg.Value, size == UNKNOWN_IMAGE_BYTES ? 0 : size);
+  return resolver.ResolveAddress(arg.Value, size == UNKNOWN_IMAGE_BYTES ? UNKNOWN_BYTES : size);
 }
 
 inline const void** Resolve(ArgumentResolver& resolver, const MemoryArrayArgument& arg) {
@@ -304,7 +306,7 @@ inline const void** Resolve(ArgumentResolver& resolver, const MemoryArrayArgumen
   }
   auto* addresses = resolver.Allocate<const void*>(arg.Value.size());
   for (size_t i = 0; i < arg.Value.size(); ++i) {
-    addresses[i] = resolver.ResolveAddress(arg.Value[i], 0);
+    addresses[i] = resolver.ResolveAddress(arg.Value[i], UNKNOWN_BYTES);
   }
   return addresses;
 }
@@ -527,7 +529,7 @@ inline void ResolveMember(ArgumentResolver& resolver,
 
 template <typename T>
 void ResolveMember(ArgumentResolver& resolver, T*& member, const MemoryArgument& arg) {
-  member = static_cast<T*>(resolver.ResolveAddress(arg.Value, 0));
+  member = static_cast<T*>(resolver.ResolveAddress(arg.Value, UNKNOWN_BYTES));
 }
 
 inline void ResolveMember(ArgumentResolver& resolver,

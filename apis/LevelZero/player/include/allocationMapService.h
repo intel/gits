@@ -43,7 +43,8 @@ enum class AllocationKind {
 // the command list is executed, after the command that uses it. So bytes that were next to
 // each other still are, and plain memory never moves, as the commands of a command list that
 // was not executed yet may point into it. The bytes a command uses may not cross the boundary
-// of a window.
+// of a window. A command that uses no bytes of plain memory no command or update used before
+// gets the address they would have, which the service does not hold.
 //
 // The player runs the commands of a stream one after another on one thread, so the service
 // takes no lock.
@@ -70,8 +71,9 @@ public:
   void RemoveModule(ze_module_handle_t module);
 
   // The address in the player of the byte at `recorded`, of which a command uses `size`
-  // bytes; null for 0. Plain memory no command or update used before is placed, which needs
-  // `size`. Throws for memory the service does not hold and cannot place.
+  // bytes, or UNKNOWN_BYTES; null for 0. Plain memory no command or update used before is
+  // placed, which needs its size. Throws for memory the service does not hold and cannot
+  // place.
   void* Use(uint64_t recorded, size_t size);
 
   // Where the update of the memory at `recorded` writes the first of `size` bytes. Plain memory
@@ -108,7 +110,9 @@ private:
   Allocations::const_iterator FirstOverlapping(uint64_t recorded) const;
   // Memory that is not plain and holds some of the `size` bytes at `recorded`.
   Allocations::const_iterator AllocatedIn(uint64_t recorded, size_t size) const;
-  // Places the `size` bytes of plain memory at `recorded` and returns where they are.
+  // Places the `size` bytes of plain memory at `recorded` and returns where they are. Where no
+  // bytes would be is committed memory, as the driver may look at an address it reads nothing
+  // from.
   uint8_t* PlacePlain(uint64_t recorded, size_t size);
 
   Allocations m_Allocations;
