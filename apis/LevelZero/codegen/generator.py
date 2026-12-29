@@ -104,7 +104,7 @@ def main() -> None:
 
     generate_dispatch_files(registry.commands, output_dir)
     generate_layer_interface_files(registry, capture, structs, command_ids, output_dir)
-    generate_recorder_files(registry.commands, output_dir)
+    generate_recorder_files(registry, capture, structs, output_dir)
     generate_interceptor_files(registry.commands, loader_functions, tables, output_dir)
     print('\n'.join(summary_lines(registry, capture, structs) +
                     [interceptor_summary_line(registry, loader_functions, tables)]))

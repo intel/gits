@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <typeindex>
 #include <vector>
 
 // The argument classes: how a command object holds each argument of a call, in the form a
@@ -217,6 +218,37 @@ struct MemoryArrayArgument {
 // memory in the process that recorded the stream and has no meaning in another.
 typedef Argument<uint64_t> PointerArgument;
 
+// Receives the objects an argument holds, wherever they are in it: in arrays, in structures
+// and in chains. VisitHandles walks an argument with it.
+class HandleVisitor {
+public:
+  virtual ~HandleVisitor() = default;
+
+  // `handle` is an object of the handle type `type`, and `key` its key in the argument.
+  virtual void Visit(std::type_index type, const void* handle, GITSKey& key) = 0;
+};
+
+template <typename T>
+void VisitHandles(HandleVisitor& visitor, HandleArgument<T>& arg) {
+  visitor.Visit(typeid(T), arg.Value, arg.Key);
+}
+
+template <typename T>
+void VisitHandles(HandleVisitor& visitor, HandleArrayArgument<T>& arg) {
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    visitor.Visit(typeid(T), arg.Value[i], arg.Key[i]);
+  }
+}
+
+// Only for structures that hold objects, for which the generator declares VisitHandles
+// (structuresAuto.h).
+template <typename T>
+void VisitHandles(HandleVisitor& visitor, StructArrayArgument<T>& arg) {
+  for (Structure<T>& structure : arg.Value) {
+    VisitHandles(visitor, structure);
+  }
+}
+
 class DecodeCursor;
 
 // A structure of a chain, with the structures chained to it through its pNext. StypeT is
@@ -235,6 +267,9 @@ public:
   virtual uint64_t GetSize() const = 0;
   virtual void Encode(char* dest, uint64_t& offset) const = 0;
   virtual void Decode(DecodeCursor& src) = 0;
+
+  // Walks the objects of the structure and of those chained to it.
+  virtual void VisitHandles(HandleVisitor& visitor) = 0;
 };
 
 // A copy of the structure `structure` points to, chosen by its stype. Refuses a structure
@@ -273,6 +308,13 @@ struct ChainArgument {
   }
   ChainArgument& operator=(ChainArgument&&) = default;
 };
+
+template <typename StypeT>
+void VisitHandles(HandleVisitor& visitor, ChainArgument<StypeT>& arg) {
+  if (arg.Next) {
+    arg.Next->VisitHandles(visitor);
+  }
+}
 
 // The specialization constants a module is created with (ze_module_constants_t): the
 // identifier and the bytes of the value of each. The size of a value is that of the

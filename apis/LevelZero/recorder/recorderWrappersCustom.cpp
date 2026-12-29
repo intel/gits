@@ -18,9 +18,15 @@
 // loader sends the call to the driver owning the handles passed in. Any other function is
 // given to the application as the driver returned it, with a warning that GITS will not
 // observe calls to it: reporting it as unavailable would change what the application does.
+//
+// When a stream is recorded, the command is recorded as the generated wrappers record
+// theirs, with the function the driver returned.
 
 #include "recorderWrappers.h"
 
+#include "captureManager.h"
+#include "commandsAuto.h"
+#include "handleArgumentUpdaters.h"
 #include "log.h"
 #include "realFunctions.h"
 #include "zeDispatchAuto.h"
@@ -67,16 +73,45 @@ void* FunctionForApplication(const char* name, void* driverFunction) {
   return wrapper;
 }
 
+// Calls `getDriverFunction`, which asks the driver for the function `name` and stores it in
+// `*ppFunctionAddress`, and records the call as `CommandT` when a stream is recorded.
+template <typename CommandT, typename DriverHandleT, typename GetDriverFunction>
+ze_result_t CallDriver(DriverHandleT hDriver,
+                       const char* name,
+                       void** ppFunctionAddress,
+                       GetDriverFunction getDriverFunction) {
+  if (!RecordingEnabled()) {
+    return getDriverFunction();
+  }
+  CaptureManager& manager = CaptureManager::Get();
+  CommandT command(CurrentThreadId(), hDriver, name, ppFunctionAddress);
+  command.m_Key = manager.CreateCommandKey();
+  UpdateHandle(manager, command.m_hDriver);
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  command.m_Return.Value = getDriverFunction();
+  if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+    command.CaptureWritten(ppFunctionAddress);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+  return command.m_Return.Value;
+}
+
 // The body of the wrappers of `command`, one of the two commands that return extension
-// functions. `getDriverFunction` asks the driver for the function `name`, storing it in
-// `*ppFunctionAddress`.
-template <typename GetDriverFunction>
+// functions, recorded as `CommandT`. `getDriverFunction` asks the driver for the function
+// `name`, storing it in `*ppFunctionAddress`.
+template <typename CommandT, typename DriverHandleT, typename GetDriverFunction>
 ze_result_t LookUpExtensionFunction(const char* command,
+                                    DriverHandleT hDriver,
                                     const char* name,
                                     void** ppFunctionAddress,
                                     GetDriverFunction getDriverFunction) {
   LogCommandName(command);
-  const ze_result_t result = getDriverFunction();
+  const ze_result_t result =
+      CallDriver<CommandT>(hDriver, name, ppFunctionAddress, getDriverFunction);
   if (result == ZE_RESULT_SUCCESS && name != nullptr && ppFunctionAddress != nullptr &&
       *ppFunctionAddress != nullptr) {
     *ppFunctionAddress = FunctionForApplication(name, *ppFunctionAddress);
@@ -88,10 +123,11 @@ ze_result_t ZE_APICALL Wrapper_zeDriverGetExtensionFunctionAddress(
     ze_driver_handle_t hDriver, const char* name, void** ppFunctionAddress) noexcept {
   static constexpr char command[] = "zeDriverGetExtensionFunctionAddress";
   return InvokeRecorderOrDie(command, [&] {
-    return LookUpExtensionFunction(command, name, ppFunctionAddress, [&] {
-      return g_DispatchTable.zeDriverGetExtensionFunctionAddress.load(std::memory_order_acquire)(
-          hDriver, name, ppFunctionAddress);
-    });
+    return LookUpExtensionFunction<zeDriverGetExtensionFunctionAddressCommand>(
+        command, hDriver, name, ppFunctionAddress, [&] {
+          return g_DispatchTable.zeDriverGetExtensionFunctionAddress.load(
+              std::memory_order_acquire)(hDriver, name, ppFunctionAddress);
+        });
   });
 }
 
@@ -99,10 +135,11 @@ ze_result_t ZE_APICALL Wrapper_zesDriverGetExtensionFunctionAddress(
     zes_driver_handle_t hDriver, const char* name, void** ppFunctionAddress) noexcept {
   static constexpr char command[] = "zesDriverGetExtensionFunctionAddress";
   return InvokeRecorderOrDie(command, [&] {
-    return LookUpExtensionFunction(command, name, ppFunctionAddress, [&] {
-      return g_DispatchTable.zesDriverGetExtensionFunctionAddress.load(std::memory_order_acquire)(
-          hDriver, name, ppFunctionAddress);
-    });
+    return LookUpExtensionFunction<zesDriverGetExtensionFunctionAddressCommand>(
+        command, hDriver, name, ppFunctionAddress, [&] {
+          return g_DispatchTable.zesDriverGetExtensionFunctionAddress.load(
+              std::memory_order_acquire)(hDriver, name, ppFunctionAddress);
+        });
   });
 }
 

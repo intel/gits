@@ -29,7 +29,12 @@ from command_support import (  # noqa: E402
 from ddi_tables import ddi_tables  # noqa: E402
 from generator_dispatch import generate_dispatch_files  # noqa: E402
 from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_files  # noqa: E402
-from generator_recorder import generate_recorder_files  # noqa: E402
+from generator_layer_interface import structures_holding_handles  # noqa: E402
+from generator_recorder import (  # noqa: E402
+    WAITING_COMMANDS,
+    generate_recorder_files,
+    wrapper_capture,
+)
 from intermediates_creator import load_registry  # noqa: E402
 from loader_functions import load_loader_functions, parse_loader_header  # noqa: E402
 from test_generators import def_file_words  # noqa: E402
@@ -131,13 +136,50 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertEqual(self.argument('zeCommandListAppendMemoryCopy', 'phWaitEvents').role,
                          HandleRole.USE)
 
+    def wrapper(self, command: str, waits: bool = False):
+        return wrapper_capture(self.registry, self.registry.command(command),
+                               self.capture[command], structures_holding_handles(self.structs),
+                               waits)
+
+    def test_wrappers_give_objects_their_keys(self):
+        create = self.wrapper('zeContextCreate')
+        self.assertEqual(create.before_call, ('UpdateHandle(manager, command.m_hDriver);',
+                                              'UpdateHandles(manager, command.m_desc);'))
+        self.assertEqual(create.after_success,
+                         ('command.CaptureWritten(phContext);',
+                          'UpdateCreatedHandle(manager, command.m_phContext);'))
+        destroy = self.wrapper('zeContextDestroy')
+        self.assertEqual(destroy.before_call,
+                         ('UpdateReleasedHandle(manager, command.m_hContext);',))
+        self.assertEqual(destroy.after_success, ('ReleaseHandle(command.m_hContext);',))
+        devices = self.wrapper('zeDeviceGet')
+        self.assertIn('UpdateHandle(manager, command.m_phDevices);', devices.after_success)
+        module = self.wrapper('zeModuleCreate')
+        self.assertEqual(module.after_success[0], 'command.CaptureWritten(phModule, phBuildLog);')
+        # The log of a module that failed to build, without the module, which is undefined.
+        self.assertEqual((module.failed_with_outputs, module.after_failure), (
+            'command.m_Return.Value == ZE_RESULT_ERROR_MODULE_BUILD_FAILURE',
+            ('command.m_phBuildLog = HandleArrayArgument<ze_module_build_log_handle_t>('
+             'phBuildLog, 1);', 'UpdateCreatedHandle(manager, command.m_phBuildLog);')))
+        context = self.wrapper('zeDriverGetDefaultContext')
+        self.assertEqual((context.after_call, context.succeeded),
+                         (('UpdateHandle(manager, command.m_Return);',),
+                          'command.m_Return.Value != nullptr'))
+        self.assertIn('UpdateHandles(manager, command.m_pObjDesc);',
+                      self.wrapper('zeDeviceGetRuntimeRequirements').before_call)
+
+    def test_waiting_commands_are_enabled(self):
+        for name in WAITING_COMMANDS:
+            with self.subTest(name):
+                self.assertTrue(self.capture[name].enabled)
+
     def test_generation(self):
         loader_functions = load_loader_functions(
             INCLUDE_DIR, {command.name for command in self.registry.commands})
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             generate_dispatch_files(self.registry.commands, output)
-            generate_recorder_files(self.registry.commands, output)
+            generate_recorder_files(self.registry, self.capture, self.structs, output)
             generate_interceptor_files(self.registry.commands, loader_functions,
                                        ddi_tables(self.registry.commands), output)
             exports = def_file_words((output / 'interceptor' / 'interceptorAuto.def')

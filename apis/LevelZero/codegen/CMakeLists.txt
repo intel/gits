@@ -60,6 +60,8 @@ set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/layerAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/tests/commandCodersTestAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def

@@ -103,6 +103,9 @@ class StructureClass:
     plain: bool  # Held as its bytes, in m_Value.
     members: tuple[StructureMember, ...] = ()
     stype: str | None = None  # The value stype is initialized with.
+    # The members that may hold objects, which VisitHandles walks: 'm_pNext'. Empty for a
+    # structure that holds none, which has no VisitHandles.
+    handle_members: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -283,7 +286,8 @@ def written_params(command: Command, members: list[CommandMember]) -> list[Decla
     return _params_used(command, [m.written for m in members if m.written is not None])
 
 
-def _structure_class(registry: Registry, capture: StructCapture) -> StructureClass:
+def _structure_class(registry: Registry, capture: StructCapture,
+                     holding: set[str]) -> StructureClass:
     struct = registry.structs[capture.name]
     if capture.is_plain:
         wide = [member.name for member in struct.members
@@ -301,13 +305,14 @@ def _structure_class(registry: Registry, capture: StructCapture) -> StructureCla
                         arguments=_arguments(member, struct.member(member.name), 'v.', 'scope'),
                         written_only=member.direction == Direction.OUT)
         for member in capture.members)
-    return StructureClass(name=struct.name, plain=False, members=members, stype=struct.stype)
+    handle_members = tuple(member_name(member.name) for member in capture.members
+                           if holds_handles(member, holding))
+    return StructureClass(name=struct.name, plain=False, members=members, stype=struct.stype,
+                          handle_members=handle_members)
 
 
-def structure_classes(registry: Registry,
-                      structs: dict[str, StructCapture]) -> list[StructureClass]:
-    """The classes of the structures that are captured, each after those it holds."""
-    captured = {name: capture for name, capture in structs.items() if capture.enabled}
+def _ordered_structures(captured: dict[str, StructCapture]) -> list[str]:
+    """The names of the `captured` structures, each after those it holds."""
     ordered: list[str] = []
     visiting: set[str] = set()
 
@@ -325,7 +330,37 @@ def structure_classes(registry: Registry,
 
     for name in captured:
         visit(name)
-    return [_structure_class(registry, captured[name]) for name in ordered]
+    return ordered
+
+
+def holds_handles(argument: CapturedArgument, holding: set[str]) -> bool:
+    """Whether `argument` may hold objects; `holding` are the structures that may (see
+    structures_holding_handles). A chain may hold any structure."""
+    if argument.kind in (ArgumentKind.HANDLE, ArgumentKind.HANDLE_ARRAY, ArgumentKind.CHAIN):
+        return True
+    if argument.kind in (ArgumentKind.STRUCT, ArgumentKind.STRUCT_ARRAY):
+        return argument.type in holding
+    return False
+
+
+def structures_holding_handles(structs: dict[str, StructCapture]) -> set[str]:
+    """The names of the captured structures that may hold objects, directly, in the
+    structures they hold or in their chains."""
+    captured = {name: capture for name, capture in structs.items() if capture.enabled}
+    holding: set[str] = set()
+    for name in _ordered_structures(captured):
+        if any(holds_handles(member, holding) for member in captured[name].members):
+            holding.add(name)
+    return holding
+
+
+def structure_classes(registry: Registry,
+                      structs: dict[str, StructCapture]) -> list[StructureClass]:
+    """The classes of the structures that are captured, each after those it holds."""
+    captured = {name: capture for name, capture in structs.items() if capture.enabled}
+    holding = structures_holding_handles(structs)
+    return [_structure_class(registry, captured[name], holding)
+            for name in _ordered_structures(captured)]
 
 
 def structure_types(registry: Registry,

@@ -8,6 +8,7 @@
 
 #include "recorderInterface.h"
 
+#include "captureManager.h"
 #include "log.h"
 #include "realFunctions.h"
 #include "recorderWrappers.h"
@@ -47,9 +48,11 @@ public:
       }
       m_Caller = caller;
       g_RealFunctionLookup.store(lookup, std::memory_order_release);
-      LOG_INFO << "Level Zero calls reach the GITS recorder through the " << caller
-               << ". No stream is recorded: they are forwarded to the real Level Zero "
-               << "loader.";
+      LOG_INFO << "Level Zero calls reach the GITS recorder through the " << caller << ".";
+      if (!RecordingEnabled()) {
+        LOG_INFO << "No stream is recorded. Level Zero calls are forwarded to the real Level "
+                 << "Zero loader.";
+      }
       return LookupResult::Accepted;
     } catch (...) {
       return LookupResult::Refused;

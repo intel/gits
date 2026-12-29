@@ -16,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <typeindex>
 #include <vector>
 
 // Tests the layout of the Level Zero commands in a stream without a Level Zero driver: how
@@ -263,6 +264,39 @@ void TestChains(CoderTest& test) {
                  "does not know"));
 }
 
+// Gives each object it visits the key of its handle and keeps the types it saw.
+class KeyFromHandle : public HandleVisitor {
+public:
+  void Visit(std::type_index type, const void* handle, GITSKey& key) override {
+    Types.push_back(type);
+    key = reinterpret_cast<uintptr_t>(handle);
+  }
+
+  std::vector<std::type_index> Types;
+};
+
+void TestHandleVisitor(CoderTest& test) {
+  const char* name = "handle visitor";
+  ze_runtime_requirements_module_desc_t requirements{};
+  requirements.stype = ZE_STRUCTURE_TYPE_RUNTIME_REQUIREMENTS_MODULE_DESC;
+  requirements.requirementsSrc = reinterpret_cast<ze_module_handle_t>(uintptr_t{0x40});
+  ChainArgument<ze_structure_type_t> chain(&requirements, CaptureScope::All);
+  KeyFromHandle visitor;
+  VisitHandles(visitor, chain);
+  using RequirementsNode = ChainNodeOf<ze_runtime_requirements_module_desc_t>;
+  const auto* node = dynamic_cast<const RequirementsNode*>(chain.Next.get());
+  test.Check(name, "an object in a chain is visited with its type",
+             node != nullptr && node->Value.m_requirementsSrc.Key == 0x40 &&
+                 visitor.Types == std::vector<std::type_index>{typeid(ze_module_handle_t)});
+
+  const ze_event_handle_t events[] = {reinterpret_cast<ze_event_handle_t>(uintptr_t{0x10}),
+                                      reinterpret_cast<ze_event_handle_t>(uintptr_t{0x20})};
+  HandleArrayArgument<ze_event_handle_t> handles(events, 2);
+  VisitHandles(visitor, handles);
+  test.Check(name, "every object of an array is visited",
+             handles.Key == std::vector<GITSKey>{0x10, 0x20});
+}
+
 void TestKernelTimestampsResults(CoderTest& test) {
   const char* name = "kernel timestamps results";
   ze_kernel_timestamp_result_t kernel[2]{};
@@ -363,6 +397,7 @@ int main(int argc, char** argv) {
   TestArrays(test);
   TestStructures(test);
   TestChains(test);
+  TestHandleVisitor(test);
   TestKernelTimestampsResults(test);
   TestUnsupportedCommand(test);
   TestCounts(test);

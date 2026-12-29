@@ -13,13 +13,27 @@ ${AUTO_GENERATED_HEADER}
 // it, and the application gets it in place of an extension function it asks for.
 //
 // Each one logs its name and forwards the call through the dispatch table (see
-// zeDispatchAuto.h), whose members are always callable.
+// zeDispatchAuto.h), whose members are always callable. When no stream is recorded
+// (Common.Recorder.Enabled), that is all it does.
+//
+// The wrapper of a command that is enabled for capture (see codegen/command_support.py)
+// records the command with its arguments. It copies what the command reads into the
+// command class before the call and what the command wrote after the call succeeded, or the
+// outputs a command writes when it fails with some results (OUTPUTS_ON_FAILURE), gives
+// the objects among the arguments their keys (see handleArgumentUpdaters.h), and passes the
+// command to the layers of the capture manager, the last of which writes it to the stream.
+// The wrapper of any other command records a marker with the name of the command (see
+// unsupportedCommand.h).
 //
 // The table at the end checks each wrapper against the declaration of its command in the
 // Level Zero headers, which zeTypes.h includes.
 
 #include "recorderWrappers.h"
 
+#include "captureManager.h"
+#include "commandsAuto.h"
+#include "handleArgumentUpdaters.h"
+#include "unsupportedCommand.h"
 #include "zeDispatchAuto.h"
 #include "zeTypes.h"
 
@@ -35,7 +49,54 @@ namespace {
 ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) noexcept {
   return InvokeRecorderOrDie("${cmd.name}", [&] {
     LogCommandName("${cmd.name}");
-    return g_DispatchTable.${cmd.name}.load(std::memory_order_acquire)(${param_names(cmd)});
+    const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
+    if (!RecordingEnabled()) {
+      return realFunction(${param_names(cmd)});
+    }
+% if cmd.enabled:
+<% capture = captures[cmd.name] %>\
+    CaptureManager& manager = CaptureManager::Get();
+    ${cmd.name}Command command(${capture.constructor_arguments});
+% if not capture.key_after_call:
+    command.m_Key = manager.CreateCommandKey();
+% endif
+% for line in capture.before_call:
+    ${line}
+% endfor
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    command.m_Return.Value = realFunction(${param_names(cmd)});
+% if capture.key_after_call:
+    command.m_Key = manager.CreateCommandKey();
+% endif
+% for line in capture.after_call:
+    ${line}
+% endfor
+% if capture.after_success:
+    if (${capture.succeeded}) {
+% for line in capture.after_success:
+      ${line}
+% endfor
+    }
+% endif
+% if capture.after_failure:
+    if (${capture.failed_with_outputs}) {
+% for line in capture.after_failure:
+      ${line}
+% endfor
+    }
+% endif
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+    return command.m_Return.Value;
+% else:
+    const uint64_t key = CaptureManager::Get().CreateCommandKey();
+    const auto result = realFunction(${param_names(cmd)});
+    ReportUnsupportedCommand("${cmd.name}", key);
+    return result;
+% endif
   });
 }
 

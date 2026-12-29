@@ -77,6 +77,16 @@ void Decode(DecodeCursor& src, Structure<${structure.name}>& arg) {
 % endif
 
 % endfor
+% for structure in structures:
+% if structure.handle_members:
+void VisitHandles(HandleVisitor& visitor, Structure<${structure.name}>& arg) {
+% for member in structure.handle_members:
+  VisitHandles(visitor, arg.${member});
+% endfor
+}
+
+% endif
+% endfor
 % for enumeration in structure_types:
 template <>
 std::unique_ptr<ChainNode<${enumeration.name}>> CaptureChainNode(const void* structure,

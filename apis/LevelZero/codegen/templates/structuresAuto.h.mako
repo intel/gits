@@ -57,6 +57,13 @@ void Encode(char* dest, uint64_t& offset, const Structure<${structure.name}>& ar
 void Decode(DecodeCursor& src, Structure<${structure.name}>& arg);
 % endfor
 
+// The structures that may hold objects (see HandleVisitor).
+% for structure in structures:
+% if structure.handle_members:
+void VisitHandles(HandleVisitor& visitor, Structure<${structure.name}>& arg);
+% endif
+% endfor
+
 // A structure of a chain, of the type T.
 template <typename T>
 class ChainNodeOf : public ChainNode<decltype(T::stype)> {
@@ -84,6 +91,11 @@ public:
 
   void Decode(DecodeCursor& src) override {
     levelzero::Decode(src, Value);
+  }
+
+  // Every structure of a chain has a pNext, through which it may hold objects.
+  void VisitHandles(HandleVisitor& visitor) override {
+    levelzero::VisitHandles(visitor, Value);
   }
 
   Structure<T> Value;

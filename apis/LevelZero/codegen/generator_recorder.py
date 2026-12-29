@@ -7,12 +7,23 @@
 # ===================== end_copyright_notice ==============================
 
 # Generates the recorder's wrappers: the functions that the interceptor forwards the calls
-# of applications to, one per command of the specification.
+# of applications to, one per command of the specification, and the layer that writes the
+# commands enabled for capture to the stream.
 
+from dataclasses import dataclass
 from pathlib import Path
 
-from generator_helpers import mako_write
-from intermediates import Command
+from command_support import RETURN, ArgumentKind, CommandCapture, HandleRole, StructCapture
+from generator_helpers import enabled_commands, mako_write
+from generator_layer_interface import (
+    CommandMember,
+    command_members,
+    constructor_params,
+    holds_handles,
+    structures_holding_handles,
+    written_params,
+)
+from intermediates import Command, Registry
 
 # Commands whose wrappers are written by hand in recorder/recorderWrappersCustom.cpp.
 # These return driver function pointers to the application; forwarding the result
@@ -23,19 +34,160 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
     'zesDriverGetExtensionFunctionAddress',
 })
 
+# Commands that wait in the calling thread for work to complete, or that query whether it
+# has, which may depend on a command another thread makes meanwhile, such as the one that
+# signals an event from the host. The stream holds such a command where it returned, after
+# what other threads did while it waited: a player that executes the stream in order would
+# otherwise wait for a command it has not reached.
+WAITING_COMMANDS: frozenset[str] = frozenset({
+    'zeCommandQueueSynchronize',
+    'zeCommandListHostSynchronize',
+    'zeEventHostSynchronize',
+    'zeEventQueryStatus',
+    'zeFenceHostSynchronize',
+    'zeFenceQueryStatus',
+})
+
+
+@dataclass(frozen=True, kw_only=True)
+class WrapperCapture:
+    """What the wrapper of a command enabled for capture does to record it."""
+
+    constructor_arguments: str  # 'CurrentThreadId(), hContext, desc'.
+    before_call: tuple[str, ...]  # Statements before the layers get the command.
+    # Statements after the driver returned, whether or not the call succeeded.
+    after_call: tuple[str, ...]
+    after_success: tuple[str, ...]  # Statements after the call succeeded.
+    succeeded: str  # C condition: the call succeeded.
+    # C condition: the call failed yet wrote some outputs (see OUTPUTS_ON_FAILURE), and the
+    # statements that capture them then.
+    failed_with_outputs: str | None = None
+    after_failure: tuple[str, ...] = ()
+    key_after_call: bool  # The command takes its place in the stream when it returns.
+
+
+def _check_commands(names: frozenset[str], commands: list[Command], what: str,
+                    must_be_enabled: bool) -> None:
+    by_name = {command.name: command for command in commands}
+    missing = sorted(names - by_name.keys())
+    if missing:
+        raise ValueError(f'{what} are not in the specification: {", ".join(missing)}')
+    if not must_be_enabled:
+        return
+    not_enabled = sorted(name for name in names if not by_name[name].enabled)
+    if not_enabled:
+        raise ValueError(f'{what} are not enabled for capture: {", ".join(not_enabled)}')
+
 
 def generated_wrapper_commands(commands: list[Command]) -> list[Command]:
     """Return those of `commands` that get a generated wrapper."""
-    names = {command.name for command in commands}
-    missing = sorted(CUSTOM_WRAPPER_COMMANDS - names)
-    if missing:
-        raise ValueError(f'Commands with hand-written wrappers are not in the '
-                         f'specification: {", ".join(missing)}')
+    _check_commands(CUSTOM_WRAPPER_COMMANDS, commands, 'Commands with hand-written wrappers',
+                    must_be_enabled=False)
     return [c for c in commands if c.name not in CUSTOM_WRAPPER_COMMANDS]
 
 
-def generate_recorder_files(commands: list[Command], output_dir: Path) -> None:
-    """Generate the recorder's wrappers for `commands`."""
-    mako_write('recorderWrappersAuto.cpp.mako',
-               output_dir / 'recorder' / 'recorderWrappersAuto.cpp',
-               commands=generated_wrapper_commands(commands))
+# The commands that write some of their outputs also when they fail with a result, with the
+# result and the parameters of those outputs: the log of a module that failed to build.
+OUTPUTS_ON_FAILURE: dict[str, tuple[str, frozenset[str]]] = {
+    'zeModuleCreate': ('ZE_RESULT_ERROR_MODULE_BUILD_FAILURE', frozenset({'phBuildLog'})),
+}
+
+
+def failure_with_outputs(command: Command,
+                         members: list[CommandMember]) -> tuple[str | None, list[CommandMember]]:
+    """The C condition under which the call of `command` failed yet wrote some outputs (see
+    OUTPUTS_ON_FAILURE), and the `members` of those outputs, which are objects it creates."""
+    if command.name not in OUTPUTS_ON_FAILURE:
+        return None, []
+    result, names = OUTPUTS_ON_FAILURE[command.name]
+    outputs = [member for member in members if member.argument.name in names]
+    if {member.argument.name for member in outputs} != names or any(
+            member.written is None or member.argument.role != HandleRole.CREATE
+            for member in outputs):
+        raise ValueError(f'{command.name}: outputs on failure that are not objects it creates: '
+                         f'{", ".join(sorted(names))}')
+    return f'command.m_Return.Value == {result}', outputs
+
+
+def success_condition(command: Command) -> str:
+    """The C condition under which the call of `command` succeeded."""
+    if command.returns_result:
+        return 'command.m_Return.Value == ZE_RESULT_SUCCESS'
+    if command.fail_value is None:
+        raise ValueError(f'{command.name}: returns "{command.return_type}" and the '
+                         f'specification states no value for failure')
+    return f'command.m_Return.Value != {command.fail_value}'
+
+
+def wrapper_capture(registry: Registry, command: Command, capture: CommandCapture,
+                    holding: set[str], waits: bool = False) -> WrapperCapture:
+    """What the wrapper of the enabled `command` does to record it. `holding` are the
+    structures that may hold objects (see structures_holding_handles), `waits` tells that
+    the command is one of WAITING_COMMANDS."""
+    members = command_members(registry, command, capture)
+    before, after, after_success = [], [], []
+    written = [member for member in members if member.written is not None]
+    if written:
+        names = ', '.join(param.name for param in written_params(command, members))
+        after_success.append(f'command.CaptureWritten({names});')
+    for member in members:
+        argument = member.argument
+        target = f'command.{member.name}'
+        if argument.kind in (ArgumentKind.HANDLE, ArgumentKind.HANDLE_ARRAY):
+            if argument.role == HandleRole.USE:
+                before.append(f'UpdateHandle(manager, {target});')
+            elif argument.role == HandleRole.CREATE:
+                after_success.append(f'UpdateCreatedHandle(manager, {target});')
+            elif argument.name == RETURN:
+                # Set whether or not the call succeeded.
+                after.append(f'UpdateHandle(manager, {target});')
+            elif argument.role == HandleRole.GET:
+                after_success.append(f'UpdateHandle(manager, {target});')
+            elif argument.kind == ArgumentKind.HANDLE:
+                before.append(f'UpdateReleasedHandle(manager, {target});')
+                after_success.append(f'ReleaseHandle({target});')
+            else:
+                raise ValueError(f'{command.name}.{argument.name}: an array of objects the '
+                                 f'command destroys')
+        elif holds_handles(argument, holding):
+            if member.initializer is not None:
+                before.append(f'UpdateHandles(manager, {target});')
+            if member.written is not None:
+                after_success.append(f'UpdateHandles(manager, {target});')
+    failed_with_outputs, outputs = failure_with_outputs(command, members)
+    after_failure = []
+    for member in outputs:
+        after_failure += [f'command.{member.name} = {member.type}({member.written});',
+                          f'UpdateCreatedHandle(manager, command.{member.name});']
+    constructor = ['CurrentThreadId()']
+    constructor += [param.name for param in constructor_params(command, members)]
+    return WrapperCapture(constructor_arguments=', '.join(constructor),
+                          before_call=tuple(before), after_call=tuple(after),
+                          after_success=tuple(after_success),
+                          succeeded=success_condition(command),
+                          failed_with_outputs=failed_with_outputs,
+                          after_failure=tuple(after_failure), key_after_call=waits)
+
+
+def generate_recorder_files(registry: Registry, capture: dict[str, CommandCapture],
+                            structs: dict[str, StructCapture], output_dir: Path,
+                            waiting_commands: frozenset[str] = WAITING_COMMANDS) -> None:
+    """Generate the recorder's wrappers for the commands of `registry` and the layer that
+    encodes those of them that are enabled for capture; `capture` and `structs` say how
+    (see command_support.py). `waiting_commands` are the commands that take their place in
+    the stream when they returned."""
+    commands = generated_wrapper_commands(registry.commands)
+    _check_commands(waiting_commands, registry.commands, 'Waiting commands',
+                    must_be_enabled=True)
+    holding = structures_holding_handles(structs)
+    captures = {command.name: wrapper_capture(registry, command, capture[command.name],
+                                              holding, command.name in waiting_commands)
+                for command in commands if command.enabled}
+    recorder_dir = output_dir / 'recorder'
+    mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',
+               commands=commands, captures=captures)
+    enabled = enabled_commands(registry.commands)
+    mako_write('encoderLayerAuto.h.mako', recorder_dir / 'encoderLayerAuto.h',
+               commands=enabled)
+    mako_write('encoderLayerAuto.cpp.mako', recorder_dir / 'encoderLayerAuto.cpp',
+               commands=enabled)

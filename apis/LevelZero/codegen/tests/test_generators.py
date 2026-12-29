@@ -23,7 +23,7 @@ from generator_interceptor import (
     WINDOWS_LIBRARY_NAME,
     generate_interceptor_files,
 )
-from generator_recorder import generate_recorder_files
+from generator_recorder import generated_wrapper_commands
 from loader_functions import parse_loader_header
 
 LOADER_HEADER = """
@@ -142,9 +142,8 @@ class GeneratedFilesTest(unittest.TestCase):
 
 class GeneratorErrorTest(unittest.TestCase):
     def test_recorder_needs_the_commands_with_hand_written_wrappers(self):
-        with tempfile.TemporaryDirectory() as directory, \
-                self.assertRaisesRegex(ValueError, 'zeDriverGetExtensionFunctionAddress'):
-            generate_recorder_files(build_test_registry().commands, Path(directory))
+        with self.assertRaisesRegex(ValueError, 'zeDriverGetExtensionFunctionAddress'):
+            generated_wrapper_commands(build_test_registry().commands)
 
     def test_loader_function_without_values(self):
         with tempfile.TemporaryDirectory() as directory, \
