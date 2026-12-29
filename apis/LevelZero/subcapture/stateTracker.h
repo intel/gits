@@ -70,6 +70,30 @@ struct ObjectState {
   std::vector<uint64_t> Addresses;
 };
 
+struct TrackedDevice {
+  GITSKey Key{};
+  ze_device_handle_t Handle{};
+};
+
+// Advice a command list gives for memory.
+struct MemoryAdvice {
+  TrackedDevice Device;
+  // The address of the stream and the bytes the advice is for.
+  uint64_t Address{};
+  uint64_t Size{};
+  ze_memory_advice_t Advice{};
+};
+
+// Advice that memory was given, the context of that memory and the device of the list that gave
+// the advice last.
+struct AppliedAdvice {
+  MemoryAdvice Advice;
+  GITSKey Context{};
+  ze_context_handle_t ContextHandle{};
+  TrackedDevice ListDevice;
+  uint64_t Order{};
+};
+
 // A command of a regular command list, which the list runs each time it is executed.
 struct ListCommand {
   RecordedPtr Command;
@@ -84,11 +108,8 @@ struct ListCommand {
   std::vector<uint64_t> Addresses;
   // The memory it uses where it tells how many bytes: their address and number.
   std::vector<std::pair<uint64_t, uint64_t>> Ranges;
-};
-
-struct TrackedDevice {
-  GITSKey Key{};
-  ze_device_handle_t Handle{};
+  // Of a command that gives advice for memory.
+  std::optional<MemoryAdvice> Advice;
 };
 
 struct TrackedObject {
@@ -163,6 +184,13 @@ public:
   const std::map<uint64_t, TrackedAllocation>& Allocations() const {
     return m_Allocations;
   }
+  // A command of the stream as its call is made, with the result it was recorded with. A call
+  // that may block returns after later commands, where a range may start, so the advice it
+  // gives for memory is tracked here and not by Track.
+  void TrackAdvice(const Command& command);
+  // The advice given for the memory the stream holds, each once, in the order in which each was
+  // given last. Giving it again in that order leaves the memory with the advice it has.
+  std::vector<AppliedAdvice> Advice() const;
   // The first device the stream found.
   const std::optional<TrackedDevice>& Device() const {
     return m_Device;
@@ -205,7 +233,10 @@ private:
   // The allocation that holds the address, or null.
   TrackedAllocation* AllocationAt(uint64_t address);
   void Evicted(TrackedAllocation& allocation, GITSKey device, uint64_t address, uint64_t size);
-  // Adds the range to m_Freed.
+  // A command list gave the advice: an immediate one as it got it, a regular one as it ran.
+  void Advised(const MemoryAdvice& advice, const TrackedObject& list);
+  void Executed(const std::vector<GITSKey>& lists);
+  // Adds the range to m_Freed, and forgets the advice for it.
   void MarkFreed(uint64_t address, size_t size);
   void SetUnsupported(const Command& command);
   void SetUnsupported(std::string_view what);
@@ -219,6 +250,8 @@ private:
   std::vector<RecordedPtr> m_Discovery;
   std::map<GITSKey, TrackedObject> m_Objects;
   std::map<uint64_t, TrackedAllocation> m_Allocations;
+  // By the address, size, device and advice.
+  std::map<std::tuple<uint64_t, uint64_t, GITSKey, ze_memory_advice_t>, AppliedAdvice> m_Advice;
   std::optional<TrackedDevice> m_Device;
   // The driver of each context where the stream names it, by its handle in the player, and the
   // first device found of each driver.

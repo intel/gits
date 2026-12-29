@@ -10,6 +10,7 @@
 // driver.
 
 #include "argumentCoders.h"
+#include "commandCodersAuto.h"
 #include "commandsCustom.h"
 #include "stateRestorer.h"
 #include "stateTracker.h"
@@ -218,6 +219,7 @@ public:
       command.m_Return.Value = result;
     }
     command.m_Key = ++m_Key;
+    Tracker.TrackAdvice(command);
     Tracker.Track(command, tag.data(), tag.size());
   }
 
@@ -948,6 +950,78 @@ void TestEventDevices() {
         }) == std::vector{H<ze_device_handle_t>(0x106)});
 }
 
+void TestMemoryAdvice() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  g_Fake.Memory[HOST] = {1, 2, 3, 4};
+  g_Fake.Memory[DEVICE] = {5, 6, 7, 8};
+  Stream stream;
+  Setup(stream);
+  const auto advise = [&](uintptr_t list, GITSKey key, uint64_t address,
+                          ze_memory_advice_t advice) {
+    zeCommandListAppendMemAdviseCommand command;
+    command.m_hCommandList = Used<ze_command_list_handle_t>(list, key);
+    command.m_hDevice = Used<ze_device_handle_t>(0x102, DEVICE_KEY);
+    command.m_ptr.Value = address;
+    command.m_size = 4;
+    command.m_advice = advice;
+    stream.Run(command, "advise");
+  };
+  const auto execute = [&] {
+    zeCommandQueueExecuteCommandListsCommand command;
+    command.m_phCommandLists = Created<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(command, "execute");
+  };
+  using Given = std::vector<std::pair<uint64_t, ze_memory_advice_t>>;
+  // The advice the restore writes of its own, apart from the appends it writes again to the
+  // regular list, and whether all of it comes before the memory.
+  bool beforeMemory = true;
+  const auto restored = [&] {
+    Given given;
+    bool memory = false;
+    for (const Written& written : Restore(stream.Tracker)) {
+      memory = memory || written.Id == static_cast<unsigned>(CommandId::ID_META_MEMORY_UPDATE);
+      if (written.Id == static_cast<unsigned>(CommandId::ID_ZECOMMANDLISTAPPENDMEMADVISE) &&
+          written.Data != "advise") {
+        zeCommandListAppendMemAdviseCommand command;
+        DecodeCursor data(written.Data.data(), written.Data.size());
+        Decode(data, command);
+        given.emplace_back(command.m_ptr.Value, command.m_advice.Value);
+        beforeMemory = beforeMemory && !memory;
+      }
+    }
+    return given;
+  };
+
+  constexpr ze_memory_advice_t READ_MOSTLY = ZE_MEMORY_ADVICE_SET_READ_MOSTLY;
+  constexpr ze_memory_advice_t NOT_READ_MOSTLY = ZE_MEMORY_ADVICE_CLEAR_READ_MOSTLY;
+  constexpr ze_memory_advice_t PREFERRED = ZE_MEMORY_ADVICE_SET_PREFERRED_LOCATION;
+  advise(0x111, IMMEDIATE, HOST, READ_MOSTLY);
+  advise(0x112, REGULAR, DEVICE, PREFERRED);
+  Check("advice of an immediate list is given again, before the memory",
+        restored() == Given{{HOST, READ_MOSTLY}} && beforeMemory);
+  execute();
+  Check("that of a regular list once it ran",
+        restored() == Given{{HOST, READ_MOSTLY}, {DEVICE, PREFERRED}} && beforeMemory);
+  advise(0x111, IMMEDIATE, HOST, NOT_READ_MOSTLY);
+  advise(0x111, IMMEDIATE, HOST, READ_MOSTLY);
+  Check("each once, in the order in which it was given last",
+        restored() == Given{{DEVICE, PREFERRED}, {HOST, NOT_READ_MOSTLY}, {HOST, READ_MOSTLY}});
+
+  zeMemFreeCommand free;
+  free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  free.m_ptr.Value = DEVICE;
+  stream.Run(free, "free");
+  execute();
+  Check("advice for freed memory is not given",
+        restored() == Given{{HOST, NOT_READ_MOSTLY}, {HOST, READ_MOSTLY}} &&
+            Refusal(stream.Tracker).empty());
+
+  advise(0x111, IMMEDIATE, 0x9000, READ_MOSTLY);
+  Check("advice for memory the application did not allocate is refused",
+        Refusal(stream.Tracker).find("zeCommandListAppendMemAdvise") != std::string::npos);
+}
+
 void TestResidency() {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
@@ -1357,6 +1431,49 @@ void TestClonedListLaunch() {
   std::filesystem::remove_all(path);
 }
 
+// Advice of a call that did not return where the range starts. Here it is for memory the
+// application did not allocate, which the restore refuses where it knows of it.
+void TestBlockedAdvice() {
+  g_Fake = {};
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureAdviceTest";
+  const std::string bytes = "command";
+  std::string refusal;
+  {
+    SubcaptureLayer layer(
+        {2, 2}, {path, CompressionType::LZ4}, Driver(), Memory(),
+        [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
+        [] { return std::vector<std::pair<uint32_t, uint64_t>>{}; },
+        [](std::chrono::milliseconds) { return true; });
+    uint64_t key = 0;
+    const auto call = [&](auto& command) {
+      command.m_Return.Value = ZE_RESULT_SUCCESS;
+      command.m_Key = ++key;
+      layer.Pre(command);
+    };
+    zeCommandListCreateImmediateCommand list;
+    list.m_phCommandList = Created<ze_command_list_handle_t>(0x111, IMMEDIATE);
+    call(list);
+    layer.Post(list);
+    zeCommandListAppendLaunchKernelCommand launch;
+    launch.m_hCommandList = Used<ze_command_list_handle_t>(0x111, IMMEDIATE);
+    call(launch);
+    layer.Post(launch);
+    zeCommandListAppendMemAdviseCommand advise;
+    advise.m_hCommandList = Used<ze_command_list_handle_t>(0x111, IMMEDIATE);
+    advise.m_ptr.Value = 0x9000;
+    call(advise);
+    try {
+      call(launch);
+    } catch (const std::exception& error) {
+      refusal = error.what();
+    }
+  }
+  Check("the range starts with the advice of a call that did not return",
+        refusal.find("zeCommandListAppendMemAdvise") != std::string::npos);
+  std::filesystem::remove_all(path);
+}
+
 // A launch or lists appended to a list that captures into a graph do not run. A refused range
 // discards its stream, so each of them runs in its own process.
 void TestGraphCapture(bool lists) {
@@ -1411,6 +1528,8 @@ int main(int argc, char** argv) {
   if (argc > 1) {
     if (std::string_view(argv[1]).starts_with("graph")) {
       TestGraphCapture(std::string_view(argv[1]) == "graphLists");
+    } else if (std::string_view(argv[1]) == "blockedAdvice") {
+      TestBlockedAdvice();
     } else if (std::string_view(argv[1]) == "clone") {
       TestClonedEmptyList();
     } else {
@@ -1429,6 +1548,7 @@ int main(int argc, char** argv) {
   TestRegularLists();
   TestFreedArgument();
   TestEventDevices();
+  TestMemoryAdvice();
   TestResidency();
   TestOtherCalls();
   TestBuildLogs();
@@ -1442,6 +1562,8 @@ int main(int argc, char** argv) {
     const std::string command = "\"" + std::string(argv[0]) + "\" " + graph;
     Check("the test of a capture into a graph passes", std::system(command.c_str()) == 0);
   }
+  const std::string advice = "\"" + std::string(argv[0]) + "\" blockedAdvice";
+  Check("the test of advice of a blocked call passes", std::system(advice.c_str()) == 0);
   const std::string cloneLaunch = "\"" + std::string(argv[0]) + "\" cloneLaunch";
   Check("the test of a launch of a cloned list passes", std::system(cloneLaunch.c_str()) == 0);
   std::cout << (g_Failures == 0 ? "All checks passed" : "Some checks failed") << std::endl;

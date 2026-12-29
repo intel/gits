@@ -128,6 +128,14 @@ std::vector<uint64_t> Words(const std::vector<uint8_t>& bytes) {
 
 // The kernels an appended command launches, and the objects and addresses it uses.
 template <typename CommandT>
+MemoryAdvice AdviceOf(const CommandT& command) {
+  return {{command.m_hDevice.Key, command.m_hDevice.Value},
+          command.m_ptr.Value,
+          command.m_size.Value,
+          command.m_advice.Value};
+}
+
+template <typename CommandT>
 void CollectUses(const CommandT& command, std::vector<GITSKey>& kernels, ListCommand& appended) {
   const auto add = [&](GITSKey key) {
     if (key != 0) {
@@ -226,6 +234,9 @@ void CollectUses(const CommandT& command, std::vector<GITSKey>& kernels, ListCom
   }
   if constexpr (requires { command.m_hContextSrc; }) {
     appended.SourceContext = command.m_hContextSrc.Key;
+  }
+  if constexpr (requires { command.m_advice; }) {
+    appended.Advice = AdviceOf(command);
   }
   std::ranges::for_each(kernels, add);
 }
@@ -816,9 +827,83 @@ void StateTracker::Freed(uint64_t address) {
   }
 }
 
+void StateTracker::TrackAdvice(const Command& command) {
+  if (command.GetResult() != ZE_RESULT_SUCCESS) {
+    return;
+  }
+  switch (command.GetId()) {
+  case CommandId::ID_ZECOMMANDLISTAPPENDMEMADVISE: {
+    const auto& advise = static_cast<const zeCommandListAppendMemAdviseCommand&>(command);
+    // A regular list gives it when it is executed.
+    const TrackedObject* list = Find(advise.m_hCommandList.Key);
+    if (list != nullptr && list->Immediate) {
+      Advised(AdviceOf(advise), *list);
+    }
+    return;
+  }
+  case CommandId::ID_ZECOMMANDQUEUEEXECUTECOMMANDLISTS:
+    Executed(
+        static_cast<const zeCommandQueueExecuteCommandListsCommand&>(command).m_phCommandLists.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTIMMEDIATEAPPENDCOMMANDLISTSEXP:
+    Executed(static_cast<const zeCommandListImmediateAppendCommandListsExpCommand&>(command)
+                 .m_phCommandLists.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTIMMEDIATEAPPENDCOMMANDLISTSWITHPARAMETERS:
+    Executed(
+        static_cast<const zeCommandListImmediateAppendCommandListsWithParametersCommand&>(command)
+            .m_phCommandLists.Key);
+    return;
+  default:
+    return;
+  }
+}
+
+void StateTracker::Advised(const MemoryAdvice& advice, const TrackedObject& list) {
+  if (const TrackedAllocation* memory = AllocationAt(advice.Address)) {
+    m_Advice[{advice.Address, advice.Size, advice.Device.Key, advice.Advice}] = {
+        advice, memory->Context, memory->ContextHandle, list.Device, ++m_Order};
+    return;
+  }
+  // Advice for freed memory, as a regular list may still give, is for no memory.
+  const auto freed = m_Freed.upper_bound(advice.Address);
+  if (freed == m_Freed.begin() ||
+      advice.Address - std::prev(freed)->first >= std::prev(freed)->second) {
+    SetUnsupported("zeCommandListAppendMemAdvise for memory the application did not allocate");
+  }
+}
+
+void StateTracker::Executed(const std::vector<GITSKey>& lists) {
+  for (const GITSKey key : lists) {
+    const TrackedObject* list = Find(key);
+    if (list == nullptr) {
+      continue;
+    }
+    for (const ListCommand& command : list->Contents) {
+      if (command.Advice) {
+        Advised(*command.Advice, *list);
+      }
+    }
+  }
+}
+
+std::vector<AppliedAdvice> StateTracker::Advice() const {
+  std::vector<AppliedAdvice> advice;
+  advice.reserve(m_Advice.size());
+  for (const auto& [key, applied] : m_Advice) {
+    advice.push_back(applied);
+  }
+  std::ranges::sort(advice, {}, &AppliedAdvice::Order);
+  return advice;
+}
+
 void StateTracker::MarkFreed(uint64_t address, size_t size) {
   if (size == 0) {
     return;
+  }
+  for (auto advice = m_Advice.lower_bound({address, 0, 0, ze_memory_advice_t{}});
+       advice != m_Advice.end() && std::get<0>(advice->first) - address < size;) {
+    advice = m_Advice.erase(advice);
   }
   uint64_t begin = address;
   uint64_t end = address + size;

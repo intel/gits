@@ -280,6 +280,27 @@ void WriteObjects(const StateTracker& tracker, const Writer& writer) {
   }
 }
 
+// Gives the memory the advice it was given, on a list of its context and of the device whose
+// list gave the advice.
+void WriteAdvice(const StateTracker& tracker, const Writer& writer, RestoreLists& lists) {
+  std::set<const RestoreLists::List*> used;
+  for (const AppliedAdvice& applied : tracker.Advice()) {
+    const RestoreLists::List& list = lists.Get(applied.Context, applied.ContextHandle,
+                                               applied.ListDevice.Key, applied.ListDevice.Handle);
+    const MemoryAdvice& advice = applied.Advice;
+    zeCommandListAppendMemAdviseCommand command(
+        writer.ThreadId(), list.Replay, advice.Device.Handle,
+        reinterpret_cast<const void*>(advice.Address), advice.Size, advice.Advice);
+    command.m_hCommandList.Key = list.Key;
+    command.m_hDevice.Key = advice.Device.Key;
+    writer.Write<zeCommandListAppendMemAdviseCommandSerializer>(command);
+    used.insert(&list);
+  }
+  for (const RestoreLists::List* list : used) {
+    lists.Synchronize(*list);
+  }
+}
+
 // Appends to the regular lists what they hold, in the order of the stream, each append after
 // the state its kernels had then. Then sets the state the kernels have now and closes the lists.
 // Returns the lists left empty.
@@ -653,6 +674,7 @@ std::set<GITSKey> RestoreState(const StateTracker& tracker,
   const Writer writer(threadId, output);
   WriteObjects(tracker, writer);
   RestoreLists lists(driver, writer);
+  WriteAdvice(tracker, writer, lists);
   WriteContents(tracker, driver, memory, writer, lists);
   std::set<GITSKey> empty = WriteListContents(tracker, writer);
   WriteSignaledEvents(tracker, driver, writer, lists);

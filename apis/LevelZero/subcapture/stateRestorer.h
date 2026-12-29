@@ -76,10 +76,10 @@ void CheckRestorable(const StateTracker& tracker, const RestoreDriver& driver);
 void SynchronizeReplay(const StateTracker& tracker, const RestoreDriver& driver, uint64_t timeout);
 
 // Writes the commands that bring a player into the state of the replay: the objects and their
-// state, the contents of the memory, what the regular command lists hold and the signaled events
-// and fences. The work of the replay has to be complete (SynchronizeReplay). Returns the keys of
-// the regular lists it leaves empty, as appending what they hold again would use a destroyed
-// object or freed memory.
+// state, the advice for the memory and its contents, what the regular command lists hold and the
+// signaled events and fences. The work of the replay has to be complete (SynchronizeReplay).
+// Returns the keys of the regular lists it leaves empty, as appending what they hold again would
+// use a destroyed object or freed memory.
 std::set<GITSKey> RestoreState(const StateTracker& tracker,
                                const RestoreDriver& driver,
                                const ReplayMemory& memory,

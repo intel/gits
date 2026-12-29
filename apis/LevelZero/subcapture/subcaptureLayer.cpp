@@ -155,6 +155,8 @@ void SubcaptureLayer::Pre(Command& command) {
                              "commands.");
   }
   const uint64_t launch = IsLaunch(command) ? ++m_Launches : 0;
+  // A call that may block gets no Post before it returns, which may be after the range starts.
+  m_Tracker.TrackAdvice(command);
   if (m_Stage == Stage::Before) {
     // A range from the first launch holds the commands from the start of the stream.
     if (m_Range.First > 1 && launch != m_Range.First) {

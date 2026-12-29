@@ -40,12 +40,14 @@ command list and command queue, and writes:
 
 1. The commands that created the objects the application holds and those that gave them their
    state, such as kernel arguments and group sizes.
-2. The contents of every allocation of device, host and shared memory, and of the memory the
+2. The advice given for the memory with `zeCommandListAppendMemAdvise`, by an immediate command
+   list or by a regular one that was executed.
+3. The contents of every allocation of device, host and shared memory, and of the memory the
    application passed to commands without allocating it through Level Zero. Device memory is
    filled through temporary host memory of the restore.
-3. The commands the regular command lists hold, appended again in the order of the stream,
+4. The commands the regular command lists hold, appended again in the order of the stream,
    each launch with the state its kernel had when it was appended.
-4. The signals of the events and fences that are signaled.
+5. The signals of the events and fences that are signaled.
 
 The commands of the range follow, then a wait for every immediate command list and command
 queue. A range ends before the command that follows its last launch, so what the application
@@ -77,6 +79,8 @@ The player stops with an error, and writes no stream, if:
   kernel, event, source context of a copy or other object destroyed since, or memory freed
   since and not allocated again at the same address with room for all the bytes the command
   uses;
+- the range starts after launch 1 and follows advice for memory the application did not
+  allocate through Level Zero;
 - the range starts after launch 1 and follows `zeContextMakeMemoryResident` for memory the
   application did not allocate through Level Zero, or an eviction of only a part of memory made
   resident;
