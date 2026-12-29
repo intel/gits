@@ -15,12 +15,14 @@
 //
 // For a function the driver returned, the application gets the recorder's wrapper if the
 // recorder has one and the real loader exports the command, which the wrapper calls: the
-// loader sends the call to the driver owning the handles passed in. Any other function is
-// given to the application as the driver returned it, with a warning that GITS will not
-// observe calls to it: reporting it as unavailable would change what the application does.
+// loader sends the call to the driver owning the handles passed in. Recording a stream stops
+// with an error for any other function, since the calls the application made to it would be
+// missing from the stream. Without a recorded stream such a function is given to the
+// application as the driver returned it, with a warning that GITS will not observe calls to
+// it: reporting it as unavailable would change what the application does.
 //
-// When a stream is recorded, the command is recorded as the generated wrappers record
-// theirs, with the function the driver returned.
+// The command is captured as the generated wrappers capture theirs, with the function the
+// driver returned.
 
 #include "recorderWrappers.h"
 
@@ -34,6 +36,7 @@
 
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 
@@ -53,10 +56,21 @@ void WarnOnce(const char* message, const char* name) {
 }
 
 // The pointer to hand the application for the function `name`, which the driver returned
-// as `driverFunction`.
+// as `driverFunction`. While a stream is recorded, a function the recorder cannot wrap fails
+// the recording: the calls the application made through the driver's pointer would be
+// missing from the stream.
 void* FunctionForApplication(const char* name, void* driverFunction) {
+  // A recorder a plugin closed early takes no more calls, so none is missing from its stream.
+  const bool recording = RecordingEnabled() && CaptureManager::Get().RecorderAcceptsCommands();
   void* wrapper = GetGeneratedRecorderWrapper(name);
   if (wrapper == nullptr) {
+    if (recording) {
+      throw std::runtime_error(
+          std::string("The Level Zero driver provides a function that GITS has no wrapper "
+                      "for, so the stream could not hold the calls the application makes "
+                      "to it: ") +
+          name);
+    }
     WarnOnce("The Level Zero driver provides a function that GITS has no wrapper for. It "
              "is passed to the application unmodified, and GITS will not observe calls to "
              "it: ",
@@ -64,6 +78,13 @@ void* FunctionForApplication(const char* name, void* driverFunction) {
     return driverFunction;
   }
   if (dispatch::GetRealFunction(name) == nullptr) {
+    if (recording) {
+      throw std::runtime_error(
+          std::string("The Level Zero driver provides a function that the real Level Zero "
+                      "loader does not export, so GITS cannot record the calls the "
+                      "application makes to it: ") +
+          name);
+    }
     WarnOnce("The Level Zero driver provides a function that the real Level Zero loader "
              "does not export. It is passed to the application unmodified, and GITS will "
              "not observe calls to it: ",
@@ -74,13 +95,13 @@ void* FunctionForApplication(const char* name, void* driverFunction) {
 }
 
 // Calls `getDriverFunction`, which asks the driver for the function `name` and stores it in
-// `*ppFunctionAddress`, and records the call as `CommandT` when a stream is recorded.
+// `*ppFunctionAddress`, and captures the call as `CommandT` when CaptureActive().
 template <typename CommandT, typename DriverHandleT, typename GetDriverFunction>
 ze_result_t CallDriver(DriverHandleT hDriver,
                        const char* name,
                        void** ppFunctionAddress,
                        GetDriverFunction getDriverFunction) {
-  if (!RecordingEnabled()) {
+  if (!CaptureActive()) {
     return getDriverFunction();
   }
   CaptureManager& manager = CaptureManager::Get();

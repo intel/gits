@@ -13,19 +13,20 @@ ${AUTO_GENERATED_HEADER}
 // it, and the application gets it in place of an extension function it asks for.
 //
 // Each one logs its name and forwards the call through the dispatch table (see
-// zeDispatchAuto.h), whose members are always callable. When no stream is recorded
-// (Common.Recorder.Enabled), that is all it does.
+// zeDispatchAuto.h), whose members are always callable. When no stream is recorded and no
+// layer wants the commands (see CaptureActive), that is all it does.
 //
 // The wrapper of a command that is enabled for capture (see codegen/command_support.py)
-// records the command with its arguments. It copies what the command reads into the
+// captures the command with its arguments. It copies what the command reads into the
 // command class before the call and what the command wrote after the call succeeded, or the
 // outputs a command writes when it fails with some results (OUTPUTS_ON_FAILURE), gives
 // the objects among the arguments their keys (see handleArgumentUpdaters.h), and passes the
-// command to the layers of the capture manager, the last of which writes it to the stream.
-// The wrapper of a command through which a device may use host or shared memory first
-// records what the host wrote to the memory (see usmMemoryCapture.h).
-// The wrapper of any other command records a marker with the name of the command (see
-// unsupportedCommand.h).
+// command to the layers of the capture manager, the last of which writes it to the stream
+// when one is recorded. When one is, the wrapper of a command through which a device may use
+// host or shared memory first records what the host wrote to the memory (see
+// usmMemoryCapture.h).
+// The wrapper of any other command fails while a stream is recorded, and otherwise gives the
+// layers a marker with the name of the command (see unsupportedCommand.h).
 //
 // The table at the end checks each wrapper against the declaration of its command in the
 // Level Zero headers, which zeTypes.h includes.
@@ -54,14 +55,21 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
   return InvokeRecorderOrDie("${cmd.name}", [&] {
     LogCommandName("${cmd.name}");
     const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
-    if (!RecordingEnabled()) {
+    if (!CaptureActive()) {
       return realFunction(${param_names(cmd)});
     }
 % if cmd.enabled:
 <% capture = captures[cmd.name] %>\
-% for line in capture.before_key:
+% for line in capture.memory_declarations:
     ${line}
 % endfor
+% if capture.before_key:
+    if (RecordingEnabled()) {
+% for line in capture.before_key:
+      ${line}
+% endfor
+    }
+% endif
     CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
 % if not capture.key_after_call:
@@ -80,11 +88,18 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
 % for line in capture.after_call:
     ${line}
 % endfor
-% if capture.after_success:
+% if capture.after_success or capture.memory_after_success:
     if (${capture.succeeded}) {
 % for line in capture.after_success:
       ${line}
 % endfor
+% if capture.memory_after_success:
+      if (RecordingEnabled()) {
+% for line in capture.memory_after_success:
+        ${line}
+% endfor
+      }
+% endif
     }
 % endif
 % if capture.after_failure:
@@ -99,6 +114,7 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     }
     return command.m_Return.Value;
 % else:
+    RejectUnsupportedCommand("${cmd.name}");
     const uint64_t key = CaptureManager::Get().CreateCommandKey();
     const auto result = realFunction(${param_names(cmd)});
     ReportUnsupportedCommand("${cmd.name}", key);

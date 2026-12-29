@@ -24,6 +24,13 @@ bool RecordingEnabled() {
   return enabled;
 }
 
+bool CaptureActive() {
+  static const bool active = RecordingEnabled() ||
+                             Configurator::Get().common.shared.trace.enabled ||
+                             !Configurator::Get().common.recorder.plugins.empty();
+  return active;
+}
+
 uint32_t CurrentThreadId() {
   return GetCurrentThreadId();
 }
@@ -33,9 +40,13 @@ CaptureManager& CaptureManager::Get() {
   return *instance;
 }
 
-CaptureManager::CaptureManager()
-    : m_Recorder(stream::RecordingSession::Get().GetOrderingRecorder()),
-      m_EncoderLayer(std::make_unique<EncoderLayer>(*this)) {
+CaptureManager::CaptureManager() {
+  // The stream is opened first, so that the trace files are named after the application
+  // the stream names.
+  if (RecordingEnabled()) {
+    m_Recorder = &stream::RecordingSession::Get().GetOrderingRecorder();
+    m_EncoderLayer = std::make_unique<EncoderLayer>(*this);
+  }
   m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
   const bool tracesPreCalls = m_TraceLayerGroup->TracesPreCalls();
   const bool tracesPostCalls = m_TraceLayerGroup->TracesPostCalls();
@@ -48,9 +59,14 @@ CaptureManager::CaptureManager()
   if (tracesPostCalls) {
     m_PostLayers.push_back(m_TraceLayer.get());
   }
-  m_PostLayers.push_back(m_EncoderLayer.get());
-  // The manager is never destroyed, so the trace files are flushed when the process exits.
-  // Subscribed last, as a constructor that throws leaves the handler on destroyed members.
+  if (m_EncoderLayer) {
+    m_PostLayers.push_back(m_EncoderLayer.get());
+  }
+  // The manager is never destroyed, so the handlers stay valid and the trace files are flushed
+  // when the process exits. Subscribed last, as a constructor that throws leaves the handlers on
+  // destroyed members.
+  MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_RECORDER_CLOSING},
+                              [this](Topic, const MessagePtr&) { m_RecorderClosing = true; });
   MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
                               [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
 }
@@ -58,7 +74,7 @@ CaptureManager::CaptureManager()
 CaptureManager::~CaptureManager() = default;
 
 void CaptureManager::RecordCommand(const Command& command, stream::CommandSerializer* serializer) {
-  m_Recorder.Record(command.m_Key, serializer);
+  m_Recorder->Record(command.m_Key, serializer);
 }
 
 void CaptureManager::RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId) {

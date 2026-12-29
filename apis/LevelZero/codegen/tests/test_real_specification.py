@@ -181,39 +181,44 @@ class RealSpecificationTest(unittest.TestCase):
         hooks = memory_hooks(WAITING_COMMANDS)
         copy = self.wrapper('zeCommandListAppendMemoryCopy',
                             memory=hooks['zeCommandListAppendMemoryCopy'])
+        self.assertEqual(copy.memory_declarations, ('UsmUse usmUse{};',))
         self.assertEqual(copy.before_key,
-                         ('const UsmUse usmUse = UsmUseOf({UsmRange{srcptr, size}}, '
+                         ('usmUse = UsmUseOf({UsmRange{srcptr, size}}, '
                           '{UsmRange{dstptr, size}}, {}, false);',
                           'CaptureUsmBeforeAppend(hCommandList, usmUse);'))
-        self.assertEqual(copy.after_success[-1], 'UsmAppended(hCommandList, usmUse);')
+        self.assertEqual(copy.memory_after_success, ('UsmAppended(hCommandList, usmUse);',))
         allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
-        self.assertEqual(allocation.after_success,
-                         ('command.CaptureWritten(pptr);',
-                          'if (pptr != nullptr) {',
-                          '  UsmAllocated(*pptr, size, false, nullptr);', '}'))
+        self.assertEqual(allocation.after_success, ('command.CaptureWritten(pptr);',))
+        self.assertEqual(allocation.memory_after_success,
+                         ('if (pptr != nullptr) {',
+                          '  UsmAllocated(*pptr, size, false, nullptr);', '}',))
+        free = self.wrapper('zeMemFree', memory=hooks['zeMemFree'])
+        self.assertEqual((free.memory_declarations, free.before_key),
+                         (('uint64_t usmAllocation{};',),
+                          ('usmAllocation = UsmAllocationAt(ptr);',)))
         for name in ('zeCommandQueueCreate', 'zeCommandListCreate',
                      'zeCommandListCreateImmediate'):
             with self.subTest(name):
                 self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
                                  ('CheckUsmDevice(hDevice);',))
         destroy = self.wrapper('zeCommandListDestroy', memory=hooks['zeCommandListDestroy'])
-        self.assertEqual(destroy.before_key,
-                         ('const uint64_t usmListId = UsmCommandListId(hCommandList);',))
-        self.assertEqual(destroy.after_success[-1],
-                         'UsmCommandListDestroyed(hCommandList, usmListId);')
+        self.assertEqual(destroy.memory_declarations, ('uint64_t usmListId{};',))
+        self.assertEqual(destroy.before_key, ('usmListId = UsmCommandListId(hCommandList);',))
+        self.assertEqual(destroy.memory_after_success,
+                         ('UsmCommandListDestroyed(hCommandList, usmListId);',))
         synchronize = self.wrapper('zeFenceHostSynchronize', True,
                                    hooks['zeFenceHostSynchronize'])
-        self.assertEqual((synchronize.before_key, synchronize.after_success),
+        self.assertEqual((synchronize.before_key, synchronize.memory_after_success),
                          ((), ('UsmWaited();',)))
 
     def test_usm_destroy_forgets_only_the_original_object_on_success(self):
         hooks = memory_hooks(WAITING_COMMANDS)
         for name, handle, before, after in (
                 ('zeCommandQueueDestroy', 'hCommandQueue',
-                 ('const uint64_t usmQueueId = UsmBeforeQueueDestroy(hCommandQueue);',),
+                 ('usmQueueId = UsmBeforeQueueDestroy(hCommandQueue);',),
                  ('UsmQueueDestroyed(hCommandQueue, usmQueueId);',)),
                 ('zeContextDestroy', 'hContext',
-                 ('const uint64_t usmLastId = UsmBeforeContextDestroy(hContext);',),
+                 ('usmLastId = UsmBeforeContextDestroy(hContext);',),
                  ('UsmContextDestroyed(hContext, usmLastId);',)),
                 ('zeKernelDestroy', 'hKernel', (),
                  ('UsmKernelDestroyed(command.m_hKernel.Key);',))):
@@ -225,7 +230,7 @@ class RealSpecificationTest(unittest.TestCase):
                 self.assertEqual(destroy.after_call, ())
                 self.assertEqual(destroy.after_failure, ())
                 self.assertEqual(destroy.succeeded, 'command.m_Return.Value == ZE_RESULT_SUCCESS')
-                self.assertEqual(destroy.after_success[-1:], after)
+                self.assertEqual(destroy.memory_after_success, after)
 
     def test_wrappers_give_objects_their_keys(self):
         create = self.wrapper('zeContextCreate')

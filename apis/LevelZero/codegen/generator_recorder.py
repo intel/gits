@@ -10,6 +10,7 @@
 # of applications to, one per command of the specification, and the layer that writes the
 # commands enabled for capture to the stream.
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -232,21 +233,46 @@ def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
 
 @dataclass(frozen=True, kw_only=True)
 class WrapperCapture:
-    """What the wrapper of a command enabled for capture does to record it."""
+    """What the wrapper of a command enabled for capture does to record it. The layers get
+    the command whether or not a stream is recorded; host and shared memory are followed only
+    when one is."""
 
-    # Statements before the wrapper takes the key of its command.
+    # The variables the statements that follow memory set, declared before the key of the
+    # command: 'UsmUse usmUse{};'.
+    memory_declarations: tuple[str, ...]
+    # Statements that follow memory, before the wrapper takes the key of its command.
     before_key: tuple[str, ...]
     constructor_arguments: str  # 'CurrentThreadId(), hContext, desc'.
     before_call: tuple[str, ...]  # Statements before the layers get the command.
     # Statements after the driver returned, whether or not the call succeeded.
     after_call: tuple[str, ...]
     after_success: tuple[str, ...]  # Statements after the call succeeded.
+    # Statements that follow memory, after the call succeeded.
+    memory_after_success: tuple[str, ...]
     succeeded: str  # C condition: the call succeeded.
     # C condition: the call failed yet wrote some outputs (see OUTPUTS_ON_FAILURE), and the
     # statements that capture them then.
     failed_with_outputs: str | None = None
     after_failure: tuple[str, ...] = ()
     key_after_call: bool  # The command takes its place in the stream when it returns.
+
+
+_DECLARATION = re.compile(r'const (\w+) (\w+) = (.+);')
+
+
+def _hoist_declarations(statements: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The declarations of the variables `statements` define ('const T name = value;') and
+    the statements with the definitions turned into assignments, which can then run under a
+    condition while the variables stay in scope."""
+    declarations, assignments = [], []
+    for statement in statements:
+        declaration = _DECLARATION.fullmatch(statement)
+        if declaration is None:
+            assignments.append(statement)
+            continue
+        declarations.append(f'{declaration[1]} {declaration[2]}{{}};')
+        assignments.append(f'{declaration[2]} = {declaration[3]};')
+    return tuple(declarations), tuple(assignments)
 
 
 def _check_commands(names: frozenset[str], commands: list[Command], what: str,
@@ -340,7 +366,6 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                 before.append(f'UpdateHandles(manager, {target});')
             if member.written is not None:
                 after_success.append(f'UpdateHandles(manager, {target});')
-    after_success.extend(memory[1])
     failed_with_outputs, outputs = failure_with_outputs(command, members)
     after_failure = []
     for member in outputs:
@@ -348,9 +373,11 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                           f'UpdateCreatedHandle(manager, command.{member.name});']
     constructor = ['CurrentThreadId()']
     constructor += [param.name for param in constructor_params(command, members)]
-    return WrapperCapture(before_key=memory[0], constructor_arguments=', '.join(constructor),
+    declarations, before_key = _hoist_declarations(memory[0])
+    return WrapperCapture(memory_declarations=declarations, before_key=before_key,
+                          constructor_arguments=', '.join(constructor),
                           before_call=tuple(before), after_call=tuple(after),
-                          after_success=tuple(after_success),
+                          after_success=tuple(after_success), memory_after_success=memory[1],
                           succeeded=success_condition(command),
                           failed_with_outputs=failed_with_outputs,
                           after_failure=tuple(after_failure), key_after_call=waits)

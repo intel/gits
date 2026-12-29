@@ -49,9 +49,12 @@ public:
       m_Caller = caller;
       g_RealFunctionLookup.store(lookup, std::memory_order_release);
       LOG_INFO << "Level Zero calls reach the GITS recorder through the " << caller << ".";
-      if (!RecordingEnabled()) {
-        LOG_INFO << "No stream is recorded. Level Zero calls are forwarded to the real Level "
-                 << "Zero loader.";
+      if (!CaptureActive()) {
+        LOG_INFO << "No stream is recorded, and neither the trace nor a plugin is enabled. "
+                 << "Level Zero calls are forwarded to the real Level Zero loader.";
+      } else if (!RecordingEnabled()) {
+        LOG_INFO << "No stream is recorded. Level Zero calls are captured for the trace and "
+                 << "the plugins only.";
       }
       return LookupResult::Accepted;
     } catch (...) {
