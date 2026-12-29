@@ -14,6 +14,7 @@
 #include "levelZeroCommandFactory.h"
 #include "log.h"
 #include "logZeErrorLayer.h"
+#include "pluginService.h"
 #include "realFunctions.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
@@ -97,6 +98,14 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
       m_PostLayers.push_back(m_TraceLayer.get());
     }
   }
+  m_PluginService = std::make_unique<PluginService>();
+  m_PluginService->LoadPlugins();
+  for (const auto& plugin : m_PluginService->GetPlugins()) {
+    if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
+      m_PreLayers.push_back(layer);
+      m_PostLayers.push_back(layer);
+    }
+  }
   m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_END},
                       [this](Topic, const MessagePtr&) { m_StreamEnded = true; });
   // The player publishes the exit after the end of the stream, where it catches what a
@@ -115,6 +124,9 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
 
 PlayerManager::~PlayerManager() {
   Shutdown();
+  // Destroyed during process exit, after the plugin libraries were detached and destroyed
+  // their plugins, so unloading them here would destroy them twice.
+  (void)m_PluginService.release();
 }
 
 void PlayerManager::Shutdown() {

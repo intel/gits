@@ -49,7 +49,7 @@ target_include_directories(LevelZero_player PUBLIC include ${CMAKE_CURRENT_SOURC
 
 target_link_libraries(LevelZero_player
   PUBLIC LevelZero_layer_interface
-  PRIVATE LevelZero_dispatch LevelZero_trace common configuration log
+  PRIVATE LevelZero_dispatch LevelZero_services LevelZero_trace common configuration log
 )
 
 set_target_properties(LevelZero_player PROPERTIES FOLDER LevelZero)

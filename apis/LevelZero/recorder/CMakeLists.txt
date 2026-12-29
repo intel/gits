@@ -41,6 +41,7 @@ target_include_directories(LevelZero_recorder PUBLIC include)
 target_link_libraries(LevelZero_recorder PRIVATE
   LevelZero_dispatch
   LevelZero_layer_interface
+  LevelZero_services
   LevelZero_trace
   LevelZero_types
   configuration

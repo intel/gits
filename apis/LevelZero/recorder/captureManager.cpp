@@ -12,6 +12,7 @@
 #include "configurator.h"
 #include "encoderLayerAuto.h"
 #include "messageBus.h"
+#include "pluginService.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 
@@ -61,6 +62,14 @@ CaptureManager::CaptureManager() {
   }
   if (m_EncoderLayer) {
     m_PostLayers.push_back(m_EncoderLayer.get());
+  }
+  m_PluginService = std::make_unique<PluginService>();
+  m_PluginService->LoadPlugins();
+  for (const auto& plugin : m_PluginService->GetPlugins()) {
+    if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
+      m_PreLayers.push_back(layer);
+      m_PostLayers.push_back(layer);
+    }
   }
   // The manager is never destroyed, so the handlers stay valid and the trace files are flushed
   // when the process exits. Subscribed last, as a constructor that throws leaves the handlers on

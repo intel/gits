@@ -21,6 +21,7 @@
 
 namespace gits::levelzero {
 
+class PluginService;
 class TraceLayer;
 class TraceLayerGroup;
 
@@ -101,6 +102,7 @@ private:
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<TraceLayer> m_TraceLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
+  std::unique_ptr<PluginService> m_PluginService;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   std::atomic<uint64_t> m_CommandKey{0};
