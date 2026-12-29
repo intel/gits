@@ -47,6 +47,9 @@
 #if defined WITH_OPENCL
 #include "openCLCommandFactory.h"
 #endif
+#if defined WITH_LEVELZERO
+#include "levelZeroCommandFactory.h"
+#endif
 #include "windowManager.h"
 
 namespace gits {
@@ -341,6 +344,13 @@ void PlayStream(const std::filesystem::path& streamPath) {
   // TimerSet constructs it paused, exactly as a local Timer(true) would be.
   Timer& playbackTimer = CGits::Instance().Timers().playback;
 
+  // The Level Zero player has no subcapture. A stream that holds its commands would also stay in
+  // the analysis of the other APIs, which wait for an analysis file of every API of the stream.
+  if (Configurator::Get().common.player.subcapture.enabled &&
+      header.HasApi(stream::StreamHeader::Api::API_LEVELZERO)) {
+    throw std::runtime_error("GITS can't subcapture a stream that holds Level Zero commands.");
+  }
+
   std::vector<stream::CommandFactory*> commandFactories;
 
 #if defined GITS_PLATFORM_WINDOWS_X64 && defined WITH_DIRECTX
@@ -365,6 +375,12 @@ void PlayStream(const std::filesystem::path& streamPath) {
   opencl::OpenCLCommandFactory openCLCommandFactory;
   if (header.HasApi(stream::StreamHeader::Api::API_OPENCL)) {
     commandFactories.push_back(&openCLCommandFactory);
+  }
+#endif
+#if defined WITH_LEVELZERO
+  levelzero::LevelZeroCommandFactory levelZeroCommandFactory;
+  if (header.HasApi(stream::StreamHeader::Api::API_LEVELZERO)) {
+    commandFactories.push_back(&levelZeroCommandFactory);
   }
 #endif
   if (header.HasMultipleApis() && commandFactories.size() < header.GetApis().size()) {
@@ -471,10 +487,13 @@ bool IsSupportedStream(const std::filesystem::path& streamPath) {
     return false;
   }
 #endif
+#if !defined WITH_LEVELZERO
   if (stream::StreamHeader::Get().HasApi(stream::StreamHeader::Api::API_LEVELZERO)) {
-    LOG_ERROR << "The stream was recorded with Level Zero, which GITS can't replay yet.";
+    LOG_ERROR << "The stream was recorded with Level Zero, which isn't supported by this GITS "
+                 "build.";
     return false;
   }
+#endif
   return true;
 }
 

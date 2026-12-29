@@ -58,6 +58,7 @@ private:
     CommandFactory* Factory{};
     unsigned Id{};
     uint64_t Offset{}; // in m_LoopData
+    uint64_t Size{};
   };
 
   struct Block {

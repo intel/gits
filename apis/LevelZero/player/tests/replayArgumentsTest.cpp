@@ -6,17 +6,22 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "commandRunnerBase.h"
+#include "handleMapService.h"
 #include "replayArguments.h"
 
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <typeindex>
 #include <vector>
 
-// Tests that structures captured as the recorder captures them come back as the driver
-// takes them, without a Level Zero driver. Handles and addresses are made-up numbers;
-// nothing reads through them.
+// Tests that the arguments of commands captured as the recorder captures them come back as
+// the driver takes them, and that the objects a command returns take the keys of the
+// stream, without a Level Zero driver. Handles and addresses are made-up numbers; nothing
+// reads through them.
 
 namespace gits::levelzero {
 
@@ -51,6 +56,16 @@ public:
   std::vector<std::type_index> Types;
 };
 
+template <typename F>
+bool Throws(F function) {
+  try {
+    function();
+  } catch (const std::runtime_error&) {
+    return true;
+  }
+  return false;
+}
+
 void TestModuleDescriptor() {
   const uint8_t module[] = {1, 2, 3, 4, 5};
   ze_module_desc_t desc{ZE_STRUCTURE_TYPE_MODULE_DESC};
@@ -58,7 +73,7 @@ void TestModuleDescriptor() {
   desc.inputSize = sizeof(module);
   desc.pInputModule = module;
   desc.pBuildFlags = "-g";
-  const Structure<ze_module_desc_t> arg(desc, CaptureScope::All);
+  Structure<ze_module_desc_t> arg(desc, CaptureScope::All);
 
   TestResolver resolver;
   ze_module_desc_t filled{};
@@ -73,6 +88,9 @@ void TestModuleDescriptor() {
   Check("module: build flags",
         filled.pBuildFlags != nullptr && std::strcmp(filled.pBuildFlags, "-g") == 0);
   Check("module: no constants", filled.pConstants == nullptr);
+  arg.m_pBuildFlags.Data.pop_back();
+  Check("module: unterminated build flags",
+        Throws([&] { ResolveStructure(resolver, arg, filled); }));
 
   ze_module_constants_t noConstants{};
   desc.pConstants = &noConstants;
@@ -185,6 +203,132 @@ void TestArraysWithoutElements() {
   Check("arrays: no elements, not null", Resolve(resolver, empty) != nullptr);
 }
 
+void TestOutputs() {
+  TestResolver resolver;
+  void* slot = nullptr;
+  Check("outputs: absent pointer", ResolveOutput(resolver, OutputPointerArgument{}) == nullptr);
+  Check("outputs: storage even when no pointer was returned",
+        ResolveOutput(resolver, OutputPointerArgument(&slot)) != nullptr);
+
+  const uint32_t written = 2;
+  ArrayArgument<uint32_t> count(&written, 1);
+  Check("outputs: the count the driver wrote", Count(count) == 2);
+  uint32_t* countPointer = ResolveOutput(resolver, count, 1);
+  Check("outputs: a copy of the count",
+        countPointer != nullptr && countPointer != count.Data.data() && *countPointer == 2);
+  const ArrayArgument<uint32_t> empty(PresenceTag{}, &written);
+  Check("outputs: present with zero capacity", ResolveOutput(resolver, empty, 0) != nullptr);
+  Check("outputs: absent array", ResolveOutput(resolver, ArrayArgument<uint32_t>{}, 1) == nullptr);
+
+  HandleArrayArgument<ze_device_handle_t> devices(PresenceTag{}, &written);
+  devices.Key = {11, 12};
+  ze_device_handle_t* devicePointer = ResolveOutput(resolver, devices, 3);
+  Check("outputs: room for the capacity", devicePointer == devices.Value.data() &&
+                                              devices.Value.size() == 3 &&
+                                              devices.Value[2] == nullptr);
+  HandleArrayArgument<ze_device_handle_t> absent;
+  Check("outputs: null", ResolveOutput(resolver, absent, 3) == nullptr);
+
+  constexpr auto MEMORY_PROPERTIES = ZE_STRUCTURE_TYPE_DEVICE_MEMORY_PROPERTIES;
+  const StructArrayArgument<ze_device_memory_properties_t> noStructures(PresenceTag{}, &written);
+  ze_device_memory_properties_t* structures =
+      ResolveOutput(resolver, noStructures, 3, MEMORY_PROPERTIES);
+  Check("outputs: structures of their type for the capacity",
+        structures != nullptr && structures[2].stype == MEMORY_PROPERTIES &&
+            structures[2].pNext == nullptr);
+  ze_device_memory_properties_t read{};
+  read.stype = ZE_STRUCTURE_TYPE_DEVICE_MEMORY_EXT_PROPERTIES;
+  const StructArrayArgument<ze_device_memory_properties_t> someStructures(&read, 1,
+                                                                          CaptureScope::Read);
+  structures = ResolveOutput(resolver, someStructures, 2, MEMORY_PROPERTIES);
+  Check("outputs: structures that keep what the command reads",
+        structures != nullptr && structures[0].stype == read.stype &&
+            structures[1].stype == MEMORY_PROPERTIES);
+  const StructArrayArgument<ze_device_memory_properties_t> noArray;
+  Check("outputs: no structures", ResolveOutput(resolver, noArray, 3) == nullptr);
+
+  const uint64_t sizes[] = {16, 32};
+  const ArrayArgument<uint64_t> sizeArg(sizes, 2);
+  const size_t* sizePointer = AsParameter<const size_t*>(Resolve(resolver, sizeArg));
+  Check("outputs: sizes as size_t", sizePointer != nullptr && sizePointer[1] == 32);
+  const uint64_t* sizeOutput = ResolveOutput(resolver, sizeArg, 1);
+  Check("outputs: keep inputs beyond the requested capacity",
+        sizeOutput != nullptr && sizeOutput[1] == 32);
+}
+
+void TestNativeBinaryRecapture() {
+  TestResolver resolver;
+  const uint8_t recorded[] = {1, 2, 3};
+  const size_t capacity = sizeof(recorded);
+  ArrayArgument<uint64_t> size(&capacity, 1);
+  ArrayArgument<uint8_t> binary(recorded, capacity);
+  size_t* pSize = AsParameter<size_t*>(ResolveOutput(resolver, size, 1));
+  uint8_t* pBinary = ResolveOutput(resolver, binary, Count(size));
+  if (!pSize || !pBinary || pSize == size.Data.data() || pBinary == binary.Data.data()) {
+    Check("native binary: independent output storage", false);
+    return;
+  }
+  *pSize = 2;
+  pBinary[1] = 42;
+  Check("native binary: driver writes leave the command intact",
+        Count(size) == capacity && binary.Data[1] == 2);
+
+  // zeModuleGetNativeBinary recaptures the size before using it to recapture the binary.
+  size = ArrayArgument<uint64_t>(pSize, 1);
+  binary = ArrayArgument<uint8_t>(pBinary, *pSize);
+  Check("native binary: recapture uses the returned size",
+        Count(size) == 2 && binary.Data == std::vector<uint8_t>{1, 42});
+  Check("native binary: outputs remain valid for post hooks", *pSize == 2 && pBinary[1] == 42);
+}
+
+void TestRegisterHandles() {
+  auto& handles = HandleMapService::Get();
+  const auto first = reinterpret_cast<ze_device_handle_t>(uintptr_t{0x1000});
+  HandleArrayArgument<ze_device_handle_t> devices(&first, 1);
+  devices.Key = {21, 22};
+  devices.Value.resize(2);
+  RegisterHandles("zeDeviceGet", devices);
+  Check("handles: by position", handles.GetHandle(21) == first);
+  bool missing = false;
+  try {
+    handles.GetHandle(22);
+  } catch (const std::runtime_error&) {
+    missing = true;
+  }
+  Check("handles: one the replay did not find", missing);
+
+  HandleArgument<ze_device_handle_t> released(first);
+  released.Key = 21;
+  ReleaseHandle(released);
+  bool releasedMissing = false;
+  try {
+    handles.GetHandle(21);
+  } catch (const std::runtime_error&) {
+    releasedMissing = true;
+  }
+  Check("handles: released", releasedMissing);
+  Check("handles: null for key 0", handles.GetHandle(0) == nullptr);
+}
+
+class TestRunner : public CommandRunnerBase {
+public:
+  TestRunner() : CommandRunnerBase("Test") {}
+  void Run() override {}
+  using CommandRunnerBase::WaitTimeout;
+
+protected:
+  void DecodeFrom(DecodeCursor& /*data*/) override {}
+};
+
+void TestWaitTimeouts() {
+  Check("waits: without a timeout after success",
+        TestRunner::WaitTimeout(ZE_RESULT_SUCCESS, 5) == std::numeric_limits<uint64_t>::max());
+  Check("waits: a query once after not ready",
+        TestRunner::WaitTimeout(ZE_RESULT_NOT_READY, 5) == 0);
+  Check("waits: as recorded after a failure",
+        TestRunner::WaitTimeout(ZE_RESULT_ERROR_DEVICE_LOST, 5) == 5);
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -196,6 +340,10 @@ int main() {
   TestHandlesAndAddresses();
   TestWrittenStructure();
   TestArraysWithoutElements();
+  TestOutputs();
+  TestNativeBinaryRecapture();
+  TestRegisterHandles();
+  TestWaitTimeouts();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

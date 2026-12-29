@@ -33,6 +33,14 @@ public:
 
   virtual void Run() = 0;
   virtual void Close() = 0;
+
+protected:
+  struct CommandHeader {
+    unsigned Id;
+    uint64_t Size;
+  };
+  // Advances to the payload only if both the header and the payload fit in the block.
+  static CommandHeader ReadCommandHeader(const char* block, uint64_t size, uint64_t& offset);
 };
 
 class StreamReader : public BaseStreamReader {

@@ -11,26 +11,194 @@
 #include "argumentResolver.h"
 #include "replayStructuresAuto.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 
-// Turns structures and their chains, as a stream holds them, back into what the driver
+// Turns the arguments of a command, as a stream holds them, back into what the driver
 // takes. The generated ResolveStructure of each structure (replayStructuresAuto.cpp) fills
 // each of its members with ResolveMember, chosen by the type of the member and the class of
-// its argument. Pointers point to copies in the memory of the resolver, which the driver
-// may write through, so what a command object holds is left as it was.
+// its argument. Pointers in structures point to copies in the memory of the resolver, which
+// the driver may write through, so what a command object holds is left as it was.
+//
+// The runners (commandRunnersAuto.cpp) pass the parameters of a call with Resolve, and the
+// pointers a command writes through with ResolveOutput.
 
 namespace gits::levelzero {
+
+// The number of elements decoded from the stream, independent of the count the driver takes.
+template <typename T>
+size_t InputCount(const ArrayArgument<T>& arg) {
+  return arg.Data.size();
+}
+
+template <typename T>
+size_t InputCount(const HandleArrayArgument<T>& arg) {
+  return arg.Key.size();
+}
+
+template <typename T>
+size_t InputCount(const T& arg) {
+  return arg.Value.size();
+}
+
+// A null pointer has no elements to check, even when another array shares its count.
+template <typename T>
+void CheckInputRange(const char* name, const T& arg, size_t count) {
+  if (arg.HasValue && InputCount(arg) != count) {
+    throw std::runtime_error(std::string("Level Zero stream: ") + name + " has " +
+                             std::to_string(InputCount(arg)) + " elements, expected " +
+                             std::to_string(count) + ".");
+  }
+}
+
+inline void CheckInputString(const char* name, const ArrayArgument<char>& arg) {
+  if (arg.HasValue && (arg.Data.empty() || arg.Data.back() != '\0')) {
+    throw std::runtime_error(std::string("Level Zero stream: ") + name +
+                             " is not a null-terminated string.");
+  }
+}
+
+inline void CheckInputString(const char* name, const StringArrayArgument& arg) {
+  if (arg.HasValue) {
+    for (const auto& text : arg.Value) {
+      CheckInputString(name, text);
+    }
+  }
+}
+
+template <typename T>
+void ResolveHandle(ArgumentResolver& resolver, HandleArgument<T>& arg) {
+  arg.Value = static_cast<T>(resolver.ResolveHandle(typeid(T), arg.Key));
+}
+
+template <typename T>
+void ResolveHandle(ArgumentResolver& resolver, HandleArrayArgument<T>& arg) {
+  arg.Value.resize(arg.Key.size());
+  for (size_t i = 0; i < arg.Key.size(); ++i) {
+    arg.Value[i] = static_cast<T>(resolver.ResolveHandle(typeid(T), arg.Key[i]));
+  }
+}
+
+// The handles ResolveHandle gave `arg`, or null.
+template <typename T>
+T* Resolve(ArgumentResolver& /*resolver*/, HandleArrayArgument<T>& arg) {
+  return arg.HasValue ? arg.Value.data() : nullptr;
+}
+
+// Numbers, bytes or text, or null.
+template <typename T>
+const T* Resolve(ArgumentResolver& /*resolver*/, const ArrayArgument<T>& arg) {
+  return arg.HasValue ? arg.Data.data() : nullptr;
+}
+
+// A structure passed by value.
+template <typename T>
+T Resolve(ArgumentResolver& resolver, const Structure<T>& arg) {
+  T structure{};
+  ResolveStructure(resolver, arg, structure);
+  return structure;
+}
+
+inline void* Resolve(ArgumentResolver& resolver, const MemoryArgument& arg) {
+  return resolver.ResolveAddress(arg.Value);
+}
+
+inline const void** Resolve(ArgumentResolver& resolver, const MemoryArrayArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  auto* addresses = resolver.Allocate<const void*>(arg.Value.size());
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    addresses[i] = resolver.ResolveAddress(arg.Value[i]);
+  }
+  return addresses;
+}
+
+// The count behind a pointer the command reads and writes, as the stream holds it: the count
+// the driver wrote, which is the capacity the replay offers.
+template <typename T>
+size_t Count(const ArrayArgument<T>& arg) {
+  return arg.HasValue && !arg.Data.empty() ? static_cast<size_t>(arg.Data[0]) : 0;
+}
+
+inline void** ResolveOutput(ArgumentResolver& resolver, const OutputPointerArgument& arg) {
+  return arg.HasValue ? resolver.Allocate<void*>(1) : nullptr;
+}
+
+// Keep the driver's copy alive when the runner replaces `arg` with the replayed output.
+// Later outputs may still read it, e.g. the size of a module's native binary.
+template <typename T>
+T* ResolveOutput(ArgumentResolver& resolver, const ArrayArgument<T>& arg, size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  T* elements = resolver.Allocate<T>(std::max(arg.Data.size(), capacity));
+  std::copy(arg.Data.begin(), arg.Data.end(), elements);
+  return elements;
+}
+
+// Room for the handles the command writes, which RegisterHandles maps to the keys of `arg`.
+template <typename T>
+T* ResolveOutput(ArgumentResolver& resolver, HandleArrayArgument<T>& arg, size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  arg.Value.assign(std::max(arg.Key.size(), capacity), T{});
+  return arg.Value.empty() ? resolver.Allocate<T>(0) : arg.Value.data();
+}
+
+inline const char** ResolveOutput(ArgumentResolver& resolver,
+                                  const StringArrayArgument& arg,
+                                  size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  return resolver.Allocate<const char*>(std::max(arg.Value.size(), capacity));
+}
+
+// `pointer` as the type P of the parameter it is passed for. A stream may hold the elements
+// in another type of the same size, as uint64_t for size_t.
+template <typename P, typename T>
+P AsParameter(T* pointer) {
+  using Element = std::remove_pointer_t<P>;
+  if constexpr (!std::is_void_v<T> && !std::is_void_v<Element>) {
+    static_assert(sizeof(T) == sizeof(Element));
+  }
+  return static_cast<P>(const_cast<void*>(static_cast<const void*>(pointer)));
+}
+
+// Room for at least `capacity` structures the command writes, of which those the stream holds
+// keep what the command reads, or null.
+template <typename T>
+T* ResolveOutput(ArgumentResolver& resolver, const StructArrayArgument<T>& arg, size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  T* structures = resolver.Allocate<T>(std::max(arg.Value.size(), capacity));
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    ResolveStructure(resolver, arg.Value[i], structures[i]);
+  }
+  return structures;
+}
 
 // The structures `arg` holds, or null.
 template <typename T>
 T* Resolve(ArgumentResolver& resolver, const StructArrayArgument<T>& arg) {
-  if (!arg.HasValue) {
-    return nullptr;
-  }
-  T* structures = resolver.Allocate<T>(arg.Value.size());
-  for (size_t i = 0; i < arg.Value.size(); ++i) {
-    ResolveStructure(resolver, arg.Value[i], structures[i]);
+  return ResolveOutput(resolver, arg, 0);
+}
+
+// ResolveOutput, where the structures the stream does not hold are of the type `type`.
+template <typename T, typename StypeT>
+T* ResolveOutput(ArgumentResolver& resolver,
+                 const StructArrayArgument<T>& arg,
+                 size_t capacity,
+                 StypeT type) {
+  T* structures = ResolveOutput(resolver, arg, capacity);
+  for (size_t i = arg.Value.size(); structures != nullptr && i < capacity; ++i) {
+    structures[i].stype = type;
   }
   return structures;
 }

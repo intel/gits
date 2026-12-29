@@ -10,10 +10,30 @@
 #include "streamHeader.h"
 #include "log.h"
 
+#include <cstring>
 #include <exception>
 
 namespace gits {
 namespace stream {
+
+BaseStreamReader::CommandHeader BaseStreamReader::ReadCommandHeader(const char* block,
+                                                                    uint64_t size,
+                                                                    uint64_t& offset) {
+  CommandHeader header{};
+  if (offset > size || size - offset < sizeof(header.Id) + sizeof(header.Size)) {
+    LOG_ERROR << "Truncated command header in stream block at offset " << offset;
+    std::quick_exit(EXIT_FAILURE);
+  }
+  std::memcpy(&header.Id, block + offset, sizeof(header.Id));
+  offset += sizeof(header.Id);
+  std::memcpy(&header.Size, block + offset, sizeof(header.Size));
+  offset += sizeof(header.Size);
+  if (header.Size > size - offset) {
+    LOG_ERROR << "Command " << header.Id << " extends past the end of the stream block";
+    std::quick_exit(EXIT_FAILURE);
+  }
+  return header;
+}
 
 StreamReader::StreamReader(std::vector<CommandFactory*>& commandFactories, std::istream& stream)
     : m_CommandFactories(commandFactories), m_Stream(stream) {
@@ -186,10 +206,7 @@ void StreamReader::Decompress(unsigned threadIndex) {
 void StreamReader::DecodeBlock(UncompressedBlock& block) {
   uint64_t offset = 0;
   while (offset < block.DataSize) {
-    unsigned id = *reinterpret_cast<unsigned*>(block.Data.get() + offset);
-    offset += sizeof(id);
-    uint64_t size = *reinterpret_cast<uint64_t*>(block.Data.get() + offset);
-    offset += sizeof(size);
+    const auto [id, size] = ReadCommandHeader(block.Data.get(), block.DataSize, offset);
     for (CommandFactory* commandFactory : m_CommandFactories) {
       CommandRunner* runner = commandFactory->CreateCommand(id);
       if (runner) {

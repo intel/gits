@@ -24,6 +24,9 @@ void ResolveStructure(ArgumentResolver& /*resolver*/,
 void ResolveStructure(ArgumentResolver& resolver,
                       const Structure<${structure.name}>& arg,
                       ${structure.name}& structure) {
+% for check in structure.input_checks:
+  ${check}
+% endfor
 % for member in structure.members:
   ResolveMember(resolver, structure.${member}, arg.m_${member});
 % endfor

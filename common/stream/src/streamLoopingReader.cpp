@@ -210,10 +210,7 @@ uint64_t StreamLoopingReader::ProcessBlock(const Block& block, uint64_t offset) 
   std::vector<std::unique_ptr<CommandRunner>> runners;
 
   while (offset < block.Size && (m_LoopDone || !m_LoopRangeRead)) {
-    unsigned id = *reinterpret_cast<unsigned*>(block.Data.get() + offset);
-    offset += sizeof(id);
-    uint64_t size = *reinterpret_cast<uint64_t*>(block.Data.get() + offset);
-    offset += sizeof(size);
+    const auto [id, size] = ReadCommandHeader(block.Data.get(), block.Size, offset);
 
     const unsigned frame = m_FrameCount + 1;
     if (frame < m_Range.StartFrame || m_LoopDone) {
@@ -233,7 +230,7 @@ uint64_t StreamLoopingReader::ProcessBlock(const Block& block, uint64_t offset) 
       for (CommandFactory* commandFactory : m_CommandFactories) {
         std::unique_ptr<CommandRunner> runner(commandFactory->CreateCommand(id));
         if (runner) {
-          m_LoopCommands.push_back({commandFactory, id, loopOffset});
+          m_LoopCommands.push_back({commandFactory, id, loopOffset, size});
         }
       }
       if (m_LoopCommands.size() != loopCommandCount) {
@@ -265,7 +262,7 @@ void StreamLoopingReader::RunLoopIteration() {
   runners.reserve(m_LoopCommands.size());
   for (const LoopCommand& command : m_LoopCommands) {
     CommandRunner* runner = command.Factory->CreateCommand(command.Id);
-    runner->DecodeData(data.data() + command.Offset);
+    runner->DecodeData(data.data() + command.Offset, command.Size);
     runners.emplace_back(runner);
   }
   RunUntilClosed(runners, m_Closed);
@@ -279,7 +276,7 @@ void StreamLoopingReader::RunCommands(std::vector<FrameLoopMessage::Command>& co
     for (CommandFactory* commandFactory : m_CommandFactories) {
       CommandRunner* runner = commandFactory->CreateCommand(command.Id);
       if (runner) {
-        runner->DecodeData(command.Data.data());
+        runner->DecodeData(command.Data.data(), command.Data.size());
         runners.emplace_back(runner);
       }
     }

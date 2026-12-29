@@ -86,6 +86,10 @@ if(WITH_OPENCL)
   target_link_libraries(gits_player_lib PRIVATE OpenCL_player)
 endif()
 
+if(WITH_LEVELZERO)
+  target_link_libraries(gits_player_lib PRIVATE LevelZero_player)
+endif()
+
 if(MSVC)
   target_link_libraries(gits_player_lib PRIVATE stackwalker)
 endif()

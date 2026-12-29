@@ -390,6 +390,14 @@ Configuration:
               OpenCL library the player executes the commands of a stream with. A file name
               without a directory is loaded from the Windows system directory; a path with a
               directory is loaded as given.
+          - Name: libL0
+            Type: std::filesystem::path
+            Default: ze_loader.dll
+            OSVisibility: [WINDOWS]
+            Description:
+              Level Zero loader the player executes the commands of a stream with. A file name
+              without a directory is loaded from the Windows system directory; a path with a
+              directory is loaded as given.
           - Name: streamPath
             Type: std::filesystem::path
             Default: ""
@@ -1699,10 +1707,6 @@ RemovedOptions:
     Reason: ocloc support was removed.
   - Path: Common.Recorder.LibOcloc
     Reason: ocloc support was removed.
-  - Path: Common.Player.LibL0
-    Reason: Level Zero support was removed.
-  - Path: LevelZero
-    Reason: Level Zero support was removed.
   - Path: Common.Player.LibEGL
     Reason: OpenGLLegacy support was removed.
   - Path: Common.Player.LibGLES1

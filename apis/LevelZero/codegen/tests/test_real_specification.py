@@ -243,7 +243,7 @@ class RealSpecificationTest(unittest.TestCase):
             output = Path(directory)
             generate_dispatch_files(self.registry.commands, output)
             generate_recorder_files(self.registry, self.capture, self.structs, output)
-            generate_player_files(self.registry, self.structs, output)
+            generate_player_files(self.registry, self.capture, self.structs, output)
             generate_interceptor_files(self.registry.commands, loader_functions,
                                        ddi_tables(self.registry.commands), output)
             exports = def_file_words((output / 'interceptor' / 'interceptorAuto.def')

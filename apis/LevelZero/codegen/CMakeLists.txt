@@ -64,6 +64,9 @@ set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/commandRunnersAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/commandRunnersAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/levelZeroCommandFactoryAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/replayStructuresAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/replayStructuresAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp

@@ -13,6 +13,8 @@
 
 #include "streamReader.h"
 #include "streamCompressor.h"
+#include "streamLoopingReader.h"
+#include "commandId.h"
 
 #include <atomic>
 #include <chrono>
@@ -51,6 +53,7 @@ struct State {
   StreamReader* Reader{};
   std::atomic<uint32_t> Runs{};
   std::atomic<bool> InOrder{true};
+  std::atomic<bool> CorrectSizes{true};
 };
 
 class Runner : public CommandRunner {
@@ -73,6 +76,10 @@ public:
 
 protected:
   void DecodeCommand() override {
+    if (m_DataSize != sizeof(m_Index)) {
+      m_State.CorrectSizes = false;
+      return;
+    }
     std::memcpy(&m_Index, m_Data, sizeof(m_Index));
   }
 
@@ -93,12 +100,11 @@ private:
 };
 
 // Each block holds one command whose data is its index.
-std::string MakeStream(uint32_t blocks = kBlocks) {
+std::string MakeStream(uint32_t blocks = kBlocks, unsigned id = 1) {
   LZ4StreamCompressor compressor;
   std::string stream;
   for (uint32_t index = 0; index < blocks; ++index) {
     std::string block;
-    const unsigned id = 1;
     const uint64_t size = sizeof(index);
     block.append(reinterpret_cast<const char*>(&id), sizeof(id));
     block.append(reinterpret_cast<const char*>(&size), sizeof(size));
@@ -179,8 +185,23 @@ TEST_CASE("The reader runs every command in order", "[common][streamReader]") {
   reader.Run();
   UNSCOPED_INFO("every command of the stream runs");
   CHECK(state.Runs == kBlocks);
+  UNSCOPED_INFO("each runner gets its payload size");
+  CHECK(state.CorrectSizes);
   UNSCOPED_INFO("the commands run in stream order");
   CHECK(state.InOrder);
+}
+
+TEST_CASE("Loop iterations preserve command payload sizes", "[common][streamReader]") {
+  Watchdog watchdog("looping a stream");
+  State state;
+  Factory factory(state);
+  std::vector<CommandFactory*> factories{&factory};
+  std::istringstream stream(
+      MakeStream(3, static_cast<unsigned>(gits::stream::CommonCommandId::ID_FRAME_END)));
+  gits::stream::StreamLoopingReader reader(factories, stream, {2, 2}, 2);
+  reader.Run();
+  CHECK(state.Runs == 4);
+  CHECK(state.CorrectSizes);
 }
 
 TEST_CASE("The reader propagates an exception with full blocks", "[common][streamReader]") {
