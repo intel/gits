@@ -83,6 +83,22 @@ cmake --install . --config Release --prefix dist
 !!! note
 	If you move the install folder somewhere else, you will need to manually adjust paths in the config files.
 
+## Running tests
+
+Configure with `WITH_TESTS=ON` to build the Catch2 suites and register them and the Python
+generator tests with CTest. Use CMake 3.21 or newer on Windows and 3.20 or newer on Linux
+for the commands below. Use the same generator and platform options as for the main build.
+
+```bash
+cmake -S . -B build -DWITH_TESTS=ON
+cmake --build build --config Release --target gits_tests --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Use `-L OpenCL`, `-L OpenGL`, `-L Vulkan` or `-L common` to run one group, or `-L codegen`
+to run only generator tests. Only enabled backends are included. CTest runs each discovered
+Catch2 case in a separate process. Use `-N` to list cases and `-R` to filter by name.
+
 ## Optional CMake options
 
 | Option | Default | Description |
@@ -92,6 +108,7 @@ cmake --install . --config Release --prefix dist
 | `WITH_OPENGL` | `ON` | Windows x64 and x86-64 Linux only. Build the new, experimental OpenGL backend. |
 | `WITH_OPENCL` | `ON` | Windows x64 only. Build the work-in-progress OpenCL backend: the code generator, recorder, interceptor, OpenCL layer (`Recorder\OpenCLLayer\ClLayer_opencl_GITS_recorder.dll`, not registered with the OS at install time), and player. The player replays supported commands through an OpenCL driver and can trace them; set `Common.Player.Execute` to `false` for driver-free, decode-only playback. |
 | `WITH_GUI` | `ON` | :material-microsoft-windows: Build with all GUI components: Launcher & Studio |
+| `WITH_TESTS` | `OFF` | Build the C++ test suites and register C++ and Python tests with CTest. |
 | `SKIP_INSTALL_PATH` | `OFF` | Leave installation-path placeholders in staged configs for packaging. On Windows this also skips Vulkan layer registration during staging. |
 | `REGISTER_VULKAN_LAYER` | `ON` | :material-microsoft-windows: When `ON`, the install step registers the Vulkan GITS recorder layer (`Recorder\VulkanLayer\VkLayer_vulkan_GITS_recorder.json`) with the OS. |
 | `SKIP_THIRDPARTY_FETCH` | `OFF` | Skip fetching third-party dependencies. |

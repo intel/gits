@@ -76,21 +76,3 @@ target_include_directories(Vulkan_resource_dumping PRIVATE
 )
 
 set_target_properties(Vulkan_resource_dumping PROPERTIES FOLDER Vulkan/Vulkan_layers)
-
-# Host-only checks of the key parsing, the layout and ownership tracking, the copies and the image
-# conversion: no GPU, no driver, no stream. Run the executable; it prints failures and exits non-zero.
-add_executable(Vulkan_resource_dumping_test
-  ${SRC_DIR}/tests/resourcesDumpTest.cpp
-)
-
-target_link_libraries(Vulkan_resource_dumping_test PRIVATE
-  Vulkan_resource_dumping
-  Vulkan_layer_interface
-  Vulkan_utils
-)
-
-target_include_directories(Vulkan_resource_dumping_test PRIVATE
-  ${STB_DIR}
-)
-
-set_target_properties(Vulkan_resource_dumping_test PROPERTIES FOLDER Vulkan)

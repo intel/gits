@@ -177,7 +177,7 @@ again. The layout of the commands in a stream may still change.
 - The classes in `common/layer_interface/arguments.h` and their coders in `argumentCoders.h`
   define the bytes of a stream. Changing the members of a command or the layout of an argument
   changes them; keep the class, its coders, its printer in `layers/trace/printArguments.h`
-  and `OpenCL_command_coders_test` in step. A handle never goes into a stream as an address,
+  and the `[commandCoders]` tests in step. A handle never goes into a stream as an address,
   only as the key of its object.
 - A number whose type is as wide as a pointer (`size_t`, `intptr_t`, `uintptr_t` and the types
   declared from them) takes 64 bits in a stream. `STREAM_TYPES` in
@@ -188,11 +188,10 @@ again. The layout of the commands in a stream may still change.
 - A decoder takes the stream at its word, as the decoders of Vulkan and OpenGL do. It checks
   only what would make it write outside its own data: a content type it does not know, and a
   count whose size in bytes does not fit.
-- Run the generator tests in `codegen/tests` after changing the generator, the templates or a
-  registry, and add a test for what changed. Run `OpenCL_command_coders_test` after changing
-  an argument class, a coder or the members of a command, and
-  `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` after changing the
-  services or what the wrappers do with handles.
+- Run the generator tests in `tests/apis/OpenCL/codegen` from the repository root after changing
+  the generator, the templates or a registry, and add a test for what changed. Run the OpenCL
+  suite with `ctest -L OpenCL` from the test build directory after changing argument classes,
+  coders, command members, services or how wrappers handle objects.
 
 
 

@@ -30,8 +30,8 @@ class RaytracingOptimizationService;
 // every build's input buffers, snapshots the build and copy command bytes for the chain replay,
 // feeds the analysis pass, and refuses what subcapture cannot restore. The restore-time
 // counterpart is MicromapRestoreService, reached only through StateTrackingService. Must not be
-// referenced from raytracingOptimizationService - the host-only Vulkan_subcapture_test builds
-// that without the layer's dependency graph.
+// referenced from raytracingOptimizationService - the host-only chain reduction tests link
+// that service without the layer's dependency graph.
 class MicromapStateService {
 public:
   // analyzerResults is SubcaptureLayer's by-value member, never null - unlike the pointer of the

@@ -53,12 +53,6 @@ target_link_libraries(OpenCL_launch_override PRIVATE
 
 set_target_properties(OpenCL_launch_override PROPERTIES FOLDER Plugins/OpenCL)
 
-# Checks the layer without an OpenCL driver. Run the executable; it prints failures and exits
-# non-zero.
-add_executable(OpenCL_launch_override_layer_test tests/launchOverrideLayerTest.cpp)
-target_link_libraries(OpenCL_launch_override_layer_test PRIVATE OpenCL_launch_override_layer log)
-set_target_properties(OpenCL_launch_override_layer_test PROPERTIES FOLDER Plugins/OpenCL/OpenCL_tests)
-
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenCL_launch_override>
     DESTINATION Plugins/OpenCL/launchOverride OPTIONAL)

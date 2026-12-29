@@ -8,7 +8,11 @@
 
 set(STAMP_FILE ${CMAKE_CURRENT_BINARY_DIR}/OpenCL_codegen.stamp)
 
-add_custom_target(OpenCL_codegen DEPENDS ${STAMP_FILE})
+if(WITH_TESTS)
+  set(CODER_TESTS "${CMAKE_CURRENT_BINARY_DIR}/commandCodersTestAuto.cpp")
+  set(CODER_TEST_ARGS --coder-tests "${CODER_TESTS}")
+endif()
+add_custom_target(OpenCL_codegen DEPENDS ${STAMP_FILE} ${CODER_TESTS})
 set_target_properties(OpenCL_codegen PROPERTIES FOLDER OpenCL)
 
 set(SCRIPTS_SRC
@@ -72,7 +76,7 @@ set(OPENCL_GENERATED_LAYER_INTERFACE_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.cpp
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/handleTypeIndexAuto.h
   ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/layerAuto.h
-  ${OPENCL_SCRIPT_OUTPUT_DIR}/common/layer_interface/tests/commandCodersTestAuto.cpp
+  ${CODER_TESTS}
 )
 set(OPENCL_GENERATED_RECORDER_FILES
   ${OPENCL_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.h
@@ -109,7 +113,7 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E echo "Running OpenCL code generation script..."
   COMMAND ${Python3_EXECUTABLE} ${OPENCL_SCRIPTS_DIR}/generator.py
           --xml ${CL_XML_PATH} ${SUPPLEMENTARY_XML_ARGS}
-          --output ${OPENCL_SCRIPT_OUTPUT_DIR}
+          --output ${OPENCL_SCRIPT_OUTPUT_DIR} ${CODER_TEST_ARGS}
   COMMAND ${CMAKE_COMMAND} -E touch ${STAMP_FILE}
   WORKING_DIRECTORY ${OPENCL_SCRIPTS_DIR}
   DEPENDS ${SCRIPTS_SRC} ${MAKO_TEMPLATES} ${CL_XML_PATH} ${SUPPLEMENTARY_XML}

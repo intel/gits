@@ -144,6 +144,8 @@ def main() -> None:
                              'commands of the registries given with --supplementary-xml.')
     parser.add_argument('--output', type=Path, required=True,
                         help='Directory to output generated files (the OpenCL API folder).')
+    parser.add_argument('--coder-tests', type=Path,
+                        help='Generate command coder round trips at this path.')
     args = parser.parse_args()
     output_dir = args.output.absolute()
 
@@ -168,7 +170,7 @@ def main() -> None:
     entry_points = layer_entry_points(selection)
     generate_cl_layer_files(selection.intercepted, entry_points, output_dir)
     generate_layer_interface_files(selection.intercepted, capture, command_ids,
-                                   supplementary_command_ids, output_dir)
+                                   supplementary_command_ids, output_dir, args.coder_tests)
     generate_handle_type_index(registry, output_dir)
     print('\n'.join(summary_lines(registry, selection, routes, entry_points, capture)))
 

@@ -143,7 +143,8 @@ def generate_handle_type_index(registry: Registry, output_dir: Path) -> None:
 def generate_layer_interface_files(commands: list[Command], capture: dict[str, CommandCapture],
                                    command_ids: dict[str, int],
                                    supplementary_command_ids: dict[str, int],
-                                   output_dir: Path) -> None:
+                                   output_dir: Path,
+                                   coder_tests: Path | None = None) -> None:
     """Generate the files of common/layer_interface.
 
     `capture` says how the intercepted `commands` are captured (see command_support.py).
@@ -180,5 +181,5 @@ def generate_layer_interface_files(commands: list[Command], capture: dict[str, C
     for name in ('commandsAuto.h', 'commandCodersAuto.h', 'commandCodersAuto.cpp',
                  'commandSerializersAuto.h', 'commandSerializersAuto.cpp', 'layerAuto.h'):
         mako_write(f'{name}.mako', layer_interface_dir / name, **objects)
-    mako_write('commandCodersTestAuto.cpp.mako',
-               layer_interface_dir / 'tests' / 'commandCodersTestAuto.cpp', **objects)
+    if coder_tests is not None:
+        mako_write('commandCodersTestAuto.cpp.mako', coder_tests, **objects)

@@ -15,7 +15,7 @@ Files ending in `Auto` are generated. Edit the corresponding Mako template or Py
 
 | Folder             | Contents |
 | ------------------ | -------- |
-| `codegen/`         | The code generator: Python modules, Mako templates, the supplementary registry and the generator tests. |
+| `codegen/`         | The code generator: Python modules, Mako templates and the supplementary registry. |
 | `common/types/`    | `clTypes.h`, the one header through which the backend sees the OpenCL API, the generated declarations of what the Khronos headers lack, `contextProperties.h`, which finds the platform in a list of context properties and the properties that share an object of another API with the context, and `memProperties.h`, which finds the devices in a list of the properties of a memory object and the flags Intel's driver takes from it. |
 | `common/dispatch/` | The dispatch table of real functions and the routing of calls to the driver an object belongs to. |
 | `common/layer_interface/` | What a stream holds of a command: the command classes, their layout in a stream and the layer interface. |
@@ -176,7 +176,6 @@ Outputs:
 | `common/layer_interface/commandSerializersAuto.h/.cpp` | The serializers that give a command to the stream writer. |
 | `common/layer_interface/handleTypeIndexAuto.h` | The handle types, numbered: the handles of each type are mapped to keys apart from the others. |
 | `common/layer_interface/layerAuto.h` | The layer interface: a function before and after each enabled command. |
-| `common/layer_interface/tests/commandCodersTestAuto.cpp` | The round trip of each enabled command through its coders. |
 | `recorder/recorderWrappersAuto.cpp`      | The recorder's wrappers and their lookup by name. |
 | `recorder/encoderLayerAuto.h/.cpp`       | The layer that writes each enabled command to the stream. |
 | `layers/trace/traceLayerAuto.h/.cpp`     | The layer that prints each enabled command as a line of a trace. |
@@ -190,10 +189,34 @@ The generator prints a summary of what it covered: the number of commands, the e
 the reason, what the recorder, the interceptor and the layer each get, how the commands are
 routed, how many are enabled for capture and what the others lack.
 
-Run the generator tests from `codegen/`:
+## Tests
+
+The [OpenCL tests](../../tests/apis/OpenCL/) need no OpenCL driver. Configure with
+`-DWITH_OPENCL=ON -DWITH_TESTS=ON`. From the repository root, build the tests and run the
+OpenCL label (replace `build` and `Release` with your build directory and configuration):
+
+```shell
+cmake --build build --config Release --target gits_tests
+ctest --test-dir build -C Release -L "^OpenCL$" --output-on-failure
+```
+
+`OpenCL_common_tests` covers command coders, services, trace formatting and subcapture.
+`OpenCL_player_tests` exercises replay with fake driver functions. `OpenCL_recorder_tests`
+checks recorder services, handle keys and callbacks. `OpenCL_recorder_wrappers_tests` runs
+with tracing enabled in a separate process. `OpenCL_plugin_tests` covers the plugins except
+Dump, whose tests replace the global allocation functions and run in `OpenCL_dump_tests`.
+
+The names in brackets below are Catch2 tags;
+pass one to the corresponding executable to select a suite, for example
+`OpenCL_common_tests.exe "[commandCoders]"`.
+
+With `WITH_TESTS=ON`, the generator writes `commandCodersTestAuto.cpp` to the build
+directory under `apis/OpenCL/codegen`. It checks the round trip of each enabled command.
+
+To run just the Python generator tests from the repository root:
 
 ```
-python -m unittest discover -s tests
+python -m unittest discover -s tests/apis/OpenCL/codegen
 ```
 
 ## Commands
@@ -289,10 +312,9 @@ none.
   `UsmWriterEventCommand` and `BufferContentsCommand`, called before and after the driver.
   The state restore of a subcapture writes `BufferContentsCommand`; the recorder writes the
   others.
-- **Test.** `OpenCL_command_coders_test` checks the layout: the bytes of each argument class
+- **Test.** `[commandCoders]` checks the layout: the bytes of each argument class
   against bytes written out in the test, and for every enabled command that decoding what was
-  encoded gives the same command, for many random contents. It needs no OpenCL driver. Build
-  the target and run the executable.
+  encoded gives the same command, for 200 passes with reproducible random contents.
 
 ## Recording
 
@@ -429,8 +451,8 @@ it is by default. Otherwise it forwards the calls and records nothing.
   extension (`DevicePartitionPropertiesExtArgument`: 64-bit numbers, and a list of names that
   ends with `CL_PARTITION_BY_NAMES_LIST_END_EXT`); a subcapture counts the references of such a
   sub-device with `clRetainDevice` and `clReleaseDevice`.
-  `OpenCL_command_coders_test` checks the coding of the properties and
-  `OpenCL_replay_arguments_test` when the player stops.
+  `[commandCoders]` checks the coding of the properties and `[replayArguments]` when the
+  player stops.
   The memory a command reads or writes for a region of an image takes as many bytes as the
   region does, where the size of a pixel is what the driver reports for the image
   (`common/dispatch/imageQuery.h`): the wrapper of `clEnqueueWriteImage` asks for it and copies
@@ -447,11 +469,10 @@ it is by default. Otherwise it forwards the calls and records nothing.
   records it.
 - **Shared virtual memory and unified shared memory.** See
   [SVM and USM](#shared-virtual-memory-and-unified-shared-memory).
-- **Tests.** `OpenCL_handle_map_service_test` and `OpenCL_recorder_services_test` check the
+- **Tests.** `[handleMapService]` and `[recorderServices]` check the
   mapping of handles, the reference counts, also from several threads, what kernel arguments
   take, the counts of written elements, the pages of unified shared memory the host wrote, and
-  the memory and image writes of objects created with `CL_MEM_USE_HOST_PTR`. They need no
-  OpenCL driver. Build the targets and run the executables.
+  the memory and image writes of objects created with `CL_MEM_USE_HOST_PTR`.
 - **Commands that are not enabled.** Each call is recorded as an `UnsupportedCommand`
   (`common/layer_interface/commandsCustom.h`), which holds the name of the command. The
   recorder logs a warning once per name as well:
@@ -774,13 +795,12 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     out differently stops the replay with `The stream is damaged or was recorded by another
     version of GITS`. Record such applications again. Streams of the removed older OpenCL
     backend can only be replayed with an older GITS release.
-- **Tests.** `OpenCL_svm_service_test` checks the allocations and the translation of addresses,
-  `OpenCL_replay_arguments_test` which values of kernel arguments are translated,
-  `OpenCL_platform_choice_test` which platform each platform of a stream is replayed on,
-  `OpenCL_recorder_services_test` the pages and bytes the host wrote, the reach of kernels, the
-  writer events and the memory limit, `OpenCL_recorder_wrappers_test` the refusal of
-  `clSVMAlloc` with atomics, and `OpenCL_dump_layer_test` the reads of the Dump plugin. They need
-  no OpenCL driver.
+- **Tests.** `[svmService]` checks allocations and address translation. `[replayArguments]`
+  checks which kernel argument values are translated and `[platformChoice]` which platform
+  each platform of a stream is replayed on. `[recorderServices]` checks the pages and bytes
+  the host wrote, the reach of kernels, the writer events and the memory limit.
+  `[recorderWrappers]` checks the refusal of `clSVMAlloc` with atomics. `[dump]` checks
+  the reads performed by the Dump plugin.
 
 ## Trace
 
@@ -815,7 +835,7 @@ command returns of type `cl_int`, and those it writes through `errcode_ret` and
 values queries return and the members of structures. The generator takes the names from the
 registry (`enum_names` in `codegen/generator_trace.py`): a block of enumerants named after a
 type, a `<require>` whose comment is the name of a type, and the blocks of error codes.
-`OpenCL_print_arguments_test` checks how names and flags are printed; it needs no driver.
+`[printArguments]` checks how names and flags are printed.
 
 The trace is written by the layer in `layers/trace`, as in the Vulkan and OpenGL backends, and
 by the same code in the recorder and in the player: `TraceLayer` is generated

@@ -39,29 +39,3 @@ target_link_libraries(OpenCL_subcapture
 )
 
 set_target_properties(OpenCL_subcapture PROPERTIES FOLDER OpenCL)
-
-# Checks the range of launches a subcapture keeps. It needs no OpenCL driver. Run the
-# executable; it prints failures and exits non-zero.
-add_executable(OpenCL_launch_range_test
-  tests/launchRangeTest.cpp
-)
-target_link_libraries(OpenCL_launch_range_test PRIVATE OpenCL_subcapture)
-set_target_properties(OpenCL_launch_range_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
-
-# Checks which commands the state restore of a subcapture writes again. It needs no OpenCL
-# driver. Run the executable; it prints failures and exits non-zero.
-add_executable(OpenCL_state_tracker_test
-  tests/stateTrackerTest.cpp
-)
-target_link_libraries(OpenCL_state_tracker_test PRIVATE OpenCL_subcapture)
-set_target_properties(OpenCL_state_tracker_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
-
-# Checks the analysis file of a subcapture. It needs no OpenCL driver. Run the executable; it
-# prints failures and exits non-zero.
-add_executable(OpenCL_subcapture_analysis_test
-  tests/subcaptureAnalysisTest.cpp
-)
-target_link_libraries(OpenCL_subcapture_analysis_test
-  PRIVATE OpenCL_subcapture configuration stream
-)
-set_target_properties(OpenCL_subcapture_analysis_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

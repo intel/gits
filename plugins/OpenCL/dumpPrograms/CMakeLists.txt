@@ -53,12 +53,6 @@ target_link_libraries(OpenCL_dump_programs PRIVATE
 
 set_target_properties(OpenCL_dump_programs PROPERTIES FOLDER Plugins/OpenCL)
 
-# Checks the layer without an OpenCL driver. Run the executable; it prints failures and exits
-# non-zero.
-add_executable(OpenCL_dump_programs_layer_test tests/dumpProgramsLayerTest.cpp)
-target_link_libraries(OpenCL_dump_programs_layer_test PRIVATE OpenCL_dump_programs_layer log)
-set_target_properties(OpenCL_dump_programs_layer_test PROPERTIES FOLDER Plugins/OpenCL/OpenCL_tests)
-
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:OpenCL_dump_programs>
     DESTINATION Plugins/OpenCL/dumpPrograms OPTIONAL)

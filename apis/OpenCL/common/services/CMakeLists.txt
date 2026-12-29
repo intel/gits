@@ -32,19 +32,3 @@ target_link_libraries(OpenCL_services
 )
 
 set_target_properties(OpenCL_services PROPERTIES FOLDER OpenCL/OpenCL_common)
-
-# Checks the mapping between handles and keys, also from several threads. It needs no
-# OpenCL driver. Run the executable; it prints failures and exits non-zero.
-add_executable(OpenCL_handle_map_service_test
-  tests/handleMapServiceTest.cpp
-)
-target_link_libraries(OpenCL_handle_map_service_test PRIVATE OpenCL_services)
-set_target_properties(OpenCL_handle_map_service_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
-
-# Checks the translation of addresses in shared virtual memory. It needs no OpenCL driver.
-# Run the executable; it prints failures and exits non-zero.
-add_executable(OpenCL_svm_service_test
-  tests/svmServiceTest.cpp
-)
-target_link_libraries(OpenCL_svm_service_test PRIVATE OpenCL_services)
-set_target_properties(OpenCL_svm_service_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

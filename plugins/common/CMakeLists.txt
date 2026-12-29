@@ -32,9 +32,3 @@ PUBLIC
 )
 
 set_target_properties(plugin_utils PROPERTIES FOLDER Plugins/common)
-
-# Checks how the benchmark plugins of several APIs share their files, with a message bus of its
-# own. Run the executable; it prints failures and exits non-zero.
-add_executable(plugin_utils_benchmark_writer_test tests/benchmarkWriterTest.cpp)
-target_link_libraries(plugin_utils_benchmark_writer_test PRIVATE plugin_utils)
-set_target_properties(plugin_utils_benchmark_writer_test PROPERTIES FOLDER Plugins/common)

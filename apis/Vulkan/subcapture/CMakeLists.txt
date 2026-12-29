@@ -108,31 +108,3 @@ target_link_libraries(Vulkan_subcapture PRIVATE
 )
 
 set_target_properties(Vulkan_subcapture PROPERTIES FOLDER Vulkan)
-
-# Host-only gate for the chain reduction: no GPU, no driver, no stream. Run the executable;
-# it prints failures and exits non-zero. Only raytracingOptimizationService.obj is pulled out
-# of the static library, so the test needs none of the layer's dependencies.
-add_executable(Vulkan_subcapture_test
-  ${SRC_DIR}/tests/chainReductionTest.cpp
-)
-
-target_link_libraries(Vulkan_subcapture_test PRIVATE
-  Vulkan_subcapture
-  Vulkan_layer_interface
-)
-
-set_target_properties(Vulkan_subcapture_test PROPERTIES FOLDER Vulkan)
-
-# The same kind of gate for the ownership of resources released to an external queue family,
-# which pulls only externalOwnership.obj out of the static library.
-add_executable(Vulkan_subcapture_ownership_test
-  ${SRC_DIR}/tests/externalOwnershipTest.cpp
-)
-
-target_link_libraries(Vulkan_subcapture_ownership_test PRIVATE
-  Vulkan_subcapture
-  Vulkan_layer_interface
-)
-
-set_target_properties(Vulkan_subcapture_ownership_test PROPERTIES FOLDER Vulkan)
-
