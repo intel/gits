@@ -481,6 +481,27 @@ void TestMemoryUpdateCommand(CoderTest& test) {
              Truncated<MemoryUpdateCommand>({bytes.begin(), bytes.end() - 1}));
 }
 
+void TestBlockingCallReturnedCommand(CoderTest& test) {
+  const char* name = "blocking call returned command";
+  BlockingCallReturnedCommand command(7, 41);
+  command.m_Key = 45;
+  const BlockingCallReturnedCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread and the key of the call",
+             bytes == Bytes(uint64_t{45}, uint32_t{7}, uint64_t{41}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x110003 &&
+                 command.GetId() == CommandId::ID_META_BLOCKING_CALL_RETURNED);
+
+  BlockingCallReturnedCommand decoded;
+  DecodeCursor src(bytes.data(), bytes.size());
+  Decode(src, decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 45 && decoded.m_ThreadId == 7 && decoded.m_CallKey == 41);
+  test.Check(name, "a partial call key is refused",
+             Truncated<BlockingCallReturnedCommand>({bytes.begin(), bytes.end() - 1}));
+}
+
 void TestCounts(CoderTest& test) {
   const char* name = "counts";
   const uint64_t tooMany = std::numeric_limits<uint64_t>::max();
@@ -528,6 +549,7 @@ int main(int argc, char** argv) {
   TestKernelArgumentValues(test);
   TestUnsupportedCommand(test);
   TestMemoryUpdateCommand(test);
+  TestBlockingCallReturnedCommand(test);
   TestCounts(test);
 
   unsigned commands = 0;

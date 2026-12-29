@@ -142,4 +142,40 @@ inline void Decode(DecodeCursor& src, MemoryUpdateCommand& command) {
 using MemoryUpdateCommandSerializer =
     CustomCommandSerializer<MemoryUpdateCommand, CommandId::ID_META_MEMORY_UPDATE>;
 
+// Where a potentially blocking submission returned to the application. The player waits for
+// the call here, after replaying any intervening commands from other threads.
+class BlockingCallReturnedCommand : public Command {
+public:
+  BlockingCallReturnedCommand() : Command(CommandId::ID_META_BLOCKING_CALL_RETURNED) {}
+  BlockingCallReturnedCommand(uint32_t threadId, uint64_t callKey)
+      : Command(CommandId::ID_META_BLOCKING_CALL_RETURNED, threadId), m_CallKey(callKey) {}
+
+  const char* GetName() const override {
+    return "BlockingCallReturnedCommand";
+  }
+
+  // The key of the call, of the same thread, that returned.
+  uint64_t m_CallKey{};
+};
+
+inline uint64_t GetSize(const BlockingCallReturnedCommand& command) {
+  return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_CallKey);
+}
+
+inline void Encode(const BlockingCallReturnedCommand& command, char* dest) {
+  uint64_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_CallKey);
+}
+
+inline void Decode(DecodeCursor& src, BlockingCallReturnedCommand& command) {
+  Decode(src, command.m_Key);
+  Decode(src, command.m_ThreadId);
+  Decode(src, command.m_CallKey);
+}
+
+using BlockingCallReturnedCommandSerializer =
+    CustomCommandSerializer<BlockingCallReturnedCommand, CommandId::ID_META_BLOCKING_CALL_RETURNED>;
+
 } // namespace gits::levelzero

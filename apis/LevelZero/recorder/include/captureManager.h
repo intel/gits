@@ -80,6 +80,10 @@ public:
   // recorded.
   void RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId);
 
+  // Gives the layers the marker of where `call`, which returned only when its work on the
+  // device ended, returned, at a new key (BlockingCallReturnedCommand).
+  void RecordBlockingCallReturned(const Command& call);
+
   // Whether the recorder still writes the commands to the stream. It does not once it closed,
   // as when a plugin closes it early, and then a command of the application does not need to
   // be recordable.

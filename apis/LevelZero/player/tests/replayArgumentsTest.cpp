@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "allocationMapService.h"
+#include "blockingCallService.h"
 #include "commandCodersAuto.h"
 #include "commandIdMapService.h"
 #include "commandRunnerBase.h"
@@ -16,8 +17,12 @@
 #include "replayArgumentResolver.h"
 #include "replayArguments.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -921,6 +926,126 @@ void TestImageCopies() {
         images.HostBytes(image, nullptr, 0, 0) == UNKNOWN_IMAGE_BYTES);
 }
 
+void TestBlockingCalls() {
+  int queue = 0;
+  int list = 0;
+  BlockingCallService service;
+  service.QueueCreated(&queue, ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS);
+  service.CommandListCreated(&list, ZE_COMMAND_QUEUE_MODE_DEFAULT);
+  Check("blocking: a synchronous queue blocks", service.Blocks(&queue));
+  Check("blocking: a default immediate list may block", service.Blocks(&list));
+  // A list that joined a capture, or left it by a pause, without a command that names it.
+  int fork = 0;
+  service.CommandListCreated(&fork, ZE_COMMAND_QUEUE_MODE_DEFAULT);
+  std::vector<const void*> capturing;
+  unsigned queries = 0;
+  bool askedAboutQueue = false;
+  service.SetCaptureQuery([&](const void* commandList) {
+    ++queries;
+    askedAboutQueue = askedAboutQueue || commandList == &queue;
+    return std::find(capturing.begin(), capturing.end(), commandList) != capturing.end();
+  });
+  Check("blocking: no question to the driver without a capture",
+        service.Blocks(&list) && queries == 0);
+  service.GraphCaptureStarted();
+  capturing = {&list};
+  Check("blocking: not a list that captures into a graph",
+        !service.Blocks(&list) && service.Blocks(&fork));
+  Check("blocking: a queue keeps blocking while a graph is captured, and is not asked about",
+        service.Blocks(&queue) && !askedAboutQueue);
+  capturing = {&list, &fork};
+  Check("blocking: not a list that joined the capture", !service.Blocks(&fork));
+  capturing = {&list};
+  Check("blocking: a list whose capture was paused", service.Blocks(&fork));
+  capturing = {};
+  Check("blocking: a list that stopped capturing", service.Blocks(&list));
+  service.GraphCaptureEnded();
+  service.GraphCaptureEnded();
+  queries = 0;
+  Check("blocking: no question after the capture ended", service.Blocks(&list) && queries == 0);
+  service.Destroyed(&fork);
+  service.Destroyed(&queue);
+  Check("blocking: not a destroyed queue", !service.Blocks(&queue));
+  service.QueueCreated(&queue, ZE_COMMAND_QUEUE_MODE_DEFAULT);
+  Check("blocking: a default queue may block", service.Blocks(&queue));
+  service.QueueCreated(&queue, ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS);
+  Check("blocking: not an asynchronous queue", !service.Blocks(&queue));
+
+  using Calls = std::vector<std::pair<uint32_t, uint64_t>>;
+  std::vector<uint64_t> finished;
+  std::promise<void> signal;
+  std::atomic<bool> returned{false};
+  service.Called(
+      "call", 1, 10,
+      [signaled = signal.get_future().share(), &returned] {
+        signaled.wait();
+        returned = true;
+      },
+      [&] { finished.push_back(10); });
+  Check("blocking: started", service.PendingCalls() == Calls{{1, 10}});
+  // What the stream has before the return, which the call waits for.
+  signal.set_value();
+  service.Returned(2, 10);
+  Check("blocking: not finished at a return of another thread", finished.empty());
+  service.Returned(1, 10);
+  Check("blocking: finished at its return",
+        returned && finished == std::vector<uint64_t>{10} && service.PendingCalls().empty());
+  service.Returned(1, 11);
+  Check("blocking: nothing at the return of a call that was not started", finished.size() == 1);
+
+  std::thread::id first;
+  std::thread::id second;
+  std::thread::id concurrent;
+  std::promise<void> hold;
+  service.Called(
+      "first", 1, 12, [&] { first = std::this_thread::get_id(); }, [] {});
+  service.Returned(1, 12);
+  service.Called(
+      "second", 1, 13,
+      [&, held = hold.get_future().share()] {
+        second = std::this_thread::get_id();
+        held.wait();
+      },
+      [] {});
+  service.Called(
+      "concurrent", 2, 14, [&] { concurrent = std::this_thread::get_id(); }, [] {});
+  service.Returned(2, 14);
+  hold.set_value();
+  service.Returned(1, 13);
+  Check("blocking: a thread is reused after its call returned", first == second);
+  Check("blocking: a call started while another runs has a thread of its own",
+        concurrent != second && concurrent != std::this_thread::get_id());
+
+  service.Called(
+      "throws", 3, 30, [] { throw std::runtime_error("call"); }, [&] { finished.push_back(30); });
+  Check("blocking: what the call threw, at its return", Throws([&] { service.Returned(3, 30); }));
+  Check("blocking: a call that threw is not finished", finished.size() == 1);
+
+  std::promise<void> release;
+  service.Called(
+      "stuck", 2, 21, [released = release.get_future().share()] { released.wait(); },
+      [&] { finished.push_back(21); });
+  std::promise<void> ready;
+  service.Called(
+      "ended", 1, 22, [&] { ready.set_value(); }, [&] { finished.push_back(22); });
+  ready.get_future().wait();
+  const uint64_t timedOut = service.FinishAll(std::chrono::milliseconds(100));
+  release.set_value();
+  Check("blocking: the timeout counts as a replay failure", timedOut == 1);
+  Check("blocking: the end finishes later calls but skips the timed-out call",
+        finished == std::vector<uint64_t>{10, 22} && service.PendingCalls().empty());
+  Check("blocking: the timeout is reported only once", service.FinishAll() == 0);
+
+  service.Called(
+      "throws at the end", 3, 40, [] { throw std::runtime_error("call"); },
+      [&] { finished.push_back(40); });
+  service.Called(
+      "after the throw", 3, 41, [] {}, [&] { finished.push_back(41); });
+  Check("blocking: a call that threw at the end is a replay failure", service.FinishAll() == 1);
+  Check("blocking: the end finishes the calls after one that threw",
+        finished == std::vector<uint64_t>{10, 22, 41} && service.PendingCalls().empty());
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -951,6 +1076,7 @@ int main() {
   TestImageCopies();
   TestKernelArgumentObjects();
   TestCommandIds();
+  TestBlockingCalls();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

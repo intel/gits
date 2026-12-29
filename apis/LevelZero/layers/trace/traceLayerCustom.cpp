@@ -42,6 +42,16 @@ void PrintMemoryUpdateCommand(FastOStream& stream,
   printer.Finish(flush);
 }
 
+// Prints the key of the call that returned.
+void PrintBlockingCallReturnedCommand(FastOStream& stream,
+                                      std::mutex& mutex,
+                                      bool flush,
+                                      const BlockingCallReturnedCommand& command) {
+  CommandPrinter printer(stream, mutex, command);
+  printer.Next() << command.m_CallKey;
+  printer.Finish(flush);
+}
+
 } // namespace
 
 void TraceLayer::Pre(UnsupportedCommand& command) {
@@ -58,6 +68,14 @@ void TraceLayer::Pre(MemoryUpdateCommand& command) {
 
 void TraceLayer::Post(MemoryUpdateCommand& command) {
   PrintMemoryUpdateCommand(m_PostStream, m_Mutex, m_Flush, command);
+}
+
+void TraceLayer::Pre(BlockingCallReturnedCommand& command) {
+  PrintBlockingCallReturnedCommand(m_PreStream, m_Mutex, m_Flush, command);
+}
+
+void TraceLayer::Post(BlockingCallReturnedCommand& command) {
+  PrintBlockingCallReturnedCommand(m_PostStream, m_Mutex, m_Flush, command);
 }
 
 } // namespace gits::levelzero

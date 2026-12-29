@@ -49,6 +49,8 @@ public:
   // Commands of GITS, which the application did not call, count and time nothing.
   void Pre(MemoryUpdateCommand&) override {}
   void Post(MemoryUpdateCommand&) override {}
+  void Pre(BlockingCallReturnedCommand&) override {}
+  void Post(BlockingCallReturnedCommand&) override {}
 
 private:
   bool Stopped() const;

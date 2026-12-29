@@ -50,6 +50,30 @@ WAITING_COMMANDS: frozenset[str] = frozenset({
     'zeFenceQueryStatus',
 })
 
+# Synchronous and default-mode submissions may block. Record both the call and its return
+# so another thread can submit work or signal an event between them.
+_EXECUTE_TARGETS: dict[str, str] = {'zeCommandQueueExecuteCommandLists': 'hCommandQueue'}
+_APPEND_TARGETS: tuple[str, ...] = ('hCommandList', 'hCommandListImmediate')
+
+
+def blocking_targets(commands: list[Command]) -> dict[str, str]:
+    """The enabled commands of `commands` that may block on a queue or a command
+    list, with the parameter of that queue or list: the execution of command
+    lists, and every append."""
+    targets = {}
+    for command in enabled_commands(commands):
+        target = _EXECUTE_TARGETS.get(command.name)
+        if target is None and 'Append' in command.name:
+            target = next((param.name for param in command.params
+                           if param.name in _APPEND_TARGETS), None)
+        if target is not None:
+            targets[command.name] = target
+    missing = sorted(_EXECUTE_TARGETS.keys() - targets.keys())
+    if missing:
+        raise ValueError(f'Commands that execute command lists are not enabled for capture: '
+                         f'{", ".join(missing)}')
+    return targets
+
 
 UNKNOWN_SIZE = 'USM_UNKNOWN_SIZE'
 
@@ -277,6 +301,9 @@ class WrapperCapture:
     failed_with_outputs: str | None = None
     after_failure: tuple[str, ...] = ()
     key_after_call: bool  # The command takes its place in the stream when it returns.
+    # The parameter of the queue or the command list on which the command may block (see
+    # blocking_targets).
+    blocking_target: str | None = None
 
 
 _DECLARATION = re.compile(r'const (\w+) (\w+) = (.+);')
@@ -352,12 +379,15 @@ def success_condition(command: Command) -> str:
 
 def wrapper_capture(registry: Registry, command: Command, capture: CommandCapture,
                     holding: set[str], waits: bool = False,
-                    memory: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
-                    ) -> WrapperCapture:
+                    memory: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+                    blocking_target: str | None = None) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to record it. `holding` are the
     structures that may hold objects (see structures_holding_handles), `waits` tells that
-    the command is one of WAITING_COMMANDS, and `memory` are its statements that follow
-    host and shared memory (see memory_hooks)."""
+    the command is one of WAITING_COMMANDS, `memory` are its statements that follow host
+    and shared memory (see memory_hooks), and `blocking_target` is the parameter of the
+    queue or the command list on which it may block (see blocking_targets)."""
+    if waits and blocking_target is not None:
+        raise ValueError(f'{command.name}: both a waiting command and one that may block')
     members = command_members(registry, command, capture)
     before, after, after_success = [], [], []
     written = [member for member in members if member.written is not None]
@@ -402,7 +432,8 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                           after_success=tuple(after_success), memory_after_success=memory[1],
                           succeeded=success_condition(command),
                           failed_with_outputs=failed_with_outputs,
-                          after_failure=tuple(after_failure), key_after_call=waits)
+                          after_failure=tuple(after_failure), key_after_call=waits,
+                          blocking_target=blocking_target)
 
 
 def generate_recorder_files(registry: Registry, capture: dict[str, CommandCapture],
@@ -423,9 +454,11 @@ def generate_recorder_files(registry: Registry, capture: dict[str, CommandCaptur
         raise ValueError(f'Commands that follow host and shared memory have hand-written '
                          f'wrappers: {", ".join(hand_written)}')
     holding = structures_holding_handles(structs)
+    blocking = blocking_targets(registry.commands)
     captures = {command.name: wrapper_capture(registry, command, capture[command.name],
                                               holding, command.name in waiting_commands,
-                                              memory.get(command.name, ((), ())))
+                                              memory.get(command.name, ((), ())),
+                                              blocking.get(command.name))
                 for command in commands if command.enabled}
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',

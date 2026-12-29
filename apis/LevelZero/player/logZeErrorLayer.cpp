@@ -11,6 +11,7 @@
 #include "log.h"
 
 #include <cstdio>
+#include <optional>
 #include <string>
 
 namespace gits::levelzero {
@@ -26,19 +27,25 @@ std::string ResultText(ze_result_t result) {
 } // namespace
 
 void LogZeErrorLayer::Pre(Command& command) {
-  m_Recorded = command.GetResult();
+  if (const std::optional<ze_result_t> recorded = command.GetResult()) {
+    m_Recorded[command.m_Key] = *recorded;
+  }
 }
 
 void LogZeErrorLayer::Post(Command& command) {
-  const std::optional<ze_result_t> recorded = m_Recorded;
-  m_Recorded.reset();
+  const auto it = m_Recorded.find(command.m_Key);
+  if (it == m_Recorded.end()) {
+    return;
+  }
+  const ze_result_t recorded = it->second;
+  m_Recorded.erase(it);
   const std::optional<ze_result_t> replayed = command.GetResult();
-  if (!recorded || !replayed || *replayed == ZE_RESULT_SUCCESS ||
-      *replayed == ZE_RESULT_NOT_READY || *replayed == *recorded) {
+  if (!replayed || *replayed == ZE_RESULT_SUCCESS || *replayed == ZE_RESULT_NOT_READY ||
+      *replayed == recorded) {
     return;
   }
   LOG_ERROR << command.m_Key << " " << command.GetName() << " failed in the replay with "
-            << ResultText(*replayed) << "; it returned " << ResultText(*recorded)
+            << ResultText(*replayed) << "; it returned " << ResultText(recorded)
             << " when the stream was recorded.";
   Failures& failures = m_Failures[command.GetName()];
   if (failures.Count++ == 0) {

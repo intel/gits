@@ -125,7 +125,11 @@ A handle is shown by its key (`O5`), which is the same wherever the stream names
 shown member by member, and the structures chained to it through `pNext` after it. A
 `MemoryUpdateCommand` holds what the host wrote to host or shared memory at an address, by
 offset and size. A command that is in the stream by its name only is shown by its name without
-arguments.
+arguments. Submissions to a queue or immediate command list can block in synchronous and
+default modes. Only synchronous mode guarantees that device work has ended on return.
+`BlockingCallReturnedCommand(<position>)` marks where the call at that position returned.
+The player runs the call on a worker thread and waits for it at the marker, so other threads'
+commands, such as a host signal the work depends on, can run in between.
 
 The recorder writes the same trace of the calls of an application, in the same format, if
 `Common.Shared.Trace.Enabled` is set in the `gits_config.yml` it reads, also with

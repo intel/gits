@@ -35,6 +35,7 @@ from generator_recorder import (
     UNKNOWN_SIZE,
     MemoryRange,
     MemoryUse,
+    blocking_targets,
     failure_with_outputs,
     success_condition,
 )
@@ -91,6 +92,22 @@ COMMAND_ID_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeCommandListDestroy': ((), ('UnmapCommandIds(command.m_hCommandList);',)),
 }
 
+# Statements of the runners of the commands that create and destroy the command queues and
+# the immediate command lists that calls may block on, or that make a command list capture
+# into a graph, after the call succeeded (see player/include/blockingCallService.h).
+BLOCKING_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    'zeCommandQueueCreate': ((), (
+        'BlockingCallService::Get().QueueCreated(*phCommandQueue, desc->mode);',)),
+    'zeCommandListCreateImmediate': ((), (
+        'BlockingCallService::Get().CommandListCreated(*phCommandList, altdesc->mode);',)),
+    'zeCommandQueueDestroy': ((), ('BlockingCallService::Get().Destroyed(hCommandQueue);',)),
+    'zeCommandListDestroy': ((), ('BlockingCallService::Get().Destroyed(hCommandList);',)),
+    **{name: ((), (f'BlockingCallService::Get().GraphCapture{what}();',))
+       for name, what in (('zeCommandListBeginGraphCaptureExt', 'Started'),
+                          ('zeCommandListBeginCaptureIntoGraphExt', 'Started'),
+                          ('zeCommandListEndGraphCaptureExt', 'Ended'))},
+}
+
 # The commands that repeat the bytes of `pattern` at `ptr` (see ResolveFillPattern).
 MEMORY_FILLS = frozenset({'zeCommandListAppendMemoryFill',
                           'zeCommandListAppendMemoryFillWithParameters'})
@@ -143,6 +160,9 @@ class RunnerReplay:
     # statements that register them then.
     failed_with_outputs: str | None = None
     after_failure: tuple[str, ...] = ()
+    # The parameter of the queue or the command list on which the call may block, when the
+    # call runs in a thread of its own there (see blocking_targets).
+    blocking_target: str | None = None
 
 
 def _real_function(name: str) -> str:
@@ -290,11 +310,14 @@ def _command_ids(command: Command, member: CommandMember, param: Parameter,
 
 def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                   memory_use: MemoryUse | None = None,
-                  hooks: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
-                  ) -> RunnerReplay:
+                  hooks: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+                  blocking_target: str | None = None) -> RunnerReplay:
     """What the runner of the enabled `command` does to give it to the driver, with the
-    memory it uses as the recorder follows it (MEMORY_USES) and the statements of `hooks`
-    (MEMORY_HOOKS, COMMAND_ID_HOOKS) before the call and after it succeeded."""
+    memory it uses as the recorder follows it (MEMORY_USES), the statements of `hooks`
+    (MEMORY_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS) before the call and after it
+    succeeded, and the parameter `blocking_target` of the queue or the command list on which
+    it may block (see blocking_targets). Only the layers get a command that blocked after
+    the call, so such a command has no statements after it."""
     members = command_members(registry, command, capture)
     handle_updates, before, after, after_success = [], [], [], []
     if any(param.name == COMMAND_LIST for param in command.params):
@@ -352,10 +375,13 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
     failed_with_outputs, outputs = failure_with_outputs(command, members)
     after_failure = tuple(f'RegisterHandles("{command.name}", command.{member.name});'
                           for member in outputs)
+    if blocking_target is not None and (after or after_success or after_failure):
+        raise ValueError(f'{command.name}: statements after a call that may block')
     return RunnerReplay(handle_updates=tuple(handle_updates), before_call=tuple(before),
                         call=call, after_call=tuple(after), after_success=tuple(after_success),
                         succeeded=success_condition(command),
-                        failed_with_outputs=failed_with_outputs, after_failure=after_failure)
+                        failed_with_outputs=failed_with_outputs, after_failure=after_failure,
+                        blocking_target=blocking_target)
 
 
 def _returns_addresses(command: Command, capture: CommandCapture) -> bool:
@@ -365,22 +391,32 @@ def _returns_addresses(command: Command, capture: CommandCapture) -> bool:
                for argument in capture.arguments)
 
 
+def merged_hooks(*tables: dict[str, tuple[tuple[str, ...], tuple[str, ...]]]
+                 ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+    """The statements of the hooks of each command in `tables`, those of the earlier tables
+    first."""
+    merged: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    for table in tables:
+        for name, (before, after) in table.items():
+            merged_before, merged_after = merged.get(name, ((), ()))
+            merged[name] = (merged_before + before, merged_after + after)
+    return merged
+
+
 def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
                    not_replayed: dict[str, str] | None = None,
                    memory_uses: dict[str, MemoryUse] | None = None,
                    hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
                    ) -> dict[str, RunnerReplay]:
     """The replay of each command enabled for capture, but those in `not_replayed`
-    (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `hooks` (MEMORY_HOOKS and
-    COMMAND_ID_HOOKS). The addresses a command returns must be mapped by its hooks, or be
-    addresses the player maps already (ADDRESS_QUERIES)."""
+    (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `hooks` (MEMORY_HOOKS,
+    COMMAND_ID_HOOKS and BLOCKING_HOOKS). The addresses a command returns must be mapped by
+    its hooks, or be addresses the player maps already (ADDRESS_QUERIES)."""
     not_replayed = NOT_REPLAYED_COMMANDS if not_replayed is None else not_replayed
     memory_uses = MEMORY_USES if memory_uses is None else memory_uses
     if hooks is None:
-        if MEMORY_HOOKS.keys() & COMMAND_ID_HOOKS.keys():
-            raise ValueError('Commands with memory hooks and command identifier hooks: ' +
-                             ', '.join(sorted(MEMORY_HOOKS.keys() & COMMAND_ID_HOOKS.keys())))
-        hooks = {**MEMORY_HOOKS, **COMMAND_ID_HOOKS}
+        hooks = merged_hooks(MEMORY_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS)
+    blocking = blocking_targets(registry.commands)
     enabled = {command.name for command in enabled_commands(registry.commands)}
     for what, names in (('Not replayed commands', not_replayed.keys()),
                         ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys() |
@@ -398,7 +434,8 @@ def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
             raise ValueError(f'{command.name} returns an address that no memory hook maps')
         replays[command.name] = runner_replay(registry, command, capture[command.name],
                                               memory_uses.get(command.name),
-                                              hooks.get(command.name, ((), ())))
+                                              hooks.get(command.name, ((), ())),
+                                              blocking.get(command.name))
     return replays
 
 

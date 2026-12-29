@@ -9,6 +9,7 @@
 #include "playerManager.h"
 
 #include "allocationMapService.h"
+#include "blockingCallService.h"
 #include "configurator.h"
 #include "dynamic_linker.h"
 #include "levelZeroCommandFactory.h"
@@ -106,8 +107,11 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
       m_PostLayers.push_back(layer);
     }
   }
-  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_END},
-                      [this](Topic, const MessagePtr&) { m_StreamEnded = true; });
+  m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_END}, [this](Topic, const MessagePtr&) {
+    // Timed-out calls never reach the error layer's Post hook.
+    m_ReplayFailures += BlockingCallService::Get().FinishAll();
+    m_StreamEnded = true;
+  });
   // The player publishes the exit after the end of the stream, where it catches what a
   // subscriber throws, logs it and exits with a failure, and once more where it does not
   // catch; the subscribers after this one run at the second.
@@ -136,7 +140,7 @@ void PlayerManager::Shutdown() {
   m_Shutdown = true;
   if (m_LogZeErrorLayer != nullptr) {
     m_LogZeErrorLayer->LogSummary();
-    m_ReplayFailures = m_LogZeErrorLayer->FailureCount();
+    m_ReplayFailures += m_LogZeErrorLayer->FailureCount();
   }
   // The lists point to the layers.
   m_PreLayers.clear();

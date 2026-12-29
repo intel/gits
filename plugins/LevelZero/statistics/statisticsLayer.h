@@ -35,8 +35,8 @@ struct StatisticsConfig {
 // when it closes. In the recorder it counts the commands up to the close of the recorder, which
 // a plugin may ask for before the application exits. Needs no stream to count: the commands it
 // sees are the commands the layers are given, from any thread of the application.
-// What the host wrote to memory the device can read is not a call of the application and is
-// not counted.
+// What the host wrote to memory the device can read, and where a call that waited for its work
+// on the device returned, are not calls of the application and are not counted.
 // A command enabled for capture has a counter of its own (commandIndexAuto.h), which the threads
 // of the application increment without a lock; a command that is not enabled is counted by its
 // name under the lock. When the counting stops, the counts are taken from the counters together
@@ -49,6 +49,7 @@ public:
 
   void Post(Command& command) override;
   void Post(MemoryUpdateCommand&) override {}
+  void Post(BlockingCallReturnedCommand&) override {}
 
 private:
   friend class StatisticsLayerTest;

@@ -14,6 +14,7 @@ ${AUTO_GENERATED_HEADER}
 
 #include "levelZeroCommandFactory.h"
 
+#include "blockingCallReturnedRunner.h"
 #include "commandIdsAuto.h"
 #include "commandRunnersAuto.h"
 #include "memoryUpdateRunner.h"
@@ -25,12 +26,14 @@ namespace {
 
 CommandRunnerBase* NewRunner(CommandId id) {
   switch (id) {
-  // Written by hand, see player/include/unsupportedCommandRunner.h and
-  // player/include/memoryUpdateRunner.h.
+  // Written by hand, see player/include/unsupportedCommandRunner.h,
+  // player/include/memoryUpdateRunner.h and player/include/blockingCallReturnedRunner.h.
   case CommandId::ID_META_UNSUPPORTED_COMMAND:
     return new UnsupportedCommandRunner();
   case CommandId::ID_META_MEMORY_UPDATE:
     return new MemoryUpdateRunner();
+  case CommandId::ID_META_BLOCKING_CALL_RETURNED:
+    return new BlockingCallReturnedRunner();
 % for cmd in commands:
   case CommandId::${command_id_name(cmd)}:
     return new ${cmd.name}Runner();

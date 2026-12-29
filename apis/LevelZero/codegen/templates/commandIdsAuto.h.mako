@@ -21,6 +21,8 @@ enum class CommandId {
   ID_META_UNSUPPORTED_COMMAND = ${f'0x{id_meta_unsupported_command:X}'},
   // What the host wrote to memory it writes without a command (see commandsCustom.h).
   ID_META_MEMORY_UPDATE = ${f'0x{id_meta_memory_update:X}'},
+  // Where a call that waits for its work on the device returned (see commandsCustom.h).
+  ID_META_BLOCKING_CALL_RETURNED = ${f'0x{id_meta_blocking_call_returned:X}'},
 
   // ID_META_BEGIN + 0x500
   ID_LEVELZERO_BEGIN = ${f'0x{id_levelzero_begin:X}'},

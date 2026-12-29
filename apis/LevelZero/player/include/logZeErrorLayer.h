@@ -12,8 +12,8 @@
 
 #include <cstdint>
 #include <map>
-#include <optional>
 #include <string>
+#include <unordered_map>
 
 namespace gits::levelzero {
 
@@ -24,8 +24,9 @@ namespace gits::levelzero {
 // is no failure.
 //
 // Before the driver is called, a command holds the result of the recording, and after it
-// returned the one of the replay (Command::GetResult). The player runs the commands of a
-// stream on one thread, one after another, so the Post of a command follows its Pre.
+// returned the one of the replay (Command::GetResult). The player gives the commands to the
+// layers on one thread, but the Post of a call that blocks until its work ended comes where
+// the call returned in the stream (BlockingCallService), after the Pre of other commands.
 class LogZeErrorLayer : public Layer {
 public:
   LogZeErrorLayer() : Layer("LogZeError") {}
@@ -44,8 +45,8 @@ private:
     uint64_t FirstKey{};
   };
 
-  // The result of the recording of the command between its Pre and its Post.
-  std::optional<ze_result_t> m_Recorded;
+  // The result of the recording of each command between its Pre and its Post, by its key.
+  std::unordered_map<uint64_t, ze_result_t> m_Recorded;
   std::map<std::string, Failures> m_Failures;
 };
 

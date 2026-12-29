@@ -21,9 +21,12 @@ sys.path.insert(0, str(CODEGEN_DIR))
 from command_support import resolve_command_support  # noqa: E402
 from generator_layer_interface import structure_types  # noqa: E402
 from generator_player import (  # noqa: E402
+    BLOCKING_HOOKS,
+    COMMAND_ID_HOOKS,
     MEMORY_HOOKS,
     NOT_REPLAYED_COMMANDS,
     generate_player_files,
+    merged_hooks,
     replay_structures,
     runner_replays,
 )
@@ -160,6 +163,7 @@ class RunnerReplaysTest(unittest.TestCase):
                 resolve = ('const void* pattern = AsParameter<const void*>(ResolveFillPattern('
                            'resolver, command.m_ptr, command.m_pattern));')
                 self.assertLess(replay.before_call.index(check), replay.before_call.index(resolve))
+                self.assertEqual(replay.blocking_target, 'hCommandList')
                 self.assertIn('(hCommandList, ptr, pattern, pattern_size, size, ', replay.call)
 
     def test_outputs_have_room_for_the_count_the_replay_passes(self):
@@ -321,6 +325,49 @@ class RunnerReplaysTest(unittest.TestCase):
         copy = 'CloneCommandIds(command.m_hCommandList, command.m_phClonedCommandList);'
         self.assertIn(copy, clone.after_success)
         self.assertNotIn(copy, clone.before_call + clone.after_call + clone.after_failure)
+
+    def test_calls_that_may_block_name_their_queue_or_command_list(self):
+        targets = {name: replay.blocking_target for name, replay in self.replays.items()
+                   if replay.blocking_target is not None}
+        self.assertEqual(targets['zeCommandQueueExecuteCommandLists'], 'hCommandQueue')
+        self.assertEqual(targets['zeCommandListAppendLaunchKernel'], 'hCommandList')
+        self.assertEqual(targets['zeCommandListImmediateAppendCommandListsExp'],
+                         'hCommandListImmediate')
+        self.assertEqual(targets['zetCommandListAppendMarkerExp'], 'hCommandList')
+        for name in ('zeCommandListHostSynchronize', 'zeCommandListCreateImmediate',
+                     'zeCommandListUpdateMutableCommandsExp'):
+            with self.subTest(name):
+                self.assertNotIn(name, targets)
+
+    def test_queues_and_command_lists_that_block_are_known(self):
+        self.assertEqual(self.replays['zeCommandQueueCreate'].after_success[-1],
+                         'BlockingCallService::Get().QueueCreated(*phCommandQueue, desc->mode);')
+        self.assertEqual(self.replays['zeCommandListCreateImmediate'].after_success[-1],
+                         'BlockingCallService::Get().CommandListCreated(*phCommandList, altdesc->mode);')
+        self.assertEqual(self.replays['zeCommandListDestroy'].after_success[-2:],
+                         ('UnmapCommandIds(command.m_hCommandList);',
+                          'BlockingCallService::Get().Destroyed(hCommandList);'))
+        for name, what in (('zeCommandListBeginGraphCaptureExt', 'Started'),
+                           ('zeCommandListBeginCaptureIntoGraphExt', 'Started'),
+                           ('zeCommandListEndGraphCaptureExt', 'Ended')):
+            with self.subTest(name):
+                self.assertEqual(self.replays[name].after_success[-1],
+                                 f'BlockingCallService::Get().GraphCapture{what}();')
+        for name in ('zeGraphPauseCaptureExt', 'zeGraphResumeCaptureExt'):
+            with self.subTest(name):
+                self.assertNotIn('GraphCapture', ''.join(self.replays[name].after_success))
+
+    def test_calls_that_may_block_have_no_statements_after_them(self):
+        hooks = merged_hooks(MEMORY_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS,
+                             {'zeCommandListAppendBarrier': ((), ('Finished();',))})
+        with self.assertRaisesRegex(ValueError, 'zeCommandListAppendBarrier: statements after'):
+            runner_replays(self.registry, self.capture, hooks=hooks)
+
+
+class MergedHooksTest(unittest.TestCase):
+    def test_statements_of_earlier_tables_come_first(self):
+        merged = merged_hooks({'a': (('1',), ('2',))}, {'a': (('3',), ()), 'b': ((), ('4',))})
+        self.assertEqual(merged, {'a': (('1', '3'), ('2',)), 'b': ((), ('4',))})
 
 
 if __name__ == '__main__':

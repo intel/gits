@@ -40,6 +40,8 @@ public:
   void Post(UnsupportedCommand& command) override;
   void Pre(MemoryUpdateCommand& command) override;
   void Post(MemoryUpdateCommand& command) override;
+  void Pre(BlockingCallReturnedCommand& command) override;
+  void Post(BlockingCallReturnedCommand& command) override;
 
 private:
   FastOStream& m_PreStream;

@@ -864,6 +864,21 @@ void UsmQueueDestroyed(ze_command_queue_handle_t queue, uint64_t id) {
   }
 }
 
+std::optional<ze_command_queue_mode_t> UsmSubmissionMode(ze_command_queue_handle_t queue) {
+  const std::lock_guard lock(g_Mutex);
+  const auto it = g_Queues.find(queue);
+  if (it == g_Queues.end()) {
+    return std::nullopt;
+  }
+  return it->second.Mode;
+}
+
+std::optional<ze_command_queue_mode_t> UsmSubmissionMode(ze_command_list_handle_t commandList) {
+  const std::lock_guard lock(g_Mutex);
+  const CommandListInfo& info = CommandListInfoLocked(commandList);
+  return info.Capturing ? std::nullopt : info.ImmediateMode;
+}
+
 uint64_t UsmBeforeContextDestroy(ze_context_handle_t context) {
   const std::lock_guard lock(g_Mutex);
   for (auto& [queue, info] : g_Queues) {

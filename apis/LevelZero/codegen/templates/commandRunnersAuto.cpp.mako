@@ -18,10 +18,16 @@ ${AUTO_GENERATED_HEADER}
 // command creates or finds take the keys the stream gives them. What the driver wrote takes
 // the place of what the stream holds, so the layers after the call see the replay.
 // Otherwise the runner calls no driver.
+//
+// A command that submits work to a queue or immediate list in synchronous or default mode
+// calls the driver in a thread of its own, and the layers get it after the call where it
+// returned in the stream (see blockingCallService.h). Its arguments are resolved into memory
+// that lives as long as the call.
 
 #include "commandRunnersAuto.h"
 
 #include "allocationMapService.h"
+#include "blockingCallService.h"
 #include "commandIdMapService.h"
 #include "handleMapService.h"
 #include "imageService.h"
@@ -32,21 +38,11 @@ ${AUTO_GENERATED_HEADER}
 #include "zeDispatchAuto.h"
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 
 namespace gits::levelzero {
-
-% for cmd in commands:
-<% replay = replays.get(cmd.name) %>\
-void ${cmd.name}Runner::Run() {
-  CheckDecoded();
-  auto& manager = PlayerManager::Get();
-% if replay is None:
-  // Not replayed yet: the command ${not_replayed[cmd.name]}.
-  if (manager.ExecuteCommands()) {
-    ThrowNotReplayed();
-  }
-% else:
-  ReplayArgumentResolver resolver;
+<%def name="replay_body(replay)">\
 % if replay.handle_updates:
   if (manager.ExecuteCommands()) {
 % for line in replay.handle_updates:
@@ -54,15 +50,26 @@ void ${cmd.name}Runner::Run() {
 % endfor
   }
 % endif
-% endif
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
-% if replay is not None:
   if (manager.ExecuteCommands()) {
 % for line in replay.before_call:
     ${line}
 % endfor
+% if replay.blocking_target:
+    if (BlockingCallService::Get().Blocks(${replay.blocking_target})) {
+      BlockingCallService::Get().Called(
+          command.GetName(), command.m_ThreadId, command.m_Key,
+          [=] { call->Command.m_Return.Value = ${replay.call}; },
+          [call] {
+            for (Layer* layer : PlayerManager::Get().GetPostLayers()) {
+              layer->Post(call->Command);
+            }
+          });
+      return;
+    }
+% endif
     command.m_Return.Value = ${replay.call};
 % for line in replay.after_call:
     ${line}
@@ -82,11 +89,50 @@ void ${cmd.name}Runner::Run() {
     }
 % endif
   }
-% endif
   for (Layer* layer : manager.GetPostLayers()) {
     layer->Post(command);
   }
+</%def>
+
+% for cmd in commands:
+<% replay = replays.get(cmd.name) %>\
+% if replay is not None and replay.blocking_target:
+namespace {
+
+void Replay(const std::shared_ptr<BlockingCall<${cmd.name}Command>>& call) {
+  ${cmd.name}Command& command = call->Command;
+  ReplayArgumentResolver& resolver = call->Resolver;
+  auto& manager = PlayerManager::Get();
+${replay_body(replay)}\
 }
+
+} // namespace
+
+void ${cmd.name}Runner::Run() {
+  CheckDecoded();
+  Replay(std::make_shared<BlockingCall<${cmd.name}Command>>(std::move(command)));
+}
+% else:
+void ${cmd.name}Runner::Run() {
+  CheckDecoded();
+  auto& manager = PlayerManager::Get();
+% if replay is None:
+  // Not replayed yet: the command ${not_replayed[cmd.name]}.
+  if (manager.ExecuteCommands()) {
+    ThrowNotReplayed();
+  }
+  for (Layer* layer : manager.GetPreLayers()) {
+    layer->Pre(command);
+  }
+  for (Layer* layer : manager.GetPostLayers()) {
+    layer->Post(command);
+  }
+% else:
+  ReplayArgumentResolver resolver;
+${replay_body(replay)}\
+% endif
+}
+% endif
 
 % endfor
 } // namespace gits::levelzero

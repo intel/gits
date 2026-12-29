@@ -201,4 +201,9 @@ void UsmQueueDestroyed(ze_command_queue_handle_t queue, uint64_t id);
 uint64_t UsmBeforeContextDestroy(ze_context_handle_t context);
 void UsmContextDestroyed(ze_context_handle_t context, uint64_t lastId);
 
+// No submission for a regular list, graph capture or an untracked queue. Default mode may
+// block, but unlike synchronous mode it does not guarantee completion on return.
+std::optional<ze_command_queue_mode_t> UsmSubmissionMode(ze_command_queue_handle_t queue);
+std::optional<ze_command_queue_mode_t> UsmSubmissionMode(ze_command_list_handle_t commandList);
+
 } // namespace gits::levelzero

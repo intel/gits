@@ -24,7 +24,9 @@ ${AUTO_GENERATED_HEADER}
 // command to the layers of the capture manager, the last of which writes it to the stream
 // when one is recorded. When one is, the wrapper of a command through which a device may use
 // host or shared memory first records what the host wrote to the memory (see
-// usmMemoryCapture.h).
+// usmMemoryCapture.h). The wrapper of a command that submits work to a queue or an immediate
+// command list in synchronous or default mode then marks where it
+// returned (BlockingCallReturnedCommand).
 // The wrapper of any other command fails while a stream is recorded, and otherwise gives the
 // layers a marker with the name of the command (see unsupportedCommand.h).
 //
@@ -42,6 +44,7 @@ ${AUTO_GENERATED_HEADER}
 #include "zeTypes.h"
 
 #include <iterator>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -71,6 +74,9 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
 % endif
     CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
+% if capture.blocking_target:
+    const auto submissionMode = RecordingEnabled() ? UsmSubmissionMode(${capture.blocking_target}) : std::nullopt;
+% endif
 % if not capture.key_after_call:
     command.m_Key = manager.CreateCommandKey();
 % endif
@@ -111,6 +117,11 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     for (Layer* layer : manager.GetPostLayers()) {
       layer->Post(command);
     }
+% if capture.blocking_target:
+    if (submissionMode && *submissionMode != ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS) {
+      manager.RecordBlockingCallReturned(command);
+    }
+% endif
     return command.m_Return.Value;
 % else:
     RejectUnsupportedCommand("${cmd.name}");

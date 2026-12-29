@@ -37,6 +37,7 @@ from generator_player import generate_player_files  # noqa: E402
 from generator_recorder import (  # noqa: E402
     MEMORY_USES,
     WAITING_COMMANDS,
+    blocking_targets,
     generate_recorder_files,
     memory_hooks,
     wrapper_capture,
@@ -297,6 +298,28 @@ class RealSpecificationTest(unittest.TestCase):
         for name in WAITING_COMMANDS:
             with self.subTest(name):
                 self.assertTrue(self.capture[name].enabled)
+
+    def test_calls_that_may_block_mark_their_return(self):
+        targets = blocking_targets(self.registry.commands)
+        self.assertFalse(targets.keys() & WAITING_COMMANDS)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            generate_recorder_files(self.registry, self.capture, self.structs, output)
+            source = (output / 'recorder' / 'recorderWrappersAuto.cpp').read_text(
+                encoding='utf-8')
+        # The player waits for each call that may block where it returned, also one that failed.
+        self.assertIn('UsmQueueCreated(*phCommandQueue, hContext, hDevice, desc->ordinal, '
+                      'desc->mode);', source)
+        self.assertIn('UsmCommandListCreated(*phCommandList, hContext, altdesc->mode);', source)
+        self.assertIn('    if (submissionMode && *submissionMode != '
+                      'ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS) {\n'
+                      '      manager.RecordBlockingCallReturned(command);\n', source)
+        self.assertEqual(source.count('manager.RecordBlockingCallReturned(command);'),
+                         len(targets))
+        with self.assertRaisesRegex(ValueError, 'both a waiting command and one that may block'):
+            wrapper_capture(self.registry, self.registry.command('zeCommandQueueSynchronize'),
+                            self.capture['zeCommandQueueSynchronize'], set(), True,
+                            blocking_target='hCommandQueue')
 
     def test_generation(self):
         loader_functions = load_loader_functions(
