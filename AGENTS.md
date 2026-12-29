@@ -50,4 +50,23 @@ In-repo documentation under `docs/` is the source of truth when external links a
 
 When suggesting changes, match existing patterns in the same module and prefer the style described in the project guide for new code.
 
+## Testing
+
+Add tests under `tests/` in the matching API, plugin or common directory. Extend a Catch2 suite
+for C++ tests instead of adding a standalone `main()`. Use Python `unittest` for generator tests.
+
+From the repository root, adapt the build directory, configuration and platform options to the
+local build (see [Running tests](docs/building.md#running-tests)):
+
+```sh
+cmake -S . -B build -DWITH_TESTS=ON
+cmake --build build --config Release --target gits_tests --parallel
+ctest --test-dir build -C Release --output-on-failure --no-tests=error
+```
+
+- For API or plugin changes, append the relevant label to the CTest command, e.g. `-L Vulkan`,
+  `-L OpenGL` or `-L OpenCL`. Use `-L codegen` for generator tests.
+- For shared code or test infrastructure changes, run the full suite without a label.
+- Only enabled backends are tested. Report what ran, any failures and what could not run and why.
+
 
