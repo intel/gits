@@ -19,6 +19,8 @@
 #include "replayArgumentResolver.h"
 #include "replayArguments.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -721,7 +723,18 @@ void TestPlainMemory() {
   Check("plain: the end of no size", service.Use(PLAIN + 40, 0) == first + 40);
   Check("plain: no placing into allocated memory", Throws([&] { service.Use(0x100000 - 8, 16); }));
   constexpr uint64_t WINDOW = AllocationMapService::PLAIN_WINDOW_SIZE;
-  Check("plain: no placing across windows", Throws([&] { service.Use(WINDOW - 8, 16); }));
+  auto* across = static_cast<uint8_t*>(service.Use(5 * WINDOW - 8, 16));
+  across[15] = 3;
+  Check("plain: across windows, next to each other",
+        service.Use(5 * WINDOW + 4, 4) == across + 12 &&
+            service.Use(5 * WINDOW - 4, 8) == across + 4);
+  auto* seventh = static_cast<uint8_t*>(service.Use(7 * WINDOW, 0));
+  void* taken = VirtualAlloc(seventh + WINDOW, WINDOW, MEM_RESERVE, PAGE_NOACCESS);
+  Check("plain: no placing across windows where the address space next to one is taken",
+        Throws([&] { service.Use(8 * WINDOW - 8, 16); }));
+  if (taken != nullptr) {
+    VirtualFree(taken, 0, MEM_RELEASE);
+  }
 
   auto* updated = service.UpdateTarget(0x300000, 16);
   Check("plain: placed by an update first", service.Use(0x300000, 16) == updated);

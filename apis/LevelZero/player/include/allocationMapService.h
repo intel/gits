@@ -42,9 +42,11 @@ enum class AllocationKind {
 // comes first in the stream: the update of plain memory that a command list uses comes before
 // the command list is executed, after the command that uses it. So bytes that were next to
 // each other still are, and plain memory never moves, as the commands of a command list that
-// was not executed yet may point into it. The bytes a command uses may not cross the boundary
-// of a window. A command that uses no bytes of plain memory no command or update used before
-// gets the address they would have, which the service does not hold.
+// was not executed yet may point into it. The windows of bytes a command uses across the
+// boundary of a window are next to each other; the player cannot replay the command if one of
+// them was reserved elsewhere before, or the address space next to it is taken. A command that
+// uses no bytes of plain memory no command or update used before gets the address they would
+// have, which the service does not hold.
 //
 // The player runs the commands of a stream one after another on one thread, so the service
 // takes no lock.
@@ -114,6 +116,10 @@ private:
   Allocations::const_iterator FirstOverlapping(uint64_t recorded) const;
   // Memory that is not plain and holds some of the `size` bytes at `recorded`.
   Allocations::const_iterator AllocatedIn(uint64_t recorded, size_t size) const;
+  // The address in the player of the window of plain memory that holds `recorded`, with the
+  // windows of the `size` bytes there reserved next to it. Throws if another of them was
+  // reserved elsewhere, or the address space next to it is taken.
+  uint8_t* ReservePlainWindows(uint64_t recorded, size_t size);
   // Places the `size` bytes of plain memory at `recorded` and returns where they are. Where no
   // bytes would be is committed memory, as the driver may look at an address it reads nothing
   // from.

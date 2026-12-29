@@ -238,56 +238,95 @@ AllocationMapService::Allocations::const_iterator AllocationMapService::Allocate
   return m_Allocations.end();
 }
 
-uint8_t* AllocationMapService::PlacePlain(uint64_t recorded, size_t size) {
-  const uint64_t window = recorded / PLAIN_WINDOW_SIZE;
-  if (size != 0 && (recorded + size - 1) / PLAIN_WINDOW_SIZE != window) {
-    throw std::runtime_error("A Level Zero command of the stream uses the " + std::to_string(size) +
-                             " bytes of host memory at " + Hex(recorded) +
-                             ", which the application did not allocate through Level Zero and "
-                             "which cross a boundary of " +
-                             std::to_string(PLAIN_WINDOW_SIZE) +
-                             " bytes of the address space. GITS can't replay such commands yet.");
+uint8_t* AllocationMapService::ReservePlainWindows(uint64_t recorded, size_t size) {
+  const uint64_t first = recorded / PLAIN_WINDOW_SIZE;
+  const uint64_t last = (recorded + std::max<size_t>(size, 1) - 1) / PLAIN_WINDOW_SIZE;
+  const auto apart = [&] {
+    return std::runtime_error("A Level Zero command of the stream uses the " +
+                              std::to_string(size) + " bytes of host memory at " + Hex(recorded) +
+                              ", which the application did not allocate through Level Zero and "
+                              "which cross a boundary of " +
+                              std::to_string(PLAIN_WINDOW_SIZE) +
+                              " bytes of the address space where the player cannot keep them "
+                              "together. GITS can't replay such commands yet.");
+  };
+  uint8_t* base = nullptr;
+  for (uint64_t window = first; window <= last; ++window) {
+    const auto reserved = m_PlainWindows.find(window);
+    if (reserved == m_PlainWindows.end()) {
+      continue;
+    }
+    uint8_t* at = reserved->second - (window - first) * PLAIN_WINDOW_SIZE;
+    if (base != nullptr && at != base) {
+      throw apart();
+    }
+    base = at;
   }
-  uint8_t*& base = m_PlainWindows[window];
   if (base == nullptr) {
-    base =
-        static_cast<uint8_t*>(VirtualAlloc(nullptr, PLAIN_WINDOW_SIZE, MEM_RESERVE, PAGE_NOACCESS));
+    base = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, (last - first + 1) * PLAIN_WINDOW_SIZE, MEM_RESERVE, PAGE_NOACCESS));
     if (base == nullptr) {
-      m_PlainWindows.erase(window);
       throw std::runtime_error("Could not reserve address space for the host memory of the "
                                "stream at " +
                                Hex(recorded) + ": error " + std::to_string(GetLastError()));
     }
+    for (uint64_t window = first; window <= last; ++window) {
+      m_PlainWindows[window] = base + (window - first) * PLAIN_WINDOW_SIZE;
+    }
+    return base;
   }
-  uint8_t* replay = base + recorded % PLAIN_WINDOW_SIZE;
-  if (VirtualAlloc(replay, std::max<size_t>(size, 1), MEM_COMMIT, PAGE_READWRITE) == nullptr) {
-    throw std::runtime_error("Could not commit the " + std::to_string(size) +
-                             " bytes of host memory of the stream at " + Hex(recorded) +
-                             ": error " + std::to_string(GetLastError()));
+  for (uint64_t window = first; window <= last; ++window) {
+    if (m_PlainWindows.contains(window)) {
+      continue;
+    }
+    uint8_t* at = base + (window - first) * PLAIN_WINDOW_SIZE;
+    if (VirtualAlloc(at, PLAIN_WINDOW_SIZE, MEM_RESERVE, PAGE_NOACCESS) != at) {
+      throw apart();
+    }
+    m_PlainWindows[window] = at;
+  }
+  return base;
+}
+
+uint8_t* AllocationMapService::PlacePlain(uint64_t recorded, size_t size) {
+  uint8_t* replay = ReservePlainWindows(recorded, size) + recorded % PLAIN_WINDOW_SIZE;
+  const uint64_t last = recorded + std::max<size_t>(size, 1);
+  // Windows reserved apart are regions of their own, which memory is committed in apart.
+  for (uint64_t from = recorded; from < last;) {
+    const uint64_t to = std::min(last, (from / PLAIN_WINDOW_SIZE + 1) * PLAIN_WINDOW_SIZE);
+    if (VirtualAlloc(replay + (from - recorded), to - from, MEM_COMMIT, PAGE_READWRITE) ==
+        nullptr) {
+      throw std::runtime_error("Could not commit the " + std::to_string(size) +
+                               " bytes of host memory of the stream at " + Hex(recorded) +
+                               ": error " + std::to_string(GetLastError()));
+    }
+    from = to;
   }
   if (size == 0) {
     return replay;
   }
 
-  // The plain memory that touches the bytes in the same window becomes one with them.
+  // The plain memory that touches the bytes where they are next to it becomes one with them.
+  const uintptr_t offset = reinterpret_cast<uintptr_t>(replay) - recorded;
+  const auto adjoins = [&](Allocations::const_iterator it) {
+    return it->second.Kind == AllocationKind::Plain &&
+           reinterpret_cast<uintptr_t>(it->second.Replay) - it->first == offset;
+  };
   uint64_t begin = recorded;
   uint64_t end = recorded + size;
   auto it = m_Allocations.lower_bound(begin);
   if (it != m_Allocations.begin()) {
     const auto previous = std::prev(it);
-    if (previous->second.Kind == AllocationKind::Plain &&
-        previous->first / PLAIN_WINDOW_SIZE == window &&
-        previous->first + previous->second.Size >= begin) {
+    if (adjoins(previous) && previous->first + previous->second.Size >= begin) {
       it = previous;
     }
   }
-  while (it != m_Allocations.end() && it->first <= end &&
-         it->second.Kind == AllocationKind::Plain && it->first / PLAIN_WINDOW_SIZE == window) {
+  while (it != m_Allocations.end() && it->first <= end && adjoins(it)) {
     begin = std::min(begin, it->first);
     end = std::max<uint64_t>(end, it->first + it->second.Size);
     it = m_Allocations.erase(it);
   }
-  m_Allocations[begin] = {base + begin % PLAIN_WINDOW_SIZE, static_cast<size_t>(end - begin),
+  m_Allocations[begin] = {replay - (recorded - begin), static_cast<size_t>(end - begin),
                           AllocationKind::Plain};
   return replay;
 }
