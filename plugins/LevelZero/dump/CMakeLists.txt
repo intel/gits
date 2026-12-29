@@ -20,6 +20,7 @@ PUBLIC
 target_link_libraries(LevelZero_dump_layer
 PUBLIC
   LevelZero_layer_interface
+  LevelZero_services
   common
 PRIVATE
   log

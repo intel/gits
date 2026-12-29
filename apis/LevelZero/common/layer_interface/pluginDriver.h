@@ -38,8 +38,10 @@ struct PluginDriverFunctions {
   ze_result_t(ZE_APICALL* zeCommandListIsGraphCaptureEnabledExt)(ze_command_list_handle_t){};
   // Provided by GITS rather than the driver, and only by the player, whose commands hold the
   // addresses of the stream in their pointers and kernel arguments. Returns the address in the
-  // player of `recorded`, if it is one in memory the player holds, else `recorded`.
-  uint64_t (*ReplayAddress)(uint64_t recorded){};
+  // player of `recorded`, if it is one in memory the player holds, else `recorded`. `orEnd` tells
+  // that it may also be the end of memory, as a kernel argument may; the address of a byte that
+  // is read or written is looked up without it, as other memory may start there.
+  uint64_t (*ReplayAddress)(uint64_t recorded, bool orEnd){};
   // The reverse, for each 8-byte word of the `size` bytes at `data`, aligned as one at
   // `source` in the player. Returns how many words changed. Adds to `ambiguous` the words
   // that are the start of one allocation and the end of another, which give different

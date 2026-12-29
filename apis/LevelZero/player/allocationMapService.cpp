@@ -153,8 +153,8 @@ uint8_t* AllocationMapService::UpdateTarget(uint64_t recorded, size_t size) {
   return PlacePlain(recorded, size);
 }
 
-void* AllocationMapService::Find(uint64_t recorded) const {
-  const auto it = Containing(recorded, true);
+void* AllocationMapService::Find(uint64_t recorded, bool orEnd) const {
+  const auto it = Containing(recorded, orEnd);
   return it != m_Allocations.end() ? it->second.Replay + (recorded - it->first) : nullptr;
 }
 

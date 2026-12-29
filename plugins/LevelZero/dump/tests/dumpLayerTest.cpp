@@ -261,6 +261,7 @@ struct Fixture {
                    const std::string& kernels = "+",
                    const PluginDriverFunctions& functions = Functions(),
                    uint64_t maxPendingBytes = 1 << 20,
+                   bool reads = false,
                    bool rawData = false) {
     g_Driver = FakeDriver{};
     Path = std::filesystem::temp_directory_path() / "gits_levelzero_dump_test" / name;
@@ -270,6 +271,7 @@ struct Fixture {
     config.Output = Path.string();
     config.Kernels = kernels;
     config.MaxPendingBytes = maxPendingBytes;
+    config.Reads = reads;
     Dump = std::make_unique<DumpLayer>(config, functions, std::chrono::milliseconds(100));
     Hooks = Dump.get();
     g_Driver.Regular = {REGULAR, CLONE};
@@ -308,6 +310,17 @@ struct Fixture {
   void Launch(ze_command_list_handle_t list = IMMEDIATE, ze_event_handle_t signal = nullptr) {
     auto command = LaunchCommand(list, signal);
     Hooks->Pre(command);
+    Hooks->Post(command);
+  }
+
+  void CopyMemory(const void* source,
+                  void* destination,
+                  size_t size,
+                  ze_command_list_handle_t list = IMMEDIATE,
+                  ze_event_handle_t signal = nullptr) {
+    zeCommandListAppendMemoryCopyCommand command(1, list, destination, source, size, signal, 0,
+                                                 nullptr);
+    command.m_Key = ++Key;
     Hooks->Post(command);
   }
 
@@ -521,6 +534,45 @@ void TestWaits() {
         g_Driver.LiveEvents == 0 && g_Driver.LivePools == 0 && g_Driver.Staging.empty());
 }
 
+// The host waits for a launch or copy of another thread before its reads are appended.
+void TestEarlyWaits() {
+  Fixture fixture("earlyWaits.yml", "+", Functions(), 1 << 20, true);
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_HOST);
+  uint32_t plain[4]{};
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  zeEventHostSynchronizeCommand synchronize(2, SIGNAL, UINT64_MAX);
+  zeEventQueryStatusCommand query(2, SIGNAL);
+
+  auto launch = fixture.LaunchCommand(IMMEDIATE, SIGNAL);
+  fixture.Hooks->Pre(launch);
+  fixture.Hooks->Post(synchronize);
+  fixture.Hooks->Post(launch);
+  fixture.Poll();
+  Check("a launch the host waited for before its reads is not read",
+        fixture.Lines().size() == 1 &&
+            EndsWith(fixture.Lines()[0], "Skipped: HostWaitedBeforeReads}"));
+
+  zeCommandListAppendMemoryCopyCommand copy(1, IMMEDIATE, plain, memory, sizeof(plain), SIGNAL, 0,
+                                            nullptr);
+  copy.m_Key = ++fixture.Key;
+  fixture.Hooks->Pre(copy);
+  fixture.Hooks->Post(query);
+  fixture.Hooks->Post(copy);
+  fixture.Poll();
+  Check("nor is such a copy", fixture.Lines().size() == 2 &&
+                                  EndsWith(fixture.Lines()[1], "Skipped: HostWaitedBeforeReads}"));
+
+  auto next = fixture.LaunchCommand(IMMEDIATE, SIGNAL);
+  fixture.Hooks->Pre(next);
+  synchronize.m_Return.Value = ZE_RESULT_NOT_READY;
+  fixture.Hooks->Post(synchronize);
+  fixture.Hooks->Post(next);
+  g_Driver.Execute();
+  fixture.Poll();
+  Check("one the host did not wait for is",
+        fixture.Lines().size() == 3 && fixture.Lines()[2].find("Hash: ") != std::string::npos);
+}
+
 void TestNotComplete() {
   Fixture fixture("exit.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
@@ -684,7 +736,7 @@ void TestStopDumpingDuringOverlappingExecutions() {
 
 // The recorder does not write an execution that returns while it closes.
 void TestStopDumpingDuringExecution() {
-  Fixture fixture("closingExecution.yml", "+", Functions(), 1 << 20, true);
+  Fixture fixture("closingExecution.yml", "+", Functions(), 1 << 20, false, true);
   const auto files = [&fixture]() {
     std::vector<std::string> names;
     for (const auto& file : std::filesystem::directory_iterator(fixture.Path.string() + ".data")) {
@@ -804,6 +856,115 @@ void TestExecutionNotComplete() {
             EndsWith(lines[1], "Skipped: NotComplete}"));
 }
 
+Fixture ReadingFixture(const char* name) {
+  return Fixture(name, "-", Functions(), 1 << 20, true);
+}
+
+std::string ReadLine(uint64_t key,
+                     const char* command,
+                     const void* object,
+                     size_t offset,
+                     const char* type,
+                     size_t size,
+                     const std::string& hash) {
+  return "- {Kind: Read, Key: " + std::to_string(key) + ", Command: " + command +
+         ", Object: " + Address(object) + ", Offset: " + std::to_string(offset) +
+         ", Type: " + type + ", Size: " + std::to_string(size) + ", Hash: " + hash + "}";
+}
+
+void TestCopies() {
+  Fixture fixture = ReadingFixture("copies.yml");
+  auto* device = fixture.Allocate<uint32_t>(8, ZE_MEMORY_TYPE_DEVICE);
+  auto* host = fixture.Allocate<uint32_t>(8, ZE_MEMORY_TYPE_HOST);
+  uint32_t plain[8]{};
+  for (uint32_t i = 0; i < 8; ++i) {
+    device[i] = i + 100;
+  }
+  fixture.CopyMemory(device + 2, plain, 16);
+  fixture.CopyMemory(plain, device, 16);
+  fixture.CopyMemory(device, device, 16);
+  g_Driver.Execute();
+  fixture.Poll();
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("only what the host can see is recorded, from its source",
+        lines.size() == 1 && lines[0] == ReadLine(101, "zeCommandListAppendMemoryCopy", device, 8,
+                                                  "DeviceUSM", 16, Hash(device + 2, 16)));
+
+  // The free of the source waits for the read of it.
+  fixture.CopyMemory(host, plain, 32);
+  zeMemFreeCommand free(1, CONTEXT, host);
+  fixture.Hooks->Pre(free);
+  Check("a free of the source waits for the read", fixture.Lines().size() == 2);
+
+  // A read of host memory: the destination is not read, so it may be gone.
+  fixture.CopyMemory(device, nullptr, 16);
+  Check("a copy without a destination is not read", g_Driver.Copies == 2);
+}
+
+void TestRegionCopy() {
+  Fixture fixture = ReadingFixture("region.yml");
+  // 4 rows of 8 bytes, of which the region is 2 rows of 3 bytes at (1, 1).
+  auto* device = fixture.Allocate<uint8_t>(32, ZE_MEMORY_TYPE_DEVICE);
+  uint8_t plain[32]{};
+  for (uint8_t i = 0; i < 32; ++i) {
+    device[i] = i;
+  }
+  const ze_copy_region_t region{1, 1, 0, 3, 2, 0};
+  zeCommandListAppendMemoryCopyRegionCommand command(1, IMMEDIATE, plain, &region, 8, 0, device,
+                                                     &region, 8, 0, nullptr, 0, nullptr);
+  command.m_Key = ++fixture.Key;
+  fixture.Hooks->Post(command);
+  g_Driver.Execute();
+  fixture.Poll();
+  const uint8_t rows[6]{9, 10, 11, 17, 18, 19};
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("a region is read without the bytes between its rows",
+        lines.size() == 1 && lines[0] == ReadLine(101, "zeCommandListAppendMemoryCopyRegion",
+                                                  device, 9, "DeviceUSM", 6, Hash(rows, 6)));
+}
+
+void TestReadsOfRegularList() {
+  Fixture fixture = ReadingFixture("copies_regular.yml");
+  auto* device = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  uint32_t plain[4]{};
+  fixture.CopyMemory(device, plain, 16, REGULAR);
+  fixture.Submit({REGULAR});
+  device[0] = 7;
+  fixture.Submit({REGULAR});
+  fixture.Poll();
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("each execution has its read",
+        lines.size() == 2 && lines[0].find("Key: 101, Execution: 1,") != std::string::npos &&
+            lines[1].find("Key: 101, Execution: 2,") != std::string::npos &&
+            EndsWith(lines[1], "Hash: " + Hash(device, 16) + "}"));
+}
+
+void TestSkippedCopies() {
+  Fixture fixture = ReadingFixture("copies_skipped.yml");
+  auto* device = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  uint32_t plain[4]{};
+  const ze_image_region_t region{};
+  zeCommandListAppendImageCopyToMemoryCommand image(1, IMMEDIATE, plain, H<ze_image_handle_t>(0x60),
+                                                    &region, nullptr, 0, nullptr);
+  image.m_Key = ++fixture.Key;
+  image.m_hSrcImage.Key = 5;
+  fixture.Hooks->Post(image);
+  zeCommandListAppendMemoryCopyFromContextCommand other(
+      1, IMMEDIATE, plain, H<ze_context_handle_t>(0x11), device, 16, nullptr, 0, nullptr);
+  other.m_Key = ++fixture.Key;
+  fixture.Hooks->Post(other);
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("what is not read says why", lines.size() == 2 &&
+                                         EndsWith(lines[0], "Object: O5, Skipped: Image}") &&
+                                         EndsWith(lines[1], "Offset: 0, Skipped: OtherContext}"));
+  Check("nothing is appended for them", g_Driver.Lists[IMMEDIATE].empty());
+
+  Fixture off("copies_off.yml");
+  auto* memory = off.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  off.CopyMemory(memory, plain, 16);
+  Check("without Reads no copy is read", g_Driver.Copies == 0);
+}
+
 void TestStopDumping() {
   Fixture fixture("stop.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
@@ -832,8 +993,18 @@ void TestStopDumpingDuringLaunch() {
 constexpr uint64_t RECORDED = 0x7000000000;
 uint64_t g_Replayed = 0;
 
-uint64_t ReplayAddress(uint64_t recorded) {
-  return recorded - RECORDED < 32 ? g_Replayed + (recorded - RECORDED) : recorded;
+// Where the player holds plain memory that follows the 32 bytes of the allocation in the stream,
+// whose end its own end pointer stands for.
+uint64_t g_Plain = 0;
+
+uint64_t ReplayAddress(uint64_t recorded, bool orEnd) {
+  if (recorded == RECORDED + 32 && !orEnd && g_Plain != 0) {
+    return g_Plain;
+  }
+  if (recorded == RECORDED + 32 && g_Plain != 0) {
+    return g_Replayed;
+  }
+  return recorded - RECORDED < (orEnd ? 33 : 32) ? g_Replayed + (recorded - RECORDED) : recorded;
 }
 
 size_t StreamAddresses(uint8_t* data, size_t size, uint64_t, size_t*) {
@@ -870,6 +1041,52 @@ void TestPlayerAddresses() {
                                                   ", Offset: 8, Type: DeviceUSM, "
                                                   "Size: 32, Hash: " +
                                                   Hash(expected, sizeof(expected))));
+
+  // Rows of half an address: 4 rows of 4 bytes, one after another.
+  Fixture rows("player_region.yml", "-", functions, 1 << 20, true);
+  auto* source = rows.Allocate<uint64_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  g_Replayed = reinterpret_cast<uintptr_t>(source);
+  source[0] = g_Replayed + 16;
+  source[1] = g_Replayed + 24;
+  uint64_t plain[4]{};
+  const ze_copy_region_t region{0, 0, 0, 4, 4, 0};
+  zeCommandListAppendMemoryCopyRegionCommand copy(1, IMMEDIATE, plain, &region, 4, 0, source,
+                                                  &region, 4, 0, nullptr, 0, nullptr);
+  copy.m_Key = ++rows.Key;
+  rows.Hooks->Post(copy);
+  g_Driver.Execute();
+  rows.Poll();
+  const uint64_t stored[2] = {RECORDED + 16, RECORDED + 24};
+  const std::vector<std::string> read = rows.Lines();
+  Check("also of an address that two rows share",
+        read.size() == 1 &&
+            read[0].find("Hash: " + Hash(stored, sizeof(stored)) + "}") != std::string::npos);
+
+  // The high half of an address, of which the copy reads nothing else.
+  const ze_copy_region_t half{4, 0, 0, 4, 1, 0};
+  zeCommandListAppendMemoryCopyRegionCommand high(1, IMMEDIATE, plain, &half, 8, 0, source, &half,
+                                                  8, 0, nullptr, 0, nullptr);
+  high.m_Key = ++rows.Key;
+  rows.Hooks->Post(high);
+  g_Driver.Execute();
+  rows.Poll();
+  const std::vector<std::string> halves = rows.Lines();
+  Check("and of the part of one that is read",
+        halves.size() == 2 &&
+            EndsWith(halves[1], "Size: 4, Hash: " +
+                                    Hash(reinterpret_cast<const uint8_t*>(stored) + 4, 4) + "}"));
+
+  // The destination starts where the allocation ends, which the replay holds elsewhere.
+  Fixture after("player_adjacent.yml", "-", functions, 1 << 20, true);
+  auto* device = after.Allocate<uint64_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  g_Replayed = reinterpret_cast<uintptr_t>(device);
+  g_Plain = reinterpret_cast<uintptr_t>(plain);
+  after.CopyMemory(reinterpret_cast<const void*>(RECORDED), reinterpret_cast<void*>(RECORDED + 32),
+                   32);
+  g_Driver.Execute();
+  after.Poll();
+  g_Plain = 0;
+  Check("a destination at the end of an allocation is not of it", after.Lines().size() == 1);
 }
 
 int Run() {
@@ -879,6 +1096,7 @@ int Run() {
   TestSkippedLists();
   TestMultipleKernelsAndImages();
   TestWaits();
+  TestEarlyWaits();
   TestNotComplete();
   TestMemoryLimit();
   TestRegularList();
@@ -890,6 +1108,10 @@ int Run() {
   TestClonedList();
   TestListNotDestroyed();
   TestExecutionNotComplete();
+  TestCopies();
+  TestRegionCopy();
+  TestReadsOfRegularList();
+  TestSkippedCopies();
   TestAbandonedMemory();
   TestStopDumping();
   TestStopDumpingDuringLaunch();

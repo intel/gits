@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -28,13 +29,20 @@ const char* const SKIPPED_IMAGE = "Image";
 const char* const SKIPPED_MUTABLE_COMMAND_LIST = "MutableCommandList";
 const char* const SKIPPED_REPEATED = "RepeatedInSubmission";
 const char* const SKIPPED_GRAPH_CAPTURE = "GraphCapture";
+const char* const SKIPPED_OTHER_CONTEXT = "OtherContext";
 const char* const SKIPPED_MEMORY_LIMIT = "MemoryLimit";
 const char* const SKIPPED_OUT_OF_HOST_MEMORY = "OutOfHostMemory";
 const char* const SKIPPED_AMBIGUOUS_ADDRESS = "AmbiguousAddress";
 const char* const SKIPPED_NOT_COMPLETE = "NotComplete";
 const char* const SKIPPED_NOT_COMPLETE_AT_EXIT = "NotCompleteAtExit";
+const char* const SKIPPED_HOST_WAITED = "HostWaitedBeforeReads";
 
 constexpr uint32_t EVENTS_PER_POOL = 64;
+
+// How many bytes from `address` the next 8-byte word starts.
+size_t ToWordEnd(uintptr_t address) {
+  return (sizeof(uint64_t) - address % sizeof(uint64_t)) % sizeof(uint64_t);
+}
 
 std::string Hex(uint64_t value) {
   char text[19];
@@ -116,7 +124,7 @@ size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
   m_HasPending.store(false, std::memory_order_release);
   if (left != 0) {
     LOG_WARNING << "Dump - the reads after " << left
-                << " launches did not complete; their entries say Skipped: "
+                << " launches and copies did not complete; their entries say Skipped: "
                 << SKIPPED_NOT_COMPLETE_AT_EXIT;
   }
   return left;
@@ -349,7 +357,7 @@ void DumpLayer::Submitting(const Command& command,
     }
     for (size_t time = 0; time < times; ++time) {
       ++recording->Executions;
-      for (const auto& reads : recording->Launches) {
+      for (const auto& reads : recording->Commands) {
         reads->Execution = recording->Executions;
         // One execution of the submission writes the memory while another may be read.
         if (reads->Lost || times > 1) {
@@ -361,7 +369,7 @@ void DumpLayer::Submitting(const Command& command,
     if (times > 1) {
       continue;
     }
-    for (const auto& reads : recording->Launches) {
+    for (const auto& reads : recording->Commands) {
       if (reads->Lost) {
         continue;
       }
@@ -471,7 +479,7 @@ void DumpLayer::Post(zeKernelSetArgumentValueCommand& command) {
 }
 
 void DumpLayer::Pre(zeCommandListAppendLaunchKernelCommand& command) {
-  Appending(command, {command.m_hKernel.Value});
+  Appending(command, {command.m_hKernel.Value}, command.m_hSignalEvent.Value);
 }
 
 void DumpLayer::Post(zeCommandListAppendLaunchKernelCommand& command) {
@@ -480,7 +488,7 @@ void DumpLayer::Post(zeCommandListAppendLaunchKernelCommand& command) {
 }
 
 void DumpLayer::Pre(zeCommandListAppendLaunchKernelWithParametersCommand& command) {
-  Appending(command, {command.m_hKernel.Value});
+  Appending(command, {command.m_hKernel.Value}, command.m_hSignalEvent.Value);
 }
 
 void DumpLayer::Post(zeCommandListAppendLaunchKernelWithParametersCommand& command) {
@@ -489,7 +497,7 @@ void DumpLayer::Post(zeCommandListAppendLaunchKernelWithParametersCommand& comma
 }
 
 void DumpLayer::Pre(zeCommandListAppendLaunchCooperativeKernelCommand& command) {
-  Appending(command, {command.m_hKernel.Value});
+  Appending(command, {command.m_hKernel.Value}, command.m_hSignalEvent.Value);
 }
 
 void DumpLayer::Post(zeCommandListAppendLaunchCooperativeKernelCommand& command) {
@@ -498,7 +506,7 @@ void DumpLayer::Post(zeCommandListAppendLaunchCooperativeKernelCommand& command)
 }
 
 void DumpLayer::Pre(zeCommandListAppendLaunchKernelIndirectCommand& command) {
-  Appending(command, {command.m_hKernel.Value});
+  Appending(command, {command.m_hKernel.Value}, command.m_hSignalEvent.Value);
 }
 
 void DumpLayer::Post(zeCommandListAppendLaunchKernelIndirectCommand& command) {
@@ -507,7 +515,7 @@ void DumpLayer::Post(zeCommandListAppendLaunchKernelIndirectCommand& command) {
 }
 
 void DumpLayer::Pre(zeCommandListAppendLaunchMultipleKernelsIndirectCommand& command) {
-  Appending(command, command.m_phKernels.Value);
+  Appending(command, command.m_phKernels.Value, command.m_hSignalEvent.Value);
 }
 
 void DumpLayer::Post(zeCommandListAppendLaunchMultipleKernelsIndirectCommand& command) {
@@ -523,7 +531,9 @@ void DumpLayer::Post(UnsupportedCommand& command) {
   Post(static_cast<Command&>(command));
 }
 
-void DumpLayer::Appending(const Command& command, const std::vector<ze_kernel_handle_t>& kernels) {
+void DumpLayer::Appending(const Command& command,
+                          const std::vector<ze_kernel_handle_t>& kernels,
+                          ze_event_handle_t signal) {
   const std::lock_guard lock(m_Mutex);
   const uint64_t number = ++m_Launches;
   if (m_Stopped.load(std::memory_order_relaxed) || !m_Kernels[static_cast<size_t>(number)]) {
@@ -540,6 +550,45 @@ void DumpLayer::Appending(const Command& command, const std::vector<ze_kernel_ha
     }
   }
   m_Appending[command.m_Key] = std::move(launch);
+  SignalsLocked(command, signal);
+}
+
+void DumpLayer::Copying(const Command& command, ze_event_handle_t signal) {
+  if (!m_Config.Reads || m_Stopped.load(std::memory_order_relaxed)) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  SignalsLocked(command, signal);
+}
+
+void DumpLayer::SignalsLocked(const Command& command, ze_event_handle_t signal) {
+  if (signal != nullptr) {
+    m_Signaling[command.m_Key] = {signal};
+    m_HasSignaling.store(true, std::memory_order_release);
+  }
+}
+
+bool DumpLayer::WaitedEarlyLocked(const Command& command) {
+  const auto found = m_Signaling.find(command.m_Key);
+  if (found == m_Signaling.end()) {
+    return false;
+  }
+  const bool waited = found->second.Waited;
+  // m_HasSignaling stays set: the reads of the command are not pending yet, and a host wait
+  // has to take the mutex to see them.
+  m_Signaling.erase(found);
+  return waited;
+}
+
+void DumpLayer::HostWaited(ze_event_handle_t event) {
+  if (!m_HasSignaling.load(std::memory_order_acquire)) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  for (auto& [key, signaling] : m_Signaling) {
+    signaling.Waited = signaling.Waited || signaling.Event == event;
+  }
+  m_HasSignaling.store(!m_Signaling.empty(), std::memory_order_release);
 }
 
 void DumpLayer::Appended(const Command& command,
@@ -548,6 +597,7 @@ void DumpLayer::Appended(const Command& command,
                          ze_event_handle_t signal) {
   const std::lock_guard lock(m_Mutex);
   PollLocked();
+  const bool waited = WaitedEarlyLocked(command);
   const auto appending = m_Appending.find(command.m_Key);
   if (appending == m_Appending.end()) {
     return;
@@ -563,15 +613,21 @@ void DumpLayer::Appended(const Command& command,
   auto reads = std::make_shared<Reads>();
   reads->Context = known->second.Context;
   reads->List = list;
-  reads->LaunchSignal = signal;
+  reads->Signal = signal;
   Describe(command, launch, *reads);
+  AppendReads(std::move(reads), known->second, waited);
+}
 
-  const bool immediate = known->second.Immediate;
+void DumpLayer::AppendReads(std::shared_ptr<Reads> reads, const CommandList& list, bool waited) {
+  const bool immediate = list.Immediate;
   const char* skipped = nullptr;
-  if (known->second.Mutable) {
+  if (list.Mutable) {
     skipped = SKIPPED_MUTABLE_COMMAND_LIST;
-  } else if (immediate && CapturesIntoGraph(list)) {
+  } else if (immediate && CapturesIntoGraph(reads->List)) {
     skipped = SKIPPED_GRAPH_CAPTURE;
+  } else if (immediate && waited) {
+    // The host may have written the memory since. A regular list runs its reads with the rest.
+    skipped = SKIPPED_HOST_WAITED;
   }
   if (skipped != nullptr) {
     WriteSkippedLocked(*reads, skipped);
@@ -580,16 +636,192 @@ void DumpLayer::Appended(const Command& command,
   if (!Enqueue(*reads)) {
     CompleteLocked(*reads);
   } else if (immediate) {
-    m_Pending[list].push_back(std::move(reads));
+    m_Pending[reads->List].push_back(reads);
     m_HasPending.store(true, std::memory_order_release);
   } else {
     reads->Recorded = true;
-    std::shared_ptr<Recording>& recording = m_Recordings[list];
+    std::shared_ptr<Recording>& recording = m_Recordings[reads->List];
     if (!recording) {
       recording = std::make_shared<Recording>();
     }
-    recording->Launches.push_back(std::move(reads));
+    recording->Commands.push_back(std::move(reads));
   }
+}
+
+void DumpLayer::Copied(const Command& command,
+                       ze_result_t result,
+                       ze_command_list_handle_t list,
+                       ze_event_handle_t signal,
+                       const MemoryRead& read) {
+  const std::lock_guard lock(m_Mutex);
+  PollLocked();
+  const bool waited = WaitedEarlyLocked(command);
+  const auto known = m_Lists.find(list);
+  if (!m_Config.Reads || m_Stopped.load(std::memory_order_relaxed) || result != ZE_RESULT_SUCCESS ||
+      known == m_Lists.end()) {
+    return;
+  }
+  const ze_context_handle_t context = known->second.Context;
+  // Of a byte that is read or written, not of the end of memory.
+  const auto replayed = [this](uint64_t recorded) {
+    return reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(ReplayAddress(recorded, false)));
+  };
+  const auto type = [this](ze_context_handle_t of, const void* address) {
+    ze_memory_allocation_properties_t properties{ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES};
+    return m_Driver.zeMemGetAllocProperties(of, address, &properties, nullptr) == ZE_RESULT_SUCCESS
+               ? properties.type
+               : ZE_MEMORY_TYPE_UNKNOWN;
+  };
+  // The host sees what a copy writes to memory that is not of the device.
+  if (read.Destination == 0 || type(context, replayed(read.Destination)) == ZE_MEMORY_TYPE_DEVICE) {
+    return;
+  }
+  auto reads = std::make_shared<Reads>();
+  reads->Context = context;
+  reads->List = list;
+  reads->Signal = signal;
+  Entry entry;
+  entry.Head = "- {Kind: Read, Key: " + std::to_string(command.m_Key);
+  entry.Tail = std::string(", Command: ") + command.GetName() + ", Object: ";
+  entry.Copy = NO_COPY;
+  entry.RawName = "R" + std::to_string(command.m_Key);
+  if (read.Image) {
+    entry.Tail += "O" + std::to_string(*read.Image);
+    entry.Skipped = SKIPPED_IMAGE;
+  } else {
+    const size_t bytes = read.Rows.RowBytes * read.Rows.Rows * read.Rows.Slices;
+    if (bytes == 0 || read.Source == 0) {
+      return;
+    }
+    const ze_context_handle_t sourceContext =
+        read.SourceContext != nullptr ? read.SourceContext : context;
+    const uint8_t* source = replayed(read.Source + read.Offset);
+    entry.Type = TypeName(type(sourceContext, source));
+    // A copy from memory of the host that Level Zero does not know reads nothing of the device.
+    if (entry.Type == nullptr) {
+      return;
+    }
+    void* base = nullptr;
+    size_t size = 0;
+    entry.Error = m_Driver.zeMemGetAddressRange(sourceContext, source, &base, &size);
+    if (entry.Error != ZE_RESULT_SUCCESS || base == nullptr) {
+      entry.Tail += Hex(read.Source);
+    } else {
+      const uint64_t offset = source - static_cast<const uint8_t*>(base);
+      entry.Tail += Hex(read.Source + read.Offset - offset) + ", Offset: " + std::to_string(offset);
+      if (sourceContext != context) {
+        entry.Skipped = SKIPPED_OTHER_CONTEXT;
+      } else {
+        const Layout& rows = read.Rows;
+        const size_t span =
+            rows.RowBytes + (rows.Rows - 1) * rows.RowPitch + (rows.Slices - 1) * rows.SlicePitch;
+        // Copied with the rest of the words around them, as far as the allocation has them,
+        // as the player translates whole words and the bytes may hold parts of addresses.
+        Layout staged = rows;
+        const uintptr_t first = reinterpret_cast<uintptr_t>(source);
+        staged.First = static_cast<size_t>(std::min<uint64_t>(offset, first % sizeof(uint64_t)));
+        const size_t whole = std::min<size_t>(size - (offset - staged.First),
+                                              staged.First + span + ToWordEnd(first + span));
+        entry.Copy = 0;
+        reads->Copies.push_back(
+            {base, source - staged.First, std::max(staged.First + span, whole), staged});
+      }
+    }
+  }
+  reads->Entries.push_back(std::move(entry));
+  AppendReads(std::move(reads), known->second, waited);
+}
+
+template <typename CommandT>
+void DumpLayer::CopiedBytes(const CommandT& command) {
+  MemoryRead read;
+  read.Destination = command.m_dstptr.Value;
+  read.Source = command.m_srcptr.Value;
+  if constexpr (requires { command.m_hContextSrc; }) {
+    read.SourceContext = command.m_hContextSrc.Value;
+  }
+  read.Rows.RowBytes = static_cast<size_t>(command.m_size.Value);
+  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
+         command.m_hSignalEvent.Value, read);
+}
+
+void DumpLayer::Pre(zeCommandListAppendMemoryCopyCommand& command) {
+  Copying(command, command.m_hSignalEvent.Value);
+}
+
+void DumpLayer::Post(zeCommandListAppendMemoryCopyCommand& command) {
+  CopiedBytes(command);
+}
+
+void DumpLayer::Pre(zeCommandListAppendMemoryCopyWithParametersCommand& command) {
+  Copying(command, command.m_hSignalEvent.Value);
+}
+
+void DumpLayer::Post(zeCommandListAppendMemoryCopyWithParametersCommand& command) {
+  CopiedBytes(command);
+}
+
+void DumpLayer::Pre(zeCommandListAppendMemoryCopyRegionCommand& command) {
+  Copying(command, command.m_hSignalEvent.Value);
+}
+
+void DumpLayer::Post(zeCommandListAppendMemoryCopyRegionCommand& command) {
+  if (command.m_srcRegion.Value.empty()) {
+    Post(static_cast<Command&>(command));
+    return;
+  }
+  const ze_copy_region_t& region = command.m_srcRegion.Value[0].m_Value;
+  MemoryRead read;
+  read.Destination = command.m_dstptr.Value;
+  // The first byte written, as the player may hold no memory of the destination before it.
+  if (read.Destination != 0 && !command.m_dstRegion.Value.empty()) {
+    read.Destination += CopyRegionHostBytes(command.m_dstRegion.Value[0].m_Value,
+                                            command.m_dstPitch.Value, command.m_dstSlicePitch.Value)
+                            .Offset;
+  }
+  read.Source = command.m_srcptr.Value;
+  read.Rows.RowBytes = region.width;
+  read.Rows.Rows = std::max(region.height, 1u);
+  read.Rows.Slices = std::max(region.depth, 1u);
+  read.Rows.RowPitch = command.m_srcPitch.Value != 0 ? command.m_srcPitch.Value : region.width;
+  read.Rows.SlicePitch = command.m_srcSlicePitch.Value != 0 ? command.m_srcSlicePitch.Value
+                                                            : read.Rows.RowPitch * read.Rows.Rows;
+  read.Offset = region.originX + size_t{region.originY} * read.Rows.RowPitch +
+                size_t{region.originZ} * read.Rows.SlicePitch;
+  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
+         command.m_hSignalEvent.Value, read);
+}
+
+void DumpLayer::Pre(zeCommandListAppendMemoryCopyFromContextCommand& command) {
+  Copying(command, command.m_hSignalEvent.Value);
+}
+
+void DumpLayer::Post(zeCommandListAppendMemoryCopyFromContextCommand& command) {
+  CopiedBytes(command);
+}
+
+void DumpLayer::Pre(zeCommandListAppendImageCopyToMemoryCommand& command) {
+  Copying(command, command.m_hSignalEvent.Value);
+}
+
+void DumpLayer::Post(zeCommandListAppendImageCopyToMemoryCommand& command) {
+  MemoryRead read;
+  read.Destination = command.m_dstptr.Value;
+  read.Image = command.m_hSrcImage.Key;
+  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
+         command.m_hSignalEvent.Value, read);
+}
+
+void DumpLayer::Pre(zeCommandListAppendImageCopyToMemoryExtCommand& command) {
+  Copying(command, command.m_hSignalEvent.Value);
+}
+
+void DumpLayer::Post(zeCommandListAppendImageCopyToMemoryExtCommand& command) {
+  MemoryRead read;
+  read.Destination = command.m_dstptr.Value;
+  read.Image = command.m_hSrcImage.Key;
+  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
+         command.m_hSignalEvent.Value, read);
 }
 
 void DumpLayer::Describe(const Command& command, const Launch& launch, Reads& reads) {
@@ -639,7 +871,7 @@ void DumpLayer::Describe(const Command& command, const Launch& launch, Reads& re
                                      [base](const Copy& c) { return c.Base == base; });
       entry.Copy = static_cast<size_t>(copy - reads.Copies.begin());
       if (copy == reads.Copies.end()) {
-        reads.Copies.push_back({base, size});
+        reads.Copies.push_back({base, base, size, {size}});
       }
       reads.Entries.push_back(std::move(entry));
     }
@@ -698,7 +930,7 @@ bool DumpLayer::Enqueue(Reads& reads) {
   }
   for (Copy& copy : reads.Copies) {
     if (copy.Staging != nullptr) {
-      copy.Error = m_Driver.zeCommandListAppendMemoryCopy(reads.List, copy.Staging, copy.Base,
+      copy.Error = m_Driver.zeCommandListAppendMemoryCopy(reads.List, copy.Staging, copy.Source,
                                                           copy.Size, nullptr, 0, nullptr);
     }
   }
@@ -735,8 +967,8 @@ bool DumpLayer::CapturesIntoGraph(ze_command_list_handle_t list) const {
          m_Driver.zeCommandListIsGraphCaptureEnabledExt(list) == ZE_RESULT_QUERY_TRUE;
 }
 
-uint64_t DumpLayer::ReplayAddress(uint64_t recorded) const {
-  return m_Driver.ReplayAddress != nullptr ? m_Driver.ReplayAddress(recorded) : recorded;
+uint64_t DumpLayer::ReplayAddress(uint64_t recorded, bool orEnd) const {
+  return m_Driver.ReplayAddress != nullptr ? m_Driver.ReplayAddress(recorded, orEnd) : recorded;
 }
 
 ze_event_handle_t DumpLayer::AcquireEvent(ze_context_handle_t context, ze_result_t& error) {
@@ -861,10 +1093,21 @@ void DumpLayer::ReleaseLocked(std::shared_ptr<Recording> recording, const char* 
     return;
   }
   FinishLocked(recording.get(), what);
-  for (const auto& reads : recording->Launches) {
+  for (const auto& reads : recording->Commands) {
     if (!reads->Lost) {
       FreeStaging(*reads);
       ReleaseEvent(reads->Context, std::exchange(reads->Done, nullptr));
+    }
+  }
+}
+
+template <typename Visit>
+void DumpLayer::ForEachRow(const Copy& copy, const Visit& visit) {
+  auto* staging = static_cast<uint8_t*>(copy.Staging);
+  for (size_t slice = 0; slice < copy.Rows.Slices; ++slice) {
+    for (size_t row = 0; row < copy.Rows.Rows; ++row) {
+      const size_t at = copy.Rows.First + slice * copy.Rows.SlicePitch + row * copy.Rows.RowPitch;
+      visit(staging + at, at);
     }
   }
 }
@@ -875,19 +1118,36 @@ void DumpLayer::CompleteLocked(Reads& reads) {
     bool Ambiguous{false};
   };
   std::vector<Result> results(reads.Copies.size());
+  const std::unique_ptr<XXH3_state_t, decltype(&XXH3_freeState)> state(XXH3_createState(),
+                                                                       &XXH3_freeState);
   for (size_t i = 0; i < reads.Copies.size(); ++i) {
     const Copy& copy = reads.Copies[i];
     if (copy.Staging == nullptr || copy.Error != ZE_RESULT_SUCCESS) {
       continue;
     }
-    auto* bytes = static_cast<uint8_t*>(copy.Staging);
-    if (m_Driver.StreamAddresses != nullptr) {
-      size_t ambiguous = 0;
-      m_Driver.StreamAddresses(bytes, copy.Size, reinterpret_cast<uintptr_t>(copy.Base),
-                               &ambiguous);
-      results[i].Ambiguous = ambiguous != 0;
-    }
-    results[i].Hash = XXH3_64bits(bytes, copy.Size);
+    size_t ambiguous = 0;
+    // The bytes before this were given the addresses of the stream.
+    size_t translated = 0;
+    XXH3_64bits_reset(state.get());
+    ForEachRow(copy, [&](uint8_t* row, size_t at) {
+      if (m_Driver.StreamAddresses != nullptr) {
+        // Every word the row has bytes of is translated whole and once, as an address may go
+        // on in the next row. The words between the rows are not, as they are not read.
+        const uintptr_t source = reinterpret_cast<uintptr_t>(copy.Source);
+        const size_t into = (source + at) % sizeof(uint64_t);
+        const size_t begin = std::max(translated, at - std::min(at, into));
+        const size_t end = std::min(copy.Size, at + copy.Rows.RowBytes +
+                                                   ToWordEnd(source + at + copy.Rows.RowBytes));
+        if (begin < end) {
+          m_Driver.StreamAddresses(static_cast<uint8_t*>(copy.Staging) + begin, end - begin,
+                                   source + begin, &ambiguous);
+          translated = end;
+        }
+      }
+      XXH3_64bits_update(state.get(), row, copy.Rows.RowBytes);
+    });
+    results[i].Ambiguous = ambiguous != 0;
+    results[i].Hash = XXH3_64bits_digest(state.get());
   }
   for (const Entry& entry : reads.Entries) {
     if (entry.Skipped != nullptr) {
@@ -921,11 +1181,14 @@ void DumpLayer::CompleteLocked(Reads& reads) {
           path += ".held";
         }
         std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        file.write(static_cast<const char*>(copy->Staging),
-                   static_cast<std::streamsize>(copy->Size));
+        ForEachRow(*copy, [&](const uint8_t* row, size_t) {
+          file.write(reinterpret_cast<const char*>(row),
+                     static_cast<std::streamsize>(copy->Rows.RowBytes));
+        });
       }
+      const size_t size = copy->Rows.RowBytes * copy->Rows.Rows * copy->Rows.Slices;
       WriteLocked(reads, entry,
-                  std::string(", Type: ") + entry.Type + ", Size: " + std::to_string(copy->Size) +
+                  std::string(", Type: ") + entry.Type + ", Size: " + std::to_string(size) +
                       ", Hash: " + Hex(results[entry.Copy].Hash));
     }
   }
@@ -1013,21 +1276,27 @@ void DumpLayer::Pre(MemoryUpdateCommand& command) {
 }
 
 void DumpLayer::Post(zeEventHostSynchronizeCommand& command) {
+  if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+    HostWaited(command.m_hEvent.Value);
+  }
   if (command.m_Return.Value == ZE_RESULT_SUCCESS && m_HasPending.load(std::memory_order_acquire)) {
     const ze_event_handle_t event = command.m_hEvent.Value;
     const std::lock_guard lock(m_Mutex);
-    WaitForReadsLocked([event](const Reads& reads) { return reads.LaunchSignal == event; },
-                       "the host, after it waited for the launch,");
+    WaitForReadsLocked([event](const Reads& reads) { return reads.Signal == event; },
+                       "the host, after it waited for the command,");
   }
   Post(static_cast<Command&>(command));
 }
 
 void DumpLayer::Post(zeEventQueryStatusCommand& command) {
+  if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+    HostWaited(command.m_hEvent.Value);
+  }
   if (command.m_Return.Value == ZE_RESULT_SUCCESS && m_HasPending.load(std::memory_order_acquire)) {
     const ze_event_handle_t event = command.m_hEvent.Value;
     const std::lock_guard lock(m_Mutex);
-    WaitForReadsLocked([event](const Reads& reads) { return reads.LaunchSignal == event; },
-                       "the host, after it saw that the launch ended,");
+    WaitForReadsLocked([event](const Reads& reads) { return reads.Signal == event; },
+                       "the host, after it saw that the command ended,");
   }
   Post(static_cast<Command&>(command));
 }

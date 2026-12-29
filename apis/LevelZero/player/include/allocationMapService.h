@@ -83,8 +83,8 @@ public:
   uint8_t* UpdateTarget(uint64_t recorded, size_t size);
 
   // The address in the player of the byte at `recorded`, or null for memory the service does
-  // not hold.
-  void* Find(uint64_t recorded) const;
+  // not hold. Without `orEnd`, the end of an allocation is not one of its addresses.
+  void* Find(uint64_t recorded, bool orEnd = true) const;
 
   // Whether TranslateStoredAddress and TranslateStoredAddresses change the values they get.
   void SetTranslateStoredAddresses(bool translate);

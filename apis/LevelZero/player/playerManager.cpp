@@ -40,8 +40,8 @@ dl::SharedObject g_RealLibrary = nullptr;
 PluginDriverFunctions MakePlayerPluginDriver() {
   PluginDriverFunctions functions = MakePluginDriverFunctions();
   // The pointers of commands are translated whether or not stored addresses are.
-  functions.ReplayAddress = [](uint64_t recorded) {
-    const void* replay = AllocationMapService::Get().Find(recorded);
+  functions.ReplayAddress = [](uint64_t recorded, bool orEnd) {
+    const void* replay = AllocationMapService::Get().Find(recorded, orEnd);
     return replay != nullptr ? reinterpret_cast<uintptr_t>(replay) : recorded;
   };
   functions.StreamAddresses = [](uint8_t* data, size_t size, uint64_t source, size_t* ambiguous) {

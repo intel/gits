@@ -8,7 +8,7 @@
 
 Info:
   Name: 'Dump'
-  Description: 'Writes a hash of the memory of the kernel arguments after launches, to compare a recording with its replay.'
+  Description: 'Writes a hash of the memory of the kernel arguments after launches and of what the application reads, to compare a recording with its replay.'
 
 # Each option can be overridden for one run with GITS_PLUGIN_DUMP_<OPTION>, such as
 # GITS_PLUGIN_DUMP_KERNELS=+ (see docs/documentation/Plugins.md).
@@ -21,6 +21,9 @@ Config:
   # as its whole allocation. Launch N is the N-th launch, failed ones included; only those that
   # succeeded are read, on a regular command list each time it is executed.
   Kernels: '-'
+  # Record what the memory copies of the application from unified shared memory to memory the
+  # host can see got. The source of a copy is read again after it.
+  Reads: false
   RawData: false # Write the bytes to files next to the output as well.
   # The most bytes the reads may hold: those that did not complete yet, and those of regular
   # command lists until the list is reset or destroyed. An allocation that does not fit is not

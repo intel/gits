@@ -18,7 +18,7 @@ gitsPlayer.exe --Common.Player.Plugins=[Statistics] <stream directory>
 | Name | Folder | Summary |
 |------|--------|---------|
 | `Benchmark` | `benchmark` | Writes the CPU time between kernel launches to a CSV file and logs the launch rate. Enabled by default during recording. |
-| `Dump` | `dump` | Writes a hash of the memory of the kernel arguments after launches, to compare a recording with its replay. |
+| `Dump` | `dump` | Writes a hash of the memory of the kernel arguments after launches and of what the application reads, to compare a recording with its replay. |
 | `Statistics` | `statistics` | Counts the Level Zero commands by name in a YAML report. |
 
 ## Benchmark
@@ -40,24 +40,34 @@ The **Dump** plugin writes a hash of the contents of the memory of the kernel ar
 - {Kind: Kernel, Key: 13, Launch: 1, Kernel: "fill", Arg: 0, Object: 0x000001f2a4c00000, Offset: 0, Type: DeviceUSM, Size: 16384, Hash: 0x6e513ec46ccb5874}
 ```
 
-`Key` is the key of the launch in the stream, `Object` the address of the allocation in the stream, `Offset` that of the argument in it, `Type` `DeviceUSM`, `HostUSM` or `SharedUSM`, and `Hash` the XXH3 of its bytes. Launch N is the N-th launch, failed ones included, as the [`Benchmark`](#benchmark) plugin numbers them; only those that succeeded are read. The recorder numbers launches as the application appends them, so launches that several threads append at the same time may have other numbers there than in the player. A launch of several kernels names each argument as `<kernel>.<argument>`. The player gives the words of the bytes that are addresses of its memory the addresses of the stream, unless `LevelZero.Player.TranslateStoredAddresses` is off.
+With `Reads`, it also writes what the memory copies of the application from USM to memory the host can see (host or shared USM, or memory not allocated through Level Zero) got, one line for each `zeCommandListAppendMemoryCopy`, `zeCommandListAppendMemoryCopyWithParameters` or `zeCommandListAppendMemoryCopyRegion`:
 
-The reads are appended to the command list of the launch, between two barriers, and the entries are written once they completed. A regular command list reads again each time it is executed, with `zeCommandQueueExecuteCommandLists` or by an immediate command list, into the same host memory. Its entries have `Execution: <n>` after `Launch`, where n counts the executions of the list and of its clones since its first launch or its last reset:
+```
+- {Kind: Read, Key: 31, Command: zeCommandListAppendMemoryCopy, Object: 0x000001f2a4c00000, Offset: 0, Type: DeviceUSM, Size: 16384, Hash: 0x6e513ec46ccb5874}
+```
+
+`Object` and `Offset` name the source of the copy, which the plugin reads again after the copy, so it does not touch the destination. For a region, the hash is of its rows without the bytes between them. Reads of host or shared memory that the host does without a copy are not seen.
+
+In a launch entry, `Key` is the key of the launch in the stream, `Object` the address of the allocation in the stream, `Offset` that of the argument in it, `Type` `DeviceUSM`, `HostUSM` or `SharedUSM`, and `Hash` the XXH3 of its bytes. Launch N is the N-th launch, failed ones included, as the [`Benchmark`](#benchmark) plugin numbers them; only those that succeeded are read. The recorder numbers launches as the application appends them, so launches that several threads append at the same time may have other numbers there than in the player. A launch of several kernels names each argument as `<kernel>.<argument>`. The player gives the words of the bytes that are addresses of its memory the addresses of the stream, unless `LevelZero.Player.TranslateStoredAddresses` is off.
+
+The reads are appended to the command list of the launch or copy, between two barriers, and the entries are written once they completed. A regular command list reads again each time it is executed, with `zeCommandQueueExecuteCommandLists` or by an immediate command list, into the same host memory. Its entries have `Execution: <n>` after `Launch`, or after `Key` for a read, where n counts the executions of the list and of its clones since its first launch or its last reset:
 
 ```
 - {Kind: Kernel, Key: 21, Launch: 5, Execution: 2, Kernel: "fill", Arg: 0, Object: 0x000001f2a4c00000, Offset: 0, Type: DeviceUSM, Size: 16384, Hash: 0x0f3a1c9b7d24e615}
 ```
 
-The entries of an execution are written at the next command that finds its reads completed, at the latest before the next execution of the list. What is not read at all, such as a launch whose only arguments are images, has one entry without `Execution`. So that the reads see the memory the launch left, a free of the memory, the reset or destruction of the list, the destruction of the context, a host wait for the event of the launch and, in the player, the write of what the host wrote wait for them, for up to 5 seconds. A command of another command list that waits for the event of a launch on the device may run before the reads do.
+The entries of an execution are written at the next command that finds its reads completed, at the latest before the next execution of the list. What is not read at all, such as a launch whose only arguments are images, has one entry without `Execution`. So that the reads see the memory the launch left, a free of the memory, the reset or destruction of the list, the destruction of the context, a host wait for the event of the launch or copy and, in the player, the write of what the host wrote wait for them, for up to 5 seconds. A command of another command list that waits for the event of a launch or copy on the device may run before the reads do. On an out-of-order command list, the barriers make the commands after them wait for all commands before them.
 
-An argument that is not read has an entry that says why:
+An argument or a copy that is not read has an entry that says why:
 
 | Entry | Meaning |
 |-------|---------|
 | `Skipped: MutableCommandList` | The launch was appended to a command list after the application got the identifier of one of its commands, which it may change later. |
+| `Skipped: HostWaitedBeforeReads` | The host waited for the event of a launch or copy on an immediate command list, or found it signaled, before its reads were appended, as another thread can. It may have written the memory since. |
 | `Skipped: RepeatedInSubmission` | One call executes the command list, or a clone of it, more than once. |
 | `Skipped: GraphCapture` | The command list was capturing into a graph. |
-| `Skipped: Image` | The argument is an image, which is not read yet. |
+| `Skipped: Image` | The argument is an image, or the copy is from an image, which is not read yet. |
+| `Skipped: OtherContext` | The source of the copy is memory of another context. |
 | `Skipped: MemoryLimit` | The reads that did not complete and those of regular command lists hold `MaxPendingBytes`. |
 | `Skipped: OutOfHostMemory` | The host memory to read into could not be allocated. |
 | `Skipped: AmbiguousAddress` | The player found an address that is the end of one allocation and the start of another. |
@@ -72,7 +82,8 @@ A regular command list keeps the reads of the addresses its launches had. An app
 |--------|---------|---------|
 | `Output` | `levelzero_dump.yml` | File of the entries. A relative path is in `Common.Recorder.DumpDirectoryPath` in the recorder and in the working directory in the player. |
 | `Kernels` | `-` | Launches after which the memory of their arguments is read: `-` none, `+` all, or a range such as `1-7,14`. |
-| `RawData` | `false` | Write the bytes to `<Output>.data/K<key>_A<argument>.bin` as well, with `_E<execution>` before `.bin` on a regular command list. |
+| `Reads` | `false` | Record what the memory copies of the application from USM to memory the host can see got. |
+| `RawData` | `false` | Write the bytes to `<Output>.data/K<key>_A<argument>.bin`, and those of a read to `R<key>.bin`, as well, with `_E<execution>` before `.bin` on a regular command list. |
 | `MaxPendingBytes` | `1073741824` | Most bytes the reads may hold: those that did not complete, and those of regular command lists until the list is reset or destroyed. An allocation that does not fit is skipped while others are held. |
 
 Record with the plugin, then replay with it and compare the two files with `UtilityScripts/gits_opencl_dump_compare/compare_dumps.py`, which reads the entries of both backends:

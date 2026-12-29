@@ -65,6 +65,7 @@ public:
         dumpConfig.Output = (dumpPath / dumpConfig.Output).string();
       }
       dumpConfig.Kernels = config["Kernels"].as<std::string>();
+      dumpConfig.Reads = config["Reads"].as<bool>();
       dumpConfig.RawData = config["RawData"].as<bool>();
       if (config["MaxPendingBytes"]) {
         dumpConfig.MaxPendingBytes = config["MaxPendingBytes"].as<uint64_t>();

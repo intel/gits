@@ -668,6 +668,9 @@ void TestAdjacentPlainMemory() {
         service.Use(AFTER_HOST, 0) == host + sizeof(host) &&
             service.TranslateStoredAddress(AFTER_HOST) ==
                 reinterpret_cast<uintptr_t>(host + sizeof(host)));
+  Check("adjacent: a byte at the end pointer is of the buffer",
+        service.Find(AFTER_HOST, false) == plain && service.Find(AFTER_DEVICE, false) == nullptr &&
+            service.Find(AFTER_DEVICE) == device + sizeof(device));
   auto* updated = service.UpdateTarget(AFTER_DEVICE, 16);
   Check("adjacent: an update can place the buffer first, even after device memory",
         updated != device + sizeof(device) && service.Use(AFTER_DEVICE, 16) == updated);
