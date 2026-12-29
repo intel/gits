@@ -44,9 +44,6 @@ NOT_ENABLED_COMMANDS = frozenset({
     'zeCommandListAppendHostFunction',
     'zeCommandListAppendLaunchKernelWithArguments',
     'zeCommandListVisitExt',
-    'zeDeviceGetCompilerInfoSupported',
-    'zeDeviceGetRuntimeRequirements',
-    'zeEventQueryKernelTimestampsExt',
     'zeGraphSetDestructionCallbackExt',
     'zeGraphVisitExt',
     'zeRTASBuilderBuildExp',
@@ -54,7 +51,6 @@ NOT_ENABLED_COMMANDS = frozenset({
     'zeRTASBuilderGetBuildPropertiesExp',
     'zeRTASBuilderGetBuildPropertiesExt',
     'zesFabricPortGetMultiPortThroughput',
-    'zesFirmwareGetSecurityVersionExp',
     'zetTracerExpCreate',
     'zetTracerExpSetEpilogues',
     'zetTracerExpSetPrologues',
@@ -106,6 +102,17 @@ class RealSpecificationTest(unittest.TestCase):
         source = self.argument('zeKernelGetSourceAttributes', 'pString')
         self.assertEqual((source.kind, source.indirect, source.length.count),
                          (ArgumentKind.ARRAY, True, 'pSize'))
+
+    def test_texts_and_descriptors_declared_as_bytes(self):
+        self.assertEqual(self.argument('zesFirmwareGetSecurityVersionExp', 'pVersion').length,
+                         Length(kind=LengthKind.FIXED, count='ZES_STRING_PROPERTY_SIZE'))
+        self.assertEqual(self.argument('zeDeviceGetCompilerInfoSupported', 'pElement').kind,
+                         ArgumentKind.STRING)
+        self.assertEqual(self.argument('zeDeviceGetRuntimeRequirements', 'pObjDesc').kind,
+                         ArgumentKind.CHAIN)
+        results = self.argument('zeEventQueryKernelTimestampsExt', 'pResults')
+        self.assertEqual((results.kind, results.type),
+                         (ArgumentKind.CUSTOM, 'KernelTimestampsResultsArgument'))
 
     def test_kernel_arguments(self):
         argument = self.argument('zeKernelSetArgumentValue', 'pArgValue')

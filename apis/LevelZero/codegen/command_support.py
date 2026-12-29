@@ -85,7 +85,8 @@ class ArgumentKind(StrEnum):
     STRUCT_ARRAY = 'struct_array'  # The structures a pointer or a member array holds.
     STRING = 'string'  # Text up to and including its terminator.
     STRING_ARRAY = 'string_array'  # Pointers to texts, each up to its terminator.
-    # The structures chained through pNext, each by the value of its stype.
+    # The structures chained through pNext, each by the value of its stype; or such a
+    # structure and its chain, where a pointer to void points to one.
     CHAIN = 'chain'
     # An address in memory the application allocated through the API or on the host. The
     # stream holds the address; what the memory holds is followed apart from the command,
@@ -107,7 +108,9 @@ class LengthKind(StrEnum):
     # (`count_is_pointer`). For a pointer the command writes through, that is the capacity
     # the application offers, and the count the command wrote when the sibling is written.
     RANGE = 'range'
-    FIXED = 'fixed'  # A member array: as many elements as its declaration states.
+    # As many elements as the declaration of a member array states, or as a constant
+    # states for the buffer a pointer points to (`count`).
+    FIXED = 'fixed'
     NULL_TERMINATED = 'null_terminated'  # Text, up to and including its terminator.
 
 
@@ -296,16 +299,32 @@ class _Resolver:
         annotations = declaration.annotations
         if override.kind == OverrideKind.MEMORY_ARRAY:
             return self._memory_array(declaration, override, siblings, owner)
+        where = f'{owner}.{declaration.name}'
         length = None
         if override.length is not None:
             length = self._length(declaration, Range(begin='0', end=override.length,
                                                      end_is_pointer=override.length_is_pointer),
                                   siblings, owner)
+        elif override.size is not None:
+            length = Length(kind=LengthKind.FIXED, count=override.size)
         common = {'name': declaration.name, 'direction': annotations.direction,
                   'optional': annotations.optional}
+        if override.kind == OverrideKind.STRING:
+            if declaration.pointer_depth != 1 or not declaration.is_const \
+                    or declaration.base_type not in _BYTE_TYPES \
+                    or annotations.direction != Direction.IN:
+                raise ValueError(f'{where}: a {override.kind} override of a '
+                                 f'"{declaration.type}" that the command does not only read')
+            return CapturedArgument(kind=ArgumentKind.STRING, type='char',
+                                    length=Length(kind=LengthKind.NULL_TERMINATED), **common)
+        if override.kind == OverrideKind.CHAIN:
+            if declaration.pointer_depth != 1 or declaration.base_type != 'void':
+                raise ValueError(f'{where}: a {override.kind} override of a '
+                                 f'"{declaration.type}", not of a pointer to void')
+            return CapturedArgument(kind=ArgumentKind.CHAIN, **common)
         if override.kind == OverrideKind.MEMORY:
             if not declaration.is_pointer:
-                raise ValueError(f'{owner}.{declaration.name}: memory override of a value')
+                raise ValueError(f'{where}: memory override of a value')
             return CapturedArgument(kind=ArgumentKind.MEMORY, length=length,
                                     release=annotations.release or override.release,
                                     **common)
@@ -315,11 +334,10 @@ class _Resolver:
             return CapturedArgument(kind=ArgumentKind.CUSTOM, type=override.argument,
                                     **common)
         if length is None:
-            raise ValueError(f'{owner}.{declaration.name}: {override.kind} override without '
-                             f'a length')
+            raise ValueError(f'{where}: {override.kind} override without a length')
         depth = 2 if override.indirect else 1
         if declaration.pointer_depth != depth:
-            raise ValueError(f'{owner}.{declaration.name}: a {override.kind} override of a '
+            raise ValueError(f'{where}: a {override.kind} override of a '
                              f'"{declaration.type}" needs a pointer depth of {depth}')
         if override.kind == OverrideKind.BYTES:
             return CapturedArgument(kind=ArgumentKind.BYTES, type='uint8_t', length=length,

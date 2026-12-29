@@ -31,11 +31,16 @@ class OverrideKind(StrEnum):
     # Addresses as MEMORY, as many as the range of the parameter states. `length` is the
     # sibling array holding the number of bytes at each address.
     MEMORY_ARRAY = 'memory_array'
-    # Bytes, as many as the sibling `length` states.
+    # Bytes, as many as the sibling `length` or the constant `size` states.
     BYTES = 'bytes'
-    # Characters the command writes, at most as many as the sibling `length` states, and
-    # ending with a terminator.
+    # Characters the command writes, at most as many as the sibling `length` or the
+    # constant `size` states, and ending with a terminator.
     TEXT = 'text'
+    # Text the command reads, up to its terminator, declared as bytes: const void* pElement.
+    STRING = 'string'
+    # A structure of any type a chain can hold, by its stype, and the chain of its pNext:
+    # const void* pObjDesc.
+    CHAIN = 'chain'
     # A value the command passes on without reading through it: user data of a callback,
     # an address the driver returns.
     OPAQUE = 'opaque'
@@ -50,6 +55,8 @@ class Override:
     # Sibling holding the length (MEMORY, BYTES, TEXT), or the lengths (MEMORY_ARRAY).
     length: str | None = None
     length_is_pointer: bool = False  # The sibling points to the length.
+    # BYTES, TEXT: the constant holding the length, where no sibling does.
+    size: str | None = None
     # BYTES, TEXT: the parameter points to the pointer to the bytes, which the application
     # owns: char** pString.
     indirect: bool = False
@@ -78,6 +85,10 @@ def _text(length: str, *, indirect: bool = False) -> Override:
                     indirect=indirect)
 
 
+def _fixed_text(size: str) -> Override:
+    return Override(kind=OverrideKind.TEXT, size=size)
+
+
 def _range(end: str, *, end_is_pointer: bool = False) -> Override:
     return Override(range=Range(begin='0', end=end, end_is_pointer=end_is_pointer))
 
@@ -87,6 +98,8 @@ def _custom(argument: str) -> Override:
 
 
 _OPAQUE = Override(kind=OverrideKind.OPAQUE)
+_STRING = Override(kind=OverrideKind.STRING)
+_CHAIN = Override(kind=OverrideKind.CHAIN)
 _RELEASE = Override(release=True)
 
 # Parameters by (command, parameter).
@@ -163,6 +176,17 @@ PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
     ('zetMetricGroupGetExportDataExp', 'pRawData'): _bytes('rawDataSize'),
     ('zesFirmwareFlash', 'pImage'): _bytes('size'),
     ('zesFirmwareGetConsoleLogs', 'pFirmwareLog'): _text('pSize'),
+    # The application passes a buffer of ZES_STRING_PROPERTY_SIZE characters.
+    ('zesFirmwareGetSecurityVersionExp', 'pVersion'): _fixed_text('ZES_STRING_PROPERTY_SIZE'),
+    # Every category of paramName names its elements by text, numbers included.
+    ('zeDeviceGetCompilerInfoSupported', 'pElement'): _STRING,
+
+    # Structures of any type, told apart by their stype.
+    ('zeDeviceGetRuntimeRequirements', 'pObjDesc'): _CHAIN,
+
+    # A single structure, whose buffers hold *pCount results each, which its members cannot
+    # state: their range names a parameter of the command.
+    ('zeEventQueryKernelTimestampsExt', 'pResults'): _custom('KernelTimestampsResultsArgument'),
 
     # Functions the driver returns, which the player looks up itself.
     ('zeDriverGetExtensionFunctionAddress', 'ppFunctionAddress'): _OPAQUE,
@@ -207,7 +231,8 @@ MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
 }
 
 
-def _check(owner: str, name: str, override: Override, declarations: dict, kind: str) -> None:
+def _check(owner: str, name: str, override: Override, declarations: dict, kind: str,
+           constants: set[str]) -> None:
     declaration = declarations.get(name)
     where = f'{owner}.{name}'
     if declaration is None:
@@ -227,9 +252,18 @@ def _check(owner: str, name: str, override: Override, declarations: dict, kind: 
     if (override.kind == OverrideKind.CUSTOM) != (override.argument is not None):
         raise OverrideError(f'{where}: an argument class is given for, and only for, a '
                             f'{OverrideKind.CUSTOM} override')
-    if override.kind in (OverrideKind.BYTES, OverrideKind.TEXT, OverrideKind.MEMORY_ARRAY) \
-            and override.length is None:
+    if override.kind in (OverrideKind.BYTES, OverrideKind.TEXT) \
+            and (override.length is None) == (override.size is None):
+        raise OverrideError(f'{where}: a {override.kind} override needs either a length or '
+                            f'a size')
+    if override.kind == OverrideKind.MEMORY_ARRAY and override.length is None:
         raise OverrideError(f'{where}: a {override.kind} override needs a length')
+    if override.size is not None:
+        if override.kind not in (OverrideKind.BYTES, OverrideKind.TEXT):
+            raise OverrideError(f'{where}: only a {OverrideKind.BYTES} or '
+                                f'{OverrideKind.TEXT} override has a size')
+        if override.size not in constants:
+            raise OverrideError(f'{where}: no constant "{override.size}"')
     if override.indirect and override.kind not in (OverrideKind.BYTES, OverrideKind.TEXT):
         raise OverrideError(f'{where}: only a {OverrideKind.BYTES} or {OverrideKind.TEXT} '
                             f'override is indirect')
@@ -243,15 +277,16 @@ def check_overrides(registry: Registry, param_overrides: dict[tuple[str, str], O
     """Raise OverrideError if an override names something the specification does not
     define, or completes what it states by now."""
     commands = {command.name: command for command in registry.commands}
+    constants = {macro.name for macro in registry.macros}
     for (command_name, param), override in param_overrides.items():
         command = commands.get(command_name)
         if command is None:
             raise OverrideError(f'{command_name}: no such command')
         _check(command_name, param, override, {p.name: p for p in command.params},
-               'command')
+               'command', constants)
     for (struct_name, member), override in member_overrides.items():
         struct = registry.structs.get(struct_name)
         if struct is None:
             raise OverrideError(f'{struct_name}: no such structure')
         _check(struct_name, member, override, {m.name: m for m in struct.members},
-               'structure')
+               'structure', constants)

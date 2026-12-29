@@ -219,14 +219,24 @@ class OverrideCheckTest(unittest.TestCase):
         self.assert_refused({('zeMemFill', 'ptr'):
                              Override(kind=OverrideKind.MEMORY, argument='X')}, 'argument class')
         self.assert_refused({('zeMemFill', 'pattern'): Override(kind=OverrideKind.BYTES)},
-                            'needs a length')
+                            'needs either a length or a size')
         self.assert_refused({('zeMemFill', 'ptr'):
                              Override(kind=OverrideKind.MEMORY, length='size', indirect=True)},
                             'only a bytes or text override is indirect')
+        self.assert_refused({('zeMemFill', 'pattern'):
+                             Override(kind=OverrideKind.BYTES, length='pattern_size',
+                                      size='ZE_MAX_NAME')}, 'either a length or a size')
+        self.assert_refused({('zeMemFill', 'pattern'):
+                             Override(kind=OverrideKind.BYTES, size='ZE_GONE')},
+                            'no constant "ZE_GONE"')
+        self.assert_refused({('zeMemFill', 'ptr'):
+                             Override(kind=OverrideKind.MEMORY, size='ZE_MAX_NAME')},
+                            'only a bytes or text override has a size')
 
 
-# Commands with an array of addresses, each with its own length, and with text written to a
-# buffer the application passes a pointer to.
+# Commands with an array of addresses, each with its own length, with text written to a
+# buffer the application passes a pointer to or of a constant size, and with text and a
+# structure declared as bytes.
 ARRAY_OBJECTS = [
     {'type': 'function', 'class': '$xMem', 'name': 'RangesBarrier', 'return_type': 'ze_result_t',
      'version': '1.0', 'params': [
@@ -240,6 +250,16 @@ ARRAY_OBJECTS = [
          {'type': 'uint32_t*', 'name': 'pSize', 'desc': '[in,out] size'},
          {'type': 'char**', 'name': 'pString', 'desc': '[in,out][optional] text'},
      ]},
+    {'type': 'function', 'class': '$xMem', 'name': 'GetName', 'return_type': 'ze_result_t',
+     'version': '1.0', 'params': [
+         {'type': 'char*', 'name': 'pName', 'desc': '[in,out] name'},
+     ]},
+    {'type': 'function', 'class': '$xMem', 'name': 'Describe', 'return_type': 'ze_result_t',
+     'version': '1.0', 'params': [
+         {'type': 'const void*', 'name': 'pElement', 'desc': '[in] element'},
+         {'type': 'const void*', 'name': 'pObjDesc', 'desc': '[in] described object'},
+         {'type': 'void*', 'name': 'pResult', 'desc': '[out] result'},
+     ]},
 ]
 
 ARRAY_OVERRIDES = {
@@ -247,6 +267,10 @@ ARRAY_OVERRIDES = {
         Override(kind=OverrideKind.MEMORY_ARRAY, length='pRangeSizes'),
     ('zeMemGetText', 'pString'):
         Override(kind=OverrideKind.TEXT, length='pSize', length_is_pointer=True, indirect=True),
+    ('zeMemGetName', 'pName'): Override(kind=OverrideKind.TEXT, size='ZE_MAX_NAME'),
+    ('zeMemDescribe', 'pElement'): Override(kind=OverrideKind.STRING),
+    ('zeMemDescribe', 'pObjDesc'): Override(kind=OverrideKind.CHAIN),
+    ('zeMemDescribe', 'pResult'): Override(kind=OverrideKind.OPAQUE),
 }
 
 
@@ -266,6 +290,11 @@ class ArrayOverridesTest(unittest.TestCase):
                          ((Unsupported.TYPE, 'pRanges'),))
         self.assertEqual(commands['zeMemGetText'].unsupported,
                          ((Unsupported.POINTER, 'pString'),))
+        self.assertEqual(commands['zeMemGetName'].unsupported,
+                         ((Unsupported.POINTER, 'pName'),))
+        self.assertEqual(commands['zeMemDescribe'].unsupported,
+                         ((Unsupported.POINTER, 'pElement'), (Unsupported.POINTER, 'pObjDesc'),
+                          (Unsupported.POINTER, 'pResult')))
 
     def test_memory_array(self):
         commands = self.resolve(ARRAY_OVERRIDES)
@@ -283,6 +312,29 @@ class ArrayOverridesTest(unittest.TestCase):
                          (ArgumentKind.ARRAY, 'char', True,
                           Length(kind=LengthKind.RANGE, count='pSize', count_is_pointer=True)))
         self.assertTrue(argument.optional)
+
+    def test_text_of_a_constant_size(self):
+        commands = self.resolve(ARRAY_OVERRIDES)
+        self.assertTrue(commands['zeMemGetName'].enabled)
+        argument = self.argument(commands, 'zeMemGetName', 'pName')
+        self.assertEqual((argument.kind, argument.type, argument.length),
+                         (ArgumentKind.ARRAY, 'char',
+                          Length(kind=LengthKind.FIXED, count='ZE_MAX_NAME')))
+
+    def test_text_and_structure_declared_as_bytes(self):
+        commands = self.resolve(ARRAY_OVERRIDES)
+        self.assertTrue(commands['zeMemDescribe'].enabled)
+        element = self.argument(commands, 'zeMemDescribe', 'pElement')
+        self.assertEqual((element.kind, element.length.kind),
+                         (ArgumentKind.STRING, LengthKind.NULL_TERMINATED))
+        self.assertEqual(self.argument(commands, 'zeMemDescribe', 'pObjDesc').kind,
+                         ArgumentKind.CHAIN)
+
+    def test_string_and_chain_must_fit(self):
+        with self.assertRaisesRegex(ValueError, 'that the command does not only read'):
+            self.resolve({('zeMemDescribe', 'pResult'): Override(kind=OverrideKind.STRING)})
+        with self.assertRaisesRegex(ValueError, 'not of a pointer to void'):
+            self.resolve({('zeMemGetName', 'pName'): Override(kind=OverrideKind.CHAIN)})
 
     def test_lengths_must_be_an_array_with_the_same_range(self):
         with self.assertRaisesRegex(ValueError, '"numRanges" is not an array of numbers'):
