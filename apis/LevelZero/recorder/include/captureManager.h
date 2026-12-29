@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace gits::levelzero {
@@ -57,6 +58,16 @@ public:
   // the thread that reserved it, because the stream is written in the order of the keys.
   // Without a stream the keys only number the commands for the layers, from 1.
   [[nodiscard]] uint64_t CreateCommandKey();
+
+  // Held only for explicitly asynchronous submissions (see UsmSubmissionMode), from
+  // reserving the key until the driver returned. The order of submission can matter, also for
+  // work that waits for an event the host signals later, and the replay submits the work in
+  // the order of the keys.
+  // A structured exception that leaves the wrapper runs no destructor (see
+  // InvokeRecoveringFromException), so the lock is no object of the wrapper: UnlockSubmission
+  // is a no-op on a thread that does not hold it, and RecoverFromException calls it.
+  void LockSubmission();
+  void UnlockSubmission();
 
   // Skips in the stream the keys the calling thread reserved and did not record, and returns
   // how many there were.
@@ -124,6 +135,7 @@ private:
   std::atomic<uint64_t> m_CommandKey{0};
   std::atomic<GITSKey> m_HandleKey{0};
   std::atomic<bool> m_RecorderClosing{false};
+  std::mutex m_SubmissionMutex;
 };
 
 } // namespace gits::levelzero

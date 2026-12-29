@@ -90,10 +90,13 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
 % if capture.blocking_target:
-    // Imported memory may be the only memory in use. Publish before taking the
-    // command key, including executions on queues whose mode is unknown.
+    // Imported memory may be the only memory in use. Publish before taking the submission
+    // lock or command key, including executions on queues whose mode is unknown.
     if (${'RecordingEnabled()' if capture.blocking_target == 'hCommandQueue' else 'submissionMode'}) {
       stream::RecordingSession::Get().PublishHostWrites();
+    }
+    if (submissionMode == ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS) {
+      manager.LockSubmission();
     }
 % endif
 % if not capture.key_after_call:
@@ -113,6 +116,9 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     }
 % endif
     command.m_Return.Value = realFunction(${param_names(cmd)});
+% if capture.blocking_target:
+    manager.UnlockSubmission();
+% endif
 % if capture.key_after_call:
     command.m_Key = manager.CreateCommandKey();
 % endif

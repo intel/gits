@@ -46,7 +46,7 @@ namespace gits::levelzero {
 
 #ifdef _WIN32
 // This test has no capture manager or stream keys to recover.
-void SkipUnrecordedCommandKeys(const char*) noexcept {}
+void RecoverFromException(const char*) noexcept {}
 #endif
 
 namespace {
@@ -1059,7 +1059,7 @@ constexpr DWORD WRAPPER_EXCEPTION = 0xE0424242;
 template <typename State, typename Callable>
 bool CatchWrapperException(State& state, Callable& call) {
   __try {
-    InvokeSkippingKeysOnException("test", call, state);
+    InvokeRecoveringFromException("test", call, state);
   } __except (GetExceptionCode() == WRAPPER_EXCEPTION ? EXCEPTION_EXECUTE_HANDLER
                                                       : EXCEPTION_CONTINUE_SEARCH) {
     return true;

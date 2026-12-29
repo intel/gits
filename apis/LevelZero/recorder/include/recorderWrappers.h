@@ -40,17 +40,18 @@ void* CheckedWrapper(Command wrapper) noexcept {
 // Logs that the wrapper of `command` failed because of `details` and ends the process.
 [[noreturn]] void FatalRecorderError(const char* command, const char* details) noexcept;
 
-// Skips in the stream the command keys the calling thread reserved and did not record, as an
-// exception left the wrapper of `command`. The stream is written in the order of the keys, so
-// it would end at the first of them.
-void SkipUnrecordedCommandKeys(const char* command) noexcept;
+// As an exception left the wrapper of `command`: releases the submission lock the calling thread
+// holds (see CaptureManager::LockSubmission), and skips in the stream the command keys it
+// reserved and did not record. The stream is written in the order of the keys, so it would end
+// at the first of them.
+void RecoverFromException(const char* command) noexcept;
 
 // The state belongs to the caller of the __try block, not the unwound wrapper body.
 // Reset it explicitly to cancel reservations and undo pending frees even under /EHsc.
 template <typename... State>
 void RecoverWrapper(const char* command, State&... state) noexcept {
   ((state = {}), ...);
-  SkipUnrecordedCommandKeys(command);
+  RecoverFromException(command);
 }
 
 // Runs `callable`, the body of the wrapper of `command`. A structured exception, which the
@@ -59,7 +60,7 @@ void RecoverWrapper(const char* command, State&... state) noexcept {
 // which runs no destructors for such exceptions, so only __finally sees them, and only in a
 // function without objects to destroy: the results of the wrappers are trivial types.
 template <typename Callable, typename... State>
-auto InvokeSkippingKeysOnException(const char* command, Callable& callable, State&&... state) {
+auto InvokeRecoveringFromException(const char* command, Callable& callable, State&&... state) {
   using Result = decltype(callable(state...));
   if constexpr (std::is_void_v<Result>) {
     __try {
@@ -88,7 +89,7 @@ auto InvokeSkippingKeysOnException(const char* command, Callable& callable, Stat
 template <typename... State, typename Callable>
 decltype(auto) InvokeRecorderOrDie(const char* command, Callable&& callable) noexcept {
   try {
-    return InvokeSkippingKeysOnException(command, callable, State{}...);
+    return InvokeRecoveringFromException(command, callable, State{}...);
   } catch (const std::exception& exception) {
     FatalRecorderError(command, exception.what());
   } catch (...) {

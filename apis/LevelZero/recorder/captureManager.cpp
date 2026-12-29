@@ -88,7 +88,21 @@ CaptureManager::~CaptureManager() = default;
 namespace {
 // The keys the thread reserved in the stream and did not record yet.
 thread_local std::vector<uint64_t> t_UnrecordedKeys;
+// Whether the thread holds the submission lock.
+thread_local bool t_HoldsSubmission{};
 } // namespace
+
+void CaptureManager::LockSubmission() {
+  m_SubmissionMutex.lock();
+  t_HoldsSubmission = true;
+}
+
+void CaptureManager::UnlockSubmission() {
+  if (t_HoldsSubmission) {
+    t_HoldsSubmission = false;
+    m_SubmissionMutex.unlock();
+  }
+}
 
 uint64_t CaptureManager::CreateCommandKey() {
   if (m_Recorder == nullptr) {

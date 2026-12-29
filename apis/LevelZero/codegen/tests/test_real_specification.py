@@ -532,7 +532,14 @@ class RealSpecificationTest(unittest.TestCase):
                 submission = wrapper.split(mode, 1)[1]
                 self.assertIn(f'if ({condition}) {{\n      {publish}\n    }}', submission)
                 at = submission.index(publish)
+                self.assertLess(at, submission.index('manager.LockSubmission()'))
                 self.assertLess(at, submission.index('manager.CreateCommandKey()'))
+        self.assertIn('    if (submissionMode == ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS) {\n'
+                      '      manager.LockSubmission();\n'
+                      '    }\n'
+                      '    command.m_Key = manager.CreateCommandKey();\n', source)
+        self.assertEqual(source.count('manager.LockSubmission();'), len(targets))
+        self.assertEqual(source.count('    manager.UnlockSubmission();\n'), len(targets))
         self.assertIn('InvokeRecorderOrDie<UsmCaptured>("zeCommandQueueExecuteCommandLists", '
                       '[&](UsmCaptured& usmCaptured)', source)
         self.assertIn('InvokeRecorderOrDie<UsmAllocation>("zeMemFree", '

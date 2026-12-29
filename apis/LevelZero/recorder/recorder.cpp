@@ -117,12 +117,14 @@ void* FindRecorderWrapper(const char* name) {
   std::abort();
 }
 
-void SkipUnrecordedCommandKeys(const char* command) noexcept {
+void RecoverFromException(const char* command) noexcept {
   if (!RecordingEnabled()) {
     return;
   }
   try {
-    if (const size_t count = CaptureManager::Get().SkipUnrecordedKeys(); count > 0) {
+    auto& manager = CaptureManager::Get();
+    manager.UnlockSubmission();
+    if (const size_t count = manager.SkipUnrecordedKeys(); count > 0) {
       LOG_WARNING << "An exception left the Level Zero recorder during " << command
                   << ". The stream skips the " << count << " command(s) it had not recorded.";
     }

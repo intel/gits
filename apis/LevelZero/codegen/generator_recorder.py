@@ -393,7 +393,8 @@ class WrapperCapture:
     # by a command that came later than this one was called.
     key_after_call: bool
     # The parameter of the queue or the command list on which the command may block (see
-    # blocking_targets).
+    # blocking_targets). When the command submits its work asynchronously, the wrapper holds
+    # the submission lock of the recorder from its key until the driver returned.
     blocking_target: str | None = None
     # Snapshot submissions after pre-layers, immediately before the driver wait.
     wait_scope: str | None = None
@@ -497,6 +498,9 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
     structures_importing_handles)."""
     if waits and blocking_target is not None:
         raise ValueError(f'{command.name}: both a waiting command and one that may block')
+    if blocking_target is not None and returns_addresses(command, capture):
+        raise ValueError(f'{command.name}: submits work and returns addresses, so it would '
+                         f'take its key after the driver got the work')
     members = command_members(registry, command, capture)
     before, after, after_success, imports = [], [], [], []
     written = [member for member in members if member.written is not None]
