@@ -55,6 +55,12 @@ dependencies:
       commit_id: 82f60316cc142e7b21dc1d8983b26de18858fbd9
       url: https://github.com/KhronosGroup/OpenCL-Headers.git
       branch: main
+    - name: level-zero
+      argument: level-zero
+      commit_id: cffa113ff7fa09f8e4863b6cb3433c3dbd418116
+      url: https://github.com/oneapi-src/level-zero.git
+      branch: v1.36.0
+      sparse_checkout: /include/ /scripts/spec_metadata/
     - name: Detours
       url: https://github.com/microsoft/Detours.git
       branch: main
