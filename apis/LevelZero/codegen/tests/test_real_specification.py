@@ -30,6 +30,7 @@ from ddi_tables import ddi_tables  # noqa: E402
 from generator_dispatch import generate_dispatch_files  # noqa: E402
 from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_files  # noqa: E402
 from generator_layer_interface import structures_holding_handles  # noqa: E402
+from generator_player import generate_player_files  # noqa: E402
 from generator_recorder import (  # noqa: E402
     MEMORY_USES,
     WAITING_COMMANDS,
@@ -242,6 +243,7 @@ class RealSpecificationTest(unittest.TestCase):
             output = Path(directory)
             generate_dispatch_files(self.registry.commands, output)
             generate_recorder_files(self.registry, self.capture, self.structs, output)
+            generate_player_files(self.registry, self.structs, output)
             generate_interceptor_files(self.registry.commands, loader_functions,
                                        ddi_tables(self.registry.commands), output)
             exports = def_file_words((output / 'interceptor' / 'interceptorAuto.def')

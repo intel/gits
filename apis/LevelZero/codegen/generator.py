@@ -29,6 +29,7 @@ from generator_dispatch import generate_dispatch_files
 from generator_helpers import enabled_commands
 from generator_interceptor import generate_interceptor_files
 from generator_layer_interface import generate_layer_interface_files
+from generator_player import generate_player_files
 from generator_recorder import generate_recorder_files
 from intermediates import Command, Registry
 from intermediates_creator import load_registry
@@ -105,6 +106,7 @@ def main() -> None:
     generate_dispatch_files(registry.commands, output_dir)
     generate_layer_interface_files(registry, capture, structs, command_ids, output_dir)
     generate_recorder_files(registry, capture, structs, output_dir)
+    generate_player_files(registry, structs, output_dir)
     generate_interceptor_files(registry.commands, loader_functions, tables, output_dir)
     print('\n'.join(summary_lines(registry, capture, structs) +
                     [interceptor_summary_line(registry, loader_functions, tables)]))

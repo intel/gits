@@ -21,6 +21,7 @@ set(SCRIPTS_SRC
   generator_helpers.py
   generator_interceptor.py
   generator_layer_interface.py
+  generator_player.py
   generator_recorder.py
   intermediates.py
   intermediates_creator.py
@@ -63,6 +64,8 @@ set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/replayStructuresAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/replayStructuresAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def
 )
