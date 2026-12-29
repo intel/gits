@@ -55,11 +55,12 @@ set (`zeKernelSetIndirectAccess`). Once the application waits for the commands t
 the memory, the recorder takes what the device wrote as the new state, so the stream holds
 only the bytes the host wrote and the replay keeps what its own device computes next to them.
 Waiting for an append's event on a regular command list completes that append's writes, even
-if the rest of the list is still running. If several commands may write the same allocation,
-the host must wait for all of those writers before modifying it.
-Memory a kernel reaches only through indirect access or residency counts as written by it too:
-what the host writes to such memory before the application waited for the kernel is not
-recorded.
+if the rest of the list is still running. A query of the status or the kernel timestamps of an
+event that succeeded counts as such a wait, and the replay waits for the event before it. If
+several commands may write the same allocation, the host must wait for all of those writers
+before modifying it. Memory a kernel reaches only through indirect access or residency counts
+as written by it too: what the host writes to such memory before the application waited for
+the kernel is not recorded.
 
 Memory gets other addresses in the replay. The player translates addresses in host and shared
 memory updates, memory fill patterns and 8-byte kernel argument values. It replaces each aligned

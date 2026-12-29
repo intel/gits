@@ -206,25 +206,36 @@ class MemoryHooksTest(unittest.TestCase):
             'copy': MemoryUse(reads=(MemoryRange('src', 'size'),),
                               writes=(MemoryRange('dst', region='dst'),)),
             'launch': MemoryUse(kernels=('&hKernel', '1'), command_list='hList'),
-            'graph': MemoryUse(everything=True),
+            'graph': MemoryUse(graph='hGraph'),
+            'prefetch': MemoryUse(reads=(MemoryRange('ptr'),), signal=None),
         }, hooks={})
         self.assertEqual(hooks['copy'], (
             ('const UsmUse usmUse = UsmUseOf({UsmRange{src, size}}, '
-             '{UsmRegionRange(dst, dstRegion, dstPitch, dstSlicePitch)}, {}, false);',
-             'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(hCommandList, usmUse);'),
-            ('UsmAppended(hCommandList, usmUse, usmCaptured);',)))
+             '{UsmRegionRange(dst, dstRegion, dstPitch, dstSlicePitch)}, {});',
+             'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, '
+             'hSignalEvent);'),
+            ('UsmAppended(hCommandList, usmUse, usmCaptured, hSignalEvent);',)))
+        self.assertEqual(hooks['prefetch'][1],
+                         ('UsmAppended(hCommandList, usmUse, usmCaptured, nullptr);',))
+        self.assertEqual(hooks['prefetch'][0][-1],
+                         'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(submissionMode, '
+                         'usmUse, nullptr);')
         self.assertEqual(hooks['launch'][0], (
             'const UsmUse usmUse = UsmUseOf({}, {}, '
-            'std::span<const ze_kernel_handle_t>(&hKernel, 1), false);',
-            'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(hList, usmUse);'))
+            'std::span<const ze_kernel_handle_t>(&hKernel, 1));',
+            'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, '
+            'hSignalEvent);'))
+        self.assertEqual(hooks['launch'][1],
+                         ('UsmAppended(hList, usmUse, usmCaptured, hSignalEvent);',))
         self.assertEqual(hooks['graph'][0][0],
-                         'const UsmUse usmUse = UsmUseOf({}, {}, {}, true);')
+                         'const UsmUse usmUse = UsmUseOfGraph(hGraph);')
 
     def test_waiting_commands_are_sync_points(self):
-        hooks = memory_hooks(frozenset({'wait', 'execute'}), uses={},
+        hooks = memory_hooks(frozenset({'wait', 'execute', 'zeEventHostSynchronize'}), uses={},
                              hooks={'execute': (('before();',), ('after();',))})
         self.assertEqual(hooks['wait'], ((), ('UsmWaited();',)))
         self.assertEqual(hooks['execute'], (('before();',), ('after();', 'UsmWaited();')))
+        self.assertEqual(hooks['zeEventHostSynchronize'], ((), ('UsmWaited(hEvent);',)))
 
     def test_a_command_has_either_a_use_or_hooks(self):
         with self.assertRaisesRegex(ValueError, 'copy: both'):

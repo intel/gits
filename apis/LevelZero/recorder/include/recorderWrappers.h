@@ -45,30 +45,38 @@ void* CheckedWrapper(Command wrapper) noexcept {
 // it would end at the first of them.
 void SkipUnrecordedCommandKeys(const char* command) noexcept;
 
+// The state belongs to the caller of the __try block, not the unwound wrapper body.
+// Reset it explicitly to cancel reservations and undo pending frees even under /EHsc.
+template <typename... State>
+void RecoverWrapper(const char* command, State&... state) noexcept {
+  ((state = {}), ...);
+  SkipUnrecordedCommandKeys(command);
+}
+
 // Runs `callable`, the body of the wrapper of `command`. A structured exception, which the
 // driver or a read of the application's memory raises, passes through the wrapper to the
 // handler of the application, and the program may go on. The recorder is built with /EHsc,
 // which runs no destructors for such exceptions, so only __finally sees them, and only in a
 // function without objects to destroy: the results of the wrappers are trivial types.
-template <typename Callable>
-auto InvokeSkippingKeysOnException(const char* command, Callable& callable) {
-  using Result = decltype(callable());
+template <typename Callable, typename... State>
+auto InvokeSkippingKeysOnException(const char* command, Callable& callable, State&&... state) {
+  using Result = decltype(callable(state...));
   if constexpr (std::is_void_v<Result>) {
     __try {
-      callable();
+      callable(state...);
     } __finally {
       if (AbnormalTermination()) {
-        SkipUnrecordedCommandKeys(command);
+        RecoverWrapper(command, state...);
       }
     }
   } else {
     static_assert(std::is_trivial_v<Result>);
     Result result{};
     __try {
-      result = callable();
+      result = callable(state...);
     } __finally {
       if (AbnormalTermination()) {
-        SkipUnrecordedCommandKeys(command);
+        RecoverWrapper(command, state...);
       }
     }
     return result;
@@ -77,10 +85,10 @@ auto InvokeSkippingKeysOnException(const char* command, Callable& callable) {
 
 // Runs `callable`, the body of the wrapper of `command`, and returns its result. A wrapper
 // is called through a C function pointer, which no C++ exception may leave.
-template <typename Callable>
+template <typename... State, typename Callable>
 decltype(auto) InvokeRecorderOrDie(const char* command, Callable&& callable) noexcept {
   try {
-    return InvokeSkippingKeysOnException(command, callable);
+    return InvokeSkippingKeysOnException(command, callable, State{}...);
   } catch (const std::exception& exception) {
     FatalRecorderError(command, exception.what());
   } catch (...) {

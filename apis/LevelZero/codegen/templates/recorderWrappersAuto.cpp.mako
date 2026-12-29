@@ -54,14 +54,26 @@ namespace gits::levelzero {
 namespace {
 
 % for cmd in commands:
+<%
+    capture = captures.get(cmd.name)
+    guards = capture.recovery_state if capture else ()
+    guard_types = ', '.join(t for t, _ in guards)
+    guard_params = ', '.join(f'{t}& {name}' for t, name in guards)
+%>\
 ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) noexcept {
+% if guards:
+  return InvokeRecorderOrDie<${guard_types}>("${cmd.name}", [&](${guard_params}) {
+% else:
   return InvokeRecorderOrDie("${cmd.name}", [&] {
+% endif
     const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
     if (!CaptureActive()) {
       return realFunction(${param_names(cmd)});
     }
 % if cmd.enabled:
-<% capture = captures[cmd.name] %>\
+% if capture.blocking_target:
+    const auto submissionMode = RecordingEnabled() ? UsmSubmissionMode(${capture.blocking_target}) : std::nullopt;
+% endif
 % for line in capture.memory_declarations:
     ${line}
 % endfor
@@ -74,9 +86,6 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
 % endif
     CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
-% if capture.blocking_target:
-    const auto submissionMode = RecordingEnabled() ? UsmSubmissionMode(${capture.blocking_target}) : std::nullopt;
-% endif
 % if not capture.key_after_call:
     command.m_Key = manager.CreateCommandKey();
 % endif
@@ -86,6 +95,13 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
     }
+% if capture.wait_scope:
+    const UsmWait usmWait = RecordingEnabled() ? UsmBeforeWait(${capture.wait_scope}) : UsmWait{};
+% elif capture.blocking_target and ('UsmCaptured', 'usmCaptured') in guards:
+    if (!usmCaptured.Empty()) {
+      usmCaptured.Submitting(UsmScopeOf(${capture.blocking_target}));
+    }
+% endif
     command.m_Return.Value = realFunction(${param_names(cmd)});
 % if capture.key_after_call:
     command.m_Key = manager.CreateCommandKey();

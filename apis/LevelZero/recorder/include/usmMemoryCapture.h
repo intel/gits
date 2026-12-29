@@ -15,9 +15,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 // What the recorder does with host and shared memory, which the host writes without a command,
 // when a stream is recorded (see usmMemoryService.h). The wrappers of the commands call these
@@ -39,11 +43,18 @@
 //
 // The points at which the application learns that commands ended are the commands that wait
 // (WAITING_COMMANDS in codegen/generator_recorder.py), and the return of a call of a
-// synchronous command queue or immediate command list.
+// synchronous command queue or immediate command list. A wait for the event an append to an
+// immediate command list signals, or for the fence of an execution on a command queue, tells
+// that the commands before the marker after them ended, as a marker follows each of those that
+// may write memory. On a regular command list, each append event covers just that append's
+// writers. Queue, list and device waits cover preceding submissions to their own scope.
 //
-// Commands appended while a command list captures them into a graph do not run; appending a
-// graph may use any memory. An update of the commands of a mutable command list may change
-// the arguments of its kernels, so the list may use any memory from then on.
+// The driver may complete a marker after the service no longer needs it, so a marker is used
+// again only once it completed.
+//
+// Commands captured into a graph run only when it is executed. Follow their plain memory
+// ranges then, as well as all tracked Level Zero allocations. An update of a mutable command
+// list may change its kernel arguments, so the list may use any Level Zero allocation.
 //
 // A copy may also read or write host memory the application did not allocate through Level
 // Zero, such as that of malloc, which the recorder follows by the bytes the copy uses (see
@@ -81,44 +92,142 @@ UsmRange UsmImageRange(const void* address,
 struct UsmUse {
   Reach Reads;
   Reach Writes;
+  std::map<uint64_t, Reach> EventWrites;
+  // The events whose signal also tells that the commands that write for the events they map to
+  // ended (see UsmMemoryService::EventCovers).
+  UsmMemoryService::EventCovers EventCovers;
+  // Whether it is a barrier, which ends after all commands before it on its command list.
+  bool Barrier{};
 };
 
-// The use of the memory of `reads` and `writes` and of the memory `kernels` reach now, or of any
-// memory if `everything`.
+// Graphs may reach any Level Zero allocation, but only the plain buffers their copies use.
+// During capture the graph handle identifies all participating lists. After capture, use
+// stream keys so that destroying an old graph cannot erase a new one at the same address.
+class UsmGraphMemory {
+public:
+  void Append(ze_graph_handle_t graph, const UsmUse& use) {
+    auto& ranges = m_Captures[graph];
+    ranges.Reads.insert(use.Reads.Ranges.begin(), use.Reads.Ranges.end());
+    ranges.Writes.insert(use.Writes.Ranges.begin(), use.Writes.Ranges.end());
+    for (const auto& [event, writes] : use.EventWrites) {
+      ranges.Writes.insert(writes.Ranges.begin(), writes.Ranges.end());
+    }
+  }
+
+  void End(ze_graph_handle_t graph, GITSKey key) {
+    auto ranges = m_Captures.extract(graph);
+    if (ranges) {
+      m_Graphs[key] = std::make_shared<Ranges>(std::move(ranges.mapped()));
+    }
+  }
+
+  void Instantiate(GITSKey graph, GITSKey executable) {
+    if (const auto it = m_Graphs.find(graph); it != m_Graphs.end()) {
+      m_Graphs[executable] = it->second;
+    }
+  }
+
+  void Destroy(GITSKey key) {
+    m_Graphs.erase(key);
+  }
+
+  UsmUse Use(GITSKey executable) const {
+    UsmUse use;
+    use.Writes.IndirectHost = true;
+    use.Writes.IndirectShared = true;
+    if (const auto it = m_Graphs.find(executable); it != m_Graphs.end()) {
+      const auto& ranges = *it->second;
+      use.Reads.Ranges.assign(ranges.Reads.begin(), ranges.Reads.end());
+      use.Writes.Ranges.assign(ranges.Writes.begin(), ranges.Writes.end());
+    }
+    return use;
+  }
+
+private:
+  struct Ranges {
+    std::set<std::pair<uint64_t, uint64_t>> Reads;
+    std::set<std::pair<uint64_t, uint64_t>> Writes;
+  };
+  std::map<ze_graph_handle_t, Ranges> m_Captures;
+  std::map<GITSKey, std::shared_ptr<const Ranges>> m_Graphs;
+};
+
+// The use of the memory of `reads` and `writes` and of the memory `kernels` reach now.
 UsmUse UsmUseOf(std::initializer_list<UsmRange> reads,
                 std::initializer_list<UsmRange> writes,
-                std::span<const ze_kernel_handle_t> kernels,
-                bool everything);
+                std::span<const ze_kernel_handle_t> kernels);
+UsmUse UsmUseOfGraph(ze_executable_graph_handle_t graph);
+UsmUse UsmUseOfBarrier();
+UsmUse UsmUseOfLists(uint32_t count, const ze_command_list_handle_t* commandLists);
 
-// The allocations the commands of a capture point may write, taken there. Those another thread
-// adds to what the commands reach afterwards, such as memory it makes resident, are left out:
-// the capture point did not record what the host wrote to them.
-using UsmCaptured = UsmMemoryService::Captured;
+// The allocations the commands of a capture point may write, taken there and reserved for them
+// (UsmMemoryService::Reserve) until the call that gives them to a device returned; dropped if it
+// failed. Those another thread adds to what the commands reach afterwards, such as memory it
+// makes resident, are left out: the capture point did not record what the host wrote to them.
+class UsmCaptured {
+public:
+  UsmCaptured() = default;
+  explicit UsmCaptured(UsmMemoryService::Captured captured) : m_Captured(std::move(captured)) {}
+  UsmCaptured(UsmCaptured&& other) noexcept : m_Captured(std::exchange(other.m_Captured, {})) {}
+  UsmCaptured& operator=(UsmCaptured&& other) noexcept {
+    if (this != &other) {
+      Cancel();
+      m_Captured = std::exchange(other.m_Captured, {});
+    }
+    return *this;
+  }
+  UsmCaptured(const UsmCaptured&) = delete;
+  UsmCaptured& operator=(const UsmCaptured&) = delete;
+  ~UsmCaptured() {
+    Cancel();
+  }
 
-// Before an append of `use` to `commandList`: on an immediate command list, records what the
-// host wrote to the memory.
-UsmCaptured CaptureUsmBeforeAppend(ze_command_list_handle_t commandList, const UsmUse& use);
+  bool Empty() const {
+    return m_Captured.Allocations.empty();
+  }
+  void Submitting(UsmScope scope) {
+    UsmMemoryService::Get().Submitting(m_Captured, scope);
+  }
+  bool Written(Timeline timeline, bool supersedes, bool synchronous);
+
+private:
+  void Cancel() {
+    if (!Empty()) {
+      UsmMemoryService::Get().Unreserve(m_Captured);
+    }
+  }
+
+  UsmMemoryService::Captured m_Captured;
+};
+
+// Only an append that submits work immediately has a mode (see UsmSubmissionMode).
+UsmCaptured CaptureUsmBeforeAppend(std::optional<ze_command_queue_mode_t> submissionMode,
+                                   const UsmUse& use,
+                                   ze_event_handle_t signal);
 // After the append succeeded: on an immediate command list, adds a marker after it, for the
-// memory `captured` before it; on another command list, adds `use` to what the list reaches.
+// memory `captured` before it, which its event, if any, stands for as well; on another
+// command list, adds `use` to what the list reaches.
 void UsmAppended(ze_command_list_handle_t commandList,
                  const UsmUse& use,
-                 const UsmCaptured& captured);
+                 UsmCaptured& captured,
+                 ze_event_handle_t signal = nullptr);
 
 // Before `count` command lists are executed: records what the host wrote to what they reach.
-UsmCaptured CaptureUsmBeforeExecute(uint32_t count, const ze_command_list_handle_t* commandLists);
+UsmCaptured CaptureUsmBeforeExecute(uint32_t count,
+                                    const ze_command_list_handle_t* commandLists,
+                                    ze_fence_handle_t fence);
 // After they were executed on `queue`.
-void UsmExecuted(ze_command_queue_handle_t queue, const UsmCaptured& captured);
-// The same for command lists appended to the immediate command list `immediate`.
-UsmCaptured CaptureUsmBeforeAppendLists(ze_command_list_handle_t immediate,
-                                        uint32_t count,
-                                        const ze_command_list_handle_t* commandLists);
-void UsmAppendedLists(ze_command_list_handle_t immediate,
-                      uint32_t count,
-                      const ze_command_list_handle_t* commandLists,
-                      const UsmCaptured& captured);
-
-// The application waited for commands, or found that one ended.
-void UsmWaited();
+void UsmExecuted(ze_command_queue_handle_t queue, UsmCaptured& captured);
+// The application waited for commands, or found that one ended, by the event or the fence
+// `signal` if it is not null.
+void UsmWaited(const void* signal = nullptr);
+UsmScope UsmScopeOf(ze_command_queue_handle_t queue);
+UsmScope UsmScopeOf(ze_command_list_handle_t commandList);
+UsmWait UsmBeforeWait(UsmScope scope);
+UsmWait UsmBeforeWait(ze_device_handle_t device);
+void UsmWaited(UsmWait wait);
+// Before the event or the fence `signal` is reset, signaled from the host or destroyed.
+void UsmSignalReset(const void* signal);
 
 // Without an associated device a shared allocation may be used by any cross-device capable
 // device in the context. A single device's properties cannot establish safety in that case.
@@ -146,9 +255,13 @@ inline void CheckUsmSharedAccess(ze_device_handle_t device,
   }
 }
 
-// `size` bytes of host memory, or of shared memory of `device` if `shared`, were allocated at
-// `allocated`.
-void UsmAllocated(void* allocated, size_t size, bool shared, ze_device_handle_t device);
+// `size` bytes of host memory of `context`, or of shared memory of `device` if `shared`, were
+// allocated at `allocated`.
+void UsmAllocated(void* allocated,
+                  size_t size,
+                  bool shared,
+                  ze_context_handle_t context,
+                  ze_device_handle_t device);
 // Device memory was allocated at the `size` bytes at `allocated`.
 void UsmPlaced(const void* allocated, size_t size);
 // Modules, kernels and images are identified by their keys, taken before the driver call.
@@ -160,15 +273,46 @@ void UsmGlobalPlaced(ze_module_handle_t module, GITSKey key, const char* name);
 // translates where the stream holds it whole, as it does addresses of memory.
 void UsmFunctionPlaced(GITSKey module, const void* function);
 void UsmModuleDestroyed(GITSKey module);
-// The identities of the allocation at `address`, taken before a free, and its free, which
+// The allocation at an address, taken before a free once no thread reads it, and its free, which
 // forgets only that allocation: another thread may get the address from the driver as soon as
-// the memory is freed, before the free returns.
-struct UsmAllocation {
-  uint64_t Id{}; // See UsmMemoryService::AllocationAt.
-  uint64_t Range{};
+// the memory is freed, before the free returns. Capture points read it again if the free failed.
+class UsmAllocation {
+public:
+  UsmAllocation() = default;
+  UsmAllocation(uint64_t address, uint64_t id, uint64_t range)
+      : m_Address(address), m_Id(id), m_Range(range) {}
+  UsmAllocation(UsmAllocation&& other) noexcept
+      : m_Address(other.m_Address), m_Id(std::exchange(other.m_Id, 0)), m_Range(other.m_Range) {}
+  UsmAllocation& operator=(UsmAllocation&& other) noexcept {
+    if (this != &other) {
+      Cancel();
+      m_Address = other.m_Address;
+      m_Id = std::exchange(other.m_Id, 0);
+      m_Range = other.m_Range;
+    }
+    return *this;
+  }
+  UsmAllocation(const UsmAllocation&) = delete;
+  UsmAllocation& operator=(const UsmAllocation&) = delete;
+  ~UsmAllocation() {
+    Cancel();
+  }
+
+private:
+  friend void UsmFreed(const void* address, UsmAllocation& allocation);
+
+  void Cancel() {
+    if (m_Id != 0) {
+      UsmMemoryService::Get().NotFreed(m_Address, m_Id);
+    }
+  }
+
+  uint64_t m_Address{};
+  uint64_t m_Id{}; // See UsmMemoryService::AllocationAt.
+  uint64_t m_Range{};
 };
 UsmAllocation UsmAllocationAt(const void* address);
-void UsmFreed(const void* address, const UsmAllocation& allocation);
+void UsmFreed(const void* address, UsmAllocation& allocation);
 
 // The argument `index` of `kernel` was set to the `size` bytes at `value`.
 void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value);
@@ -191,12 +335,15 @@ void CheckUsmDevice(ze_device_handle_t device);
 // Only immediate command lists have a queue mode.
 void UsmCommandListCreated(ze_command_list_handle_t commandList,
                            ze_context_handle_t context,
+                           ze_device_handle_t device,
                            std::optional<ze_command_queue_mode_t> mode = std::nullopt);
 void UsmCommandListCloned(ze_command_list_handle_t commandList, ze_command_list_handle_t clone);
 void UsmCommandListReset(ze_command_list_handle_t commandList);
 void UsmCommandListMutated(ze_command_list_handle_t commandList);
-// `commandList` started capturing its commands into a graph if `capturing`, or stopped.
-void UsmGraphCapture(ze_command_list_handle_t commandList, bool capturing);
+void UsmGraphCaptureStarted();
+void UsmGraphCaptureEnded(ze_graph_handle_t graph, GITSKey key);
+void UsmGraphInstantiated(GITSKey graph, GITSKey executable);
+void UsmGraphDestroyed(GITSKey key);
 // Take the identity before destruction. On success forget only that list, since the driver
 // may already have given its handle to another thread.
 uint64_t UsmCommandListId(ze_command_list_handle_t commandList);

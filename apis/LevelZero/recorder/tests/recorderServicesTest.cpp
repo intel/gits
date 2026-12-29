@@ -10,7 +10,6 @@
 #include "usmMemoryService.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -28,6 +27,9 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+#include "recorderWrappers.h"
+#include "usmMemoryCapture.h"
 #endif
 
 // Tests what the recorder keeps about what the host wrote to host and shared memory, and the
@@ -35,6 +37,11 @@
 // kernels and handles are made-up numbers; nothing reads through them.
 
 namespace gits::levelzero {
+
+#ifdef _WIN32
+// This test has no capture manager or stream keys to recover.
+void SkipUnrecordedCommandKeys(const char*) noexcept {}
+#endif
 
 namespace {
 
@@ -61,6 +68,9 @@ struct FakeUsmDriver {
   bool RefuseMarkers{};
   // Allocations the driver moved to a device and protects, by address.
   std::set<uint64_t> Protected;
+  // The reads of protected memory through a device, which copy the memory of the test.
+  size_t DeviceReads{};
+  bool FailDeviceReads{};
   // The values that are addresses of allocations.
   std::set<uint64_t> Addresses;
 
@@ -77,8 +87,16 @@ struct FakeUsmDriver {
     };
     driver.Ended = [this](Marker marker) { return Ended[Id(marker)]; };
     driver.ReleaseMarker = [this](Marker marker) { Released.insert(Id(marker)); };
-    driver.Readable = [this](uint64_t address, size_t) { return Protected.count(address) == 0; };
-    driver.IsAddress = [this](uint64_t value) { return Addresses.count(value) != 0; };
+    driver.Readable = [this](uint64_t address, size_t) { return !Protected.contains(address); };
+    driver.ReadThroughDevice = [this](uint64_t address, uint8_t* destination, size_t size) {
+      ++DeviceReads;
+      if (FailDeviceReads) {
+        return false;
+      }
+      std::memcpy(destination, reinterpret_cast<const uint8_t*>(address), size);
+      return true;
+    };
+    driver.IsAddress = [this](uint64_t value) { return Addresses.contains(value); };
     return driver;
   }
 
@@ -158,7 +176,7 @@ void TestUsmDeviceWritesAreNotRecorded() {
   Check("memory a running kernel may write is not captured", usm.Capture(kernel()).empty());
   driver.Ended[1000] = true;
   usm.Waited();
-  Check("the marker is released once it ended", driver.Released.count(1000) == 1);
+  Check("the marker is released once it ended", driver.Released.contains(1000));
   Check("what the device wrote is not recorded", usm.Capture(kernel()).empty());
   memory[1] = 7;
   Check("what the host wrote after the wait is recorded alone",
@@ -168,7 +186,7 @@ void TestUsmDeviceWritesAreNotRecorded() {
   driver.Ended[1001] = true;
   memory[2] = 5;
   Check("a command found ended at a capture point wrote what changed",
-        usm.Capture(kernel()).empty() && driver.Released.count(1001) == 1);
+        usm.Capture(kernel()).empty() && driver.Released.contains(1001));
 
   memory[3] = 6;
   Check("a command that ended before its call returned wrote what changed",
@@ -178,26 +196,306 @@ void TestUsmDeviceWritesAreNotRecorded() {
   usm.Written(kernel(), 1, true, false);
   usm.Written(kernel(), 1, true, false);
   Check("a marker that supersedes stands for the earlier ones of its timeline",
-        driver.Released.count(1002) == 1 && driver.Released.count(1003) == 0);
+        driver.Released.contains(1002) && !driver.Released.contains(1003));
   usm.Written(kernel(), 2, false, false);
   usm.Written(kernel(), 2, false, false);
   Check("a marker that does not supersede stands for its commands only",
-        driver.Released.count(1003) == 0 && driver.Released.count(1004) == 0 &&
-            driver.Released.count(1005) == 0);
+        !driver.Released.contains(1003) && !driver.Released.contains(1004) &&
+            !driver.Released.contains(1005));
   driver.Ended[1005] = true;
   usm.Waited();
   memory[4] = 1;
   Check("memory stays pending until all its markers ended",
-        driver.Released.count(1005) == 1 && usm.Capture(kernel()).empty());
+        driver.Released.contains(1005) && usm.Capture(kernel()).empty());
   Free(usm, AddressOf(memory));
   Check("freed memory releases its markers",
-        driver.Released.count(1003) == 1 && driver.Released.count(1004) == 1);
+        driver.Released.contains(1003) && driver.Released.contains(1004));
 
   Check("memory the service does not keep needs no marker",
         usm.Written(At(0x10), 1, true, false) && driver.NextMarker == 1006);
   driver.RefuseMarkers = true;
   usm.Allocated(AddressOf(memory), memory.size(), true);
   Check("a refused marker is reported", !usm.Written(kernel(), 1, true, false));
+}
+
+void TestUsmWaitsOnSignals() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(2 * PAGE);
+  usm.Allocated(AddressOf(memory), memory.size(), true);
+  usm.SetKernelArg(5, 0, AddressOf(memory, 16));
+  const auto kernel = [&] { return usm.KernelReach(5); };
+  constexpr uint64_t EVENT = 0x7000;
+  constexpr uint64_t FENCE = 0x7100;
+
+  usm.Written(kernel(), 1, true, false, EVENT);
+  memory[0] = 1;
+  usm.Waited(EVENT + 1);
+  Check("a wait on another event ends no command",
+        usm.Capture(kernel()).empty() && !driver.Released.contains(1000));
+  usm.Waited(EVENT);
+  Check("a wait on the event the commands signal ends them before their marker",
+        usm.Capture(kernel()).empty() && driver.Released.contains(1000));
+  memory[1] = 2;
+  Check("what the host wrote after the wait is recorded alone",
+        Regions(usm.Capture(kernel())) == Spans{{1, 1}});
+
+  usm.Written(kernel(), 1, true, false, EVENT);
+  usm.SignalReset(EVENT);
+  usm.Waited(EVENT);
+  Check("a wait on an event reset since ends no command", !driver.Released.contains(1001));
+  driver.Ended[1001] = true;
+  usm.Waited();
+
+  usm.Written(kernel(), 1, true, false, FENCE);
+  driver.Ended[1002] = true;
+  memory[2] = 3;
+  Check("an ended marker is released while its fence was not waited for",
+        usm.Capture(kernel()).empty() && driver.Released.contains(1002));
+
+  usm.Written(kernel(), 2, false, false, FENCE);
+  usm.Written(kernel(), 2, false, false, FENCE);
+  usm.Waited(FENCE);
+  Check("a wait ends only the latest commands that signal the fence",
+        !driver.Released.contains(1003) && driver.Released.contains(1004) &&
+            usm.Capture(kernel()).empty());
+  Free(usm, AddressOf(memory));
+}
+
+void TestUsmWaitDuringSubmission() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  const auto reach = At(address);
+  usm.Allocated(address, memory.size(), false);
+  constexpr uint64_t EVENT = 0x7000;
+  auto captured = usm.Resolve(reach);
+  usm.Reserve(captured, EVENT);
+  memory[0] = 1;
+  std::promise<void> started;
+  auto waiter = std::async(std::launch::async, [&] {
+    started.set_value();
+    usm.Waited(EVENT);
+    memory[1] = 2;
+  });
+  started.get_future().wait();
+  Check("a successful wait does not return before submission publishes its marker",
+        waiter.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+  usm.Written(captured, 1, true, false);
+  waiter.get();
+  Check("a wait racing the submitter saves device results before the host writes",
+        Regions(usm.Capture(reach)) == Spans{{1, 1}} && driver.Released.contains(1000));
+
+  usm.Reserve(captured, EVENT);
+  usm.Unreserve(captured);
+  usm.Waited(EVENT);
+  memory[2] = 3;
+  Check("a failed submission cancels its signal and reservation",
+        Regions(usm.Capture(reach)) == Spans{{2, 1}});
+
+  usm.Reserve(captured, EVENT);
+  usm.SignalReset(EVENT);
+  auto next = usm.Resolve(reach);
+  usm.Reserve(next, EVENT);
+  usm.Written(next, 2, false, false);
+  usm.Written(captured, 1, false, false);
+  usm.Waited(EVENT);
+  Check("a late post-hook cannot replace a reused event's marker",
+        driver.Released.contains(1001) && !driver.Released.contains(1002));
+  driver.Ended[1002] = true;
+  usm.Waited();
+}
+
+void TestUsmScopedWaits() {
+  for (const UsmScope scope : {UsmScope{7, 0}, UsmScope{0, 17}}) {
+    FakeUsmDriver driver;
+    UsmMemoryService usm(driver.Get());
+    std::vector<uint8_t> memory(PAGE), other(PAGE);
+    const auto reach = At(AddressOf(memory));
+    usm.Allocated(AddressOf(memory), memory.size(), false);
+    usm.Allocated(AddressOf(other), other.size(), false);
+    auto captured = usm.Resolve(reach);
+    usm.Reserve(captured, 99);
+    usm.Submitting(captured, {7, 17});
+    memory[0] = 1;
+    auto unrelated = usm.Resolve(At(AddressOf(other)));
+    usm.Reserve(unrelated);
+    usm.Submitting(unrelated, {8, scope.Device ? 18u : 17u});
+    const auto wait = usm.BeforeWait(scope);
+    auto later = usm.Resolve(At(AddressOf(other)));
+    usm.Reserve(later);
+    usm.Submitting(later, {7, 17});
+
+    std::promise<void> started;
+    auto waiter = std::async(std::launch::async, [&] {
+      started.set_value();
+      usm.Waited(0, wait);
+      memory[1] = 2;
+    });
+    started.get_future().wait();
+    Check("a scoped wait accounts for work awaiting its post-hook",
+          waiter.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+    usm.Written(captured, 1, false, false);
+    Check("another scope or a later submission cannot delay the wait",
+          waiter.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    usm.Unreserve(unrelated);
+    usm.Unreserve(later);
+    waiter.get();
+    Check("the marker added after synchronization does not hide new host writes",
+          Regions(usm.Capture(reach)) == Spans{{1, 1}} && driver.Released.contains(1000));
+
+    usm.Reserve(captured);
+    usm.Submitting(captured, {7, 17});
+    usm.Written(captured, 1, true, false);
+    usm.Waited(0, wait);
+    Check("an old synchronization does not cover newer work", !driver.Released.contains(1001));
+    usm.Waited(0, usm.BeforeWait(scope));
+    Check("a later synchronization covers the new work", driver.Released.contains(1001));
+  }
+}
+
+void TestUsmAppendEvents() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> first(PAGE), second(PAGE);
+  const auto a = At(AddressOf(first));
+  const auto b = At(AddressOf(second));
+  usm.Allocated(AddressOf(first), first.size(), false);
+  usm.Allocated(AddressOf(second), second.size(), false);
+  constexpr uint64_t EVENT = 41, OTHER = 42, FENCE = 43;
+  auto lists = usm.Resolve(b, {{EVENT, a}});
+  usm.Reserve(lists, FENCE);
+  first[0] = 1;
+  usm.Waited(EVENT);
+  first[1] = 2;
+  second[0] = 3;
+  usm.Written(lists, 1, false, false);
+  Check("an early append wait survives late publication of the list marker",
+        Regions(usm.Capture(a)) == Spans{{1, 1}} && usm.Capture(b).empty());
+  first[2] = 4;
+  usm.Waited(FENCE);
+  second[1] = 5;
+  Check("the fence refreshes only writers left in the list",
+        Regions(usm.Capture(a)) == Spans{{2, 1}} && Regions(usm.Capture(b)) == Spans{{1, 1}} &&
+            driver.Released.contains(1000));
+
+  Reach both = a;
+  both.Add(b);
+  lists = usm.Resolve({}, {{EVENT, both}, {OTHER, b}});
+  usm.Reserve(lists);
+  usm.Written(lists, 1, false, false);
+  first[3] = second[3] = 6;
+  usm.Waited(EVENT);
+  first[4] = second[4] = 7;
+  Check("an append event cannot retire a second writer sharing the marker",
+        Regions(usm.Capture(a)) == Spans{{4, 1}} && usm.Capture(b).empty() &&
+            !driver.Released.contains(1001));
+  usm.Waited(OTHER);
+  second[5] = 8;
+  Check("the last append wait saves the shared allocation and releases the marker",
+        Regions(usm.Capture(b)) == Spans{{5, 1}} && driver.Released.contains(1001));
+
+  lists = usm.Resolve({}, {{EVENT, a}});
+  usm.Reserve(lists);
+  first[6] = 9;
+  usm.Waited(EVENT);
+  first[7] = 10;
+  usm.Written(lists, 2, false, true);
+  Check("a synchronous list return does not overwrite an early event baseline",
+        Regions(usm.Capture(a)) == Spans{{7, 1}});
+}
+
+// A barrier of a regular list ends after all commands before it, which its event tells.
+void TestUsmBarrierEvents() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> first(PAGE), second(PAGE);
+  const auto a = At(AddressOf(first));
+  const auto b = At(AddressOf(second));
+  usm.Allocated(AddressOf(first), first.size(), false);
+  usm.Allocated(AddressOf(second), second.size(), false);
+  constexpr uint64_t BARRIER = 51, COPY = 52, FENCE = 53;
+
+  // An unsignaled copy before the barrier, which the list holds with the barrier's event.
+  auto lists = usm.Resolve({}, {{BARRIER, a}});
+  usm.Reserve(lists, FENCE);
+  usm.Written(lists, 1, false, false);
+  first[0] = 1;
+  usm.Waited(BARRIER);
+  first[1] = 2;
+  Check("the event of a barrier retires an unsignaled copy before it",
+        Regions(usm.Capture(a)) == Spans{{1, 1}});
+
+  // A copy with an event of its own before the barrier, which the barrier covers.
+  lists = usm.Resolve({}, {{COPY, b}, {BARRIER, a}}, {{BARRIER, {COPY}}});
+  usm.Reserve(lists, FENCE);
+  usm.Written(lists, 2, false, false);
+  first[2] = 3;
+  second[0] = 4;
+  usm.Waited(BARRIER);
+  first[3] = 5;
+  second[1] = 6;
+  Check("the event of a barrier also retires a copy that has an event of its own",
+        Regions(usm.Capture(a)) == Spans{{3, 1}} && Regions(usm.Capture(b)) == Spans{{1, 1}});
+
+  // The barrier covers the copy, and nothing before it wrote.
+  lists = usm.Resolve({}, {{COPY, b}}, {{BARRIER, {COPY}}});
+  usm.Reserve(lists, FENCE);
+  usm.Written(lists, 3, false, false);
+  second[2] = 7;
+  usm.Waited(BARRIER);
+  second[3] = 8;
+  Check("a barrier that has no writes of its own retires the events it covers",
+        Regions(usm.Capture(b)) == Spans{{3, 1}});
+
+  // A wait for another event does not retire the writes of a barrier.
+  lists = usm.Resolve({}, {{BARRIER, a}}, {{BARRIER, {COPY}}});
+  usm.Reserve(lists);
+  usm.Written(lists, 4, false, false);
+  first[4] = 9;
+  usm.Waited(COPY);
+  first[5] = 10;
+  Check("an event the barrier covers does not retire what the barrier signals",
+        usm.Capture(a).empty());
+}
+
+void TestUsmSynchronousAfterAsync() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const auto reach = At(AddressOf(memory));
+  usm.Allocated(AddressOf(memory), memory.size(), false);
+  usm.Written(reach, 1, false, false);
+  auto sync = usm.Resolve(reach);
+  usm.Reserve(sync);
+  driver.Ended[1000] = true;
+  memory[0] = 1;
+  usm.Written(sync, 2, false, true);
+  memory[1] = 2;
+  Check("a synchronous return retires earlier completed markers before the next host write",
+        driver.Released.contains(1000) && Regions(usm.Capture(reach)) == Spans{{1, 1}});
+  usm.Written(reach, 1, false, false);
+  usm.Written(reach, 2, false, true);
+  memory[2] = 3;
+  Check("unrelated unfinished work still protects the allocation",
+        usm.Capture(reach).empty() && !driver.Released.contains(1001));
+  driver.Ended[1001] = true;
+  usm.Waited();
+  memory[3] = 4;
+  Check("the last writer establishes the baseline", Regions(usm.Capture(reach)) == Spans{{3, 1}});
+
+  usm.Written(reach, 1, false, false);
+  auto callbacks = driver.Get();
+  callbacks.Ended = [&](Marker) {
+    Free(usm, AddressOf(memory));
+    usm.Allocated(AddressOf(memory), memory.size(), false);
+    return true;
+  };
+  usm.SetDriver(std::move(callbacks));
+  usm.Written(reach, 2, false, true);
+  Check("a replacement allocated during the poll does not inherit the old writer's baseline",
+        driver.Released.contains(1002) && Regions(usm.Capture(reach)) == Spans{{0, PAGE}});
 }
 
 void TestUsmMemoryTheDriverProtects() {
@@ -225,7 +523,99 @@ void TestUsmMemoryTheDriverProtects() {
   Check("a fault elsewhere hashes nothing", !usm.Faulted(address + memory.size()));
   memory[1] = 3;
   Check("what the device wrote before the fault is not recorded, what the host wrote is",
-        Regions(usm.Capture(kernel())) == Spans{{1, 1}});
+        Regions(usm.Capture(kernel())) == Spans{{1, 1}} && driver.DeviceReads == 0);
+}
+
+// Any command may move shared memory to a device, also memory the host wrote after the last
+// capture point that read it.
+void TestUsmMemoryMovedBeforeItWasCaptured() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(2 * PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+
+  memory[5] = 1;
+  driver.Protected.insert(address);
+  Check("what the host wrote before the memory was moved is read through the device",
+        Regions(usm.Capture(At(address))) == Spans{{0, PAGE}} && driver.DeviceReads == 1);
+  Check("which seals the memory", usm.Capture(At(address)).empty() && driver.DeviceReads == 1);
+
+  driver.Protected.erase(address);
+  Check("a fault in memory no device wrote hashes nothing", !usm.Faulted(address + 5));
+  memory[PAGE + 6] = 2;
+  driver.Protected.insert(address);
+  Check("and unseals it, as the host may write it before it is moved again",
+        Regions(usm.Capture(At(address))) == Spans{{PAGE, PAGE}} && driver.DeviceReads == 2);
+
+  driver.Protected.erase(address);
+  usm.Faulted(address);
+  driver.Protected.insert(address);
+  driver.FailDeviceReads = true;
+  usm.Capture(At(address));
+  const auto failure = usm.Failure();
+  Check("a read through the device that failed is a failure",
+        failure && failure->find("through the device") != std::string::npos);
+}
+
+void TestUsmReservedMemory() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  auto captured = usm.Resolve(At(address));
+  usm.Reserve(captured);
+  memory[0] = 1;
+  Check("other capture points leave reserved memory as it is", usm.Capture(At(address)).empty());
+  usm.Unreserve(captured);
+  Check("until the call that was to give the commands failed",
+        Regions(usm.Capture(At(address))) == Spans{{0, PAGE}});
+
+  usm.Reserve(captured);
+  usm.Written(captured, 1, true, false);
+  memory[1] = 2;
+  Check("Written turns the reservation into a pending command",
+        usm.Capture(At(address)).empty() && driver.Timelines.size() == 1);
+  driver.Ended[1000] = true;
+  usm.Waited();
+  memory[2] = 3;
+  Check("which is no reservation once it ended",
+        Regions(usm.Capture(At(address))) == Spans{{2, 1}});
+
+  Reach indirect;
+  indirect.IndirectShared = true;
+  auto maybe = usm.Resolve(indirect);
+  usm.Reserve(maybe);
+  memory[3] = 4;
+  Check("memory the commands may use through indirect access is reserved as well",
+        usm.Capture(At(address)).empty());
+  usm.Written(maybe, 2, true, false);
+  memory[4] = 5;
+  Check("and pending after the call", usm.Capture(At(address)).empty());
+  driver.Ended[driver.NextMarker - 1] = true;
+  usm.Waited();
+  memory[5] = 6;
+  Check("until it ended, so what changed meanwhile is taken for what the commands wrote",
+        Regions(usm.Capture(At(address))) == Spans{{5, 1}} && driver.DeviceReads == 0);
+}
+
+// Another thread may free resident memory a capture point reaches.
+void TestUsmMemoryBeingFreed() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), true);
+  const uint64_t id = usm.Freeing(address);
+  memory[0] = 1;
+  Check("capture points leave memory being freed as it is",
+        id != 0 && usm.Capture(At(address)).empty());
+  usm.NotFreed(address, id);
+  Check("and read it again once the free failed",
+        Regions(usm.Capture(At(address))) == Spans{{0, PAGE}});
+  usm.Freed(address, usm.Freeing(address));
+  Check("a free forgets it", !usm.HasAllocations() && usm.Freeing(address) == 0);
 }
 
 // A kernel writes a field of a page, and the host another field of it after a sync point.
@@ -373,12 +763,13 @@ void TestUsmCopiesFailClearly() {
   UsmDriver usmDriver = driver.Get();
   UsmMemoryService* service = nullptr;
   uint64_t faultAt = 0;
+  bool isProtected = false;
   // An access faults on another thread while the service holds its lock.
   usmDriver.Readable = [&](uint64_t, size_t) {
     if (faultAt != 0) {
       std::thread([&] { service->Faulted(std::exchange(faultAt, 0)); }).join();
     }
-    return true;
+    return !isProtected;
   };
   UsmMemoryService usm(usmDriver);
   service = &usm;
@@ -396,11 +787,23 @@ void TestUsmCopiesFailClearly() {
   UsmMemoryService faulted(usmDriver);
   service = &faulted;
   faulted.Allocated(AddressOf(memory), memory.size(), true);
-  Check("a fault copies shared memory", faulted.Faulted(AddressOf(memory, 8)));
+  // A command that may write the memory ended while the driver protected it.
+  const auto deviceWrote = [&] {
+    faulted.Written(At(AddressOf(memory)), 1, true, false);
+    driver.Ended[driver.NextMarker - 1] = true;
+    isProtected = true;
+    faulted.Waited();
+  };
+  deviceWrote();
+  isProtected = false;
+  Check("a fault copies shared memory a device may have written",
+        faulted.Faulted(AddressOf(memory, 8)));
   memory[1] = 1;
   Check("the host's write after the fault is recorded alone",
         Regions(faulted.Capture(At(AddressOf(memory)))) == Spans{{1, 1}});
   for (const size_t at : {PAGE + 8, PAGE + 64}) {
+    deviceWrote();
+    isProtected = false;
     memory[at - 8] = 2;
     Check("later faults copy again, the last into the copy the one before replaced",
           faulted.Faulted(AddressOf(memory, 8)));
@@ -410,7 +813,12 @@ void TestUsmCopiesFailClearly() {
   }
   faultAt = AddressOf(memory, 8);
   faulted.Capture(At(AddressOf(memory)));
-  Check("a fault the service had no lock for is a failure", faulted.Failure().has_value());
+  Check("a fault the service had no lock for in memory no device wrote is no failure",
+        !faulted.Failure().has_value());
+  deviceWrote();
+  faultAt = AddressOf(memory, 8);
+  faulted.Capture(At(AddressOf(memory)));
+  Check("one in memory a device may have written is a failure", faulted.Failure().has_value());
 }
 
 // A fault the service had no lock for once it read the memory keeps nothing it read, and the
@@ -421,29 +829,41 @@ void TestUsmFaultReadWithoutTheLock() {
   UsmDriver usmDriver = driver.Get();
   UsmMemoryService* service = nullptr;
   std::vector<uint8_t> memory(SIZE);
-  std::atomic<bool> hold{false};
-  std::atomic<std::thread::id> holderId;
+  bool hold = false;
+  std::promise<void> started;
+  std::promise<void> finished;
+  auto release = finished.get_future();
+  const auto faultThread = std::this_thread::get_id();
   std::thread holder;
+  bool isProtected = false;
   usmDriver.Readable = [&](uint64_t, size_t) {
-    if (hold.exchange(false)) {
-      // The fault holds the lock; the other thread takes it while the fault reads the memory.
+    if (std::exchange(hold, false)) {
+      // Start the contender before the fault releases the lock to read the memory.
+      // Keep the lock until the fault has tried to reacquire it, even on a slow machine.
       holder = std::thread([&] {
-        holderId = std::this_thread::get_id();
+        started.set_value();
         service->Capture(At(AddressOf(memory)));
       });
-    } else if (std::this_thread::get_id() == holderId.load()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      started.get_future().wait();
+    } else if (std::this_thread::get_id() != faultThread) {
+      release.wait();
     }
-    return true;
+    return !isProtected;
   };
   UsmMemoryService usm(usmDriver);
   service = &usm;
-  usm.SetCopyLimit(SIZE);
+  usm.SetCopyLimit(2 * SIZE);
   usm.Allocated(AddressOf(memory), SIZE, true);
+  usm.Written(At(AddressOf(memory)), 1, true, false);
+  driver.Ended[1000] = true;
+  isProtected = true;
+  usm.Waited();
+  isProtected = false;
   hold = true;
-  Check("a fault the service had no lock for after the read keeps no hashes",
-        !usm.Faulted(AddressOf(memory)));
+  const bool kept = usm.Faulted(AddressOf(memory));
+  finished.set_value();
   holder.join();
+  Check("a fault the service had no lock for after the read keeps no hashes", !kept);
   const auto failure = usm.Failure();
   Check("and is a failure", failure && failure->find("busy") != std::string::npos);
 }
@@ -511,6 +931,163 @@ void TestUsmReadsWithoutTheLock() {
   Check("and keeps what it read", Regions(updates) == Spans{{20, 1}});
   Free(usm, address);
   VirtualFree(g_FaultingMemory, 0, MEM_RELEASE);
+}
+
+void TestUsmSharedAccess() {
+  const auto allowed = [](ze_device_handle_t device,
+                          ze_pfnDeviceGetMemoryAccessProperties_t query) {
+    try {
+      CheckUsmSharedAccess(device, query);
+      return true;
+    } catch (const std::runtime_error&) {
+      return false;
+    }
+  };
+  ze_memory_access_cap_flags_t caps = ZE_MEMORY_ACCESS_CAP_FLAG_RW;
+  const auto device = reinterpret_cast<ze_device_handle_t>(&caps);
+  const auto query = [](ze_device_handle_t handle, ze_device_memory_access_properties_t* props) {
+    if (handle != nullptr) {
+      props->sharedSingleDeviceAllocCapabilities =
+          *reinterpret_cast<ze_memory_access_cap_flags_t*>(handle);
+    }
+    return ZE_RESULT_SUCCESS;
+  };
+  Check("shared memory requires a known device", !allowed(nullptr, query));
+  Check("shared memory requires a successful query",
+        !allowed(device, [](ze_device_handle_t, ze_device_memory_access_properties_t*) {
+          return ZE_RESULT_ERROR_DEVICE_LOST;
+        }));
+  Check("non-concurrent shared memory is supported", allowed(device, query));
+  caps |= ZE_MEMORY_ACCESS_CAP_FLAG_CONCURRENT;
+  Check("concurrent shared memory is refused", !allowed(device, query));
+  caps = ZE_MEMORY_ACCESS_CAP_FLAG_CONCURRENT_ATOMIC;
+  Check("concurrent atomic access is refused", !allowed(device, query));
+}
+
+constexpr DWORD WRAPPER_EXCEPTION = 0xE0424242;
+
+template <typename State, typename Callable>
+bool CatchWrapperException(State& state, Callable& call) {
+  __try {
+    InvokeSkippingKeysOnException("test", call, state);
+  } __except (GetExceptionCode() == WRAPPER_EXCEPTION ? EXCEPTION_EXECUTE_HANDLER
+                                                      : EXCEPTION_CONTINUE_SEARCH) {
+    return true;
+  }
+  return false;
+}
+
+void TestUsmWrapperException() {
+  auto& usm = UsmMemoryService::Get();
+  std::vector<uint8_t> memory(PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.Allocated(address, memory.size(), false);
+  const auto reach = At(address);
+  constexpr uint64_t EVENT = 123;
+  UsmCaptured submission;
+  auto submit = [&](UsmCaptured& state) {
+    auto captured = usm.Resolve(reach);
+    usm.Reserve(captured, EVENT);
+    state = UsmCaptured(std::move(captured));
+    RaiseException(WRAPPER_EXCEPTION, 0, 0, nullptr);
+    return ZE_RESULT_SUCCESS;
+  };
+  Check("an interrupted submission drops its reservation",
+        CatchWrapperException(submission, submit) && submission.Empty());
+  usm.Waited(EVENT);
+  memory[0] = 1;
+  Check("host writes after the interrupted call are captured", usm.Capture(reach).size() == 1);
+
+  UsmAllocation allocation;
+  auto free = [&](UsmAllocation& state) {
+    state = UsmAllocation(address, usm.Freeing(address), 1);
+    RaiseException(WRAPPER_EXCEPTION, 0, 0, nullptr);
+    return ZE_RESULT_SUCCESS;
+  };
+  Check("an interrupted free reaches the application", CatchWrapperException(allocation, free));
+  memory[1] = 2;
+  Check("an interrupted free makes the allocation readable again", usm.Capture(reach).size() == 1);
+  Free(usm, address);
+}
+
+// A read from the host while a device uses the memory makes the driver move the memory back.
+void TestUsmReserveWaitsForReads() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  g_FaultingSize = PAGE;
+  g_FaultingMemory = static_cast<uint8_t*>(
+      VirtualAlloc(nullptr, g_FaultingSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  const uint64_t address = reinterpret_cast<uintptr_t>(g_FaultingMemory);
+  usm.Allocated(address, g_FaultingSize, true);
+  g_FaultingMemory[0] = 1;
+  auto captured = usm.Resolve(At(address));
+  std::future<void> reserve;
+  bool waited = false;
+  g_OnFault = [&] {
+    reserve = std::async(std::launch::async, [&usm, &captured] { usm.Reserve(captured); });
+    waited = reserve.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;
+  };
+  void* handler = AddVectoredExceptionHandler(1, FaultingMemoryHandler);
+  DWORD protection = 0;
+  VirtualProtect(g_FaultingMemory, g_FaultingSize, PAGE_NOACCESS, &protection);
+  const auto updates = usm.Capture(At(address));
+  RemoveVectoredExceptionHandler(handler);
+  g_OnFault = nullptr;
+  Check("a reservation waits for a read from the host another thread started",
+        waited && reserve.valid() &&
+            reserve.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+  Check("which keeps nothing once the memory is reserved", updates.empty());
+  usm.Unreserve(captured);
+  Free(usm, address);
+  VirtualFree(g_FaultingMemory, 0, MEM_RELEASE);
+}
+
+// A read of memory that faults, as one of memory the application freed meanwhile does, ends
+// the read of the allocation and fails the recording.
+void TestUsmReadFaults() {
+  FakeUsmDriver driver;
+  UsmDriver usmDriver = driver.Get();
+  usmDriver.Readable = [](uint64_t, size_t) { return false; };
+  usmDriver.ReadThroughDevice = [](uint64_t, uint8_t*, size_t) {
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+    return true;
+  };
+  UsmMemoryService usm(usmDriver);
+  std::vector<uint8_t> memory(PAGE);
+  const auto reach = At(AddressOf(memory));
+  usm.Allocated(AddressOf(memory), memory.size(), true);
+  const auto updates = usm.Capture(reach);
+  const auto failure = usm.Failure();
+  Check("a read that faults keeps nothing and fails the recording",
+        updates.empty() && failure && failure->find("could not read") != std::string::npos);
+  auto captured = usm.Resolve(reach);
+  auto reserve = std::async(std::launch::async, [&] { usm.Reserve(captured); });
+  Check("and leaves no read of the allocation behind",
+        reserve.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+  reserve.wait();
+  usm.Unreserve(captured);
+}
+
+void TestUsmParallelReadFaults() {
+  // Memory this large is hashed on the threads of a pool, where only a guard of each thread
+  // catches a fault.
+  constexpr size_t SIZE = 16 * PAGE * 1024;
+  auto* memory =
+      static_cast<uint8_t*>(VirtualAlloc(nullptr, SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  Check("parallel read faults: the test memory", memory != nullptr);
+  if (memory == nullptr) {
+    return;
+  }
+  const uint64_t address = reinterpret_cast<uintptr_t>(memory);
+  UsmMemoryService usm;
+  usm.Allocated(address, SIZE, false);
+  // The application frees most of the memory while the recorder reads it.
+  VirtualFree(memory + SIZE / 4, SIZE / 2, MEM_DECOMMIT);
+  const auto updates = usm.Capture(At(address));
+  const auto failure = usm.Failure();
+  Check("parallel read faults: a fault on a pool thread fails the recording",
+        updates.empty() && failure && failure->find("could not read") != std::string::npos);
+  VirtualFree(memory, 0, MEM_RELEASE);
 }
 #endif
 
@@ -616,29 +1193,45 @@ void TestUsmWrittenMemoryIsWhatWasCaptured() {
   UsmMemoryService usm(driver.Get());
   std::vector<uint8_t> first(64);
   std::vector<uint8_t> second(64);
+  std::vector<uint8_t> third(64);
   usm.Allocated(AddressOf(first), first.size(), true);
   usm.Allocated(AddressOf(second), second.size(), true);
-  Reach resident;
-  resident.Resident = true;
-  usm.MadeResident(AddressOf(first), first.size());
+  usm.Allocated(AddressOf(third), third.size(), true);
+  Reach kernel = At(AddressOf(first));
+  kernel.Resident = true;
+  usm.MadeResident(AddressOf(third), third.size());
 
-  const UsmMemoryService::Captured captured = usm.Resolve(resident);
+  auto captured = usm.Resolve(kernel);
   ++first[0];
-  Check("the capture point records the resident memory",
-        usm.Capture(resident).size() == 1 && captured.size() == 1);
+  Check("the capture point records the memory the kernel reaches",
+        usm.Capture(kernel).size() == 1 && captured.Allocations.size() == 2);
   ++second[0];
   usm.MadeResident(AddressOf(second), second.size());
+  usm.Reserve(captured);
   usm.Written(captured, 1, true, false);
   Check("memory made resident after the capture point is not pending",
         Regions(usm.Capture(At(AddressOf(second)))) == Spans{{0, second.size()}});
   ++first[1];
-  Check("memory the capture point reached is pending", usm.Capture(resident).empty());
+  Check("memory the commands were given is pending", usm.Capture(At(AddressOf(first))).empty());
+  ++third[0];
+  Check("memory they reach only through residency is pending as well",
+        usm.Capture(At(AddressOf(third))).empty());
+  ++third[1];
+  driver.Ended[1000] = true;
+  usm.Waited();
+  Check("and a sync point takes what changed in it for what the commands wrote",
+        usm.Capture(At(AddressOf(third))).empty());
+  Reach indirect;
+  indirect.IndirectShared = true;
+  Check("commands that reach memory only through indirect access take a marker",
+        usm.Written(indirect, 2, true, false) && driver.NextMarker == 1002);
 
-  const UsmMemoryService::Captured freed = usm.Resolve(At(AddressOf(second)));
+  auto freed = usm.Resolve(At(AddressOf(second)));
+  usm.Reserve(freed);
   Free(usm, AddressOf(second));
   usm.Allocated(AddressOf(second), second.size(), true);
   Check("an allocation freed since the capture point is left out",
-        usm.Written(freed, 1, true, false) && driver.NextMarker == 1001);
+        usm.Written(freed, 1, true, false) && driver.NextMarker == 1002);
 }
 
 Reach Range(uint64_t address, size_t size) {
@@ -646,6 +1239,64 @@ Reach Range(uint64_t address, size_t size) {
   reach.Ranges.emplace_back(address, address + size);
   return reach;
 }
+
+#ifdef _WIN32
+void TestGraphPlainMemory() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  UsmGraphMemory graphs;
+  std::vector<uint8_t> source(64), destination(64), other(64);
+  for (const auto* buffer : {&source, &destination, &other}) {
+    usm.PlainUsed(AddressOf(*buffer), buffer->size());
+  }
+  const auto graph = reinterpret_cast<ze_graph_handle_t>(uintptr_t{1});
+  const auto parent = reinterpret_cast<ze_graph_handle_t>(uintptr_t{2});
+  UsmUse copy;
+  copy.Reads = Range(AddressOf(source), source.size());
+  copy.Writes = Range(AddressOf(destination), destination.size());
+  graphs.Append(graph, copy);
+  graphs.End(graph, 10);
+  graphs.Instantiate(10, 11);
+  graphs.Instantiate(10, 12);
+  graphs.Append(parent, graphs.Use(11));
+  graphs.End(parent, 20);
+  graphs.Instantiate(20, 21);
+  graphs.Destroy(11);
+  graphs.Destroy(10);
+
+  source[0] = 7;
+  const auto first = graphs.Use(12);
+  const auto updates = usm.Capture(first.Reads);
+  Check("graph: the first execution reads the current source only",
+        updates.size() == 1 && updates[0].Address == AddressOf(source) &&
+            updates[0].Regions[0].Data == source);
+  Check("graph: only the destination is a plain writer",
+        first.Writes.Ranges == copy.Writes.Ranges && first.Writes.IndirectHost &&
+            first.Writes.IndirectShared && usm.Written(first.Writes, 1, true, false));
+  destination[0] = 7;
+  driver.Ended[1000] = true;
+  usm.Waited();
+  source[0] = 9;
+  const auto second = usm.Capture(graphs.Use(12).Reads);
+  Check("graph: a later execution captures new host bytes",
+        second.size() == 1 && second[0].Regions[0].Data == source);
+  Check("graph: nested graphs keep both ranges and do not record device writes",
+        graphs.Use(21).Reads.Ranges == copy.Reads.Ranges &&
+            graphs.Use(21).Writes.Ranges == copy.Writes.Ranges &&
+            usm.Capture(graphs.Use(21).Writes).empty());
+
+  UsmUse lists;
+  lists.EventWrites[5] = Range(AddressOf(other), other.size());
+  graphs.Append(graph, lists);
+  graphs.End(graph, 30);
+  graphs.Instantiate(30, 31);
+  graphs.Destroy(12);
+  Check("graph: a reused handle keeps only its own list's event writes",
+        graphs.Use(31).Reads.Empty() &&
+            graphs.Use(31).Writes.Ranges == lists.EventWrites[5].Ranges &&
+            graphs.Use(12).Reads.Empty());
+}
+#endif
 
 // Host memory of malloc that copies read and write, used by ranges that grow.
 void TestPlainHostMemory() {
@@ -766,7 +1417,16 @@ int main() {
   using namespace gits::levelzero;
   TestUsmPagesTheHostWrote();
   TestUsmDeviceWritesAreNotRecorded();
+  TestUsmWaitsOnSignals();
+  TestUsmWaitDuringSubmission();
+  TestUsmScopedWaits();
+  TestUsmAppendEvents();
+  TestUsmBarrierEvents();
+  TestUsmSynchronousAfterAsync();
   TestUsmMemoryTheDriverProtects();
+  TestUsmMemoryMovedBeforeItWasCaptured();
+  TestUsmReservedMemory();
+  TestUsmMemoryBeingFreed();
   TestUsmHostWrites();
   TestUsmChangedBytes();
   TestUsmUnalignedWords();
@@ -776,6 +1436,12 @@ int main() {
   TestUsmFaultReadWithoutTheLock();
 #ifdef _WIN32
   TestUsmReadsWithoutTheLock();
+  TestUsmSharedAccess();
+  TestUsmWrapperException();
+  TestUsmReserveWaitsForReads();
+  TestUsmReadFaults();
+  TestUsmParallelReadFaults();
+  TestGraphPlainMemory();
 #endif
   TestUsmReachOfKernels();
   TestUsmResidentMemory();

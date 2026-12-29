@@ -8,9 +8,11 @@
 
 #include "usmMemoryService.h"
 
+#include <windows.h>
 #include <xxhash.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <execution>
@@ -56,25 +58,55 @@ const uint8_t* Bytes(uint64_t address) {
 // its own access must not take the lock again.
 thread_local bool t_InService = false;
 
-// The hashes of the pages of the `size` bytes at `address`, one for each of `hashes`. Memory of
-// at least PARALLEL_PAGES pages is hashed on all cores, which is faster than on one.
-void HashPages(uint64_t address, size_t size, std::vector<uint64_t>& hashes) {
+// Runs `body` with `context`. Returns false if it faulted reading memory, as it does when the
+// application frees memory that is being read; no object may need destruction here, as /EHsc
+// runs no destructors for structured exceptions.
+bool RunWithoutFault(void (*body)(void*), void* context) {
+  __try {
+    body(context);
+    return true;
+  } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                      GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR
+                  ? EXCEPTION_EXECUTE_HANDLER
+                  : EXCEPTION_CONTINUE_SEARCH) {
+    return false;
+  }
+}
+
+// Runs `body`, a callable without arguments, as RunWithoutFault does.
+template <typename Body>
+bool RunGuarded(Body& body) {
+  return RunWithoutFault([](void* context) { (*static_cast<Body*>(context))(); }, &body);
+}
+
+// The hashes of the pages of the `size` bytes `bytes`, one for each of `hashes`. Memory of at
+// least PARALLEL_PAGES pages is hashed on all cores, which is faster than on one. Returns false
+// if reading the memory faulted: each core guards its own reads, as a fault on a thread that
+// does not is one of the process.
+bool HashPages(const uint8_t* bytes, size_t size, std::vector<uint64_t>& hashes) {
   constexpr size_t PARALLEL_PAGES = 1024;
-  const uint8_t* bytes = Bytes(address);
   const auto hash = [&](uint64_t& each) {
     const size_t page = &each - hashes.data();
     each = HashPage(bytes + page * UsmMemoryService::PAGE_SIZE, PageBytes(size, page));
   };
   if (hashes.size() < PARALLEL_PAGES) {
-    std::for_each(hashes.begin(), hashes.end(), hash);
-    return;
+    auto hashAll = [&] { std::for_each(hashes.begin(), hashes.end(), hash); };
+    return RunGuarded(hashAll);
   }
+  std::atomic<bool> faulted = false;
   std::for_each(std::execution::par, hashes.begin(), hashes.end(), [&](uint64_t& each) {
+    if (faulted.load(std::memory_order_relaxed)) {
+      return;
+    }
     // A fault of the read is one of the service on every thread that reads (see Faulted).
     const bool inService = std::exchange(t_InService, true);
-    hash(each);
+    auto hashOne = [&] { hash(each); };
+    if (!RunGuarded(hashOne)) {
+      faulted.store(true, std::memory_order_relaxed);
+    }
     t_InService = inService;
   });
+  return !faulted.load(std::memory_order_relaxed);
 }
 
 // Copies the `size` bytes at `source` to `copy` and hashes each page of the copy, which is still
@@ -86,6 +118,15 @@ void CopyPages(const uint8_t* source, uint8_t* copy, size_t size, std::vector<ui
     std::memcpy(copy + offset, source + offset, bytes);
     hashes[page] = HashPage(copy + offset, bytes);
   }
+}
+
+// CopyPages of memory the application may free meanwhile. Returns false if reading it faulted.
+bool CopyPagesFromApplication(const uint8_t* source,
+                              uint8_t* copy,
+                              size_t size,
+                              std::vector<uint64_t>& hashes) {
+  auto copyAll = [&] { CopyPages(source, copy, size, hashes); };
+  return RunGuarded(copyAll);
 }
 
 // `size` bytes of memory for a copy, not initialized, or null if there is no such memory.
@@ -267,6 +308,15 @@ public:
     t_InService = true;
   }
 
+  // Waits for `condition` without the lock, or for 1 ms.
+  void WaitFor(std::condition_variable& condition) {
+    condition.wait_for(m_Lock, std::chrono::milliseconds(1));
+  }
+
+  void Wait(std::condition_variable& condition) {
+    condition.wait(m_Lock);
+  }
+
 private:
   UsmMemoryService& m_Service;
   std::unique_lock<std::mutex> m_Lock;
@@ -402,10 +452,34 @@ uint64_t UsmMemoryService::AllocationAt(uint64_t address) {
   return it != m_Allocations.end() ? it->second.Id : 0;
 }
 
+uint64_t UsmMemoryService::Freeing(uint64_t address) {
+  Lock lock(*this);
+  for (;;) {
+    CheckMissedFaultsLocked();
+    const auto it = m_Allocations.find(address);
+    if (it == m_Allocations.end()) {
+      return 0;
+    }
+    it->second.Freeing = true;
+    if (it->second.Readers == 0) {
+      return it->second.Id;
+    }
+    lock.WaitFor(m_ReadsEnded);
+  }
+}
+
+void UsmMemoryService::NotFreed(uint64_t address, uint64_t id) {
+  const Lock lock(*this);
+  const auto it = FindIdLocked(address, id);
+  if (it != m_Allocations.end()) {
+    it->second.Freeing = false;
+  }
+}
+
 void UsmMemoryService::Freed(uint64_t address, uint64_t id) {
   const Lock lock(*this);
-  const auto it = m_Allocations.find(address);
-  if (it != m_Allocations.end() && it->second.Id == id) {
+  const auto it = FindIdLocked(address, id);
+  if (it != m_Allocations.end()) {
     EraseLocked(it);
   }
 }
@@ -495,35 +569,121 @@ std::vector<UsmMemoryService::Update> UsmMemoryService::Capture(const Reach& rea
   return updates;
 }
 
-UsmMemoryService::Captured UsmMemoryService::Resolve(const Reach& reach) {
+UsmMemoryService::Captured UsmMemoryService::Resolve(const Reach& reach,
+                                                     const std::map<uint64_t, Reach>& eventWrites,
+                                                     const EventCovers& covers) {
   Lock lock(*this);
   Captured captured;
+  captured.Covers = covers;
   for (const auto allocation : ReachLocked(reach)) {
-    captured.emplace_back(allocation->first, allocation->second.Id);
+    captured.Allocations.push_back({allocation->first, allocation->second.Id});
+  }
+  for (const auto& [event, writes] : eventWrites) {
+    for (const auto allocation : ReachLocked(writes)) {
+      captured.Allocations.push_back({allocation->first, allocation->second.Id, event});
+    }
   }
   return captured;
 }
 
-bool UsmMemoryService::Written(const Reach& reach, Timeline timeline, bool supersedes, bool ended) {
-  return Written(Resolve(reach), timeline, supersedes, ended);
+void UsmMemoryService::Reserve(Captured& captured, uint64_t signal) {
+  if (captured.Allocations.empty()) {
+    return;
+  }
+  Lock lock(*this);
+  captured.Submission = ++m_LastSubmission;
+  auto bind = [&](uint64_t handle, bool partial) {
+    ForgetSignalLocked(handle);
+    m_Signals.emplace(handle, SignalState{captured.Submission, partial});
+    captured.Signals.push_back(handle);
+  };
+  uint64_t lastEvent = 0;
+  for (const auto& [address, id, event] : captured.Allocations) {
+    const auto it = FindIdLocked(address, id);
+    if (it == m_Allocations.end()) {
+      continue;
+    }
+    it->second.Reservations.push_back({captured.Submission, event});
+    // Resolve groups the allocations by event.
+    if (event != 0 && event != lastEvent) {
+      bind(event, true);
+      lastEvent = event;
+    }
+  }
+  for (const auto& [event, covered] : captured.Covers) {
+    const auto ends = [&](uint64_t other) {
+      return std::any_of(
+          captured.Allocations.begin(), captured.Allocations.end(),
+          [&](const CapturedAllocation& allocation) { return allocation.Event == other; });
+    };
+    if (!ends(event) && std::none_of(covered.begin(), covered.end(), ends)) {
+      continue;
+    }
+    if (const auto it = m_Signals.find(event);
+        it == m_Signals.end() || it->second.Submission != captured.Submission) {
+      bind(event, true);
+    }
+    m_Signals.at(event).Covers = covered;
+  }
+  if (signal != 0) {
+    bind(signal, false);
+  }
+  for (;;) {
+    CheckMissedFaultsLocked();
+    const auto allocations = FindCapturedLocked(captured);
+    if (std::none_of(allocations.begin(), allocations.end(),
+                     [](const auto allocation) { return allocation->second.Readers != 0; })) {
+      return;
+    }
+    lock.WaitFor(m_ReadsEnded);
+  }
 }
 
-bool UsmMemoryService::Written(const Captured& captured,
-                               Timeline timeline,
-                               bool supersedes,
-                               bool ended) {
+void UsmMemoryService::Submitting(const Captured& captured, UsmScope scope) {
+  if (captured.Submission != 0) {
+    const std::lock_guard lock(m_Mutex);
+    m_InFlight.emplace(captured.Submission, UsmWait{scope, ++m_LastStarted});
+  }
+}
+
+UsmWait UsmMemoryService::BeforeWait(UsmScope scope) {
+  const std::lock_guard lock(m_Mutex);
+  return {scope, m_LastStarted};
+}
+
+void UsmMemoryService::Unreserve(Captured& captured) {
+  if (captured.Submission == 0) {
+    return;
+  }
   Lock lock(*this);
-  if (FindCapturedLocked(captured).empty()) {
+  UnreserveLocked(captured, FindCapturedLocked(captured));
+}
+
+bool UsmMemoryService::Written(
+    const Reach& reach, Timeline timeline, bool supersedes, bool ended, uint64_t signal) {
+  Captured captured = Resolve(reach);
+  Reserve(captured, signal);
+  return Written(captured, timeline, supersedes, ended);
+}
+
+bool UsmMemoryService::Written(Captured& captured, Timeline timeline, bool supersedes, bool ended) {
+  Lock lock(*this);
+  auto allocations = FindCapturedLocked(captured);
+  if (allocations.empty()) {
+    UnreserveLocked(captured, allocations);
     return true;
   }
   if (ended) {
+    // The synchronous work may itself have waited on an earlier asynchronous writer.
+    // Keep our reservation while polling and recheck identities after unlocking.
+    if (Poll(lock, PinLocked(allocations))) {
+      allocations = FindCapturedLocked(captured);
+    }
+    UnreserveLocked(captured, allocations);
     std::vector<std::pair<uint64_t, uint64_t>> stale;
-    for (const auto allocation : FindCapturedLocked(captured)) {
-      if (allocation->second.Pending.empty() &&
-          ReadableLocked(allocation->first, allocation->second)) {
+    for (const auto allocation : allocations) {
+      if (!PollLocked(allocation->second)) {
         allocation->second.Stale = true;
-      }
-      if (allocation->second.Stale) {
         stale.emplace_back(allocation->first, allocation->second.Id);
       }
     }
@@ -534,42 +694,93 @@ bool UsmMemoryService::Written(const Captured& captured,
   lock.Unlock();
   const Marker marker = addMarker ? addMarker(timeline) : nullptr;
   lock.Relock();
+  allocations = FindCapturedLocked(captured);
+  UnreserveLocked(captured, allocations, marker, timeline, supersedes);
   if (marker == nullptr) {
-    return false;
+    return allocations.empty();
   }
-  const auto allocations = FindCapturedLocked(captured);
-  auto& held = m_Markers[marker];
-  held.Uses += allocations.size();
-  if (held.Uses == 0) {
-    m_Markers.erase(marker);
+  if (allocations.empty()) {
     m_Unreferenced.push_back(marker);
-    return true;
-  }
-  for (const auto allocation : allocations) {
-    auto& pending = allocation->second.Pending;
-    if (supersedes) {
-      std::erase_if(pending, [&](const PendingCommand& command) {
-        if (command.OnTimeline != timeline) {
-          return false;
-        }
-        DropLocked(command.EndMarker);
-        return true;
-      });
-    }
-    pending.push_back({timeline, marker});
   }
   return true;
 }
 
-void UsmMemoryService::Waited() {
+void UsmMemoryService::CompleteEventLocked(uint64_t submission, uint64_t event) {
+  // The submitter may still be in a synchronous driver call waiting for the host to
+  // unblock later commands. Retire only this append, even before marker publication.
+  const auto matches = [&](const Writer& writer) {
+    return writer.Submission == submission && writer.Event == event;
+  };
+  for (auto& [address, allocation] : m_Allocations) {
+    const auto reserved = std::erase_if(allocation.Reservations, matches);
+    const auto pending = std::erase_if(allocation.Pending, [&](const PendingCommand& command) {
+      if (!matches(command.Source)) {
+        return false;
+      }
+      DropLocked(command.EndMarker);
+      return true;
+    });
+    if ((reserved || pending) && allocation.Pending.empty() && allocation.Reservations.empty()) {
+      allocation.Stale = true;
+    }
+  }
+}
+
+void UsmMemoryService::Waited(uint64_t signal, UsmWait wait) {
   Lock lock(*this);
+  if (wait.Through != 0) {
+    while (std::any_of(m_InFlight.begin(), m_InFlight.end(),
+                       [&](const auto& entry) { return wait.Covers(entry.second); })) {
+      lock.Wait(m_SubmissionFinished);
+    }
+    // A marker added after the driver's wait need not itself have completed yet.
+    for (auto& [marker, held] : m_Markers) {
+      if (wait.Covers(held.Submitted)) {
+        held.Covered = true;
+      }
+    }
+  }
+  if (auto it = m_Signals.find(signal); it != m_Signals.end()) {
+    // The driver can finish the work before the submitting wrapper publishes its marker.
+    // Never wait for, or cover, a later use of the same event or fence.
+    const uint64_t submission = it->second.Submission;
+    while (it != m_Signals.end() && it->second.Submission == submission) {
+      if (it->second.Partial) {
+        const std::vector<uint64_t> covered = it->second.Covers;
+        CompleteEventLocked(submission, signal);
+        ForgetSignalLocked(signal);
+        for (const uint64_t other : covered) {
+          CompleteEventLocked(submission, other);
+          if (const auto state = m_Signals.find(other);
+              state != m_Signals.end() && state->second.Submission == submission) {
+            ForgetSignalLocked(other);
+          }
+        }
+        break;
+      }
+      if (it->second.EndMarker != nullptr) {
+        m_Markers.at(it->second.EndMarker).Covered = true;
+        break;
+      }
+      lock.Wait(m_SubmissionFinished);
+      it = m_Signals.find(signal);
+    }
+  }
+  // A single marker can stand for a fence and several append events.
+  std::erase_if(m_Signals, [&](const auto& entry) {
+    const auto marker = entry.second.EndMarker;
+    if (!marker || !m_Markers.at(marker).Covered) {
+      return false;
+    }
+    DropLocked(marker);
+    return true;
+  });
   Poll(lock, PinAllLocked());
   CheckMissedFaultsLocked();
   // Those another thread reads too, which may not keep its read.
   std::vector<std::pair<uint64_t, uint64_t>> stale;
   for (auto& [address, allocation] : m_Allocations) {
-    if (!allocation.Pending.empty() && !PollLocked(allocation) &&
-        ReadableLocked(address, allocation)) {
+    if (!allocation.Pending.empty() && !PollLocked(allocation)) {
       allocation.Stale = true;
     }
     if (allocation.Stale) {
@@ -577,6 +788,11 @@ void UsmMemoryService::Waited() {
     }
   }
   Rehash(lock, stale);
+}
+
+void UsmMemoryService::SignalReset(uint64_t signal) {
+  Lock lock(*this);
+  ForgetSignalLocked(signal);
 }
 
 void UsmMemoryService::Rehash(Lock& lock, const std::vector<std::pair<uint64_t, uint64_t>>& stale) {
@@ -595,19 +811,19 @@ bool UsmMemoryService::Faulted(uint64_t address) {
   // lock. Without the lock the pages keep their hashes, and the next update holds what the
   // device wrote as well.
   std::unique_lock lock(m_Mutex, std::defer_lock);
-  const auto missed = [&](std::unique_ptr<uint8_t[]> copy, size_t size) {
-    const std::lock_guard missedLock(m_MissedMutex);
-    m_MissedFaults.push_back(address);
-    if (copy) {
-      m_MissedCopies.emplace_back(std::move(copy), size);
-    }
-    return false;
-  };
   if (!TryLockBriefly(lock)) {
-    return missed(nullptr, 0);
+    const std::lock_guard missedLock(m_MissedMutex);
+    m_MissedFaults.emplace_back(address, false);
+    return false;
   }
   auto it = FindLocked(address);
   if (it == m_Allocations.end() || !it->second.Shared || !ReadableLocked(it->first, it->second)) {
+    return false;
+  }
+  // No device may have written the memory since it was hashed, so what changed the host wrote.
+  if (!it->second.Stale && it->second.Pending.empty()) {
+    it->second.Sealed = false;
+    ++it->second.Generation;
     return false;
   }
   const uint64_t start = it->first;
@@ -618,22 +834,29 @@ bool UsmMemoryService::Faulted(uint64_t address) {
   if (size != 0) {
     copy = TakeCopyLocked(size);
   }
+  ++it->second.Readers;
   lock.unlock();
   // All the pages: the driver made the whole allocation readable, and the device may have
   // written any of them. Other threads do not wait for the lock meanwhile.
   t_InService = true;
   std::vector<uint64_t> hashes(PageCount(size));
-  if (copy) {
-    CopyPages(Bytes(start), copy.get(), size, hashes);
-  } else {
-    HashPages(start, size, hashes);
-  }
+  const bool read = copy ? CopyPagesFromApplication(Bytes(start), copy.get(), size, hashes)
+                         : HashPages(Bytes(start), size, hashes);
   t_InService = false;
   if (!TryLockBriefly(lock)) {
-    return missed(std::move(copy), size);
+    const std::lock_guard missedLock(m_MissedMutex);
+    m_MissedFaults.emplace_back(address, true);
+    m_MissedReads.emplace_back(start, id);
+    if (copy) {
+      m_MissedCopies.emplace_back(std::move(copy), size);
+    }
+    return false;
   }
-  it = m_Allocations.find(start);
-  if (it == m_Allocations.end() || it->second.Id != id || it->second.Generation != generation) {
+  EndReadLocked(start, id);
+  it = FindIdLocked(start, id);
+  // The application freed memory the read reached, or the driver made it unreadable: the pages
+  // keep their hashes, so the next update holds what the device wrote as well.
+  if (!read || it == m_Allocations.end() || it->second.Generation != generation) {
     KeepSpareLocked(std::move(copy), size);
     return false;
   }
@@ -643,7 +866,74 @@ bool UsmMemoryService::Faulted(uint64_t address) {
   }
   ++it->second.Generation;
   it->second.Stale = false;
+  it->second.Sealed = false;
   return true;
+}
+
+void UsmMemoryService::EndReadLocked(uint64_t address, uint64_t id) {
+  const auto it = FindIdLocked(address, id);
+  if (it != m_Allocations.end() && it->second.Readers != 0 && --it->second.Readers == 0) {
+    m_ReadsEnded.notify_all();
+  }
+}
+
+void UsmMemoryService::UnreserveLocked(Captured& captured,
+                                       const Reached& allocations,
+                                       Marker marker,
+                                       Timeline timeline,
+                                       bool supersedes) {
+  // Disarm the wrapper guard before any further driver calls or host reads can fault.
+  const uint64_t submission = std::exchange(captured.Submission, 0);
+  const auto started = m_InFlight.find(submission);
+  const bool publish = marker != nullptr && !allocations.empty();
+  if (started != m_InFlight.end()) {
+    if (publish) {
+      m_Markers[marker].Submitted = started->second;
+    }
+    m_InFlight.erase(started);
+  }
+  for (const auto allocation : allocations) {
+    auto& pending = allocation->second.Pending;
+    if (publish && supersedes) {
+      std::erase_if(pending, [&](const PendingCommand& command) {
+        if (command.OnTimeline != timeline || command.Source.Submission >= submission) {
+          return false;
+        }
+        DropLocked(command.EndMarker);
+        return true;
+      });
+    }
+    std::erase_if(allocation->second.Reservations, [&](const Writer& writer) {
+      if (writer.Submission != submission) {
+        return false;
+      }
+      if (publish) {
+        pending.push_back({timeline, marker, writer});
+        ++m_Markers[marker].Uses;
+      }
+      return true;
+    });
+  }
+  for (const auto signal : captured.Signals) {
+    const auto it = m_Signals.find(signal);
+    if (it == m_Signals.end() || it->second.Submission != submission) {
+      continue;
+    }
+    if (publish) {
+      ++m_Markers[marker].Uses;
+      it->second.EndMarker = marker;
+    } else {
+      m_Signals.erase(it);
+    }
+  }
+  captured.Signals.clear();
+  m_SubmissionFinished.notify_all();
+}
+
+UsmMemoryService::Allocations::iterator UsmMemoryService::FindIdLocked(uint64_t address,
+                                                                       uint64_t id) {
+  const auto it = m_Allocations.find(address);
+  return it != m_Allocations.end() && it->second.Id == id ? it : m_Allocations.end();
 }
 
 UsmMemoryService::Allocations::iterator UsmMemoryService::FindLocked(uint64_t address) {
@@ -698,9 +988,17 @@ UsmMemoryService::Reached UsmMemoryService::ReachLocked(const Reach& reach) {
 
 UsmMemoryService::Reached UsmMemoryService::FindCapturedLocked(const Captured& captured) {
   Reached reached;
-  for (const auto& [address, id] : captured) {
-    const auto it = m_Allocations.find(address);
-    if (it != m_Allocations.end() && it->second.Id == id) {
+  std::unordered_set<uint64_t> seen;
+  const bool grouped = !captured.Allocations.empty() && captured.Allocations.back().Event != 0;
+  for (const auto& [address, id, event] : captured.Allocations) {
+    const auto it = FindIdLocked(address, id);
+    if (it == m_Allocations.end() || (grouped && !seen.insert(id).second)) {
+      continue;
+    }
+    const auto& reservations = it->second.Reservations;
+    if (std::any_of(reservations.begin(), reservations.end(), [&](const Writer& writer) {
+          return writer.Submission == captured.Submission;
+        })) {
       reached.push_back(it);
     }
   }
@@ -712,30 +1010,39 @@ void UsmMemoryService::Read(
   // Another thread keeps a read of the allocation in the meantime only as often as it reads it.
   constexpr size_t ATTEMPTS = 16;
   for (size_t attempt = 0; attempt < ATTEMPTS; ++attempt) {
-    const auto it = m_Allocations.find(address);
-    if (it == m_Allocations.end() || it->second.Id != id) {
+    const auto it = FindIdLocked(address, id);
+    if (it == m_Allocations.end()) {
       return;
     }
     Allocation& allocation = it->second;
+    if (!allocation.Reservations.empty() || allocation.Freeing) {
+      return;
+    }
+    bool throughDevice = false;
     if (capture) {
       // Commands that ended without the application having waited for them: it cannot know
       // they ended, so it wrote nothing since.
-      const bool hadPending = !allocation.Pending.empty();
-      if (hadPending && PollLocked(allocation)) {
-        return;
-      }
-      if (!ReadableLocked(address, allocation)) {
-        if (allocation.Plain && !m_Failure) {
-          m_Failure = "A command uses host memory the application did not allocate through Level "
-                      "Zero that the host cannot read, so the Level Zero recorder cannot record "
-                      "what the host wrote to it.";
+      if (!allocation.Pending.empty()) {
+        if (PollLocked(allocation)) {
+          return;
         }
-        return;
-      }
-      if (hadPending) {
         allocation.Stale = true;
       }
-    } else if (!allocation.Stale || !ReadableLocked(address, allocation)) {
+      if (!ReadableLocked(address, allocation)) {
+        if (allocation.Plain) {
+          FailLocked("A command uses host memory the application did not allocate through "
+                     "Level Zero that the host cannot read, so the Level Zero recorder cannot "
+                     "record what the host wrote to it.");
+          return;
+        }
+        // A read from the host would move protected memory back from the device.
+        if (allocation.Stale || allocation.Sealed || !m_Driver.ReadThroughDevice) {
+          return;
+        }
+        throughDevice = true;
+      }
+    } else if (!allocation.Stale || !allocation.Pending.empty() ||
+               !ReadableLocked(address, allocation)) {
       return;
     }
     PageRead read;
@@ -745,6 +1052,11 @@ void UsmMemoryService::Read(
     read.Size = allocation.Size;
     read.Rehash = allocation.Stale;
     read.Copied = allocation.Copy != nullptr;
+    read.ThroughDevice = throughDevice;
+    if (throughDevice) {
+      read.ReadThroughDevice = m_Driver.ReadThroughDevice;
+    }
+    ++allocation.Readers;
     read.Hashes = allocation.Hashes;
     const uint64_t reused = m_ReusedBase + m_Reused.size();
     if (!read.Rehash && allocation.Reused < reused) {
@@ -756,29 +1068,51 @@ void UsmMemoryService::Read(
       read.Copy = TakeCopyLocked(read.Size);
     }
     ReadPages(lock, read);
+    EndReadLocked(address, id);
+    if (read.Interrupted) {
+      FailLocked("The Level Zero recorder could not read host or shared memory, which the "
+                 "application may have freed or the driver may have made unreadable, so it "
+                 "cannot tell what the host wrote to the memory.");
+      return;
+    }
+    if (read.Failed) {
+      FailLocked("The Level Zero recorder could not copy shared memory the driver moved to a "
+                 "device back through the device, so it cannot record what the host wrote to "
+                 "the memory before.");
+      return;
+    }
     if (KeepReadLocked(read, updates)) {
       return;
     }
   }
-  if (!m_Failure) {
-    m_Failure = "Other threads hashed host or shared memory again each time the Level Zero "
-                "recorder read it, " +
-                std::to_string(ATTEMPTS) +
-                " times, so the recorder could not tell what the host wrote to it.";
-  }
+  FailLocked("Other threads hashed host or shared memory again each time the Level Zero "
+             "recorder read it, " +
+             std::to_string(ATTEMPTS) +
+             " times, so the recorder could not tell what the host wrote to it.");
 }
 
-void UsmMemoryService::ReadPages(Lock& lock, PageRead& read) {
-  lock.Unlock();
-  t_InService = true;
+// Reads the pages of `read`, without the lock.
+void UsmMemoryService::ReadPageBytes(PageRead& read) {
   const uint8_t* bytes = Bytes(read.Address);
+  std::unique_ptr<uint8_t[]> staged;
+  if (read.ThroughDevice) {
+    staged = NewCopy(read.Size);
+    if (!staged || !read.ReadThroughDevice(read.Address, staged.get(), read.Size)) {
+      read.Failed = true;
+      return;
+    }
+    bytes = staged.get();
+  }
   if (read.Copy) {
-    CopyPages(bytes, read.Copy.get(), read.Size, read.Hashes);
+    read.Interrupted = !CopyPagesFromApplication(bytes, read.Copy.get(), read.Size, read.Hashes);
   } else if (read.Rehash && !read.Copied) {
-    HashPages(read.Address, read.Size, read.Hashes);
+    read.Interrupted = !HashPages(bytes, read.Size, read.Hashes);
   } else {
     std::vector<uint64_t> hashes(read.Hashes.size());
-    HashPages(read.Address, read.Size, hashes);
+    if (!HashPages(bytes, read.Size, hashes)) {
+      read.Interrupted = true;
+      return;
+    }
     // A page with the bytes of the words it shares with the pages next to it, so that an
     // address across pages is recorded whole.
     uint8_t words[PAGE_SIZE + 2 * WORD];
@@ -810,22 +1144,45 @@ void UsmMemoryService::ReadPages(Lock& lock, PageRead& read) {
       AddRegion(read.Regions, from, words + (from - begin), end - from);
     }
   }
+}
+
+void UsmMemoryService::ReadPages(Lock& lock, PageRead& read) {
+  lock.Unlock();
+  t_InService = true;
+  // A read of memory the application freed meanwhile may fault. Under /EHsc nothing then
+  // releases the read of the allocation, so it ends here and the recording fails.
+  const bool completed = RunWithoutFault(
+      [](void* context) {
+        auto& pages = *static_cast<PageRead*>(context);
+        try {
+          ReadPageBytes(pages);
+        } catch (...) {
+          pages.Interrupted = true;
+        }
+      },
+      &read);
+  read.Interrupted = read.Interrupted || !completed;
   lock.Relock();
 }
 
 bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updates) {
-  const auto it = m_Allocations.find(read.Address);
-  if (it == m_Allocations.end() || it->second.Id != read.Id) {
+  if (read.ThroughDevice) {
+    CheckMissedFaultsLocked();
+  }
+  const auto it = FindIdLocked(read.Address, read.Id);
+  if (it == m_Allocations.end()) {
     KeepSpareLocked(std::move(read.Copy), read.Size);
     return true;
   }
   Allocation& allocation = it->second;
-  // A command given to a device or found ended meanwhile changes what the read is for.
+  // A command given to a device or found ended, or reserved, meanwhile changes what the read is
+  // for, as does a fault of the host.
   if (allocation.Generation != read.Generation || allocation.Stale != read.Rehash ||
-      (!read.Rehash && !allocation.Pending.empty())) {
+      (!read.Rehash && (!allocation.Pending.empty() || !allocation.Reservations.empty()))) {
     KeepSpareLocked(std::move(read.Copy), read.Size);
     return false;
   }
+  allocation.Sealed = read.ThroughDevice && !ReadableLocked(read.Address, allocation);
   if (read.Rehash) {
     ++allocation.Generation;
     allocation.Stale = false;
@@ -885,7 +1242,7 @@ std::vector<Marker> UsmMemoryService::PinLocked(const Reached& allocations) {
   for (const auto allocation : allocations) {
     for (const auto& pending : allocation->second.Pending) {
       const auto held = m_Markers.find(pending.EndMarker);
-      if (held != m_Markers.end() && !held->second.Ended &&
+      if (held != m_Markers.end() && !held->second.Ended && !held->second.Covered &&
           std::find(pinned.begin(), pinned.end(), pending.EndMarker) == pinned.end()) {
         ++held->second.Uses;
         pinned.push_back(pending.EndMarker);
@@ -898,7 +1255,7 @@ std::vector<Marker> UsmMemoryService::PinLocked(const Reached& allocations) {
 std::vector<Marker> UsmMemoryService::PinAllLocked() {
   std::vector<Marker> pinned;
   for (auto& [marker, held] : m_Markers) {
-    if (!held.Ended) {
+    if (!held.Ended && !held.Covered) {
       ++held.Uses;
       pinned.push_back(marker);
     }
@@ -921,6 +1278,13 @@ bool UsmMemoryService::Poll(Lock& lock, const std::vector<Marker>& pinned) {
     const auto held = m_Markers.find(pinned[i]);
     if (held != m_Markers.end() && ends[i] != 0) {
       held->second.Ended = true;
+      std::erase_if(m_Signals, [&](const auto& signal) {
+        if (signal.second.EndMarker != pinned[i]) {
+          return false;
+        }
+        DropLocked(signal.second.EndMarker);
+        return true;
+      });
     }
     DropLocked(pinned[i]);
   }
@@ -930,13 +1294,27 @@ bool UsmMemoryService::Poll(Lock& lock, const std::vector<Marker>& pinned) {
 bool UsmMemoryService::PollLocked(Allocation& allocation) {
   std::erase_if(allocation.Pending, [&](const PendingCommand& command) {
     const auto held = m_Markers.find(command.EndMarker);
-    if (held != m_Markers.end() && !held->second.Ended) {
+    if (held != m_Markers.end() && !held->second.Ended && !held->second.Covered) {
       return false;
     }
     DropLocked(command.EndMarker);
     return true;
   });
   return !allocation.Pending.empty();
+}
+
+void UsmMemoryService::ForgetSignalLocked(uint64_t signal) {
+  const auto it = m_Signals.find(signal);
+  if (it == m_Signals.end()) {
+    return;
+  }
+  const Marker marker = it->second.EndMarker;
+  m_Signals.erase(it);
+  if (marker != nullptr) {
+    DropLocked(marker);
+  } else {
+    m_SubmissionFinished.notify_all();
+  }
 }
 
 void UsmMemoryService::DropLocked(Marker marker) {
@@ -969,13 +1347,17 @@ std::unique_ptr<uint8_t[]> UsmMemoryService::TakeCopyLocked(size_t size) {
   return copy;
 }
 
-void UsmMemoryService::NoMemoryLocked(size_t size) {
+void UsmMemoryService::FailLocked(std::string message) {
   if (!m_Failure) {
-    m_Failure = "The Level Zero recorder has no memory for a copy of " + std::to_string(size) +
-                " bytes of host or shared memory a device may have written, by which it tells "
-                "what the host wrote to the memory. Record the stream on a system with more "
-                "memory.";
+    m_Failure = std::move(message);
   }
+}
+
+void UsmMemoryService::NoMemoryLocked(size_t size) {
+  FailLocked("The Level Zero recorder has no memory for a copy of " + std::to_string(size) +
+             " bytes of host or shared memory a device may have written, by which it tells "
+             "what the host wrote to the memory. Record the stream on a system with more "
+             "memory.");
 }
 
 void UsmMemoryService::KeepSpareLocked(std::unique_ptr<uint8_t[]> copy, size_t size) {
@@ -991,34 +1373,44 @@ bool UsmMemoryService::CopyFitsLocked(size_t size) {
   if (size <= m_CopyLimit && m_CopyBytes <= m_CopyLimit - size) {
     return true;
   }
-  if (!m_Failure) {
-    m_Failure = "Copies of host and shared memory, which tell what the host wrote to it from "
-                "what a device wrote, would take more than the " +
-                std::to_string(m_CopyLimit >> 20) +
-                " MiB the Level Zero recorder keeps them to. Record the stream on a system with "
-                "more memory.";
-  }
+  FailLocked("Copies of host and shared memory, which tell what the host wrote to it from "
+             "what a device wrote, would take more than the " +
+             std::to_string(m_CopyLimit >> 20) +
+             " MiB the Level Zero recorder keeps them to. Record the stream on a system with "
+             "more memory.");
   return false;
 }
 
 void UsmMemoryService::CheckMissedFaultsLocked() {
-  std::vector<uint64_t> missed;
+  std::vector<std::pair<uint64_t, bool>> missed;
+  std::vector<std::pair<uint64_t, uint64_t>> reads;
   std::vector<std::pair<std::unique_ptr<uint8_t[]>, size_t>> copies;
   {
     const std::lock_guard missedLock(m_MissedMutex);
     missed.swap(m_MissedFaults);
+    reads.swap(m_MissedReads);
     copies.swap(m_MissedCopies);
+  }
+  for (const auto& [address, id] : reads) {
+    EndReadLocked(address, id);
   }
   for (auto& [copy, size] : copies) {
     KeepSpareLocked(std::move(copy), size);
   }
-  for (const uint64_t address : missed) {
+  for (const auto& [address, toHash] : missed) {
     const auto it = FindLocked(address);
-    if (it != m_Allocations.end() && it->second.Shared && !m_Failure) {
-      m_Failure = "The host touched shared memory that a device may have written while another "
-                  "thread kept the Level Zero recorder busy, so the recorder could not copy it "
-                  "first and cannot tell what the host wrote to it from what the device wrote.";
+    if (it == m_Allocations.end() || !it->second.Shared) {
+      continue;
     }
+    Allocation& allocation = it->second;
+    if (!toHash && !allocation.Stale && allocation.Pending.empty()) {
+      allocation.Sealed = false;
+      ++allocation.Generation;
+      continue;
+    }
+    FailLocked("The host touched shared memory that a device may have written while another "
+               "thread kept the Level Zero recorder busy, so the recorder could not copy it "
+               "first and cannot tell what the host wrote to it from what the device wrote.");
   }
 }
 

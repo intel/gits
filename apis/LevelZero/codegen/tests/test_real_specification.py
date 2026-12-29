@@ -36,6 +36,7 @@ from generator_layer_interface import (  # noqa: E402
 from generator_player import generate_player_files  # noqa: E402
 from generator_recorder import (  # noqa: E402
     MEMORY_USES,
+    WAITED_SIGNALS,
     WAITING_COMMANDS,
     blocking_targets,
     generate_recorder_files,
@@ -184,28 +185,63 @@ class RealSpecificationTest(unittest.TestCase):
                 params = {param.name for param in self.registry.command(name).params}
                 expressions = [*(memory_range.expression
                                  for memory_range in (*use.reads, *use.writes)),
-                               use.command_list, *(use.kernels or ())]
+                               use.command_list, *(use.kernels or ()), use.signal or '',
+                               use.graph or '']
                 named = {word for expression in expressions
                          for word in re.findall(r'[A-Za-z_]\w*', expression)}
                 self.assertLessEqual(named - not_parameters, params)
+
+    def test_graph_memory_follows_successful_calls_and_executable_keys(self):
+        hooks = memory_hooks()
+        for name, statement in (
+                ('zeCommandListBeginGraphCaptureExt', 'UsmGraphCaptureStarted();'),
+                ('zeCommandListBeginCaptureIntoGraphExt', 'UsmGraphCaptureStarted();'),
+                ('zeCommandListEndGraphCaptureExt',
+                 'UsmGraphCaptureEnded(*phGraph, command.m_phGraph.Key[0]);'),
+                ('zeGraphInstantiateExt',
+                 'UsmGraphInstantiated(command.m_hGraph.Key, '
+                 'command.m_phExecutableGraph.Key[0]);'),
+                ('zeGraphDestroyExt', 'UsmGraphDestroyed(command.m_hGraph.Key);'),
+                ('zeExecutableGraphDestroyExt', 'UsmGraphDestroyed(command.m_hGraph.Key);')):
+            with self.subTest(name):
+                wrapper = self.wrapper(name, memory=hooks[name])
+                self.assertIn(statement, wrapper.memory_after_success)
+        name = 'zeCommandListAppendGraphExt'
+        append = self.wrapper(name, memory=hooks[name])
+        self.assertEqual(append.before_key, (
+            'usmUse = UsmUseOfGraph(hGraph);',
+            'usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, hSignalEvent);'))
+
+    def test_barriers_tell_the_end_of_the_commands_before_them(self):
+        hooks = memory_hooks()
+        for name in ('zeCommandListAppendBarrier', 'zeCommandListAppendMemoryRangesBarrier'):
+            with self.subTest(name):
+                append = self.wrapper(name, memory=hooks[name])
+                self.assertEqual(append.before_key, (
+                    'usmUse = UsmUseOfBarrier();',
+                    'usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, '
+                    'hSignalEvent);'))
+                self.assertEqual(append.memory_after_success, (
+                    'UsmAppended(hCommandList, usmUse, usmCaptured, hSignalEvent);',))
 
     def test_wrappers_follow_memory(self):
         hooks = memory_hooks(WAITING_COMMANDS)
         copy = self.wrapper('zeCommandListAppendMemoryCopy',
                             memory=hooks['zeCommandListAppendMemoryCopy'])
-        self.assertEqual(copy.memory_declarations,
-                         ('UsmUse usmUse{};', 'UsmCaptured usmCaptured{};'))
+        self.assertEqual(copy.memory_declarations, ('UsmUse usmUse{};',))
+        self.assertEqual(copy.recovery_state, (('UsmCaptured', 'usmCaptured'),))
         self.assertEqual(copy.before_key,
                          ('usmUse = UsmUseOf({UsmRange{srcptr, size}}, '
-                          '{UsmRange{dstptr, size}}, {}, false);',
-                          'usmCaptured = CaptureUsmBeforeAppend(hCommandList, usmUse);'))
+                          '{UsmRange{dstptr, size}}, {});',
+                          'usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, '
+                          'hSignalEvent);'))
         self.assertEqual(copy.memory_after_success,
-                         ('UsmAppended(hCommandList, usmUse, usmCaptured);',))
+                         ('UsmAppended(hCommandList, usmUse, usmCaptured, hSignalEvent);',))
         image_copy = self.wrapper('zeCommandListAppendImageCopyFromMemory',
                                   memory=hooks['zeCommandListAppendImageCopyFromMemory'])
         self.assertEqual(image_copy.before_key[0],
                          'usmUse = UsmUseOf({UsmImageRange(srcptr, hDstImage, pDstRegion, 0, 0)}, '
-                         '{}, {}, false);')
+                         '{}, {});')
         image = self.wrapper('zeImageCreate', memory=hooks['zeImageCreate'])
         self.assertEqual(image.memory_after_success, ('UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',))
         for name in ('zeImageViewCreateExt', 'zeImageViewCreateExp'):
@@ -235,10 +271,10 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertEqual(allocation.after_success, ('command.CaptureWritten(pptr);',))
         self.assertEqual(allocation.memory_after_success,
                          ('if (pptr != nullptr) {',
-                          '  UsmAllocated(*pptr, size, false, nullptr);', '}',))
+                          '  UsmAllocated(*pptr, size, false, hContext, nullptr);', '}',))
         free = self.wrapper('zeMemFree', memory=hooks['zeMemFree'])
-        self.assertEqual((free.memory_declarations, free.before_key),
-                         (('UsmAllocation usmAllocation{};',),
+        self.assertEqual((free.recovery_state, free.before_key),
+                         ((('UsmAllocation', 'usmAllocation'),),
                           ('usmAllocation = UsmAllocationAt(ptr);',)))
         # Another thread may get the memory of a free from the driver before the free returns.
         self.assertEqual((allocation.key_after_call, free.key_after_call), (True, False))
@@ -255,7 +291,38 @@ class RealSpecificationTest(unittest.TestCase):
         synchronize = self.wrapper('zeFenceHostSynchronize', True,
                                    hooks['zeFenceHostSynchronize'])
         self.assertEqual((synchronize.before_key, synchronize.memory_after_success),
-                         ((), ('UsmWaited();',)))
+                         ((), ('UsmWaited(hFence);',)))
+        # A timestamp query succeeds only once the event was signaled.
+        for name in ('zeEventQueryKernelTimestamp', 'zeEventQueryKernelTimestampsExt'):
+            with self.subTest(name):
+                query = self.wrapper(name, True, hooks[name])
+                self.assertTrue(query.key_after_call)
+                self.assertEqual(query.memory_after_success, ('UsmWaited(hEvent);',))
+        for name, scope in (('zeDeviceSynchronize', 'hDevice'),
+                            ('zeCommandQueueSynchronize', 'UsmScopeOf(hCommandQueue)'),
+                            ('zeCommandListHostSynchronize', 'UsmScopeOf(hCommandList)')):
+            wait = self.wrapper(name, True, hooks[name])
+            self.assertTrue(wait.key_after_call)
+            self.assertEqual(wait.wait_scope, scope)
+            self.assertEqual(wait.memory_after_success, ('UsmWaited(usmWait);',))
+        execute = self.wrapper('zeCommandQueueExecuteCommandLists',
+                               memory=hooks['zeCommandQueueExecuteCommandLists'])
+        self.assertEqual(execute.before_key, (
+            'usmCaptured = CaptureUsmBeforeExecute(numCommandLists, phCommandLists, hFence);',))
+        self.assertEqual(execute.memory_after_success,
+                         ('UsmExecuted(hCommandQueue, usmCaptured);',))
+        for name in ('zeCommandListImmediateAppendCommandListsExp',
+                     'zeCommandListImmediateAppendCommandListsWithParameters'):
+            append = self.wrapper(name, memory=hooks[name])
+            self.assertEqual(append.before_key, (
+                'usmUse = UsmUseOfLists(numCommandLists, phCommandLists);',
+                'usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, hSignalEvent);'))
+            self.assertIn('UsmAppended(hCommandListImmediate, usmUse, usmCaptured, hSignalEvent);',
+                          append.memory_after_success)
+        for name, param in (('zeEventHostReset', 'hEvent'), ('zeFenceDestroy', 'hFence')):
+            with self.subTest(name):
+                self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
+                                 (f'UsmSignalReset({param});',))
 
     def test_usm_destroy_forgets_only_the_original_object_on_success(self):
         hooks = memory_hooks(WAITING_COMMANDS)
@@ -313,6 +380,10 @@ class RealSpecificationTest(unittest.TestCase):
         for name in WAITING_COMMANDS:
             with self.subTest(name):
                 self.assertTrue(self.capture[name].enabled)
+        for name, param in WAITED_SIGNALS.items():
+            with self.subTest(name):
+                self.assertIn(name, WAITING_COMMANDS)
+                self.assertIn(param, {p.name for p in self.registry.command(name).params})
 
     def test_calls_that_may_block_mark_their_return(self):
         targets = blocking_targets(self.registry.commands)
@@ -325,12 +396,23 @@ class RealSpecificationTest(unittest.TestCase):
         # The player waits for each call that may block where it returned, also one that failed.
         self.assertIn('UsmQueueCreated(*phCommandQueue, hContext, hDevice, desc->ordinal, '
                       'desc->mode);', source)
-        self.assertIn('UsmCommandListCreated(*phCommandList, hContext, altdesc->mode);', source)
+        self.assertIn('UsmCommandListCreated(*phCommandList, hContext, hDevice, altdesc->mode);',
+                      source)
+        for target in ('hCommandList', 'hCommandQueue', 'hCommandListImmediate'):
+            self.assertIn(f'usmCaptured.Submitting(UsmScopeOf({target}));\n'
+                          '    }\n    command.m_Return.Value = realFunction(', source)
+        for target in ('UsmScopeOf(hCommandList)', 'UsmScopeOf(hCommandQueue)', 'hDevice'):
+            self.assertIn(f'UsmBeforeWait({target}) : UsmWait{{}};\n'
+                          '    command.m_Return.Value = realFunction(', source)
         self.assertIn('    if (submissionMode && *submissionMode != '
                       'ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS) {\n'
                       '      manager.RecordBlockingCallReturned(command);\n', source)
         self.assertEqual(source.count('manager.RecordBlockingCallReturned(command);'),
                          len(targets))
+        self.assertIn('InvokeRecorderOrDie<UsmCaptured>("zeCommandQueueExecuteCommandLists", '
+                      '[&](UsmCaptured& usmCaptured)', source)
+        self.assertIn('InvokeRecorderOrDie<UsmAllocation>("zeMemFree", '
+                      '[&](UsmAllocation& usmAllocation)', source)
         with self.assertRaisesRegex(ValueError, 'both a waiting command and one that may block'):
             wrapper_capture(self.registry, self.registry.command('zeCommandQueueSynchronize'),
                             self.capture['zeCommandQueueSynchronize'], set(), True,

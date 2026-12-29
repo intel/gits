@@ -44,11 +44,32 @@ CUSTOM_WRAPPER_COMMANDS: frozenset[str] = frozenset({
 WAITING_COMMANDS: frozenset[str] = frozenset({
     'zeCommandQueueSynchronize',
     'zeCommandListHostSynchronize',
+    'zeDeviceSynchronize',
     'zeEventHostSynchronize',
     'zeEventQueryStatus',
+    'zeEventQueryKernelTimestamp',
+    'zeEventQueryKernelTimestampsExt',
     'zeFenceHostSynchronize',
     'zeFenceQueryStatus',
 })
+
+# The waiting commands that wait for, or query, an event or a fence of the application, with
+# its parameter: a sync point of the commands that signal it (see UsmWaited). A query of the
+# timestamps of an event succeeds only once it was signaled.
+WAITED_SIGNALS: dict[str, str] = {
+    'zeEventHostSynchronize': 'hEvent',
+    'zeEventQueryStatus': 'hEvent',
+    'zeEventQueryKernelTimestamp': 'hEvent',
+    'zeEventQueryKernelTimestampsExt': 'hEvent',
+    'zeFenceHostSynchronize': 'hFence',
+    'zeFenceQueryStatus': 'hFence',
+}
+
+WAITED_SCOPES = {
+    'zeCommandQueueSynchronize': 'UsmScopeOf(hCommandQueue)',
+    'zeCommandListHostSynchronize': 'UsmScopeOf(hCommandList)',
+    'zeDeviceSynchronize': 'hDevice',
+}
 
 # Synchronous and default-mode submissions may block. Record both the call and its return
 # so another thread can submit work or signal an event between them.
@@ -109,15 +130,18 @@ class MemoryRange:
 class MemoryUse:
     """What an append to a command list does with the host and shared memory the recorder
     follows (see recorder/include/usmMemoryCapture.h): the memory it reads and writes, the
-    kernels it launches, which may read and write all they reach, and whether it may use any
-    memory."""
+    kernels it launches, which may read and write all they reach, or the graph it executes."""
 
     reads: tuple[MemoryRange, ...] = ()
     writes: tuple[MemoryRange, ...] = ()
     # C expressions of a pointer to the kernels and of their number.
     kernels: tuple[str, str] | None = None
-    everything: bool = False
+    graph: str | None = None
+    # It ends after all commands before it on its command list, which its event tells as well.
+    barrier: bool = False
     command_list: str = 'hCommandList'
+    # The parameter of the event it signals when it ended, if it has one.
+    signal: str | None = 'hSignalEvent'
 
 
 def _image_memory(pointer: str, image: str, region: str,
@@ -159,8 +183,8 @@ MEMORY_USES: dict[str, MemoryUse] = {
     'zeRTASBuilderCommandListAppendCopyExt': MemoryUse(**_COPY),
     # A shared allocation the driver moves to a device is hashed again when it comes back,
     # which would take what the host wrote before for what the device wrote.
-    'zeCommandListAppendMemoryPrefetch': MemoryUse(reads=(MemoryRange('ptr'),)),
-    'zeCommandListAppendMemAdvise': MemoryUse(reads=(MemoryRange('ptr'),)),
+    'zeCommandListAppendMemoryPrefetch': MemoryUse(reads=(MemoryRange('ptr'),), signal=None),
+    'zeCommandListAppendMemAdvise': MemoryUse(reads=(MemoryRange('ptr'),), signal=None),
     'zeCommandListAppendLaunchKernel': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchKernelWithParameters': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchCooperativeKernel': MemoryUse(kernels=_ONE_KERNEL),
@@ -169,9 +193,20 @@ MEMORY_USES: dict[str, MemoryUse] = {
     'zeCommandListAppendLaunchMultipleKernelsIndirect': MemoryUse(
         reads=(MemoryRange('pCountBuffer'), MemoryRange('pLaunchArgumentsBuffer')),
         kernels=('phKernels', 'numKernels')),
-    # GITS does not follow the commands of a graph.
-    'zeCommandListAppendGraphExt': MemoryUse(everything=True),
+    'zeCommandListAppendGraphExt': MemoryUse(graph='hGraph'),
+    'zeCommandListAppendBarrier': MemoryUse(barrier=True),
+    'zeCommandListAppendMemoryRangesBarrier': MemoryUse(barrier=True),
 }
+
+_APPENDED_LISTS = (
+    ('const UsmUse usmUse = UsmUseOfLists(numCommandLists, phCommandLists);',
+     'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, hSignalEvent);'),
+    ('UsmAppended(hCommandListImmediate, usmUse, usmCaptured, hSignalEvent);',))
+_SIGNAL_RESET: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    name: ((f'UsmSignalReset({param});',), ())
+    for name, param in (('zeEventHostReset', 'hEvent'), ('zeEventHostSignal', 'hEvent'),
+                        ('zeEventDestroy', 'hEvent'), ('zeFenceReset', 'hFence'),
+                        ('zeFenceDestroy', 'hFence'))}
 
 
 def _returned_pointer(output: str, statement: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -181,13 +216,14 @@ def _returned_pointer(output: str, statement: str) -> tuple[tuple[str, ...], tup
 # Statements of the wrappers through which the recorder follows that memory: where it is
 # allocated and freed, the global variables of modules, what kernels reach, the images that
 # copies between an image and memory use, the command lists and queues the appends go to, and
-# the points at which the application learns that commands ended. The first ones run before
-# the wrapper takes the key of its command, the second ones after the call succeeded.
+# the points at which the application learns that commands ended, with the events and the
+# fences that tell it (see UsmSignalReset). The first ones run before the wrapper takes the
+# key of its command, the second ones after the call succeeded.
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeMemAllocHost': _returned_pointer(
-        'pptr', 'UsmAllocated(*pptr, size, false, nullptr);'),
+        'pptr', 'UsmAllocated(*pptr, size, false, hContext, nullptr);'),
     'zeMemAllocShared': _returned_pointer(
-        'pptr', 'UsmAllocated(*pptr, size, true, hDevice);'),
+        'pptr', 'UsmAllocated(*pptr, size, true, hContext, hDevice);'),
     'zeMemAllocDevice': _returned_pointer('pptr', 'UsmPlaced(*pptr, size);'),
     'zeMemFree': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
                   ('UsmFreed(ptr, usmAllocation);',)),
@@ -211,9 +247,9 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',)),
     'zeImageDestroy': ((), ('UsmImageDestroyed(hImage, command.m_hImage.Key);',)),
     'zeCommandListCreate': (('CheckUsmDevice(hDevice);',), (
-        'UsmCommandListCreated(*phCommandList, hContext);',)),
+        'UsmCommandListCreated(*phCommandList, hContext, hDevice);',)),
     'zeCommandListCreateImmediate': (('CheckUsmDevice(hDevice);',), (
-        'UsmCommandListCreated(*phCommandList, hContext, altdesc->mode);',)),
+        'UsmCommandListCreated(*phCommandList, hContext, hDevice, altdesc->mode);',)),
     'zeCommandListCreateCloneExp': ((), ('UsmCommandListCloned(hCommandList, '
                                          '*phClonedCommandList);',)),
     'zeCommandListReset': ((), ('UsmCommandListReset(hCommandList);',)),
@@ -224,9 +260,14 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeCommandListUpdateMutableCommandKernelsExp': ((), ('UsmCommandListMutated(hCommandList);',)),
     'zeCommandListUpdateMutableCommandsExt': ((), ('UsmCommandListMutated(hCommandList);',)),
     'zeCommandListUpdateMutableCommandKernelsExt': ((), ('UsmCommandListMutated(hCommandList);',)),
-    'zeCommandListBeginGraphCaptureExt': ((), ('UsmGraphCapture(hCommandList, true);',)),
-    'zeCommandListBeginCaptureIntoGraphExt': ((), ('UsmGraphCapture(hCommandList, true);',)),
-    'zeCommandListEndGraphCaptureExt': ((), ('UsmGraphCapture(hCommandList, false);',)),
+    'zeCommandListBeginGraphCaptureExt': ((), ('UsmGraphCaptureStarted();',)),
+    'zeCommandListBeginCaptureIntoGraphExt': ((), ('UsmGraphCaptureStarted();',)),
+    'zeCommandListEndGraphCaptureExt': ((), (
+        'UsmGraphCaptureEnded(*phGraph, command.m_phGraph.Key[0]);',)),
+    'zeGraphInstantiateExt': ((), (
+        'UsmGraphInstantiated(command.m_hGraph.Key, command.m_phExecutableGraph.Key[0]);',)),
+    'zeGraphDestroyExt': ((), ('UsmGraphDestroyed(command.m_hGraph.Key);',)),
+    'zeExecutableGraphDestroyExt': ((), ('UsmGraphDestroyed(command.m_hGraph.Key);',)),
     'zeCommandQueueCreate': (('CheckUsmDevice(hDevice);',), (
         'UsmQueueCreated(*phCommandQueue, hContext, hDevice, desc->ordinal, desc->mode);',)),
     'zeCommandQueueDestroy': (
@@ -237,23 +278,28 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ('UsmContextDestroyed(hContext, usmLastId);',)),
     'zeCommandQueueExecuteCommandLists': (
         ('const UsmCaptured usmCaptured = CaptureUsmBeforeExecute(numCommandLists, '
-         'phCommandLists);',),
+         'phCommandLists, hFence);',),
         ('UsmExecuted(hCommandQueue, usmCaptured);',)),
-    'zeCommandListImmediateAppendCommandListsExp': (
-        ('const UsmCaptured usmCaptured = CaptureUsmBeforeAppendLists(hCommandListImmediate, '
-         'numCommandLists, phCommandLists);',),
-        ('UsmAppendedLists(hCommandListImmediate, numCommandLists, phCommandLists, '
-         'usmCaptured);',)),
-    'zeCommandListImmediateAppendCommandListsWithParameters': (
-        ('const UsmCaptured usmCaptured = CaptureUsmBeforeAppendLists(hCommandListImmediate, '
-         'numCommandLists, phCommandLists);',),
-        ('UsmAppendedLists(hCommandListImmediate, numCommandLists, phCommandLists, '
-         'usmCaptured);',)),
+    'zeCommandListImmediateAppendCommandListsExp': _APPENDED_LISTS,
+    'zeCommandListImmediateAppendCommandListsWithParameters': _APPENDED_LISTS,
+    **_SIGNAL_RESET,
 }
 
 
 def _addresses(ranges: tuple[MemoryRange, ...]) -> str:
     return '{' + ', '.join(memory_range.expression for memory_range in ranges) + '}'
+
+
+def _usm_use(use: MemoryUse) -> str:
+    """The C expression of the UsmUse of `use`."""
+    if use.barrier:
+        return 'UsmUseOfBarrier()'
+    if use.graph:
+        return f'UsmUseOfGraph({use.graph})'
+    kernels = '{}'
+    if use.kernels is not None:
+        kernels = f'std::span<const ze_kernel_handle_t>({use.kernels[0]}, {use.kernels[1]})'
+    return f'UsmUseOf({_addresses(use.reads)}, {_addresses(use.writes)}, {kernels})'
 
 
 def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
@@ -263,25 +309,23 @@ def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
     """The statements of each wrapper that follow host and shared memory, before the key of
     the command and after the call succeeded, from `uses` (MEMORY_USES) and `hooks`
     (MEMORY_HOOKS). `waiting_commands` are the points at which the application learns that
-    commands ended."""
+    commands ended, by the events and the fences of WAITED_SIGNALS."""
     uses = MEMORY_USES if uses is None else uses
     hooks = MEMORY_HOOKS if hooks is None else hooks
     result = dict(hooks)
     for name, use in uses.items():
         if name in result:
             raise ValueError(f'{name}: both a memory use and memory hooks')
-        kernels = ('{}' if use.kernels is None else
-                   f'std::span<const ze_kernel_handle_t>({use.kernels[0]}, {use.kernels[1]})')
-        everything = 'true' if use.everything else 'false'
+        signal = use.signal or 'nullptr'
         result[name] = (
-            (f'const UsmUse usmUse = UsmUseOf({_addresses(use.reads)}, '
-             f'{_addresses(use.writes)}, {kernels}, {everything});',
-             f'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend({use.command_list}, '
-             f'usmUse);'),
-            (f'UsmAppended({use.command_list}, usmUse, usmCaptured);',))
+            (f'const UsmUse usmUse = {_usm_use(use)};',
+             f'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(submissionMode, '
+             f'usmUse, {signal});'),
+            (f'UsmAppended({use.command_list}, usmUse, usmCaptured, {signal});',))
     for name in waiting_commands:
         before, after = result.get(name, ((), ()))
-        result[name] = (before, after + ('UsmWaited();',))
+        target = 'usmWait' if name in WAITED_SCOPES else WAITED_SIGNALS.get(name, '')
+        result[name] = (before, after + (f'UsmWaited({target});',))
     return result
 
 
@@ -291,8 +335,9 @@ class WrapperCapture:
     the command whether or not a stream is recorded; host and shared memory are followed only
     when one is."""
 
-    # The variables the statements that follow memory set, declared before the key of the
-    # command: 'UsmUse usmUse{};', 'UsmCaptured usmCaptured{};'.
+    # Type and name of each guard that must outlive the wrapper body on a structured exception.
+    recovery_state: tuple[tuple[str, str], ...]
+    # Other variables the statements that follow memory set, declared before the command key.
     memory_declarations: tuple[str, ...]
     # Statements that follow memory, before the wrapper takes the key of its command.
     before_key: tuple[str, ...]
@@ -315,24 +360,30 @@ class WrapperCapture:
     # The parameter of the queue or the command list on which the command may block (see
     # blocking_targets).
     blocking_target: str | None = None
+    # Snapshot submissions after pre-layers, immediately before the driver wait.
+    wait_scope: str | None = None
 
 
 _DECLARATION = re.compile(r'const (\w+) (\w+) = (.+);')
 
 
-def _hoist_declarations(statements: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _hoist_declarations(statements: tuple[str, ...]) -> tuple[
+        tuple[tuple[str, str], ...], tuple[str, ...], tuple[str, ...]]:
     """The declarations of the variables `statements` define ('const T name = value;') and
     the statements with the definitions turned into assignments, which can then run under a
     condition while the variables stay in scope."""
-    declarations, assignments = [], []
+    guards, declarations, assignments = [], [], []
     for statement in statements:
         declaration = _DECLARATION.fullmatch(statement)
         if declaration is None:
             assignments.append(statement)
             continue
-        declarations.append(f'{declaration[1]} {declaration[2]}{{}};')
+        if declaration[1] in ('UsmAllocation', 'UsmCaptured'):
+            guards.append((declaration[1], declaration[2]))
+        else:
+            declarations.append(f'{declaration[1]} {declaration[2]}{{}};')
         assignments.append(f'{declaration[2]} = {declaration[3]};')
-    return tuple(declarations), tuple(assignments)
+    return tuple(guards), tuple(declarations), tuple(assignments)
 
 
 def _check_commands(names: frozenset[str], commands: list[Command], what: str,
@@ -445,8 +496,9 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                           f'UpdateCreatedHandle(manager, command.{member.name});']
     constructor = ['CurrentThreadId()']
     constructor += [param.name for param in constructor_params(command, members)]
-    declarations, before_key = _hoist_declarations(memory[0])
-    return WrapperCapture(memory_declarations=declarations, before_key=before_key,
+    guards, declarations, before_key = _hoist_declarations(memory[0])
+    return WrapperCapture(recovery_state=guards, memory_declarations=declarations,
+                          before_key=before_key,
                           constructor_arguments=', '.join(constructor),
                           before_call=tuple(before), after_call=tuple(after),
                           after_success=tuple(after_success), memory_after_success=memory[1],
@@ -454,7 +506,8 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                           failed_with_outputs=failed_with_outputs,
                           after_failure=tuple(after_failure),
                           key_after_call=waits or returns_addresses(command, capture),
-                          blocking_target=blocking_target)
+                          blocking_target=blocking_target,
+                          wait_scope=WAITED_SCOPES.get(command.name) if waits else None)
 
 
 def generate_recorder_files(registry: Registry, capture: dict[str, CommandCapture],
