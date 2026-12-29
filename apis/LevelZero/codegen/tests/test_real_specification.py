@@ -236,18 +236,20 @@ class RealSpecificationTest(unittest.TestCase):
                           '  UsmAllocated(*pptr, size, false, nullptr);', '}',))
         free = self.wrapper('zeMemFree', memory=hooks['zeMemFree'])
         self.assertEqual((free.memory_declarations, free.before_key),
-                         (('uint64_t usmAllocation{};',),
+                         (('UsmAllocation usmAllocation{};',),
                           ('usmAllocation = UsmAllocationAt(ptr);',)))
-        for name in ('zeCommandQueueCreate', 'zeCommandListCreate',
-                     'zeCommandListCreateImmediate'):
-            with self.subTest(name):
-                self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
-                                 ('CheckUsmDevice(hDevice);',))
+        # Another thread may get the memory of a free from the driver before the free returns.
+        self.assertEqual((allocation.key_after_call, free.key_after_call), (True, False))
         destroy = self.wrapper('zeCommandListDestroy', memory=hooks['zeCommandListDestroy'])
         self.assertEqual(destroy.memory_declarations, ('uint64_t usmListId{};',))
         self.assertEqual(destroy.before_key, ('usmListId = UsmCommandListId(hCommandList);',))
         self.assertEqual(destroy.memory_after_success,
                          ('UsmCommandListDestroyed(hCommandList, usmListId);',))
+        for name in ('zeCommandQueueCreate', 'zeCommandListCreate',
+                     'zeCommandListCreateImmediate'):
+            with self.subTest(name):
+                self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
+                                 ('CheckUsmDevice(hDevice);',))
         synchronize = self.wrapper('zeFenceHostSynchronize', True,
                                    hooks['zeFenceHostSynchronize'])
         self.assertEqual((synchronize.before_key, synchronize.memory_after_success),

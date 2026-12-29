@@ -37,6 +37,7 @@ from generator_recorder import (
     MemoryUse,
     blocking_targets,
     failure_with_outputs,
+    returns_addresses,
     success_condition,
 )
 from intermediates import Command, Direction, Parameter, Registry
@@ -398,13 +399,6 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                         blocking_target=blocking_target)
 
 
-def _returns_addresses(command: Command, capture: CommandCapture) -> bool:
-    return any(argument.kind == ArgumentKind.MEMORY and argument.name != RETURN and
-               argument.direction != Direction.IN and
-               command.param(argument.name).pointer_depth == 2
-               for argument in capture.arguments)
-
-
 def merged_hooks(*tables: dict[str, tuple[tuple[str, ...], tuple[str, ...]]]
                  ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
     """The statements of the hooks of each command in `tables`, those of the earlier tables
@@ -443,7 +437,7 @@ def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
     for command in enabled_commands(registry.commands):
         if command.name in not_replayed:
             continue
-        if (_returns_addresses(command, capture[command.name]) and
+        if (returns_addresses(command, capture[command.name]) and
                 command.name not in hooks and command.name not in ADDRESS_QUERIES):
             raise ValueError(f'{command.name} returns an address that no memory hook maps')
         replays[command.name] = runner_replay(registry, command, capture[command.name],

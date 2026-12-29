@@ -154,10 +154,15 @@ void UsmGlobalPlaced(ze_module_handle_t module, GITSKey key, const char* name);
 // translates where the stream holds it whole, as it does addresses of memory.
 void UsmFunctionPlaced(GITSKey module, const void* function);
 void UsmModuleDestroyed(GITSKey module);
-// The identity of the allocation at `address`, taken before a free (see
-// UsmMemoryService::AllocationAt), and its free.
-uint64_t UsmAllocationAt(const void* address);
-void UsmFreed(const void* address, uint64_t id);
+// The identities of the allocation at `address`, taken before a free, and its free, which
+// forgets only that allocation: another thread may get the address from the driver as soon as
+// the memory is freed, before the free returns.
+struct UsmAllocation {
+  uint64_t Id{}; // See UsmMemoryService::AllocationAt.
+  uint64_t Range{};
+};
+UsmAllocation UsmAllocationAt(const void* address);
+void UsmFreed(const void* address, const UsmAllocation& allocation);
 
 // The argument `index` of `kernel` was set to the `size` bytes at `value`.
 void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value);

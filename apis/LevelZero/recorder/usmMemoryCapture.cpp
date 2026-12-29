@@ -114,7 +114,7 @@ std::unordered_map<ze_command_list_handle_t, CommandListInfo> g_CommandLists;
 // A common sequence lets a context destroy remember which queues and lists it covers.
 uint64_t g_LastQueueOrListId{};
 
-// Host, shared and device memory the stream allocated, and the global variables of modules, the
+// Host, shared and device memory the stream allocated, and the global variables of modules, by
 // their start.
 struct Range {
   size_t Size{};
@@ -135,10 +135,18 @@ uint64_t KeepRange(const void* allocated, size_t size) {
   return g_LastRangeId;
 }
 
-void ForgetRange(const void* address, uint64_t id = 0) {
+// The identity of the range that starts at `address`, or 0 if none does.
+uint64_t RangeAt(const void* address) {
   const std::lock_guard lock(g_RangesMutex);
   const auto it = g_Ranges.find(AddressOf(address));
-  if (it != g_Ranges.end() && (id == 0 || it->second.Id == id)) {
+  return it != g_Ranges.end() ? it->second.Id : 0;
+}
+
+// No-op if another range than `id` starts at `address` now.
+void ForgetRange(const void* address, uint64_t id) {
+  const std::lock_guard lock(g_RangesMutex);
+  const auto it = g_Ranges.find(AddressOf(address));
+  if (it != g_Ranges.end() && it->second.Id == id) {
     g_Ranges.erase(it);
   }
 }
@@ -712,13 +720,13 @@ void UsmModuleDestroyed(GITSKey module) {
   }
 }
 
-uint64_t UsmAllocationAt(const void* address) {
-  return Service().AllocationAt(AddressOf(address));
+UsmAllocation UsmAllocationAt(const void* address) {
+  return {Service().AllocationAt(AddressOf(address)), RangeAt(address)};
 }
 
-void UsmFreed(const void* address, uint64_t id) {
-  ForgetRange(address);
-  Service().Freed(AddressOf(address), id);
+void UsmFreed(const void* address, const UsmAllocation& allocation) {
+  ForgetRange(address, allocation.Range);
+  Service().Freed(AddressOf(address), allocation.Id);
 }
 
 void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value) {

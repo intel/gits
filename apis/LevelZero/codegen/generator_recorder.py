@@ -25,7 +25,7 @@ from generator_layer_interface import (
     structures_holding_handles,
     written_params,
 )
-from intermediates import Command, Registry
+from intermediates import Command, Direction, Registry
 
 # Commands whose wrappers are written by hand in recorder/recorderWrappersCustom.cpp.
 # These return driver function pointers to the application; forwarding the result
@@ -189,9 +189,9 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeMemAllocShared': _returned_pointer(
         'pptr', 'UsmAllocated(*pptr, size, true, hDevice);'),
     'zeMemAllocDevice': _returned_pointer('pptr', 'UsmPlaced(*pptr, size);'),
-    'zeMemFree': (('const uint64_t usmAllocation = UsmAllocationAt(ptr);',),
+    'zeMemFree': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
                   ('UsmFreed(ptr, usmAllocation);',)),
-    'zeMemFreeExt': (('const uint64_t usmAllocation = UsmAllocationAt(ptr);',),
+    'zeMemFreeExt': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
                      ('UsmFreed(ptr, usmAllocation);',)),
     'zeKernelSetArgumentValue': ((), (
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
@@ -300,7 +300,10 @@ class WrapperCapture:
     # statements that capture them then.
     failed_with_outputs: str | None = None
     after_failure: tuple[str, ...] = ()
-    key_after_call: bool  # The command takes its place in the stream when it returns.
+    # The command takes its place in the stream when it returns: a command that waits (see
+    # WAITING_COMMANDS), or one that returns addresses, which another thread may have freed
+    # by a command that came later than this one was called.
+    key_after_call: bool
     # The parameter of the queue or the command list on which the command may block (see
     # blocking_targets).
     blocking_target: str | None = None
@@ -377,6 +380,15 @@ def success_condition(command: Command) -> str:
     return f'command.m_Return.Value != {command.fail_value}'
 
 
+def returns_addresses(command: Command, capture: CommandCapture) -> bool:
+    """Whether the enabled `command` writes addresses to the application: the memory it
+    allocates or finds."""
+    return any(argument.kind == ArgumentKind.MEMORY and argument.name != RETURN and
+               argument.direction != Direction.IN and
+               command.param(argument.name).pointer_depth == 2
+               for argument in capture.arguments)
+
+
 def wrapper_capture(registry: Registry, command: Command, capture: CommandCapture,
                     holding: set[str], waits: bool = False,
                     memory: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
@@ -432,7 +444,8 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                           after_success=tuple(after_success), memory_after_success=memory[1],
                           succeeded=success_condition(command),
                           failed_with_outputs=failed_with_outputs,
-                          after_failure=tuple(after_failure), key_after_call=waits,
+                          after_failure=tuple(after_failure),
+                          key_after_call=waits or returns_addresses(command, capture),
                           blocking_target=blocking_target)
 
 
