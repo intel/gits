@@ -120,6 +120,9 @@ class RunnerReplaysTest(unittest.TestCase):
         self.assertEqual(before[-3:], ('if (pCount != nullptr && phDevices == nullptr) {',
                                        '  *pCount = 0;', '}'))
         self.assertNotIn('  *pCount = 0;', self.replays['zeDeviceGetProperties'].before_call)
+        timestamps = self.replays['zeEventQueryKernelTimestampsExt'].before_call
+        self.assertEqual(timestamps[-3:], ('if (pCount != nullptr && pResults == nullptr) {',
+                                           '  *pCount = 0;', '}'))
 
     def test_only_input_strings_require_terminators(self):
         before = self.replays['zeModuleGetGlobalPointer'].before_call
@@ -170,6 +173,10 @@ class RunnerReplaysTest(unittest.TestCase):
                       'static_cast<size_t>(command.m_count.Value), '
                       'ZES_STRUCTURE_TYPE_RAS_STATE_EXP2));',
                       self.replays['zesRasGetStateExp2'].before_call)
+        self.assertIn('ze_event_query_kernel_timestamps_results_ext_properties_t* pResults = '
+                      'AsParameter<ze_event_query_kernel_timestamps_results_ext_properties_t*>('
+                      'Resolve(resolver, command.m_pResults, Count(command.m_pCount)));',
+                      self.replays['zeEventQueryKernelTimestampsExt'].before_call)
 
     def test_outputs_of_failures_are_registered(self):
         replay = self.replays['zeModuleCreate']
@@ -194,6 +201,13 @@ class RunnerReplaysTest(unittest.TestCase):
         self.assertEqual(self.replays['zeModuleDestroy'].after_success,
                          ('ReleaseHandle(command.m_hModule);', 'UnmapModule(hModule);'))
 
+    def test_buffers_passed_by_reference_are_provided(self):
+        replay = self.replays['zeKernelGetSourceAttributes']
+        self.assertIn('char** pString = AsParameter<char**>(ResolveIndirectOutput(resolver, '
+                      'command.m_pString, Count(command.m_pSize)));', replay.before_call)
+        self.assertIn('command.m_pString = ArrayArgument<char>((pString ? *pString : nullptr), '
+                      '(pSize ? static_cast<size_t>(*pSize) : 0));', replay.after_success)
+
     def test_destroyed_objects_are_released(self):
         replay = self.replays['zeContextDestroy']
         self.assertEqual(replay.handle_updates, ('ResolveHandle(resolver, command.m_hContext);',))
@@ -214,6 +228,21 @@ class RunnerReplaysTest(unittest.TestCase):
         self.assertTrue(query.endswith('(hFence, UINT64_MAX) : g_DispatchTable.'
                                        'zeFenceQueryStatus.load(std::memory_order_acquire)'
                                        '(hFence)'), query)
+
+    def test_timestamp_queries_wait_for_their_event_before_reading_it(self):
+        for name in ('zeEventQueryKernelTimestamp', 'zeEventQueryKernelTimestampsExt'):
+            with self.subTest(name):
+                replay = self.replays[name]
+                wait = ('if (recorded == ZE_RESULT_SUCCESS) {',
+                        '  g_DispatchTable.zeEventHostSynchronize.load(std::memory_order_acquire)'
+                        '(hEvent, UINT64_MAX);',
+                        '}')
+                start = replay.before_call.index(wait[0])
+                self.assertEqual(replay.before_call[start:start + 3], wait)
+                self.assertIn('const ze_result_t recorded = command.m_Return.Value;',
+                              replay.before_call[:start])
+                self.assertTrue(replay.call.startswith(
+                    f'g_DispatchTable.{name}.load(std::memory_order_acquire)(hEvent'), replay.call)
 
     def test_allocations_are_mapped(self):
         replay = self.replays['zeMemAllocHost']

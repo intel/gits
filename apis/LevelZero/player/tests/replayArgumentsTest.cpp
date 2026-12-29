@@ -320,6 +320,17 @@ void TestOutputs() {
   const uint64_t* sizeOutput = ResolveOutput(resolver, sizeArg, 1);
   Check("outputs: keep inputs beyond the requested capacity",
         sizeOutput != nullptr && sizeOutput[1] == 32);
+
+  const char text[] = "attr";
+  ArrayArgument<char> buffer(text, 2);
+  char** bufferPointer = ResolveIndirectOutput(resolver, buffer, 5);
+  Check("outputs: a buffer passed by reference",
+        bufferPointer != nullptr && *bufferPointer != nullptr &&
+            *bufferPointer != buffer.Data.data() && buffer.Data.size() == 2 &&
+            (*bufferPointer)[1] == 't' && (*bufferPointer)[4] == 0);
+  ArrayArgument<char> noBuffer;
+  Check("outputs: no buffer passed by reference",
+        ResolveIndirectOutput(resolver, noBuffer, 5) == nullptr);
 }
 
 void TestNativeBinaryRecapture() {
@@ -345,6 +356,27 @@ void TestNativeBinaryRecapture() {
   Check("native binary: recapture uses the returned size",
         Count(size) == 2 && binary.Data == std::vector<uint8_t>{1, 42});
   Check("native binary: outputs remain valid for post hooks", *pSize == 2 && pBinary[1] == 42);
+}
+
+void TestKernelTimestampsResults() {
+  TestResolver resolver;
+  const KernelTimestampsResultsArgument absent;
+  Check("timestamps: null", Resolve(resolver, absent, 2) == nullptr);
+
+  ze_kernel_timestamp_result_t recorded[2]{};
+  ze_event_query_kernel_timestamps_results_ext_properties_t properties{};
+  properties.stype = ZE_STRUCTURE_TYPE_EVENT_QUERY_KERNEL_TIMESTAMPS_RESULTS_EXT_PROPERTIES;
+  properties.pKernelTimestampsBuffer = recorded;
+  const uint32_t count = 2;
+  const KernelTimestampsResultsArgument arg(&properties, &count, CaptureScope::All);
+  auto* results = Resolve(resolver, arg, 5);
+  Check("timestamps: the structure",
+        results != nullptr && results->stype == properties.stype && results->pNext == nullptr);
+  Check("timestamps: a buffer of its own", results != nullptr &&
+                                               results->pKernelTimestampsBuffer != nullptr &&
+                                               results->pKernelTimestampsBuffer != recorded);
+  Check("timestamps: no buffer not passed",
+        results != nullptr && results->pSynchronizedTimestampsBuffer == nullptr);
 }
 
 void TestRegisterHandles() {
@@ -903,6 +935,7 @@ int main() {
   TestInputRanges();
   TestOutputs();
   TestNativeBinaryRecapture();
+  TestKernelTimestampsResults();
   TestRegisterHandles();
   TestCommandBounds();
   TestWaitTimeouts();

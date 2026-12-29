@@ -46,11 +46,10 @@ NOT_REPLAYED_COMMANDS: dict[str, str] = {
     'zeMemOpenIpcHandle': 'opens memory of another process, which the player does not replay',
     'zeVirtualMemReserve': 'reserves virtual memory at an address, which the player does not '
                            'map to the replay yet',
-    'zeKernelGetSourceAttributes': 'writes through a pointer the application passes by '
-                                   'reference, which the player does not provide yet',
-    'zeEventQueryKernelTimestampsExt': 'writes results through pointers in a structure, which '
-                                       'the player does not provide yet',
 }
+
+# The hand-written argument classes whose elements a sibling counts, with the sibling.
+COUNTED_CUSTOM_ARGUMENTS: dict[str, str] = {'KernelTimestampsResultsArgument': 'pCount'}
 
 # Statements of the runners of the commands that allocate or free memory or create or destroy
 # images, before the call and after it succeeded (see player/include/allocationMapService.h).
@@ -115,6 +114,14 @@ WAIT_TIMEOUTS: dict[str, str] = {
 QUERY_WAITS: dict[str, str] = {
     'zeEventQueryStatus': 'zeEventHostSynchronize',
     'zeFenceQueryStatus': 'zeFenceHostSynchronize',
+}
+
+# The commands that read what the work an event signals produced, with the parameter of the
+# event, and succeed only once it was signaled. The replay waits for the event before such a
+# query that succeeded when the stream was recorded, then runs the query for its results.
+WAIT_BEFORE_QUERIES: dict[str, str] = {
+    'zeEventQueryKernelTimestamp': 'hEvent',
+    'zeEventQueryKernelTimestampsExt': 'hEvent',
 }
 
 # The local variable of a runner that holds the result of the command in the stream.
@@ -188,7 +195,10 @@ def _argument(registry: Registry, command: Command, member: CommandMember,
     if kind == ArgumentKind.STRUCT:
         return f'Resolve(resolver, {target})'
     if argument.indirect:
-        raise ValueError(f'{command.name}.{argument.name}: no replay for an indirect {kind}')
+        if kind != ArgumentKind.ARRAY or reads:
+            raise ValueError(f'{command.name}.{argument.name}: no replay for an indirect {kind}')
+        pointer = f'ResolveIndirectOutput(resolver, {target}, {_capacity(argument)})'
+        return f'AsParameter<{param.type}>({pointer})'
     if kind in (ArgumentKind.MEMORY, ArgumentKind.OPAQUE) and param.pointer_depth == 2:
         if reads:
             raise ValueError(f'{command.name}.{argument.name}: no replay for an address the '
@@ -201,6 +211,9 @@ def _argument(registry: Registry, command: Command, member: CommandMember,
         struct = registry.struct(argument.type)
         stype = f', {struct.stype}' if struct is not None and struct.stype else ''
         pointer = f'ResolveOutput(resolver, {target}, {_capacity(argument)}{stype})'
+    elif kind == ArgumentKind.CUSTOM and argument.type in COUNTED_CUSTOM_ARGUMENTS:
+        count = f'Count(command.m_{COUNTED_CUSTOM_ARGUMENTS[argument.type]})'
+        pointer = f'Resolve(resolver, {target}, {count})'
     elif command.name in MEMORY_FILLS and argument.name == 'pattern':
         pointer = f'ResolveFillPattern(resolver, command.m_ptr, {target})'
     else:
@@ -243,6 +256,8 @@ def _query_counts(capture: CommandCapture) -> list[str]:
         length = argument.length
         if length is not None and length.kind == LengthKind.RANGE and length.count_is_pointer:
             counted.setdefault(length.count, []).append(argument.name)
+        elif argument.kind == ArgumentKind.CUSTOM and argument.type in COUNTED_CUSTOM_ARGUMENTS:
+            counted.setdefault(COUNTED_CUSTOM_ARGUMENTS[argument.type], []).append(argument.name)
     statements = []
     for argument in capture.arguments:
         if argument.name in counted and argument.direction != Direction.IN:
@@ -284,7 +299,8 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
     handle_updates, before, after, after_success = [], [], [], []
     if any(param.name == COMMAND_LIST for param in command.params):
         before.append(f'resolver.SetCommandList(command.m_{COMMAND_LIST}.Key);')
-    if command.name in WAIT_TIMEOUTS or command.name in QUERY_WAITS:
+    if (command.name in WAIT_TIMEOUTS or command.name in QUERY_WAITS or
+            command.name in WAIT_BEFORE_QUERIES):
         before.append(f'const ze_result_t {_RECORDED} = command.m_Return.Value;')
     before.extend(_input_checks(command.name, capture.arguments, 'command'))
     plain_memory = _plain_memory(memory_use)
@@ -322,6 +338,10 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
         raise ValueError(f'{command.name}: memory uses of no captured parameter: '
                          f'{", ".join(sorted(plain_memory))}')
     before.extend(plain_memory_arguments)
+    if command.name in WAIT_BEFORE_QUERIES:
+        event = WAIT_BEFORE_QUERIES[command.name]
+        wait = f'{_real_function("zeEventHostSynchronize")}({event}, UINT64_MAX);'
+        before.extend((f'if ({_RECORDED} == ZE_RESULT_SUCCESS) {{', f'  {wait}', '}'))
     before.extend(_query_counts(capture))
     before.extend(hooks[0])
     after_success.extend(hooks[1])
@@ -363,7 +383,8 @@ def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
         hooks = {**MEMORY_HOOKS, **COMMAND_ID_HOOKS}
     enabled = {command.name for command in enabled_commands(registry.commands)}
     for what, names in (('Not replayed commands', not_replayed.keys()),
-                        ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys()),
+                        ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys() |
+                         WAIT_BEFORE_QUERIES.keys()),
                         ('Commands with hooks', hooks.keys())):
         missing = sorted(set(names) - enabled)
         if missing:

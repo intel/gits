@@ -9,6 +9,7 @@
 #pragma once
 
 #include "argumentResolver.h"
+#include "customArguments.h"
 #include "imageService.h"
 #include "replayStructuresAuto.h"
 
@@ -239,6 +240,21 @@ T* ResolveOutput(ArgumentResolver& resolver, const ArrayArgument<T>& arg, size_t
   return elements;
 }
 
+// Room for at least `capacity` elements in a buffer the command writes, which the application
+// passes by reference, and the pointer to the buffer the command takes; null where the stream
+// holds no buffer.
+template <typename T>
+T** ResolveIndirectOutput(ArgumentResolver& resolver,
+                          const ArrayArgument<T>& arg,
+                          size_t capacity) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  T** buffer = resolver.Allocate<T*>(1);
+  *buffer = ResolveOutput(resolver, arg, capacity);
+  return buffer;
+}
+
 // Room for the handles the command writes, which RegisterHandles maps to the keys of `arg`.
 template <typename T>
 T* ResolveOutput(ArgumentResolver& resolver, HandleArrayArgument<T>& arg, size_t capacity) {
@@ -306,6 +322,29 @@ T* ResolveOutput(ArgumentResolver& resolver,
 template <typename StypeT>
 void* Resolve(ArgumentResolver& resolver, const ChainArgument<StypeT>& arg) {
   return arg.Next ? ResolveChain(resolver, *arg.Next) : nullptr;
+}
+
+// The structure zeEventQueryKernelTimestampsExt writes its results to, with buffers for at
+// least `count` results, the count the replay passes, and as many as the recording got, or
+// null.
+inline ze_event_query_kernel_timestamps_results_ext_properties_t* Resolve(
+    ArgumentResolver& resolver, const KernelTimestampsResultsArgument& arg, size_t count) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  auto* results = resolver.Allocate<ze_event_query_kernel_timestamps_results_ext_properties_t>(1);
+  results->stype = arg.Type.Value;
+  results->pNext = Resolve(resolver, arg.Next);
+  if (arg.KernelTimestamps.HasValue) {
+    results->pKernelTimestampsBuffer = resolver.Allocate<ze_kernel_timestamp_result_t>(
+        std::max(arg.KernelTimestamps.Data.size(), count));
+  }
+  if (arg.SynchronizedTimestamps.HasValue) {
+    results->pSynchronizedTimestampsBuffer =
+        resolver.Allocate<ze_synchronized_timestamp_result_ext_t>(
+            std::max(arg.SynchronizedTimestamps.Data.size(), count));
+  }
+  return results;
 }
 
 template <typename T, typename U>
