@@ -64,7 +64,7 @@ void StatisticsWriter::Write(const std::string& path,
     }
   }
 
-  const unsigned applicationCallsNum = total.CallsNum - total.StateInitCallsNum;
+  const uint64_t applicationCallsNum = total.CallsNum - total.StateInitCallsNum;
   YAML::Node statistics = output["Statistics"];
   statistics["ApiFunctionsNum"] = total.ApiFunctionsNum;
   statistics["FramesNum"] = total.FramesNum;

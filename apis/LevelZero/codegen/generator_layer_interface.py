@@ -436,8 +436,8 @@ def generate_layer_interface_files(registry: Registry, capture: dict[str, Comman
         'custom_commands': CUSTOM_COMMANDS,
     }
     for name in ('structuresAuto.h', 'structuresAuto.cpp', 'commandsAuto.h',
-                 'commandCodersAuto.h', 'commandCodersAuto.cpp', 'commandSerializersAuto.h',
-                 'commandSerializersAuto.cpp', 'layerAuto.h'):
+                 'commandIndexAuto.h', 'commandCodersAuto.h', 'commandCodersAuto.cpp',
+                 'commandSerializersAuto.h', 'commandSerializersAuto.cpp', 'layerAuto.h'):
         mako_write(f'{name}.mako', layer_interface_dir / name, **objects)
     mako_write('commandCodersTestAuto.cpp.mako',
                layer_interface_dir / 'tests' / 'commandCodersTestAuto.cpp', **objects)

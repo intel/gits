@@ -56,6 +56,7 @@ set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/structuresAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/structuresAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandsAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandIndexAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.h

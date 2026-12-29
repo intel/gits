@@ -11,6 +11,7 @@
 #include "tools_lite.h"
 #include "log.h"
 
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +47,8 @@ enum TopicId {
   TOPIC_FRAME_LOOP_BEGIN,
   TOPIC_FRAME_LOOP_REWIND,
   TOPIC_FRAME_LOOP_END,
+  // The ordering recorder is about to stop accepting commands and flush the stream.
+  TOPIC_RECORDER_CLOSING,
   TOPIC_COUNT
 };
 struct Topic {
@@ -104,9 +107,17 @@ public:
 
   unsigned subscribe(Topic topic, SubscriberCb callback);
   void unsubscribe(unsigned id);
+  // A callback that throws stops the publication, and the exception reaches the publisher.
   void publish(Topic topic, const MessagePtr& message);
+  // Every callback gets the message. onError gets the exception of each callback that throws.
+  void publishIsolated(Topic topic,
+                       const MessagePtr& message,
+                       const std::function<void(std::exception_ptr)>& onError);
 
 private:
+  void deliver(Topic topic,
+               const MessagePtr& message,
+               const std::function<void(std::exception_ptr)>* onError);
   std::pair<TopicSubscribers*, Subscription*> find(unsigned id);
   static void compact(TopicSubscribers& subs);
 
@@ -206,8 +217,8 @@ public:
 struct StatisticsSummary {
   unsigned ApiFunctionsNum{};
   unsigned FramesNum{};
-  unsigned CallsNum{};
-  unsigned StateInitCallsNum{};
+  uint64_t CallsNum{};
+  uint64_t StateInitCallsNum{};
 };
 
 // The summary is that of the API alone.

@@ -40,7 +40,10 @@ public:
 
   void Record(size_t key, stream::CommandSerializer* serializer);
   void Skip(size_t key);
-  // Writes all recorded commands and closes the stream. Commands recorded later are dropped.
+  // Writes all recorded commands and closes the stream. Commands recorded later are dropped. A
+  // thread that calls it while another closes the recorder returns after that one has, so a
+  // subscriber of the messages published while it closes must not wait for a thread that calls it.
+  // The recorder logs and ignores an exception of such a subscriber.
   void Close();
   // Any thread may add an observer at any time; it sees the commands written after that and must
   // live until Close() returns, as it is never removed. At most one observer per recording API.
@@ -85,6 +88,10 @@ private:
   std::array<WriteObserver*, 4> m_WriteObservers{};
   std::atomic<size_t> m_WriteObserversNum{};
   std::mutex m_WriteObserversMutex;
+  // Held while the recorder closes, by the thread that closes it, which a subscriber of the
+  // messages it publishes may ask to close it again.
+  std::recursive_mutex m_CloseMutex;
+  std::atomic_flag m_Closing{};
   std::atomic<bool> m_Closed{};
   size_t m_NextKey{1};
   std::map<size_t, KeyRange> m_SkippedKeyRanges;

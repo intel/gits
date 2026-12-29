@@ -8,6 +8,8 @@
 
 #include "include/messageBus.h"
 
+#include <exception>
+
 namespace gits {
 
 MessageBus::MessageBus() {
@@ -49,6 +51,18 @@ void MessageBus::unsubscribe(unsigned id) {
 }
 
 void MessageBus::publish(Topic topic, const MessagePtr& message) {
+  deliver(topic, message, nullptr);
+}
+
+void MessageBus::publishIsolated(Topic topic,
+                                 const MessagePtr& message,
+                                 const std::function<void(std::exception_ptr)>& onError) {
+  deliver(topic, message, &onError);
+}
+
+void MessageBus::deliver(Topic topic,
+                         const MessagePtr& message,
+                         const std::function<void(std::exception_ptr)>* onError) {
   TopicSubscribers* subs = nullptr;
   size_t count = 0;
   {
@@ -92,7 +106,15 @@ void MessageBus::publish(Topic topic, const MessagePtr& message) {
         }
       }
     } callScope{*this, subscription};
-    subscription.Callback(topic, message);
+    if (!onError) {
+      subscription.Callback(topic, message);
+      continue;
+    }
+    try {
+      subscription.Callback(topic, message);
+    } catch (...) {
+      (*onError)(std::current_exception());
+    }
   }
 }
 

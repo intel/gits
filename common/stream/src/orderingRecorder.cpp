@@ -13,8 +13,28 @@
 #include "log.h"
 #include "exception.h"
 
+#include <exception>
+
 namespace gits {
 namespace stream {
+
+namespace {
+
+// A subscriber that throws must not keep the recorder from writing and closing the stream, nor
+// the subscribers that follow it from getting the message.
+void PublishWhileClosing(Topic topic, const MessagePtr& message) {
+  gits::MessageBus::get().publishIsolated(topic, message, [](std::exception_ptr failure) {
+    try {
+      std::rethrow_exception(failure);
+    } catch (const std::exception& exception) {
+      LOG_ERROR << "A subscriber failed while the recorder closes: " << exception.what();
+    } catch (...) {
+      LOG_ERROR << "A subscriber failed while the recorder closes.";
+    }
+  });
+}
+
+} // namespace
 
 OrderingRecorder::OrderingRecorder() {
   LOG_INFO << " GITS Recorder (" << GetVersionString() << ")";
@@ -63,21 +83,24 @@ void OrderingRecorder::Skip(size_t key) {
 }
 
 void OrderingRecorder::Close() {
-  if (m_Closed) {
+  const std::lock_guard lock(m_CloseMutex);
+  if (m_Closing.test_and_set()) {
     return;
   }
 
+  // Stop measurement before Record starts dropping commands and the writer drains its queue.
+  PublishWhileClosing({PUBLISHER_RECORDER, TOPIC_RECORDER_CLOSING},
+                      std::make_shared<CloseRecorderMessage>());
   m_Closed = true;
   if (m_Thread.joinable()) {
     m_Thread.join();
   }
   m_Recorder->Close();
 
-  gits::MessageBus::get().publish(
+  PublishWhileClosing(
       {PUBLISHER_RECORDER, TOPIC_STREAM_SAVED},
       std::make_shared<StreamSavedMessage>(Configurator::Get().common.recorder.dumpPath.string()));
-  gits::MessageBus::get().publish({PUBLISHER_RECORDER, TOPIC_END},
-                                  std::make_shared<EndOfRecordingMessage>());
+  PublishWhileClosing({PUBLISHER_RECORDER, TOPIC_END}, std::make_shared<EndOfRecordingMessage>());
 }
 
 void OrderingRecorder::AddWriteObserver(WriteObserver& observer) {

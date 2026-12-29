@@ -10,6 +10,7 @@
 # copy each argument, against the specification metadata of the Level Zero loader.
 
 import json
+import shutil
 import stat
 import sys
 import tempfile
@@ -26,9 +27,12 @@ from command_ids import (  # noqa: E402
     allocate_command_ids,
 )
 from command_support import resolve_command_support  # noqa: E402
+from generator_helpers import enabled_commands  # noqa: E402
 from generator_layer_interface import (  # noqa: E402
+    command_id_name,
     command_members,
     constructor_params,
+    generate_layer_interface_files,
     structure_classes,
     structure_types,
     written_params,
@@ -187,6 +191,25 @@ class LayerInterfaceTest(unittest.TestCase):
         registry = replace(self.registry, structs={**self.registry.structs, name: widened})
         with self.assertRaisesRegex(ValueError, 'groupCountX depends on the process'):
             structure_classes(registry, structs)
+
+    def test_enabled_commands_are_numbered_from_zero(self):
+        enabled = enabled_commands(self.registry.commands)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            table = output / 'command_ids.json'
+            shutil.copyfile(CODEGEN_DIR / 'command_ids.json', table)
+            command_ids = allocate_command_ids(self.registry.commands, table)
+            generate_layer_interface_files(self.registry, self.capture, self.structs,
+                                           command_ids, output)
+            header = (output / 'common' / 'layer_interface' / 'commandIndexAuto.h').read_text(
+                encoding='utf-8')
+        self.assertIn(f'COMMAND_INDEX_COUNT = {len(enabled)};', header)
+        for index, command in enumerate(enabled):
+            with self.subTest(command.name):
+                self.assertIn(f'  case CommandId::{command_id_name(command)}:\n'
+                              f'    return {index};\n', header)
+                self.assertIn(f'    "{command.name}",\n', header)
+        self.assertNotIn('ID_META_', header)
 
 
 if __name__ == '__main__':

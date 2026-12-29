@@ -12,14 +12,17 @@
 #include "orderingRecorder.h"
 #include "commandId.h"
 #include "configurator.h"
+#include "messageBus.h"
 #include "streamHeader.h"
 #include "streamReader.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -179,6 +182,86 @@ void TestObservers(const std::filesystem::path& dir) {
   CHECK(second.m_Written == stream);
 }
 
+class CountingObserver : public WriteObserver {
+public:
+  void Written(const CommandSerializer&) override {
+    ++m_Written;
+  }
+
+  std::atomic<uint64_t> m_Written{};
+};
+
+// A thread that closes the recorder while another closes it returns after that one has.
+void TestConcurrentClose(const std::filesystem::path& dir) {
+  std::filesystem::remove_all(dir);
+  gits::Configurator::GetMutable().common.recorder.dumpPath = dir;
+  constexpr uint64_t commands = 20000;
+  CountingObserver observer;
+  std::vector<uint64_t> writtenAtReturn(kThreads, 0);
+  {
+    OrderingRecorder recorder;
+    recorder.AddWriteObserver(observer);
+    for (uint64_t key = 1; key <= commands; ++key) {
+      recorder.Record(key, new Serializer(kCommandId, key));
+    }
+    std::atomic<bool> start{false};
+    std::vector<std::thread> threads;
+    for (unsigned thread = 0; thread < kThreads; ++thread) {
+      threads.emplace_back([&, thread] {
+        while (!start) {
+          std::this_thread::yield();
+        }
+        recorder.Close();
+        writtenAtReturn[thread] = observer.m_Written;
+      });
+    }
+    start = true;
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+  }
+  for (unsigned thread = 0; thread < kThreads; ++thread) {
+    UNSCOPED_INFO("every thread returns from Close after it wrote all");
+    CHECK(writtenAtReturn[thread] == commands);
+  }
+}
+
+// A subscriber of the messages published while the recorder closes may throw, which keeps the
+// recorder neither from writing the stream nor from the messages that follow.
+void TestThrowingSubscriber(const std::filesystem::path& dir) {
+  std::filesystem::remove_all(dir);
+  gits::Configurator::GetMutable().common.recorder.dumpPath = dir;
+  gits::MessageBus& bus = gits::MessageBus::get();
+  unsigned failing = bus.subscribe(
+      {gits::PUBLISHER_RECORDER, gits::TOPIC_RECORDER_CLOSING},
+      [](gits::Topic, const gits::MessagePtr&) { throw std::runtime_error("stop failed"); });
+  bool stopped = false;
+  unsigned followingStop =
+      bus.subscribe({gits::PUBLISHER_RECORDER, gits::TOPIC_RECORDER_CLOSING},
+                    [&](gits::Topic, const gits::MessagePtr&) { stopped = true; });
+  unsigned failingSaved = bus.subscribe(
+      {gits::PUBLISHER_RECORDER, gits::TOPIC_STREAM_SAVED},
+      [](gits::Topic, const gits::MessagePtr&) { throw std::runtime_error("save failed"); });
+  bool saved = false;
+  unsigned following = bus.subscribe({gits::PUBLISHER_RECORDER, gits::TOPIC_STREAM_SAVED},
+                                     [&](gits::Topic, const gits::MessagePtr&) { saved = true; });
+  {
+    OrderingRecorder recorder;
+    for (uint64_t key = 1; key <= 100; ++key) {
+      recorder.Record(key, new Serializer(kCommandId, key));
+    }
+    recorder.Close();
+  }
+  bus.unsubscribe(failing);
+  bus.unsubscribe(followingStop);
+  bus.unsubscribe(failingSaved);
+  bus.unsubscribe(following);
+  UNSCOPED_INFO("the stream is written even when a subscriber throws during close");
+  CHECK(ReadStream(dir / "stream.gits").size() == 100);
+  UNSCOPED_INFO("the subscribers that follow a failing one get the messages");
+  CHECK((stopped && saved));
+}
+
 } // namespace
 
 TEST_CASE("Recorder observers see the stream in key order", "[common][orderingRecorder]") {
@@ -186,5 +269,7 @@ TEST_CASE("Recorder observers see the stream in key order", "[common][orderingRe
       std::filesystem::temp_directory_path() / "gits_ordering_recorder_test";
   TestWithoutObservers(dir);
   TestObservers(dir);
+  TestConcurrentClose(dir);
+  TestThrowingSubscriber(dir);
   std::filesystem::remove_all(dir);
 }
