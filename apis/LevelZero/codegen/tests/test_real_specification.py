@@ -31,8 +31,10 @@ from generator_dispatch import generate_dispatch_files  # noqa: E402
 from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_files  # noqa: E402
 from generator_layer_interface import structures_holding_handles  # noqa: E402
 from generator_recorder import (  # noqa: E402
+    MEMORY_USES,
     WAITING_COMMANDS,
     generate_recorder_files,
+    memory_hooks,
     wrapper_capture,
 )
 from intermediates_creator import load_registry  # noqa: E402
@@ -136,10 +138,65 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertEqual(self.argument('zeCommandListAppendMemoryCopy', 'phWaitEvents').role,
                          HandleRole.USE)
 
-    def wrapper(self, command: str, waits: bool = False):
+    def wrapper(self, command: str, waits: bool = False, memory=((), ())):
         return wrapper_capture(self.registry, self.registry.command(command),
                                self.capture[command], structures_holding_handles(self.structs),
-                               waits)
+                               waits, memory)
+
+    def test_memory_uses_name_parameters_of_their_commands(self):
+        for name, use in MEMORY_USES.items():
+            with self.subTest(name):
+                params = {param.name for param in self.registry.command(name).params}
+                named = {*use.reads, *use.writes, use.command_list}
+                if use.kernels is not None:
+                    named.add(use.kernels[0].lstrip('&'))
+                    if not use.kernels[1].isdigit():
+                        named.add(use.kernels[1])
+                self.assertLessEqual(named, params)
+
+    def test_wrappers_follow_memory(self):
+        hooks = memory_hooks(WAITING_COMMANDS)
+        copy = self.wrapper('zeCommandListAppendMemoryCopy',
+                            memory=hooks['zeCommandListAppendMemoryCopy'])
+        self.assertEqual(copy.before_key,
+                         ('const UsmUse usmUse = UsmUseOf({srcptr}, {dstptr}, {}, false);',
+                          'CaptureUsmBeforeAppend(hCommandList, usmUse);'))
+        self.assertEqual(copy.after_success[-1], 'UsmAppended(hCommandList, usmUse);')
+        allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
+        self.assertEqual(allocation.after_success,
+                         ('command.CaptureWritten(pptr);',
+                          'if (pptr != nullptr) {',
+                          '  UsmAllocated(*pptr, size, false, nullptr);', '}'))
+        destroy = self.wrapper('zeCommandListDestroy', memory=hooks['zeCommandListDestroy'])
+        self.assertEqual(destroy.before_key,
+                         ('const uint64_t usmListId = UsmCommandListId(hCommandList);',))
+        self.assertEqual(destroy.after_success[-1],
+                         'UsmCommandListDestroyed(hCommandList, usmListId);')
+        synchronize = self.wrapper('zeFenceHostSynchronize', True,
+                                   hooks['zeFenceHostSynchronize'])
+        self.assertEqual((synchronize.before_key, synchronize.after_success),
+                         ((), ('UsmWaited();',)))
+
+    def test_usm_destroy_forgets_only_the_original_object_on_success(self):
+        hooks = memory_hooks(WAITING_COMMANDS)
+        for name, handle, before, after in (
+                ('zeCommandQueueDestroy', 'hCommandQueue',
+                 ('const uint64_t usmQueueId = UsmBeforeQueueDestroy(hCommandQueue);',),
+                 ('UsmQueueDestroyed(hCommandQueue, usmQueueId);',)),
+                ('zeContextDestroy', 'hContext',
+                 ('const uint64_t usmLastId = UsmBeforeContextDestroy(hContext);',),
+                 ('UsmContextDestroyed(hContext, usmLastId);',)),
+                ('zeKernelDestroy', 'hKernel', (),
+                 ('UsmKernelDestroyed(command.m_hKernel.Key);',))):
+            with self.subTest(name):
+                destroy = self.wrapper(name, memory=hooks[name])
+                self.assertEqual(destroy.before_key, before)
+                self.assertEqual(destroy.before_call,
+                                 (f'UpdateReleasedHandle(manager, command.m_{handle});',))
+                self.assertEqual(destroy.after_call, ())
+                self.assertEqual(destroy.after_failure, ())
+                self.assertEqual(destroy.succeeded, 'command.m_Return.Value == ZE_RESULT_SUCCESS')
+                self.assertEqual(destroy.after_success[-1:], after)
 
     def test_wrappers_give_objects_their_keys(self):
         create = self.wrapper('zeContextCreate')

@@ -356,6 +356,38 @@ void TestUnsupportedCommand(CoderTest& test) {
              Truncated<UnsupportedCommand>(Bytes(uint64_t{3}, uint32_t{7}, uint64_t{2}, 'a')));
 }
 
+void TestMemoryUpdateCommand(CoderTest& test) {
+  const char* name = "memory update command";
+  MemoryUpdateCommand command(7);
+  command.m_Key = 3;
+  command.m_Address = 0x10000;
+  command.m_Regions.push_back({8, {0xA1, 0xA2}});
+  command.m_Regions.push_back({4096, {0xB1}});
+  const MemoryUpdateCommandSerializer serializer(command);
+  const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
+  test.Check(name, "key, thread, address, then each region with its offset and bytes",
+             bytes == Bytes(uint64_t{3}, uint32_t{7}, uint64_t{0x10000}, uint64_t{2}, uint64_t{8},
+                            uint64_t{2}, uint8_t{0xA1}, uint8_t{0xA2}, uint64_t{4096}, uint64_t{1},
+                            uint8_t{0xB1}));
+  test.Check(name, "identifier",
+             serializer.Id() == 0x110002 && command.GetId() == CommandId::ID_META_MEMORY_UPDATE);
+
+  MemoryUpdateCommand decoded;
+  DecodeCursor src(bytes.data(), bytes.size());
+  Decode(src, decoded);
+  test.Check(name, "decoded as encoded",
+             decoded.m_Key == 3 && decoded.m_ThreadId == 7 && decoded.m_Address == 0x10000 &&
+                 decoded.m_Regions.size() == 2 && decoded.m_Regions[0].Offset == 8 &&
+                 decoded.m_Regions[0].Data == std::vector<uint8_t>{0xA1, 0xA2} &&
+                 decoded.m_Regions[1].Offset == 4096 &&
+                 decoded.m_Regions[1].Data == std::vector<uint8_t>{0xB1});
+  test.Check(name, "missing region headers are refused",
+             Truncated<MemoryUpdateCommand>(
+                 Bytes(uint64_t{3}, uint32_t{7}, uint64_t{0x10000}, uint64_t{1000000})));
+  test.Check(name, "a truncated last region is refused",
+             Truncated<MemoryUpdateCommand>({bytes.begin(), bytes.end() - 1}));
+}
+
 void TestCounts(CoderTest& test) {
   const char* name = "counts";
   const uint64_t tooMany = std::numeric_limits<uint64_t>::max();
@@ -400,6 +432,7 @@ int main(int argc, char** argv) {
   TestHandleVisitor(test);
   TestKernelTimestampsResults(test);
   TestUnsupportedCommand(test);
+  TestMemoryUpdateCommand(test);
   TestCounts(test);
 
   unsigned commands = 0;

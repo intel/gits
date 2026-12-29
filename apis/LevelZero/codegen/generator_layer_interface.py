@@ -26,6 +26,7 @@ from pathlib import Path
 from command_ids import (
     ID_LEVELZERO_BEGIN,
     ID_META_BEGIN,
+    ID_META_MEMORY_UPDATE,
     ID_META_UNSUPPORTED_COMMAND,
     command_id_name,
 )
@@ -39,6 +40,10 @@ from command_support import (
 )
 from generator_helpers import enabled_commands, mako_write
 from intermediates import Command, Declaration, Direction, Registry, Struct
+
+# The commands GITS adds to a stream, written by hand in commandsCustom.h, each with a
+# serializer named after it. Every layer gets hooks for them.
+CUSTOM_COMMANDS: tuple[str, ...] = ('UnsupportedCommand', 'MemoryUpdateCommand')
 
 # The hand-written argument classes (customArguments.h, arguments.h), with the siblings
 # their constructors take after the parameter or the member, before the capture scope.
@@ -406,6 +411,7 @@ def generate_layer_interface_files(registry: Registry, capture: dict[str, Comman
     mako_write('commandIdsAuto.h.mako', layer_interface_dir / 'commandIdsAuto.h',
                command_ids=command_ids, id_meta_begin=ID_META_BEGIN,
                id_meta_unsupported_command=ID_META_UNSUPPORTED_COMMAND,
+               id_meta_memory_update=ID_META_MEMORY_UPDATE,
                id_levelzero_begin=ID_LEVELZERO_BEGIN)
 
     enabled = enabled_commands(registry.commands)
@@ -421,6 +427,7 @@ def generate_layer_interface_files(registry: Registry, capture: dict[str, Comman
         'command_id_name': command_id_name,
         'structures': structure_classes(registry, structs),
         'structure_types': structure_types(registry, structs),
+        'custom_commands': CUSTOM_COMMANDS,
     }
     for name in ('structuresAuto.h', 'structuresAuto.cpp', 'commandsAuto.h',
                  'commandCodersAuto.h', 'commandCodersAuto.cpp', 'commandSerializersAuto.h',

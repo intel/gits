@@ -7,9 +7,10 @@
 // ===================== end_copyright_notice ==============================
 ${AUTO_GENERATED_HEADER}
 
-// The layer that writes the commands to the stream: those enabled for capture and the
-// markers of the others. It is the last layer a command is given to, after the driver
-// returned and the command holds everything the stream gets of it.
+// The layer that writes the commands to the stream: those enabled for capture, the markers
+// of the others and the commands GITS adds (commandsCustom.h). It is the last layer a
+// command is given to, after the driver returned and the command holds everything the
+// stream gets of it.
 
 #pragma once
 
@@ -26,7 +27,9 @@ public:
 % for cmd in commands:
   void Post(${cmd.name}Command& command) override;
 % endfor
-  void Post(UnsupportedCommand& command) override;
+% for name in custom_commands:
+  void Post(${name}& command) override;
+% endfor
 
 private:
   CaptureManager& m_Manager;

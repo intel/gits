@@ -23,7 +23,7 @@ from generator_interceptor import (
     WINDOWS_LIBRARY_NAME,
     generate_interceptor_files,
 )
-from generator_recorder import generated_wrapper_commands
+from generator_recorder import MemoryUse, generated_wrapper_commands, memory_hooks
 from loader_functions import parse_loader_header
 
 LOADER_HEADER = """
@@ -198,6 +198,36 @@ class SummaryTest(unittest.TestCase):
             interceptor_summary_line(registry, parse_loader_header(LOADER_HEADER),
                                      ddi_tables(registry.commands)),
             'Interceptor: 16 commands, 3 loader functions and 6 function tables (16 members).')
+
+
+class MemoryHooksTest(unittest.TestCase):
+    def test_appends_capture_before_their_key_and_follow_after_success(self):
+        hooks = memory_hooks(uses={
+            'copy': MemoryUse(reads=('src',), writes=('dst',)),
+            'launch': MemoryUse(kernels=('&hKernel', '1'), command_list='hList'),
+            'graph': MemoryUse(everything=True),
+        }, hooks={})
+        self.assertEqual(hooks['copy'], (
+            ('const UsmUse usmUse = UsmUseOf({src}, {dst}, {}, false);',
+             'CaptureUsmBeforeAppend(hCommandList, usmUse);'),
+            ('UsmAppended(hCommandList, usmUse);',)))
+        self.assertEqual(hooks['launch'][0], (
+            'const UsmUse usmUse = UsmUseOf({}, {}, '
+            'std::span<const ze_kernel_handle_t>(&hKernel, 1), false);',
+            'CaptureUsmBeforeAppend(hList, usmUse);'))
+        self.assertEqual(hooks['graph'][0][0],
+                         'const UsmUse usmUse = UsmUseOf({}, {}, {}, true);')
+
+    def test_waiting_commands_are_sync_points(self):
+        hooks = memory_hooks(frozenset({'wait', 'execute'}), uses={},
+                             hooks={'execute': (('before();',), ('after();',))})
+        self.assertEqual(hooks['wait'], ((), ('UsmWaited();',)))
+        self.assertEqual(hooks['execute'], (('before();',), ('after();', 'UsmWaited();')))
+
+    def test_a_command_has_either_a_use_or_hooks(self):
+        with self.assertRaisesRegex(ValueError, 'copy: both'):
+            memory_hooks(uses={'copy': MemoryUse(reads=('src',))},
+                         hooks={'copy': ((), ('after();',))})
 
 
 if __name__ == '__main__':

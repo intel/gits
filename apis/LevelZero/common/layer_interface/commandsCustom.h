@@ -16,6 +16,7 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 // The commands of a stream that are written by hand, with their layout in a stream and
 // their serializers.
@@ -76,5 +77,69 @@ inline void Decode(DecodeCursor& src, UnsupportedCommand& command) {
 
 using UnsupportedCommandSerializer =
     CustomCommandSerializer<UnsupportedCommand, CommandId::ID_META_UNSUPPORTED_COMMAND>;
+
+// What the host wrote to an allocation of host or shared memory, which it writes without a
+// command, since the memory was last known: the bytes that changed, before the command after
+// which a device may read or write the memory (see recorder/include/usmMemoryService.h).
+class MemoryUpdateCommand : public Command {
+public:
+  MemoryUpdateCommand() : Command(CommandId::ID_META_MEMORY_UPDATE) {}
+  explicit MemoryUpdateCommand(uint32_t threadId)
+      : Command(CommandId::ID_META_MEMORY_UPDATE, threadId) {}
+
+  const char* GetName() const override {
+    return "MemoryUpdateCommand";
+  }
+
+  // Bytes at an offset from the start of the allocation, in the stream as the offset, the
+  // count of the bytes and the bytes.
+  struct Region {
+    uint64_t Offset{};
+    std::vector<uint8_t> Data;
+  };
+
+  // The address of the allocation when the stream was recorded, by which the player knows
+  // the allocation of the replay.
+  uint64_t m_Address{};
+  // In the stream as their count followed by each region.
+  std::vector<Region> m_Regions;
+};
+
+inline uint64_t GetSize(const MemoryUpdateCommand::Region& region) {
+  return GetSize(region.Offset) + sizeof(uint64_t) + region.Data.size();
+}
+
+inline void Encode(char* dest, uint64_t& offset, const MemoryUpdateCommand::Region& region) {
+  Encode(dest, offset, region.Offset);
+  EncodeCounted(dest, offset, region.Data);
+}
+
+inline void Decode(DecodeCursor& src, MemoryUpdateCommand::Region& region) {
+  Decode(src, region.Offset);
+  DecodeCounted(src, region.Data);
+}
+
+inline uint64_t GetSize(const MemoryUpdateCommand& command) {
+  return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_Address) +
+         GetSizeOfEachCounted(command.m_Regions);
+}
+
+inline void Encode(const MemoryUpdateCommand& command, char* dest) {
+  uint64_t offset = 0;
+  Encode(dest, offset, command.m_Key);
+  Encode(dest, offset, command.m_ThreadId);
+  Encode(dest, offset, command.m_Address);
+  EncodeEachCounted(dest, offset, command.m_Regions);
+}
+
+inline void Decode(DecodeCursor& src, MemoryUpdateCommand& command) {
+  Decode(src, command.m_Key);
+  Decode(src, command.m_ThreadId);
+  Decode(src, command.m_Address);
+  DecodeEachCounted(src, command.m_Regions);
+}
+
+using MemoryUpdateCommandSerializer =
+    CustomCommandSerializer<MemoryUpdateCommand, CommandId::ID_META_MEMORY_UPDATE>;
 
 } // namespace gits::levelzero

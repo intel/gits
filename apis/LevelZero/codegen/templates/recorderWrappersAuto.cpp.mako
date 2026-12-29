@@ -22,6 +22,8 @@ ${AUTO_GENERATED_HEADER}
 // outputs a command writes when it fails with some results (OUTPUTS_ON_FAILURE), gives
 // the objects among the arguments their keys (see handleArgumentUpdaters.h), and passes the
 // command to the layers of the capture manager, the last of which writes it to the stream.
+// The wrapper of a command through which a device may use host or shared memory first
+// records what the host wrote to the memory (see usmMemoryCapture.h).
 // The wrapper of any other command records a marker with the name of the command (see
 // unsupportedCommand.h).
 //
@@ -34,10 +36,12 @@ ${AUTO_GENERATED_HEADER}
 #include "commandsAuto.h"
 #include "handleArgumentUpdaters.h"
 #include "unsupportedCommand.h"
+#include "usmMemoryCapture.h"
 #include "zeDispatchAuto.h"
 #include "zeTypes.h"
 
 #include <iterator>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 
@@ -55,6 +59,9 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     }
 % if cmd.enabled:
 <% capture = captures[cmd.name] %>\
+% for line in capture.before_key:
+    ${line}
+% endfor
     CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
 % if not capture.key_after_call:

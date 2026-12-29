@@ -20,8 +20,10 @@ void EncoderLayer::Post(${cmd.name}Command& command) {
 }
 
 % endfor
-void EncoderLayer::Post(UnsupportedCommand& command) {
-  m_Manager.RecordCommand(command, new UnsupportedCommandSerializer(command));
+% for name in custom_commands:
+void EncoderLayer::Post(${name}& command) {
+  m_Manager.RecordCommand(command, new ${name}Serializer(command));
 }
 
+% endfor
 } // namespace gits::levelzero

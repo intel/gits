@@ -1,0 +1,353 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace gits::levelzero {
+
+// A marker GITS added after commands that may write memory, which completes once they ended
+// (see usmMemoryCapture.h). Opaque to the service.
+using Marker = void*;
+
+// What a marker follows: an immediate command list or a command queue. Opaque to the
+// service.
+using Timeline = uint64_t;
+
+// The calls of the driver UsmMemoryService makes, and the keys it takes in the stream, which a
+// test replaces.
+struct UsmDriver {
+  // A new key of a command in the stream. Without it updates have no keys.
+  std::function<uint64_t()> CreateCommandKey;
+  // A marker after the commands given to `timeline` so far, or null if the driver refuses it.
+  std::function<Marker(Timeline)> AddMarker;
+  // Whether the commands before `marker` ended.
+  std::function<bool(Marker)> Ended;
+  // The service no longer needs `marker`.
+  std::function<void(Marker)> ReleaseMarker;
+  // Whether the host may read the `size` bytes at `address` without a fault. Without it all
+  // memory is readable.
+  std::function<bool(uint64_t address, size_t size)> Readable;
+  // Whether `value` is the address of a byte of memory the stream allocated, or of its end,
+  // which the player translates. Without it no value is.
+  std::function<bool(uint64_t value)> IsAddress;
+};
+
+// What a command may read or write of the memory the service keeps: the allocations the bytes at
+// Addresses are in, and all host or all shared allocations if a kernel accesses them indirectly
+// (zeKernelSetIndirectAccess).
+struct Reach {
+  std::vector<uint64_t> Addresses;
+  bool IndirectHost{};
+  bool IndirectShared{};
+
+  void Add(const Reach& other) {
+    Addresses.insert(Addresses.end(), other.Addresses.begin(), other.Addresses.end());
+    IndirectHost = IndirectHost || other.IndirectHost;
+    IndirectShared = IndirectShared || other.IndirectShared;
+  }
+  bool Empty() const {
+    return Addresses.empty() && !IndirectHost && !IndirectShared;
+  }
+};
+
+// Keeps the host and shared memory that was allocated and not freed since, which the host writes
+// without a command, and finds what the host wrote to it before the commands through which a
+// device may read or write it.
+//
+// For each allocation the service keeps the hash of each page as it was last known, and the
+// markers of the commands that may write it and that it has not seen ended ("pending"). The
+// pages of a new allocation are taken for zero pages without reading them, which would commit
+// them or move them to the host: the first capture point that reaches the allocation records
+// each page that is not zero, such as memory a driver gave out again, and the player zeroes the
+// pages of the replay that are not, so both start alike.
+//
+// Capture points (Capture): before a command through which a device may read or write memory,
+// the pages of the allocations it reaches whose hash changed are what the host wrote; the stream
+// holds them in a MemoryUpdateCommand before the command, and the hashes are updated. An
+// allocation with pending commands is left as it is: the application cannot know that they
+// ended, so the host has not written it since they were given to the device.
+//
+// Sync points (Waited): once the commands that may write an allocation ended, its pages are
+// hashed again and copied, and nothing is recorded: the device wrote them, and the device of the
+// replay writes them again. A capture point compares a changed page with the copy and records
+// only the bytes that changed, so the player keeps what the device wrote next to them. An 8-byte
+// word, aligned in the address space, that changed and held or holds an address
+// (UsmDriver::IsAddress) is recorded whole, also one across pages, as the player translates
+// addresses only in whole words. Regions that touch are merged. An allocation no device wrote
+// has no copy, and its changed pages are recorded whole, with the words they share with the
+// pages next to them. A command that ended without the application waiting for it
+// is found ended at the next capture point, which hashes the allocation again instead: Level
+// Zero tells the application of an end only through the commands that wait, so the host has not
+// written the memory since.
+//
+// Addresses allocated again (Placed): the player translates an address when it writes the word,
+// to the allocation at that address then. Once memory is allocated where earlier memory was, a
+// word the stream holds that points there may still point to the earlier memory in the replay,
+// which got another address than the new one, while its bytes did not change. So the next capture
+// point of each allocation also records whole each aligned word that holds an address of the
+// memory allocated again, also in the pages that did not change.
+//
+// Memory the driver protects: shared memory may be moved to a device and protected from the host,
+// and moved back when the host touches it. The service does not read an allocation the host
+// cannot read, which would move it: a capture point leaves it as it is, and a sync point does not
+// hash it again; the host cannot have written it since it was protected. Faulted, which a handler
+// that runs after that of the driver calls, hashes and copies it again before the access that
+// faulted, so what the device wrote is not recorded.
+//
+// Reads of memory: the service reads the pages of an allocation without its lock, as a read may
+// fault into the handler of a driver that waits for a thread that waits for the lock. It keeps
+// what it read only if no other thread hashed the allocation again meanwhile, and reads it again
+// otherwise. An allocation that is to be hashed again once its commands ended stays so until a
+// read of it is kept, so a sync point returns only after the pages were read.
+//
+// A kernel reaches the allocations its arguments of the size of an address point into, and all
+// host or all shared allocations if it accesses them indirectly. Kernels are known by their
+// handles, which the recorder forgets when the application destroys them.
+class UsmMemoryService {
+public:
+  // Constructed by the first call that asks for it and never destroyed: other threads may
+  // still use it when the process exits. Without SetDriver it calls no driver.
+  static UsmMemoryService& Get();
+
+  explicit UsmMemoryService(UsmDriver driver = {}) : m_Driver(std::move(driver)) {}
+  UsmMemoryService(const UsmMemoryService&) = delete;
+  UsmMemoryService& operator=(const UsmMemoryService&) = delete;
+
+  // The bytes of a page, by which the memory is compared.
+  static constexpr size_t PAGE_SIZE = 4096;
+
+  void SetDriver(UsmDriver driver);
+
+  // The copies of all allocations take at most `limit` bytes.
+  void SetCopyLimit(size_t limit);
+
+  // Why the service could not tell the bytes the host wrote from those a device wrote, once it
+  // could not; the next update may hold what a device wrote.
+  std::optional<std::string> Failure();
+
+  // Whether an allocation is kept, which spares the callers any work without one. Takes no lock.
+  bool HasAllocations() const;
+
+  // `size` bytes of host memory, or of shared memory if `shared`, were allocated at `address`
+  // (see above). An allocation of the bytes before is forgotten.
+  void Allocated(uint64_t address, size_t size, bool shared);
+
+  // Memory of the stream of another kind, such as device memory, was allocated at the `size`
+  // bytes at `address` (see above). Allocated calls it too.
+  void Placed(uint64_t address, size_t size);
+
+  // The identity of the allocation that starts at `address`, or 0 if none does. A later
+  // allocation at the same address has another identity.
+  uint64_t AllocationAt(uint64_t address);
+
+  // The allocation `id` at `address` was freed. No-op if another allocation starts there now,
+  // which another thread may have got from the driver as soon as the memory was freed.
+  void Freed(uint64_t address, uint64_t id);
+
+  // Whether the byte at `address` is in an allocation.
+  bool Contains(uint64_t address);
+
+  // The argument `index` of `kernel` was set to `value`, which may be an address, or to a value
+  // of another size (Cleared).
+  void SetKernelArg(uint64_t kernel, uint32_t index, uint64_t value);
+  void ClearKernelArg(uint64_t kernel, uint32_t index);
+  // Whether `kernel` may reach all host allocations, and all shared allocations, without an
+  // address of them.
+  void SetIndirectAccess(uint64_t kernel, bool host, bool shared);
+  void RemoveKernel(uint64_t kernel);
+  // What `kernel` reaches with its arguments now.
+  Reach KernelReach(uint64_t kernel);
+
+  // What the host wrote to an allocation.
+  struct Update {
+    // The key of the command in the stream (see UsmDriver::CreateCommandKey).
+    uint64_t Key{};
+    uint64_t Address{};
+    struct Region {
+      uint64_t Offset{};
+      std::vector<uint8_t> Data;
+    };
+    std::vector<Region> Regions;
+  };
+
+  // The updates of the allocations `reach` reaches, at a capture point. An allocation with no
+  // changed byte has none.
+  std::vector<Update> Capture(const Reach& reach);
+
+  // Commands that may write the allocations `reach` reaches were given to `timeline`. If
+  // `ended`, they ended before the call returned, as on a synchronous queue. Otherwise the
+  // service adds a marker after them; if `supersedes`, a marker of the timeline also completes
+  // after all commands given to it before, so that it stands for their markers too. Returns
+  // false if the driver refused the marker.
+  bool Written(const Reach& reach, Timeline timeline, bool supersedes, bool ended);
+
+  // A sync point: the application waited for commands, or found one ended.
+  void Waited();
+
+  // An access of the host to the memory at `address` faulted, and the handler of the driver made
+  // the memory readable (see above). Returns whether the address is in an allocation that was
+  // hashed again. Does nothing on a thread that is in the service, whose own access faulted.
+  // Hashes without the lock, and keeps the hashes only if the allocation was neither replaced
+  // nor hashed again meanwhile. An access it could not take the lock for is a failure once a
+  // later call finds it in a shared allocation.
+  bool Faulted(uint64_t address);
+
+private:
+  class Lock;
+
+  struct PendingCommand {
+    Timeline OnTimeline{};
+    // The marker after the command, which the service holds (m_Markers).
+    Marker EndMarker{};
+  };
+
+  struct Allocation {
+    size_t Size{};
+    bool Shared{};
+    // See AllocationAt.
+    uint64_t Id{};
+    std::vector<uint64_t> Hashes;
+    // The Size bytes of the pages of Hashes once a device may have written the allocation;
+    // null before.
+    std::unique_ptr<uint8_t[]> Copy;
+    // Counts the changes of Hashes, which a read checks after it hashed without the lock.
+    uint64_t Generation{};
+    // Whether the commands that may have written the allocation ended since it was last hashed,
+    // so that it is to be hashed again rather than compared (see above).
+    bool Stale{};
+    // The number of times memory was allocated again (m_Reused) that its words were checked for.
+    uint64_t Reused{};
+    std::vector<PendingCommand> Pending;
+  };
+
+  struct KernelArgs {
+    std::map<uint32_t, uint64_t> Values;
+    bool IndirectHost{};
+    bool IndirectShared{};
+  };
+
+  // The uses the service has of a marker, for all its pending commands and the polls that ask
+  // the driver about it without the lock.
+  struct HeldMarker {
+    size_t Uses{};
+    // Whether a poll found the commands before the marker ended.
+    bool Ended{};
+  };
+
+  // The pages of an allocation, read without the lock (see above).
+  struct PageRead {
+    uint64_t Address{};
+    uint64_t Id{};
+    uint64_t Generation{};
+    size_t Size{};
+    // Whether the allocation is hashed again (Stale) rather than compared.
+    bool Rehash{};
+    // Whether the allocation had a copy.
+    bool Copied{};
+    // The memory allocated again that the words of a compared allocation are checked for, and
+    // the number of times memory was allocated again then (see Allocation::Reused).
+    std::vector<std::pair<uint64_t, uint64_t>> Reused;
+    uint64_t ReusedCount{};
+    // The hashes of the pages as they were known, then as they were read.
+    std::vector<uint64_t> Hashes;
+    // A first copy of the allocation, into which all its pages are read.
+    std::unique_ptr<uint8_t[]> Copy;
+    // The pages whose hash changed, and their bytes, unless they make up Regions.
+    std::vector<size_t> Changed;
+    std::vector<uint8_t> Bytes;
+    // The changed pages of an allocation without a copy that is compared.
+    std::vector<Update::Region> Regions;
+  };
+
+  using Allocations = std::map<uint64_t, Allocation>;
+  using Reached = std::vector<Allocations::iterator>;
+
+  Allocations::iterator FindLocked(uint64_t address);
+  void PlacedLocked(uint64_t address, size_t size);
+  Reached ReachLocked(const Reach& reach);
+  // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `capture`, adds
+  // what the host wrote to it to `updates`. Reads its pages without the lock.
+  void Read(Lock& lock, uint64_t address, uint64_t id, bool capture, std::vector<Update>& updates);
+  // Reads the pages of `read` without the lock.
+  void ReadPages(Lock& lock, PageRead& read);
+  // Keeps `read`, adding an update to `updates`; returns false if another thread hashed the
+  // allocation again since the read started.
+  bool KeepReadLocked(PageRead& read, std::vector<Update>& updates);
+  // Reads the allocations of `stale`, by their addresses and identities, without recording.
+  void Rehash(Lock& lock, const std::vector<std::pair<uint64_t, uint64_t>>& stale);
+  // The markers of the commands pending for `allocations`, or any allocation, that no poll found
+  // ended yet, each with a use that keeps it until Poll.
+  std::vector<Marker> PinLocked(const Reached& allocations);
+  std::vector<Marker> PinAllLocked();
+  // Asks the driver without the lock whether the commands before the `pinned` markers ended;
+  // returns whether it released the lock, which invalidates the iterators of m_Allocations.
+  bool Poll(Lock& lock, const std::vector<Marker>& pinned);
+  // Drops the commands of `allocation` that a poll found ended; returns whether some were left.
+  bool PollLocked(Allocation& allocation);
+  // One use of `marker` ended; the service releases it after the last one (m_Unreferenced).
+  void DropLocked(Marker marker);
+  bool ReadableLocked(uint64_t address, const Allocation& allocation) const;
+  // Memory for a copy of `size` bytes, the spare copy if it has the size, which counts at once;
+  // null, and the failure recorded, if it does not fit or there is no memory.
+  std::unique_ptr<uint8_t[]> TakeCopyLocked(size_t size);
+  // Whether a copy of `size` bytes more fits into the limit; records the failure otherwise.
+  bool CopyFitsLocked(size_t size);
+  // Records that there is no memory for a copy of `size` bytes.
+  void NoMemoryLocked(size_t size);
+  // `copy` of `size` bytes, if any, becomes the spare copy (m_Spare).
+  void KeepSpareLocked(std::unique_ptr<uint8_t[]> copy, size_t size);
+  // The accesses Faulted could not take the lock for that are in shared allocations are
+  // failures (see Faulted).
+  void CheckMissedFaultsLocked();
+  Allocations::iterator EraseLocked(Allocations::iterator allocation);
+
+  UsmDriver m_Driver;
+  mutable std::mutex m_Mutex;
+  Allocations m_Allocations;
+  // The size of m_Allocations, which HasAllocations reads without the lock.
+  std::atomic<size_t> m_Count{0};
+  std::unordered_map<uint64_t, KernelArgs> m_Kernels;
+  uint64_t m_LastId{};
+  // The memory ever allocated, the end of each run of bytes by its start.
+  std::map<uint64_t, uint64_t> m_Placed;
+  // The memory allocated again, from where to where, after m_ReusedBase earlier ones. The oldest
+  // are merged into one run that holds them all, which keeps the list short.
+  std::vector<std::pair<uint64_t, uint64_t>> m_Reused;
+  uint64_t m_ReusedBase{};
+  std::unordered_map<Marker, HeldMarker> m_Markers;
+  // The markers the service no longer holds, which it releases once it released the lock.
+  std::vector<Marker> m_Unreferenced;
+  size_t m_CopyLimit{SIZE_MAX};
+  // The bytes of the copies of all allocations, the spare one and those Faulted makes.
+  size_t m_CopyBytes{};
+  // The copy Faulted replaced last, into which the next one of the same size copies, which
+  // spares it new memory.
+  std::unique_ptr<uint8_t[]> m_Spare;
+  size_t m_SpareSize{};
+  std::optional<std::string> m_Failure;
+  // The addresses of the accesses Faulted could not take m_Mutex for, and the copies it made
+  // for them, which become spare ones. The lock of these is held for no other call.
+  std::mutex m_MissedMutex;
+  std::vector<uint64_t> m_MissedFaults;
+  std::vector<std::pair<std::unique_ptr<uint8_t[]>, size_t>> m_MissedCopies;
+};
+
+} // namespace gits::levelzero

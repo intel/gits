@@ -1,0 +1,742 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#include "usmMemoryCapture.h"
+
+#include "captureManager.h"
+#include "commandsCustom.h"
+#include "handleKeyService.h"
+#include "zeDispatchAuto.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace gits::levelzero {
+
+namespace {
+
+uint64_t AddressOf(const void* pointer) {
+  return reinterpret_cast<uintptr_t>(pointer);
+}
+
+template <typename T>
+uint64_t TimelineOf(T handle) {
+  return reinterpret_cast<uintptr_t>(handle);
+}
+
+// A marker of the recorder (see usmMemoryCapture.h): an event that a barrier of an immediate
+// command list signals, or a command list without commands and the fence its execution on a
+// command queue signals. Owner is the context of the event or the queue of the fence.
+struct MarkerObject {
+  void* Owner{};
+  ze_event_handle_t Event{};
+  ze_command_list_handle_t CommandList{};
+  ze_fence_handle_t Fence{};
+  // Whether UsmMemoryService holds the marker.
+  bool InUse{};
+  // Whether the recorder destroyed its driver objects in preparation for destroying its
+  // owner, which the application may do only after the commands before the marker ended.
+  bool Destroyed{};
+};
+
+// The events of the markers of a context, created EVENTS_PER_POOL at a time.
+struct ContextMarkers {
+  std::vector<ze_event_pool_handle_t> Pools;
+  std::vector<MarkerObject*> All;
+  std::vector<MarkerObject*> Free;
+};
+
+struct QueueInfo {
+  uint64_t Id{};
+  ze_context_handle_t Context{};
+  ze_device_handle_t Device{};
+  uint32_t Ordinal{};
+  ze_command_queue_mode_t Mode{ZE_COMMAND_QUEUE_MODE_DEFAULT};
+  std::vector<MarkerObject*> All;
+  std::vector<MarkerObject*> Free;
+};
+
+// What the commands appended to a command list that is not immediate reach, as addresses and
+// whether they access host or shared memory indirectly.
+struct ListReach {
+  std::unordered_set<uint64_t> Addresses;
+  bool IndirectHost{};
+  bool IndirectShared{};
+
+  void Add(const Reach& reach) {
+    Addresses.insert(reach.Addresses.begin(), reach.Addresses.end());
+    IndirectHost = IndirectHost || reach.IndirectHost;
+    IndirectShared = IndirectShared || reach.IndirectShared;
+  }
+  void AddTo(Reach& reach) const {
+    reach.Addresses.insert(reach.Addresses.end(), Addresses.begin(), Addresses.end());
+    reach.IndirectHost = reach.IndirectHost || IndirectHost;
+    reach.IndirectShared = reach.IndirectShared || IndirectShared;
+  }
+};
+
+struct CommandListInfo {
+  uint64_t Id{};
+  ze_context_handle_t Context{};
+  std::optional<ze_command_queue_mode_t> ImmediateMode;
+  // Whether the list captures its commands into a graph.
+  bool Capturing{};
+  ListReach Reads;
+  ListReach Writes;
+};
+
+constexpr uint32_t EVENTS_PER_POOL = 64;
+
+std::mutex g_Mutex;
+std::unordered_map<ze_context_handle_t, ContextMarkers> g_Contexts;
+std::unordered_map<ze_command_queue_handle_t, QueueInfo> g_Queues;
+std::unordered_map<ze_command_list_handle_t, CommandListInfo> g_CommandLists;
+// A common sequence lets a context destroy remember which queues and lists it covers.
+uint64_t g_LastQueueOrListId{};
+
+// Host, shared and device memory the stream allocated, the size of each allocation by its start.
+std::mutex g_RangesMutex;
+std::map<uint64_t, size_t> g_Ranges;
+
+void KeepRange(const void* allocated, size_t size) {
+  const std::lock_guard lock(g_RangesMutex);
+  g_Ranges[AddressOf(allocated)] = size;
+}
+
+void ForgetRange(const void* address) {
+  const std::lock_guard lock(g_RangesMutex);
+  g_Ranges.erase(AddressOf(address));
+}
+
+bool IsAddressInRange(uint64_t value) {
+  const std::lock_guard lock(g_RangesMutex);
+  auto it = g_Ranges.upper_bound(value);
+  if (it == g_Ranges.begin()) {
+    return false;
+  }
+  --it;
+  return value - it->first <= it->second;
+}
+
+[[noreturn]] void RefuseMarker(const char* command) {
+  throw std::runtime_error(
+      std::string("The Level Zero driver refused the marker the recorder adds after ") + command +
+      " to learn when commands that may write host or shared memory ended. Record the stream "
+      "on a system with more resources.");
+}
+
+// The info of `commandList`, which the driver is asked for if the recorder did not see the
+// command list created. Takes g_Mutex. A null handle has no command list for the driver to be
+// asked about, and the call the application made with it reports the error: it gets an empty
+// info that is not kept.
+CommandListInfo& CommandListInfoLocked(ze_command_list_handle_t commandList) {
+  if (commandList == nullptr) {
+    static CommandListInfo none;
+    none = {};
+    return none;
+  }
+  const auto it = g_CommandLists.find(commandList);
+  if (it != g_CommandLists.end()) {
+    return it->second;
+  }
+  CommandListInfo info;
+  info.Id = ++g_LastQueueOrListId;
+  ze_bool_t immediate = false;
+  g_DispatchTable.zeCommandListIsImmediate.load(std::memory_order_acquire)(commandList, &immediate);
+  g_DispatchTable.zeCommandListGetContextHandle.load(std::memory_order_acquire)(commandList,
+                                                                                &info.Context);
+  if (immediate) {
+    ze_command_queue_mode_t mode = ZE_COMMAND_QUEUE_MODE_DEFAULT;
+    g_DispatchTable.zeCommandListImmediateGetMode.load(std::memory_order_acquire)(commandList,
+                                                                                  &mode);
+    info.ImmediateMode = mode;
+  }
+  return g_CommandLists.emplace(commandList, std::move(info)).first->second;
+}
+
+// The last of `free`, which is not empty, taken for UsmMemoryService.
+MarkerObject* TakeFreeLocked(std::vector<MarkerObject*>& free) {
+  MarkerObject* marker = free.back();
+  free.pop_back();
+  marker->InUse = true;
+  return marker;
+}
+
+// An event of a marker of `context`; null if the driver refuses one. Takes g_Mutex.
+MarkerObject* TakeEventLocked(ze_context_handle_t context) {
+  ContextMarkers& markers = g_Contexts[context];
+  if (markers.Free.empty()) {
+    ze_event_pool_desc_t poolDesc{ZE_STRUCTURE_TYPE_EVENT_POOL_DESC, nullptr,
+                                  ZE_EVENT_POOL_FLAG_HOST_VISIBLE, EVENTS_PER_POOL};
+    ze_event_pool_handle_t pool = nullptr;
+    if (g_DispatchTable.zeEventPoolCreate.load(std::memory_order_acquire)(
+            context, &poolDesc, 0, nullptr, &pool) != ZE_RESULT_SUCCESS) {
+      return nullptr;
+    }
+    markers.Pools.push_back(pool);
+    for (uint32_t index = 0; index < EVENTS_PER_POOL; ++index) {
+      ze_event_desc_t eventDesc{ZE_STRUCTURE_TYPE_EVENT_DESC, nullptr, index,
+                                ZE_EVENT_SCOPE_FLAG_HOST, 0};
+      ze_event_handle_t event = nullptr;
+      if (g_DispatchTable.zeEventCreate.load(std::memory_order_acquire)(pool, &eventDesc, &event) !=
+          ZE_RESULT_SUCCESS) {
+        break;
+      }
+      auto* marker = new MarkerObject{context, event};
+      markers.All.push_back(marker);
+      markers.Free.push_back(marker);
+    }
+    if (markers.Free.empty()) {
+      return nullptr;
+    }
+  }
+  return TakeFreeLocked(markers.Free);
+}
+
+// A command list and a fence of a marker of `queue`; null if the driver refuses them. Takes
+// g_Mutex.
+MarkerObject* TakeFenceLocked(ze_command_queue_handle_t queue, QueueInfo& info) {
+  if (info.Free.empty()) {
+    ze_command_list_desc_t listDesc{ZE_STRUCTURE_TYPE_COMMAND_LIST_DESC, nullptr, info.Ordinal, 0};
+    ze_command_list_handle_t commandList = nullptr;
+    if (g_DispatchTable.zeCommandListCreate.load(std::memory_order_acquire)(
+            info.Context, info.Device, &listDesc, &commandList) != ZE_RESULT_SUCCESS) {
+      return nullptr;
+    }
+    ze_fence_desc_t fenceDesc{ZE_STRUCTURE_TYPE_FENCE_DESC, nullptr, 0};
+    ze_fence_handle_t fence = nullptr;
+    if (g_DispatchTable.zeCommandListClose.load(std::memory_order_acquire)(commandList) !=
+            ZE_RESULT_SUCCESS ||
+        g_DispatchTable.zeFenceCreate.load(std::memory_order_acquire)(queue, &fenceDesc, &fence) !=
+            ZE_RESULT_SUCCESS) {
+      g_DispatchTable.zeCommandListDestroy.load(std::memory_order_acquire)(commandList);
+      return nullptr;
+    }
+    auto* marker = new MarkerObject{queue, nullptr, commandList, fence};
+    info.All.push_back(marker);
+    info.Free.push_back(marker);
+  }
+  return TakeFreeLocked(info.Free);
+}
+
+// Gives `marker` back to its owner, from whose free markers it was taken.
+void ReturnLocked(MarkerObject* marker) {
+  marker->InUse = false;
+  if (marker->Event != nullptr) {
+    g_Contexts[static_cast<ze_context_handle_t>(marker->Owner)].Free.push_back(marker);
+  } else {
+    const auto queue = g_Queues.find(static_cast<ze_command_queue_handle_t>(marker->Owner));
+    if (queue != g_Queues.end()) {
+      queue->second.Free.push_back(marker);
+    }
+  }
+}
+
+Marker AddMarker(Timeline timeline) {
+  std::unique_lock lock(g_Mutex);
+  const auto commandList = reinterpret_cast<ze_command_list_handle_t>(timeline);
+  const auto listIt = g_CommandLists.find(commandList);
+  if (listIt != g_CommandLists.end()) {
+    MarkerObject* marker = TakeEventLocked(listIt->second.Context);
+    lock.unlock();
+    if (marker == nullptr) {
+      return nullptr;
+    }
+    if (g_DispatchTable.zeCommandListAppendBarrier.load(std::memory_order_acquire)(
+            commandList, marker->Event, 0, nullptr) != ZE_RESULT_SUCCESS) {
+      lock.lock();
+      ReturnLocked(marker);
+      return nullptr;
+    }
+    return marker;
+  }
+  const auto queue = reinterpret_cast<ze_command_queue_handle_t>(timeline);
+  const auto queueIt = g_Queues.find(queue);
+  if (queueIt == g_Queues.end()) {
+    return nullptr;
+  }
+  MarkerObject* marker = TakeFenceLocked(queue, queueIt->second);
+  lock.unlock();
+  if (marker == nullptr) {
+    return nullptr;
+  }
+  if (g_DispatchTable.zeCommandQueueExecuteCommandLists.load(std::memory_order_acquire)(
+          queue, 1, &marker->CommandList, marker->Fence) != ZE_RESULT_SUCCESS) {
+    lock.lock();
+    ReturnLocked(marker);
+    return nullptr;
+  }
+  return marker;
+}
+
+bool MarkerEnded(Marker handle) {
+  const std::lock_guard lock(g_Mutex);
+  const auto* marker = static_cast<const MarkerObject*>(handle);
+  if (marker->Destroyed) {
+    return true;
+  }
+  if (marker->Event != nullptr) {
+    return g_DispatchTable.zeEventQueryStatus.load(std::memory_order_acquire)(marker->Event) ==
+           ZE_RESULT_SUCCESS;
+  }
+  return g_DispatchTable.zeFenceQueryStatus.load(std::memory_order_acquire)(marker->Fence) ==
+         ZE_RESULT_SUCCESS;
+}
+
+void ReleaseMarker(Marker handle) {
+  const std::lock_guard lock(g_Mutex);
+  auto* marker = static_cast<MarkerObject*>(handle);
+  if (marker->Destroyed) {
+    delete marker;
+    return;
+  }
+  if (marker->Event != nullptr) {
+    g_DispatchTable.zeEventHostReset.load(std::memory_order_acquire)(marker->Event);
+  } else {
+    g_DispatchTable.zeFenceReset.load(std::memory_order_acquire)(marker->Fence);
+  }
+  ReturnLocked(marker);
+}
+
+// Destroys the driver objects of `markers`. A marker the service holds stays until it releases
+// it, found ended from now on.
+void DestroyMarkersLocked(std::vector<MarkerObject*>& markers) {
+  for (MarkerObject* marker : markers) {
+    if (marker->Event != nullptr) {
+      g_DispatchTable.zeEventDestroy.load(std::memory_order_acquire)(marker->Event);
+    } else {
+      g_DispatchTable.zeFenceDestroy.load(std::memory_order_acquire)(marker->Fence);
+      g_DispatchTable.zeCommandListDestroy.load(std::memory_order_acquire)(marker->CommandList);
+    }
+    if (marker->InUse) {
+      marker->Destroyed = true;
+    } else {
+      delete marker;
+    }
+  }
+  markers.clear();
+}
+
+void DestroyQueueMarkersLocked(QueueInfo& info) {
+  DestroyMarkersLocked(info.All);
+  info.Free.clear();
+}
+
+bool Readable(uint64_t address, size_t size) {
+  constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                             PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+  const auto* begin = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(address));
+  const uint8_t* end = begin + size;
+  for (const uint8_t* at = begin; at < end;) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQuery(at, &info, sizeof(info)) == 0 || info.State != MEM_COMMIT ||
+        (info.Protect & readable) == 0 || (info.Protect & PAGE_GUARD) != 0) {
+      return false;
+    }
+    at = static_cast<const uint8_t*>(info.BaseAddress) + info.RegionSize;
+  }
+  return true;
+}
+
+// The service, which calls the driver from the first call that asks for it on.
+UsmMemoryService& Service() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    UsmDriver driver;
+    driver.CreateCommandKey = [] { return CaptureManager::Get().CreateCommandKey(); };
+    driver.AddMarker = AddMarker;
+    driver.Ended = MarkerEnded;
+    driver.ReleaseMarker = ReleaseMarker;
+    driver.Readable = Readable;
+    driver.IsAddress = IsAddressInRange;
+    auto& service = UsmMemoryService::Get();
+    service.SetDriver(std::move(driver));
+    // Copies take at most half the physical memory of the system.
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof(memory);
+    service.SetCopyLimit(GlobalMemoryStatusEx(&memory) != 0
+                             ? static_cast<size_t>(memory.ullTotalPhys / 2)
+                             : SIZE_MAX);
+  });
+  return UsmMemoryService::Get();
+}
+
+// Gives the layers a MemoryUpdateCommand for each of `updates`, at the key it took. A stream
+// being recorded stops before updates that may hold what a device wrote
+// (UsmMemoryService::Failure).
+void Record(std::vector<UsmMemoryService::Update> updates) {
+  if (const auto failure = Service().Failure()) {
+    throw std::runtime_error(*failure + " The recording stops here.");
+  }
+  CaptureManager& manager = CaptureManager::Get();
+  for (auto& update : updates) {
+    MemoryUpdateCommand command(CurrentThreadId());
+    command.m_Key = update.Key;
+    command.m_Address = update.Address;
+    for (auto& region : update.Regions) {
+      command.m_Regions.push_back({region.Offset, std::move(region.Data)});
+    }
+    for (Layer* layer : manager.GetPreLayers()) {
+      layer->Pre(command);
+    }
+    for (Layer* layer : manager.GetPostLayers()) {
+      layer->Post(command);
+    }
+  }
+}
+
+void Capture(const Reach& reach) {
+  auto& service = Service();
+  if (!reach.Empty() && service.HasAllocations()) {
+    Record(service.Capture(reach));
+  }
+}
+
+// Commands that may write `reach` were given to `timeline` by `command`.
+void Written(
+    const char* command, const Reach& reach, Timeline timeline, bool supersedes, bool synchronous) {
+  auto& service = Service();
+  if (reach.Empty() || !service.HasAllocations()) {
+    return;
+  }
+  if (!service.Written(reach, timeline, supersedes, synchronous)) {
+    RefuseMarker(command);
+  }
+}
+
+// What the `count` command lists reach.
+void ReachOfLists(uint32_t count,
+                  const ze_command_list_handle_t* commandLists,
+                  Reach* reads,
+                  Reach& writes) {
+  const std::lock_guard lock(g_Mutex);
+  for (uint32_t i = 0; i < count; ++i) {
+    const CommandListInfo& info = CommandListInfoLocked(commandLists[i]);
+    if (reads != nullptr) {
+      info.Reads.AddTo(*reads);
+    }
+    info.Writes.AddTo(writes);
+  }
+}
+
+// Runs after the handler of the driver made memory readable that the host touched (see
+// UsmMemoryService), before the access that faulted.
+LONG CALLBACK UsmAccessContinued(EXCEPTION_POINTERS* exception) {
+  const EXCEPTION_RECORD* record = exception->ExceptionRecord;
+  if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
+    UsmMemoryService::Get().Faulted(record->ExceptionInformation[1]);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The handler runs first among those of the continue phase, which another one that ends the
+// phase would otherwise hide. The recorder changes no protection of memory: the faults are
+// those of the driver.
+void WatchUsmAccesses() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    if (AddVectoredContinueHandler(1, UsmAccessContinued) == nullptr) {
+      throw std::runtime_error(
+          "The Level Zero recorder could not register a handler of the faults of accesses to "
+          "shared memory, through which it learns that the driver moved the memory back to the "
+          "host.");
+    }
+  });
+}
+
+} // namespace
+
+UsmUse UsmUseOf(std::initializer_list<const void*> reads,
+                std::initializer_list<const void*> writes,
+                std::span<const ze_kernel_handle_t> kernels,
+                bool everything) {
+  UsmUse use;
+  for (const void* address : reads) {
+    if (address != nullptr) {
+      use.Reads.Addresses.push_back(AddressOf(address));
+    }
+  }
+  for (const void* address : writes) {
+    if (address != nullptr) {
+      use.Writes.Addresses.push_back(AddressOf(address));
+    }
+  }
+  auto& service = Service();
+  for (const ze_kernel_handle_t kernel : kernels) {
+    // Before the wrapper fills in the command arguments. A kernel without a key has not
+    // had any arguments or indirect access set through the recorder.
+    const GITSKey key = HandleKeyService::Get().TryGetKey(typeid(ze_kernel_handle_t), kernel);
+    use.Writes.Add(service.KernelReach(key));
+  }
+  if (everything) {
+    use.Writes.IndirectHost = true;
+    use.Writes.IndirectShared = true;
+  }
+  return use;
+}
+
+void CaptureUsmBeforeAppend(ze_command_list_handle_t commandList, const UsmUse& use) {
+  {
+    const std::lock_guard lock(g_Mutex);
+    const CommandListInfo& info = CommandListInfoLocked(commandList);
+    if (!info.ImmediateMode || info.Capturing) {
+      return;
+    }
+  }
+  Reach reach = use.Reads;
+  reach.Add(use.Writes);
+  Capture(reach);
+}
+
+void UsmAppended(ze_command_list_handle_t commandList, const UsmUse& use) {
+  bool synchronous = false;
+  {
+    const std::lock_guard lock(g_Mutex);
+    CommandListInfo& info = CommandListInfoLocked(commandList);
+    if (info.Capturing) {
+      return;
+    }
+    if (!info.ImmediateMode) {
+      info.Reads.Add(use.Reads);
+      info.Writes.Add(use.Writes);
+      return;
+    }
+    synchronous = info.ImmediateMode == ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS;
+  }
+  Written("an append to an immediate command list", use.Writes, TimelineOf(commandList), true,
+          synchronous);
+}
+
+void CaptureUsmBeforeExecute(uint32_t count, const ze_command_list_handle_t* commandLists) {
+  if (!Service().HasAllocations() || commandLists == nullptr) {
+    return;
+  }
+  Reach reach;
+  ReachOfLists(count, commandLists, &reach, reach);
+  Capture(reach);
+}
+
+void UsmExecuted(ze_command_queue_handle_t queue,
+                 uint32_t count,
+                 const ze_command_list_handle_t* commandLists) {
+  if (!Service().HasAllocations() || commandLists == nullptr) {
+    return;
+  }
+  Reach writes;
+  ReachOfLists(count, commandLists, nullptr, writes);
+  bool synchronous = false;
+  {
+    const std::lock_guard lock(g_Mutex);
+    const auto it = g_Queues.find(queue);
+    if (it == g_Queues.end()) {
+      throw std::runtime_error(
+          "zeCommandQueueExecuteCommandLists executes command lists that may write host or "
+          "shared memory on a command queue whose creation the Level Zero recorder did not "
+          "see, so it cannot add the marker by which it learns when they ended.");
+    }
+    synchronous = it->second.Mode == ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS;
+  }
+  Written("zeCommandQueueExecuteCommandLists", writes, TimelineOf(queue), false, synchronous);
+}
+
+void CaptureUsmBeforeAppendLists(ze_command_list_handle_t immediate,
+                                 uint32_t count,
+                                 const ze_command_list_handle_t* commandLists) {
+  if (!Service().HasAllocations() || commandLists == nullptr) {
+    return;
+  }
+  UsmUse use;
+  ReachOfLists(count, commandLists, &use.Reads, use.Writes);
+  CaptureUsmBeforeAppend(immediate, use);
+}
+
+void UsmAppendedLists(ze_command_list_handle_t immediate,
+                      uint32_t count,
+                      const ze_command_list_handle_t* commandLists) {
+  if (!Service().HasAllocations() || commandLists == nullptr) {
+    return;
+  }
+  UsmUse use;
+  ReachOfLists(count, commandLists, &use.Reads, use.Writes);
+  UsmAppended(immediate, use);
+}
+
+void UsmWaited() {
+  auto& service = Service();
+  if (service.HasAllocations()) {
+    service.Waited();
+  }
+}
+
+void UsmAllocated(void* allocated, size_t size, bool shared, ze_device_handle_t device) {
+  if (shared) {
+    CheckUsmSharedAccess(
+        device, g_DispatchTable.zeDeviceGetMemoryAccessProperties.load(std::memory_order_acquire));
+    WatchUsmAccesses();
+  }
+  KeepRange(allocated, size);
+  Service().Allocated(AddressOf(allocated), size, shared);
+}
+
+void UsmPlaced(const void* allocated, size_t size) {
+  KeepRange(allocated, size);
+  Service().Placed(AddressOf(allocated), size);
+}
+
+uint64_t UsmAllocationAt(const void* address) {
+  return Service().AllocationAt(AddressOf(address));
+}
+
+void UsmFreed(const void* address, uint64_t id) {
+  ForgetRange(address);
+  Service().Freed(AddressOf(address), id);
+}
+
+void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value) {
+  auto& service = Service();
+  if (size == sizeof(uint64_t) && value != nullptr) {
+    uint64_t address{};
+    std::memcpy(&address, value, sizeof(address));
+    service.SetKernelArg(kernel, index, address);
+  } else {
+    service.ClearKernelArg(kernel, index);
+  }
+}
+
+void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t flags) {
+  Service().SetIndirectAccess(kernel, (flags & ZE_KERNEL_INDIRECT_ACCESS_FLAG_HOST) != 0,
+                              (flags & ZE_KERNEL_INDIRECT_ACCESS_FLAG_SHARED) != 0);
+}
+
+void UsmKernelDestroyed(GITSKey kernel) {
+  Service().RemoveKernel(kernel);
+}
+
+void UsmCommandListCreated(ze_command_list_handle_t commandList,
+                           ze_context_handle_t context,
+                           std::optional<ze_command_queue_mode_t> mode) {
+  const std::lock_guard lock(g_Mutex);
+  CommandListInfo info;
+  info.Id = ++g_LastQueueOrListId;
+  info.Context = context;
+  info.ImmediateMode = mode;
+  g_CommandLists[commandList] = std::move(info);
+}
+
+void UsmCommandListCloned(ze_command_list_handle_t commandList, ze_command_list_handle_t clone) {
+  const std::lock_guard lock(g_Mutex);
+  CommandListInfo info = CommandListInfoLocked(commandList);
+  info.Id = ++g_LastQueueOrListId;
+  info.Capturing = false;
+  g_CommandLists[clone] = std::move(info);
+}
+
+void UsmCommandListReset(ze_command_list_handle_t commandList) {
+  const std::lock_guard lock(g_Mutex);
+  CommandListInfo& info = CommandListInfoLocked(commandList);
+  info.Reads = {};
+  info.Writes = {};
+}
+
+void UsmCommandListMutated(ze_command_list_handle_t commandList) {
+  const std::lock_guard lock(g_Mutex);
+  CommandListInfo& info = CommandListInfoLocked(commandList);
+  info.Writes.IndirectHost = true;
+  info.Writes.IndirectShared = true;
+}
+
+void UsmGraphCapture(ze_command_list_handle_t commandList, bool capturing) {
+  const std::lock_guard lock(g_Mutex);
+  CommandListInfoLocked(commandList).Capturing = capturing;
+}
+
+uint64_t UsmCommandListId(ze_command_list_handle_t commandList) {
+  const std::lock_guard lock(g_Mutex);
+  const auto it = g_CommandLists.find(commandList);
+  return it == g_CommandLists.end() ? 0 : it->second.Id;
+}
+
+void UsmCommandListDestroyed(ze_command_list_handle_t commandList, uint64_t id) {
+  const std::lock_guard lock(g_Mutex);
+  const auto it = g_CommandLists.find(commandList);
+  if (it != g_CommandLists.end() && it->second.Id == id) {
+    g_CommandLists.erase(it);
+  }
+}
+
+void UsmQueueCreated(ze_command_queue_handle_t queue,
+                     ze_context_handle_t context,
+                     ze_device_handle_t device,
+                     uint32_t ordinal,
+                     ze_command_queue_mode_t mode) {
+  const std::lock_guard lock(g_Mutex);
+  QueueInfo& info = g_Queues[queue];
+  DestroyQueueMarkersLocked(info);
+  info.Id = ++g_LastQueueOrListId;
+  info.Context = context;
+  info.Device = device;
+  info.Ordinal = ordinal;
+  info.Mode = mode;
+}
+
+uint64_t UsmBeforeQueueDestroy(ze_command_queue_handle_t queue) {
+  const std::lock_guard lock(g_Mutex);
+  const auto it = g_Queues.find(queue);
+  if (it == g_Queues.end()) {
+    return 0;
+  }
+  DestroyQueueMarkersLocked(it->second);
+  return it->second.Id;
+}
+
+void UsmQueueDestroyed(ze_command_queue_handle_t queue, uint64_t id) {
+  const std::lock_guard lock(g_Mutex);
+  const auto it = g_Queues.find(queue);
+  if (it != g_Queues.end() && it->second.Id == id) {
+    g_Queues.erase(it);
+  }
+}
+
+uint64_t UsmBeforeContextDestroy(ze_context_handle_t context) {
+  const std::lock_guard lock(g_Mutex);
+  for (auto& [queue, info] : g_Queues) {
+    if (info.Context == context) {
+      DestroyQueueMarkersLocked(info);
+    }
+  }
+  const auto it = g_Contexts.find(context);
+  if (it != g_Contexts.end()) {
+    DestroyMarkersLocked(it->second.All);
+    for (const ze_event_pool_handle_t pool : it->second.Pools) {
+      g_DispatchTable.zeEventPoolDestroy.load(std::memory_order_acquire)(pool);
+    }
+    g_Contexts.erase(it);
+  }
+  return g_LastQueueOrListId;
+}
+
+void UsmContextDestroyed(ze_context_handle_t context, uint64_t lastId) {
+  const std::lock_guard lock(g_Mutex);
+  const auto destroyed = [context, lastId](const auto& entry) {
+    return entry.second.Context == context && entry.second.Id <= lastId;
+  };
+  std::erase_if(g_Queues, destroyed);
+  std::erase_if(g_CommandLists, destroyed);
+}
+
+} // namespace gits::levelzero

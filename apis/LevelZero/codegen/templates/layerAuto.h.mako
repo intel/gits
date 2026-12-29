@@ -35,13 +35,15 @@ public:
     static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
   }
 % endfor
+% for name in custom_commands:
 
-  virtual void Pre(UnsupportedCommand& command) {
+  virtual void Pre(${name}& command) {
     static_cast<LayerBase&>(*this).Pre(static_cast<Command&>(command));
   }
-  virtual void Post(UnsupportedCommand& command) {
+  virtual void Post(${name}& command) {
     static_cast<LayerBase&>(*this).Post(static_cast<Command&>(command));
   }
+% endfor
 };
 
 } // namespace gits::levelzero
