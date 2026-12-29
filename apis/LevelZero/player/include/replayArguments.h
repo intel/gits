@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -112,10 +114,25 @@ T Resolve(ArgumentResolver& resolver, const Structure<T>& arg) {
   return structure;
 }
 
-// The value of a kernel argument, of which an image or a sampler is its handle in the replay.
+// The value of a kernel argument, of which an image or a sampler is its handle in the replay,
+// and an 8-byte value is translated as an address.
 inline const void* Resolve(ArgumentResolver& resolver, const KernelArgumentValue& arg) {
   if (arg.Object == KernelArgumentObject::None) {
-    return arg.Bytes.HasValue ? arg.Bytes.Data.data() : nullptr;
+    if (!arg.Bytes.HasValue) {
+      return nullptr;
+    }
+    if (arg.Bytes.Data.size() != sizeof(uint64_t)) {
+      return arg.Bytes.Data.data();
+    }
+    uint64_t value = 0;
+    std::memcpy(&value, arg.Bytes.Data.data(), sizeof(value));
+    const uint64_t translated = resolver.TranslateStoredAddress(value);
+    if (translated == value) {
+      return arg.Bytes.Data.data();
+    }
+    auto* replay = resolver.Allocate<uint64_t>(1);
+    *replay = translated;
+    return replay;
   }
   const std::type_index type = arg.Object == KernelArgumentObject::Image
                                    ? std::type_index(typeid(ze_image_handle_t))

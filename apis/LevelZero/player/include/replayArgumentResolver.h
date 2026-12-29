@@ -18,6 +18,7 @@ class ReplayArgumentResolver : public ArgumentResolver {
 public:
   void* ResolveHandle(std::type_index type, GITSKey key) override;
   void* ResolveAddress(uint64_t address, size_t size) override;
+  uint64_t TranslateStoredAddress(uint64_t value) override;
 };
 
 } // namespace gits::levelzero

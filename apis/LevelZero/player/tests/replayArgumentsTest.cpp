@@ -43,9 +43,10 @@ void Check(const char* what, bool passed) {
 
 constexpr uintptr_t HANDLE_BASE = 0x10000;
 constexpr uint64_t ADDRESS_OFFSET = 0x7000;
+constexpr uint64_t MAPPED_BASE = 0x100000;
 
 // The handle of a key is HANDLE_BASE plus the key, the address of an address is moved by
-// ADDRESS_OFFSET.
+// ADDRESS_OFFSET, and so is a stored value from MAPPED_BASE on.
 class TestResolver : public ArgumentResolver {
 public:
   void* ResolveHandle(std::type_index type, GITSKey key) override {
@@ -57,6 +58,10 @@ public:
     Addresses.push_back({address, size});
     return address == 0 ? nullptr
                         : reinterpret_cast<void*>(static_cast<uintptr_t>(address + ADDRESS_OFFSET));
+  }
+
+  uint64_t TranslateStoredAddress(uint64_t value) override {
+    return value >= MAPPED_BASE ? value + ADDRESS_OFFSET : value;
   }
 
   std::vector<std::type_index> Types;
@@ -515,27 +520,17 @@ void TestStoredAddresses() {
   Check("stored: no update past the end of the address space",
         Throws([&] { UpdateMemory(update); }));
 
-  TestResolver resolver;
+  ReplayArgumentResolver resolver;
   const uint64_t argument = 0x100008;
   const KernelArgumentValue arg(&argument, sizeof(argument), CaptureScope::Read);
-  const void* recorded = Resolve(resolver, arg);
-  const auto* value =
-      static_cast<const uint64_t*>(TranslateKernelArgument(resolver, arg, recorded));
-  Check("stored: kernel arguments", value != recorded && *value == host + 8);
-  const KernelArgumentValue small(&argument, 4, CaptureScope::Read);
-  const void* smallValue = Resolve(resolver, small);
-  Check("stored: kernel arguments of other sizes",
-        TranslateKernelArgument(resolver, small, smallValue) == smallValue);
-  KernelArgumentValue image = arg;
-  image.Object = KernelArgumentObject::Image;
-  image.Key = 5;
-  const void* imageValue = Resolve(resolver, image);
-  Check("stored: images are not translated",
-        TranslateKernelArgument(resolver, image, imageValue) == imageValue);
+  const auto* value = static_cast<const uint64_t*>(Resolve(resolver, arg));
+  Check("stored: kernel arguments", value != nullptr && *value == host + 8);
+  const KernelArgumentValue plain(&words[1], sizeof(words[1]), CaptureScope::Read);
+  Check("stored: kernel arguments of plain memory",
+        Resolve(resolver, plain) == plain.Bytes.Data.data());
 
   service.SetTranslateStoredAddresses(false);
-  Check("stored: not translated when turned off",
-        TranslateKernelArgument(resolver, arg, recorded) == recorded);
+  Check("stored: not translated when turned off", Resolve(resolver, arg) == arg.Bytes.Data.data());
   service.SetTranslateStoredAddresses(true);
 }
 
@@ -612,6 +607,10 @@ void TestKernelArgumentObjects() {
   }
   const auto* bytes = static_cast<const uint32_t*>(Resolve(resolver, value));
   Check("kernel arguments: the bytes of a value", bytes != nullptr && *bytes == 7);
+  const uint64_t address = MAPPED_BASE + 8;
+  const KernelArgumentValue small(&address, 4, CaptureScope::Read);
+  Check("kernel arguments: no address in other sizes",
+        Resolve(resolver, small) == small.Bytes.Data.data());
 
   const auto recorded = reinterpret_cast<ze_sampler_handle_t>(uintptr_t{0x9000});
   KernelArgumentValue sampler(&recorded, sizeof(recorded), CaptureScope::Read);
@@ -638,6 +637,26 @@ void TestKernelArgumentObjects() {
   descArg.m_argSize.Value = 64;
   Check("kernel arguments: reject an oversized mutable image before resolving its handle",
         Throws([&] { ResolveStructure(resolver, descArg, filled); }) && resolver.Types.size() == 2);
+
+  KernelArgumentValue image(&address, sizeof(address), CaptureScope::Read);
+  image.Object = KernelArgumentObject::Image;
+  image.Key = 14;
+  Check("kernel arguments: no address in objects",
+        *static_cast<void* const*>(Resolve(resolver, image)) ==
+            reinterpret_cast<void*>(HANDLE_BASE + 14));
+
+  ze_mutable_kernel_argument_ext_desc_t extDesc{ZE_STRUCTURE_TYPE_MUTABLE_KERNEL_ARGUMENT_EXT_DESC};
+  extDesc.argSize = sizeof(address);
+  extDesc.pArgValue = &address;
+  Structure<ze_mutable_kernel_argument_ext_desc_t> extArg(extDesc, CaptureScope::All);
+  ze_mutable_kernel_argument_ext_desc_t extFilled{};
+  ResolveStructure(resolver, extArg, extFilled);
+  Check("kernel arguments: an address in a structure",
+        extFilled.pArgValue != nullptr &&
+            *static_cast<const uint64_t*>(extFilled.pArgValue) == address + ADDRESS_OFFSET);
+  extArg.m_argSize.Value = 64;
+  Check("kernel arguments: reject a mutable value shorter than argSize",
+        Throws([&] { ResolveStructure(resolver, extArg, extFilled); }));
 }
 
 void TestCopyRegions() {

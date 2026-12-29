@@ -21,4 +21,8 @@ void* ReplayArgumentResolver::ResolveAddress(uint64_t address, size_t size) {
   return AllocationMapService::Get().Use(address, size);
 }
 
+uint64_t ReplayArgumentResolver::TranslateStoredAddress(uint64_t value) {
+  return AllocationMapService::Get().TranslateStoredAddress(value);
+}
+
 } // namespace gits::levelzero

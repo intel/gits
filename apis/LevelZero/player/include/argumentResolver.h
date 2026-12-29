@@ -38,6 +38,10 @@ public:
   // command uses `size` bytes, or 0 if it does not tell; null for 0.
   virtual void* ResolveAddress(uint64_t address, size_t size) = 0;
 
+  // `value`, which the stream holds where an address may be, as an address in this process if
+  // it is an address in memory the player maps, else `value`.
+  virtual uint64_t TranslateStoredAddress(uint64_t value) = 0;
+
   // `count` value-initialized elements. Never null, even for no elements: a pointer to no
   // elements is not a null pointer.
   template <typename T>

@@ -237,22 +237,4 @@ void UnmapAllocation(const MemoryArgument& recorded) {
   AllocationMapService::Get().Remove(recorded.Value);
 }
 
-const void* TranslateKernelArgument(ArgumentResolver& resolver,
-                                    const KernelArgumentValue& arg,
-                                    const void* value) {
-  if (arg.Object != KernelArgumentObject::None || arg.Bytes.Data.size() != WORD_SIZE ||
-      value == nullptr) {
-    return value;
-  }
-  uint64_t recorded = 0;
-  std::memcpy(&recorded, value, WORD_SIZE);
-  const uint64_t translated = AllocationMapService::Get().TranslateStoredAddress(recorded);
-  if (translated == recorded) {
-    return value;
-  }
-  auto* replay = resolver.Allocate<uint64_t>(1);
-  *replay = translated;
-  return replay;
-}
-
 } // namespace gits::levelzero

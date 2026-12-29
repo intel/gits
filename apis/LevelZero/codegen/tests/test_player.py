@@ -226,14 +226,11 @@ class RunnerReplaysTest(unittest.TestCase):
                       'command.m_ptr));',
                       self.replays['zeCommandListAppendMemoryPrefetch'].before_call)
 
-    def test_kernel_arguments_are_translated(self):
+    def test_kernel_arguments_are_resolved(self):
         before = self.replays['zeKernelSetArgumentValue'].before_call
         self.assertIn('CheckInputRange("zeKernelSetArgumentValue.pArgValue", command.m_pArgValue, '
                       'static_cast<size_t>(command.m_argSize.Value));', before[:-1])
-        self.assertEqual(before[-1],
-                         'pArgValue = TranslateKernelArgument(resolver, command.m_pArgValue, '
-                         'pArgValue);')
-        self.assertIn('const void* pArgValue = AsParameter<const void*>(Resolve(resolver, '
+        self.assertEqual(before[-1],'const void* pArgValue = AsParameter<const void*>(Resolve(resolver, '
                       'command.m_pArgValue));', before)
 
 

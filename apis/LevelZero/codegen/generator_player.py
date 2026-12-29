@@ -52,9 +52,8 @@ NOT_REPLAYED_COMMANDS: dict[str, str] = {
                                        'the player does not provide yet',
 }
 
-# Statements of the runners of the commands that allocate or free memory, or pass a value
-# that may be an address, before the call and after it succeeded (see
-# player/include/allocationMapService.h).
+# Statements of the runners of the commands that allocate or free memory, before the call and
+# after it succeeded (see player/include/allocationMapService.h).
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     **{name: ((), (f'MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
                    f'AllocationKind::{kind}{imports});',))
@@ -66,8 +65,6 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeModuleGetGlobalPointer': ((), ('MapGlobalPointer(command.m_pptr, hModule, pGlobalName);',)),
     'zeMemFree': ((), ('UnmapAllocation(command.m_ptr);',)),
     'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
-    'zeKernelSetArgumentValue': (
-        ('pArgValue = TranslateKernelArgument(resolver, command.m_pArgValue, pArgValue);',), ()),
 }
 
 # The commands that repeat the bytes of `pattern` at `ptr` (see ResolveFillPattern).
