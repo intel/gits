@@ -182,7 +182,8 @@ void TestCommands() {
   MemoryUpdateCommand update(3);
   update.m_Key = 9;
   update.m_Address = 0xA000;
-  update.m_Regions.push_back({0x10, std::vector<uint8_t>(4)});
+  update.m_Regions.push_back({0x10, 4});
+  update.m_Data.resize(4);
   Check("an update of memory", Traced(update),
         "9 T3 MemoryUpdateCommand(0xa000, [+0x10 data[count=4]])\n");
 }

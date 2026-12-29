@@ -71,6 +71,17 @@ public:
     return m_PostLayers;
   }
 
+  // Gives `command`, which has no call of the driver, to the layers before and after it.
+  template <typename CommandT>
+  void GiveToLayers(CommandT& command) {
+    for (Layer* layer : m_PreLayers) {
+      layer->Pre(command);
+    }
+    for (Layer* layer : m_PostLayers) {
+      layer->Post(command);
+    }
+  }
+
   // Writes a command to the stream at the position `command.m_Key`. Takes over
   // `serializer`, which was made from `command`. Only when RecordingEnabled().
   void RecordCommand(const Command& command, stream::CommandSerializer* serializer);

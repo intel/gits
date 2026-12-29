@@ -139,15 +139,31 @@ std::unique_ptr<uint8_t[]> NewCopy(size_t size) {
   }
 }
 
-using Regions = std::vector<UsmMemoryService::Update::Region>;
+using Update = UsmMemoryService::Update;
 
-// Appends the `size` bytes `data` at `offset`, merged into the last region if it ends there.
-void AddRegion(Regions& regions, size_t offset, const uint8_t* data, size_t size) {
-  if (!regions.empty() && regions.back().Offset + regions.back().Data.size() == offset) {
-    regions.back().Data.insert(regions.back().Data.end(), data, data + size);
+// Appends the `size` bytes `data` at `offset` to `update`, merged into the last region if it
+// ends there.
+void AddRegion(Update& update, size_t offset, const uint8_t* data, size_t size) {
+  auto& regions = update.Regions;
+  if (!regions.empty() && regions.back().Offset + regions.back().Size == offset) {
+    regions.back().Size += size;
   } else {
-    regions.push_back({offset, std::vector<uint8_t>(data, data + size)});
+    regions.push_back({offset, size});
   }
+  update.Data.insert(update.Data.end(), data, data + size);
+}
+
+// Appends `update` to `updates` with a key from `createKey`, unless it has no regions.
+void AddUpdate(Update& update,
+               const std::function<uint64_t()>& createKey,
+               std::vector<Update>& updates) {
+  if (update.Regions.empty()) {
+    return;
+  }
+  if (createKey) {
+    update.Key = createKey();
+  }
+  updates.push_back(std::move(update));
 }
 
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
@@ -180,32 +196,36 @@ void FragmentEdges(uint64_t address, size_t size, Visit visit) {
 }
 
 // A complete word will replace these bytes at the end or start of a fragment's update.
-void RemoveWordBytes(UsmMemoryService::Update& update, uint64_t word) {
+void RemoveWordBytes(Update& update, uint64_t word) {
   auto& regions = update.Regions;
   if (update.Address <= word) {
     const size_t offset = word - update.Address;
-    while (!regions.empty() && regions.back().Offset + regions.back().Data.size() > offset) {
+    while (!regions.empty() && regions.back().Offset + regions.back().Size > offset) {
       auto& last = regions.back();
       const size_t keep = offset > last.Offset ? offset - last.Offset : 0;
+      update.Data.resize(update.Data.size() - (last.Size - keep));
       if (keep != 0) {
-        last.Data.resize(keep);
+        last.Size = keep;
         break;
       }
       regions.pop_back();
     }
   } else {
     const size_t end = word + WORD - update.Address;
+    size_t remove = 0;
     auto it = regions.begin();
     while (it != regions.end() && it->Offset < end) {
-      const size_t bytes = std::min<size_t>(it->Data.size(), end - it->Offset);
+      const size_t bytes = std::min<size_t>(it->Size, end - it->Offset);
+      remove += bytes;
       it->Offset += bytes;
-      it->Data.erase(it->Data.begin(), it->Data.begin() + bytes);
-      if (!it->Data.empty()) {
+      it->Size -= bytes;
+      if (it->Size != 0) {
         break;
       }
       ++it;
     }
     regions.erase(regions.begin(), it);
+    update.Data.erase(update.Data.begin(), update.Data.begin() + remove);
   }
 }
 
@@ -237,7 +257,7 @@ bool HoldsAddressIn(uint64_t address, const uint8_t* data, size_t size, const Ra
 // start and end at 8-byte words aligned in the address space or at the ends of the allocation,
 // that differ from `copy`, and whole each word that differs and holds an address in either, or
 // that holds an address of the memory allocated again, `reused` (see UsmMemoryService).
-void AddChangedBytes(Regions& regions,
+void AddChangedBytes(Update& update,
                      uint64_t address,
                      size_t offset,
                      const uint8_t* data,
@@ -258,7 +278,7 @@ void AddChangedBytes(Regions& regions,
       std::memcpy(&now, data + word, WORD);
       std::memcpy(&before, copy + word, WORD);
       if (same ? PointsInto(now, reused) && isAddress(now) : isAddress(now) || isAddress(before)) {
-        AddRegion(regions, offset + word, data + word, WORD);
+        AddRegion(update, offset + word, data + word, WORD);
         continue;
       }
     }
@@ -267,7 +287,7 @@ void AddChangedBytes(Regions& regions,
     }
     for (size_t byte = word; byte < word + bytes; ++byte) {
       if (data[byte] != copy[byte]) {
-        AddRegion(regions, offset + byte, data + byte, 1);
+        AddRegion(update, offset + byte, data + byte, 1);
       }
     }
   }
@@ -1281,22 +1301,22 @@ void UsmMemoryService::ReadPageBytes(PageRead& read) {
         continue;
       }
       // Without the bytes of a word the region of the page before holds already.
-      const auto& regions = read.Regions;
+      const auto& regions = read.Pages.Regions;
       size_t from = begin;
       if (!regions.empty()) {
-        from = std::max<size_t>(begin, regions.back().Offset + regions.back().Data.size());
+        from = std::max<size_t>(begin, regions.back().Offset + regions.back().Size);
       }
-      AddRegion(read.Regions, from, words + (from - begin), end - from);
+      AddRegion(read.Pages, from, words + (from - begin), end - from);
     }
     if (read.SplitEdges && !read.Copied) {
       FragmentEdges(read.Address, read.Size, [&](size_t offset, size_t size) {
         const uint8_t* source = bytes + offset;
-        const auto& regions = read.Regions;
+        const auto& regions = read.Pages.Regions;
         if (offset == 0 && !regions.empty() && regions.front().Offset == 0) {
-          source = regions.front().Data.data();
+          source = read.Pages.Data.data();
         } else if (offset != 0 && !regions.empty() &&
-                   regions.back().Offset + regions.back().Data.size() == read.Size) {
-          source = regions.back().Data.data() + regions.back().Data.size() - size;
+                   regions.back().Offset + regions.back().Size == read.Size) {
+          source = read.Pages.Data.data() + read.Pages.Data.size() - size;
         }
         std::memcpy(offset == 0 ? read.First : read.Last, source, size);
       });
@@ -1393,7 +1413,7 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read,
       const uint8_t* written = read.Bytes.data() + at;
       at += end - begin;
       const size_t from = std::max(begin, compared);
-      AddChangedBytes(update.Regions, read.Address, from, written + (from - begin),
+      AddChangedBytes(update, read.Address, from, written + (from - begin),
                       allocation.Copy.get() + from, end - from, m_Driver.IsAddress, read.Reused);
       compared = end;
       // Only the bytes of the page, whose hash they are.
@@ -1402,7 +1422,8 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read,
                   PageBytes(read.Size, index));
     }
   } else {
-    update.Regions = std::move(read.Regions);
+    update.Regions = std::move(read.Pages.Regions);
+    update.Data = std::move(read.Pages.Data);
   }
   if (!read.Changed.empty() || !update.Regions.empty()) {
     ++allocation.Generation;
@@ -1420,19 +1441,14 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read,
       std::memcpy(reinterpret_cast<uint8_t*>(&word.Now) + at, bytes, size);
       if (!update.Regions.empty()) {
         const auto& last = update.Regions.back();
-        word.Changed |= offset == 0 ? update.Regions.front().Offset < size
-                                    : last.Offset + last.Data.size() > offset;
+        word.Changed |=
+            offset == 0 ? update.Regions.front().Offset < size : last.Offset + last.Size > offset;
       }
     });
     words->Updates.push_back(std::move(update));
     return true;
   }
-  if (!update.Regions.empty()) {
-    if (m_Driver.CreateCommandKey) {
-      update.Key = m_Driver.CreateCommandKey();
-    }
-    updates.push_back(std::move(update));
-  }
+  AddUpdate(update, m_Driver.CreateCommandKey, updates);
   return true;
 }
 
@@ -1471,17 +1487,11 @@ void UsmMemoryService::FinishSplitWordsLocked(SplitWords& words, std::vector<Upd
       RemoveWordBytes(words.Updates[index], address);
     }
     auto& first = words.Updates[word.FirstUpdate];
-    AddRegion(first.Regions, address - first.Address, reinterpret_cast<const uint8_t*>(&word.Now),
-              WORD);
+    AddRegion(first, address - first.Address, reinterpret_cast<const uint8_t*>(&word.Now), WORD);
   }
   // Only the updates left after joining words take command keys.
   for (auto& update : words.Updates) {
-    if (!update.Regions.empty()) {
-      if (m_Driver.CreateCommandKey) {
-        update.Key = m_Driver.CreateCommandKey();
-      }
-      updates.push_back(std::move(update));
-    }
+    AddUpdate(update, m_Driver.CreateCommandKey, updates);
   }
 }
 

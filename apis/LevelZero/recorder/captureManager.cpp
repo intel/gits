@@ -120,23 +120,13 @@ void CaptureManager::RecordCommand(const Command& command, stream::CommandSerial
 void CaptureManager::RecordUnsupportedCommand(const char* name, uint64_t key, uint32_t threadId) {
   UnsupportedCommand command(threadId, name);
   command.m_Key = key;
-  for (Layer* layer : m_PreLayers) {
-    layer->Pre(command);
-  }
-  for (Layer* layer : m_PostLayers) {
-    layer->Post(command);
-  }
+  GiveToLayers(command);
 }
 
 void CaptureManager::RecordBlockingCallReturned(const Command& call) {
   BlockingCallReturnedCommand command(call.m_ThreadId, call.m_Key);
   command.m_Key = CreateCommandKey();
-  for (Layer* layer : m_PreLayers) {
-    layer->Pre(command);
-  }
-  for (Layer* layer : m_PostLayers) {
-    layer->Post(command);
-  }
+  GiveToLayers(command);
 }
 
 } // namespace gits::levelzero

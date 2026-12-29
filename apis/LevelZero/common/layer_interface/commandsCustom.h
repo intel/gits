@@ -91,11 +91,11 @@ public:
     return "MemoryUpdateCommand";
   }
 
-  // Bytes at an offset from the start of the allocation, in the stream as the offset, the
-  // count of the bytes and the bytes.
+  // `Size` bytes at an offset from the start of the allocation, the next ones of m_Data. In
+  // the stream as the offset, the count of the bytes and the bytes.
   struct Region {
     uint64_t Offset{};
-    std::vector<uint8_t> Data;
+    uint64_t Size{};
   };
 
   // The address of the allocation when the stream was recorded, by which the player knows
@@ -103,25 +103,14 @@ public:
   uint64_t m_Address{};
   // In the stream as their count followed by each region.
   std::vector<Region> m_Regions;
+  // The bytes of the regions, one region after another: an update may hold millions of
+  // regions of a few bytes, which share one allocation.
+  std::vector<uint8_t> m_Data;
 };
-
-inline uint64_t GetSize(const MemoryUpdateCommand::Region& region) {
-  return GetSize(region.Offset) + sizeof(uint64_t) + region.Data.size();
-}
-
-inline void Encode(char* dest, uint64_t& offset, const MemoryUpdateCommand::Region& region) {
-  Encode(dest, offset, region.Offset);
-  EncodeCounted(dest, offset, region.Data);
-}
-
-inline void Decode(DecodeCursor& src, MemoryUpdateCommand::Region& region) {
-  Decode(src, region.Offset);
-  DecodeCounted(src, region.Data);
-}
 
 inline uint64_t GetSize(const MemoryUpdateCommand& command) {
   return GetSize(command.m_Key) + GetSize(command.m_ThreadId) + GetSize(command.m_Address) +
-         GetSizeOfEachCounted(command.m_Regions);
+         sizeof(uint64_t) + command.m_Regions.size() * 2 * sizeof(uint64_t) + command.m_Data.size();
 }
 
 inline void Encode(const MemoryUpdateCommand& command, char* dest) {
@@ -129,14 +118,43 @@ inline void Encode(const MemoryUpdateCommand& command, char* dest) {
   Encode(dest, offset, command.m_Key);
   Encode(dest, offset, command.m_ThreadId);
   Encode(dest, offset, command.m_Address);
-  EncodeEachCounted(dest, offset, command.m_Regions);
+  Encode(dest, offset, static_cast<uint64_t>(command.m_Regions.size()));
+  const uint8_t* data = command.m_Data.data();
+  for (const auto& region : command.m_Regions) {
+    Encode(dest, offset, region.Offset);
+    Encode(dest, offset, region.Size);
+    if (region.Size != 0) {
+      std::memcpy(dest + offset, data, region.Size);
+      offset += region.Size;
+      data += region.Size;
+    }
+  }
 }
 
 inline void Decode(DecodeCursor& src, MemoryUpdateCommand& command) {
   Decode(src, command.m_Key);
   Decode(src, command.m_ThreadId);
   Decode(src, command.m_Address);
-  DecodeEachCounted(src, command.m_Regions);
+  constexpr size_t HEADER_SIZE = 2 * sizeof(uint64_t);
+  command.m_Regions.resize(DecodeCount(src, HEADER_SIZE));
+  // Validate the interleaved headers and data before allocating a single buffer for the bytes.
+  auto regions = src;
+  size_t bytes = 0;
+  for (auto& region : command.m_Regions) {
+    Decode(src, region.Offset);
+    Decode(src, region.Size);
+    src.Take(region.Size);
+    bytes += region.Size;
+  }
+  command.m_Data.resize(bytes);
+  uint8_t* data = command.m_Data.data();
+  for (const auto& region : command.m_Regions) {
+    regions.Take(HEADER_SIZE);
+    if (region.Size != 0) {
+      std::memcpy(data, regions.Take(region.Size), region.Size);
+      data += region.Size;
+    }
+  }
 }
 
 using MemoryUpdateCommandSerializer =

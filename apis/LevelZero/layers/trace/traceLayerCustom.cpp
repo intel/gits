@@ -37,7 +37,7 @@ void PrintMemoryUpdateCommand(FastOStream& stream,
     out << '+';
     PrintPointer(out, region.Offset);
     out << ' ';
-    PrintByteCount(out, region.Data.size());
+    PrintByteCount(out, region.Size);
   });
   printer.Finish(flush);
 }

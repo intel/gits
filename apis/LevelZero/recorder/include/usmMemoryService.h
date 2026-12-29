@@ -264,11 +264,14 @@ public:
     // The key of the command in the stream (see UsmDriver::CreateCommandKey).
     uint64_t Key{};
     uint64_t Address{};
+    // `Size` bytes at an offset from the start of the allocation, the next ones of Data.
     struct Region {
       uint64_t Offset{};
-      std::vector<uint8_t> Data;
+      uint64_t Size{};
     };
     std::vector<Region> Regions;
+    // The bytes of the regions, one region after another (see MemoryUpdateCommand).
+    std::vector<uint8_t> Data;
   };
 
   // The updates of the allocations `reach` reaches, at a capture point. An allocation with no
@@ -433,8 +436,9 @@ private:
     // The pages whose hash changed, and their bytes, unless they make up Regions.
     std::vector<size_t> Changed;
     std::vector<uint8_t> Bytes;
-    // The changed pages of an allocation without a copy that is compared.
-    std::vector<Update::Region> Regions;
+    // The changed pages of an allocation without a copy that is compared, as the regions and
+    // bytes of an update.
+    Update Pages;
     // Compare incomplete aligned words with other plain fragments. Without a saved copy,
     // keep the bytes at both edges even on unchanged pages.
     bool SplitEdges{};

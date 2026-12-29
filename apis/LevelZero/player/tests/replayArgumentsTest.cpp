@@ -788,14 +788,20 @@ void TestStoredAddresses() {
 
   MemoryUpdateCommand update;
   update.m_Address = 0x500001;
-  update.m_Regions = {{0, std::vector<uint8_t>(15)}};
-  std::memcpy(update.m_Regions[0].Data.data() + 7, &address, sizeof(address));
+  update.m_Regions = {{0, 15}};
+  update.m_Data.assign(15, 0);
+  std::memcpy(update.m_Data.data() + 7, &address, sizeof(address));
   UpdateMemory(update);
   std::memcpy(&translated, service.Use(0x500008, 8), sizeof(translated));
   Check("stored: words of an update aligned in the address space", translated == host + 16);
   update.m_Address = std::numeric_limits<uint64_t>::max() - 4;
-  update.m_Regions = {{8, std::vector<uint8_t>(1)}};
+  update.m_Regions = {{8, 1}};
+  update.m_Data.assign(1, 0);
   Check("stored: no update past the end of the address space",
+        Throws([&] { UpdateMemory(update); }));
+  update.m_Address = 0x500001;
+  update.m_Regions = {{1, std::numeric_limits<uint64_t>::max()}};
+  Check("stored: no update of more bytes than the address space holds",
         Throws([&] { UpdateMemory(update); }));
 
   uint8_t function[2]{};

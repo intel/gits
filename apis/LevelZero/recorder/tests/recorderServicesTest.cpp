@@ -126,10 +126,19 @@ Spans Regions(const std::vector<UsmMemoryService::Update>& updates) {
   Spans regions;
   if (updates.size() == 1) {
     for (const auto& region : updates[0].Regions) {
-      regions.emplace_back(region.Offset, region.Data.size());
+      regions.emplace_back(region.Offset, region.Size);
     }
   }
   return regions;
+}
+
+// The byte `index` of the region `region` of `update`.
+uint8_t RegionByte(const UsmMemoryService::Update& update, size_t region, size_t index) {
+  size_t at = index;
+  for (size_t before = 0; before < region; ++before) {
+    at += update.Regions[before].Size;
+  }
+  return update.Data.at(at);
 }
 
 void Free(UsmMemoryService& usm, uint64_t address) {
@@ -153,7 +162,7 @@ void TestUsmPagesTheHostWrote() {
         Regions(updates) == Spans{{0, PAGE}, {2 * PAGE, PAGE + 100}});
   Check("the update holds the bytes, the address of the allocation and a key",
         updates.size() == 1 && updates[0].Address == AddressOf(memory) &&
-            updates[0].Regions[0].Data[10] == 1 && updates[0].Regions[1].Data[PAGE + 99] == 3 &&
+            RegionByte(updates[0], 0, 10) == 1 && RegionByte(updates[0], 1, PAGE + 99) == 3 &&
             updates[0].Key == 1);
   Check("pages are recorded once", usm.Capture(At(AddressOf(memory))).empty());
 
@@ -720,7 +729,7 @@ void TestUsmHostWrites() {
   const auto updates = usm.Capture(kernel());
   Check("after a sync point only the bytes the host wrote are recorded",
         Regions(updates) == Spans{{200, 1}, {2 * PAGE + 18, 1}} &&
-            updates[0].Regions[0].Data[0] == 2 && updates[0].Regions[1].Data[0] == 3);
+            RegionByte(updates[0], 0, 0) == 2 && RegionByte(updates[0], 1, 0) == 3);
   memory[208] = 4;
   memory[209] = 4;
   memory[223] = 4;
@@ -753,7 +762,7 @@ void TestUsmChangedBytes() {
   memory[800] = 9;
   const auto field = usm.Capture(kernel());
   Check("the host's field is recorded without the device's in the same word",
-        Regions(field) == Spans{{800, 1}} && field[0].Regions[0].Data[0] == 9);
+        Regions(field) == Spans{{800, 1}} && RegionByte(field[0], 0, 0) == 9);
 
   const uint64_t address = 0x0000'7FF0'1234'5600;
   driver.Addresses.insert(address);
@@ -1350,7 +1359,7 @@ void TestGraphPlainMemory() {
   const auto updates = usm.Capture(first.Reads);
   Check("graph: the first execution reads the current source only",
         updates.size() == 1 && updates[0].Address == AddressOf(source) &&
-            updates[0].Regions[0].Data == source);
+            updates[0].Data == source);
   Check("graph: only the destination is a plain writer",
         first.Writes.Ranges == copy.Writes.Ranges && first.Writes.IndirectHost &&
             first.Writes.IndirectShared && usm.Written(first.Writes, 1, true, false));
@@ -1360,7 +1369,7 @@ void TestGraphPlainMemory() {
   source[0] = 9;
   const auto second = usm.Capture(graphs.Use(12).Reads);
   Check("graph: a later execution captures new host bytes",
-        second.size() == 1 && second[0].Regions[0].Data == source);
+        second.size() == 1 && second[0].Data == source);
   Check("graph: nested graphs keep both ranges and do not record device writes",
         graphs.Use(21).Reads.Ranges == copy.Reads.Ranges &&
             graphs.Use(21).Writes.Ranges == copy.Writes.Ranges &&
@@ -1399,8 +1408,7 @@ void TestPlainHostMemory() {
   const auto grown = usm.Capture(Range(address, memory.size()));
   Check("bytes a later command uses that no fragment holds become fragments of their own",
         grown.size() == 2 && grown[0].Address == address && grown[1].Address == used + 2 * PAGE &&
-            grown[0].Regions[0].Data.size() == 100 &&
-            grown[1].Regions[0].Data.size() == PAGE - 100);
+            grown[0].Regions[0].Size == 100 && grown[1].Regions[0].Size == PAGE - 100);
 
   Check("a copy that writes the memory gets a marker",
         usm.Written(Range(address + 200, 8), 1, true, false) && driver.Timelines[1000] == 1);
@@ -1516,8 +1524,7 @@ void TestPlainHostSplitWords() {
   const auto capturedWord = [&](const Reach& reach) {
     const auto updates = usm.Capture(reach);
     return Regions(updates) == Spans{{8, 8}} && updates[0].Address == address &&
-           updates[0].Regions[0].Data ==
-               std::vector<uint8_t>(memory.begin() + 8, memory.begin() + 16);
+           updates[0].Data == std::vector<uint8_t>(memory.begin() + 8, memory.begin() + 16);
   };
 
   store(POINTER);
@@ -1565,9 +1572,9 @@ void TestPlainHostSplitWords() {
   const auto first = host.Capture(whole);
   Check("a first page update includes the whole split address without duplicate suffix bytes",
         first.size() == 2 && first[0].Address == address &&
-            first[0].Regions[0].Data == std::vector<uint8_t>(memory.begin(), memory.begin() + 16) &&
+            first[0].Data == std::vector<uint8_t>(memory.begin(), memory.begin() + 16) &&
             first[1].Address == address + 13 && first[1].Regions[0].Offset == 3 &&
-            first[1].Regions[0].Data == std::vector<uint8_t>(memory.begin() + 16, memory.end()) &&
+            first[1].Data == std::vector<uint8_t>(memory.begin() + 16, memory.end()) &&
             host.Capture(whole).empty());
   store(POINTER + 1);
   const auto cleared = host.Capture(whole);

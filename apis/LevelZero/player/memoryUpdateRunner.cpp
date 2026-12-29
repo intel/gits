@@ -25,24 +25,27 @@ void UpdateMemory(const MemoryUpdateCommand& command) {
   uint64_t size = 0;
   for (const auto& region : command.m_Regions) {
     if (region.Offset > LAST - command.m_Address ||
-        region.Data.size() > LAST - command.m_Address - region.Offset) {
+        region.Size > LAST - command.m_Address - region.Offset) {
       throw std::runtime_error("A memory update of the stream reaches past the end of the "
                                "address space; the stream is damaged.");
     }
-    size = std::max<uint64_t>(size, region.Offset + region.Data.size());
+    size = std::max<uint64_t>(size, region.Offset + region.Size);
   }
   if (size == 0) {
     return;
   }
   auto& service = AllocationMapService::Get();
   uint8_t* memory = service.UpdateTarget(command.m_Address, static_cast<size_t>(size));
+  const uint8_t* data = command.m_Data.data();
   std::vector<uint8_t> translated;
   for (const auto& region : command.m_Regions) {
+    const uint8_t* bytes = data;
+    data += region.Size;
     if (!service.TranslatesStoredAddresses()) {
-      std::memcpy(memory + region.Offset, region.Data.data(), region.Data.size());
+      std::memcpy(memory + region.Offset, bytes, region.Size);
       continue;
     }
-    translated.assign(region.Data.begin(), region.Data.end());
+    translated.assign(bytes, bytes + region.Size);
     service.TranslateStoredAddresses(command.m_Address + region.Offset, translated.data(),
                                      translated.size());
     std::memcpy(memory + region.Offset, translated.data(), translated.size());

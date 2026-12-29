@@ -509,8 +509,9 @@ void TestMemoryUpdateCommand(CoderTest& test) {
   MemoryUpdateCommand command(7);
   command.m_Key = 3;
   command.m_Address = 0x10000;
-  command.m_Regions.push_back({8, {0xA1, 0xA2}});
-  command.m_Regions.push_back({4096, {0xB1}});
+  command.m_Regions.push_back({8, 2});
+  command.m_Regions.push_back({4096, 1});
+  command.m_Data = {0xA1, 0xA2, 0xB1};
   const MemoryUpdateCommandSerializer serializer(command);
   const std::vector<char> bytes(serializer.Data(), serializer.Data() + serializer.Size());
   test.Check(name, "key, thread, address, then each region with its offset and bytes",
@@ -526,9 +527,9 @@ void TestMemoryUpdateCommand(CoderTest& test) {
   test.Check(name, "decoded as encoded",
              decoded.m_Key == 3 && decoded.m_ThreadId == 7 && decoded.m_Address == 0x10000 &&
                  decoded.m_Regions.size() == 2 && decoded.m_Regions[0].Offset == 8 &&
-                 decoded.m_Regions[0].Data == std::vector<uint8_t>{0xA1, 0xA2} &&
-                 decoded.m_Regions[1].Offset == 4096 &&
-                 decoded.m_Regions[1].Data == std::vector<uint8_t>{0xB1});
+                 decoded.m_Regions[0].Size == 2 && decoded.m_Regions[1].Offset == 4096 &&
+                 decoded.m_Regions[1].Size == 1 &&
+                 decoded.m_Data == std::vector<uint8_t>{0xA1, 0xA2, 0xB1});
   test.Check(name, "missing region headers are refused",
              Truncated<MemoryUpdateCommand>(
                  Bytes(uint64_t{3}, uint32_t{7}, uint64_t{0x10000}, uint64_t{1000000})));

@@ -579,15 +579,12 @@ void Record(std::vector<UsmMemoryService::Update> updates) {
     MemoryUpdateCommand command(CurrentThreadId());
     command.m_Key = update.Key;
     command.m_Address = update.Address;
-    for (auto& region : update.Regions) {
-      command.m_Regions.push_back({region.Offset, std::move(region.Data)});
+    command.m_Regions.reserve(update.Regions.size());
+    for (const auto& region : update.Regions) {
+      command.m_Regions.push_back({region.Offset, region.Size});
     }
-    for (Layer* layer : manager.GetPreLayers()) {
-      layer->Pre(command);
-    }
-    for (Layer* layer : manager.GetPostLayers()) {
-      layer->Post(command);
-    }
+    command.m_Data = std::move(update.Data);
+    manager.GiveToLayers(command);
   }
 }
 
