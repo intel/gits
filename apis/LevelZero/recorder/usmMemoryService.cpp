@@ -495,14 +495,30 @@ std::vector<UsmMemoryService::Update> UsmMemoryService::Capture(const Reach& rea
   return updates;
 }
 
-bool UsmMemoryService::Written(const Reach& reach, Timeline timeline, bool supersedes, bool ended) {
+UsmMemoryService::Captured UsmMemoryService::Resolve(const Reach& reach) {
   Lock lock(*this);
-  if (ReachLocked(reach).empty()) {
+  Captured captured;
+  for (const auto allocation : ReachLocked(reach)) {
+    captured.emplace_back(allocation->first, allocation->second.Id);
+  }
+  return captured;
+}
+
+bool UsmMemoryService::Written(const Reach& reach, Timeline timeline, bool supersedes, bool ended) {
+  return Written(Resolve(reach), timeline, supersedes, ended);
+}
+
+bool UsmMemoryService::Written(const Captured& captured,
+                               Timeline timeline,
+                               bool supersedes,
+                               bool ended) {
+  Lock lock(*this);
+  if (FindCapturedLocked(captured).empty()) {
     return true;
   }
   if (ended) {
     std::vector<std::pair<uint64_t, uint64_t>> stale;
-    for (const auto allocation : ReachLocked(reach)) {
+    for (const auto allocation : FindCapturedLocked(captured)) {
       if (allocation->second.Pending.empty() &&
           ReadableLocked(allocation->first, allocation->second)) {
         allocation->second.Stale = true;
@@ -521,7 +537,7 @@ bool UsmMemoryService::Written(const Reach& reach, Timeline timeline, bool super
   if (marker == nullptr) {
     return false;
   }
-  const auto allocations = ReachLocked(reach);
+  const auto allocations = FindCapturedLocked(captured);
   auto& held = m_Markers[marker];
   held.Uses += allocations.size();
   if (held.Uses == 0) {
@@ -675,6 +691,17 @@ UsmMemoryService::Reached UsmMemoryService::ReachLocked(const Reach& reach) {
       if (!it->second.Plain && (it->second.Shared ? reach.IndirectShared : reach.IndirectHost)) {
         add(it);
       }
+    }
+  }
+  return reached;
+}
+
+UsmMemoryService::Reached UsmMemoryService::FindCapturedLocked(const Captured& captured) {
+  Reached reached;
+  for (const auto& [address, id] : captured) {
+    const auto it = m_Allocations.find(address);
+    if (it != m_Allocations.end() && it->second.Id == id) {
+      reached.push_back(it);
     }
   }
   return reached;

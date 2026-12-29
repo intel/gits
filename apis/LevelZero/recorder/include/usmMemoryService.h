@@ -217,11 +217,19 @@ public:
   // changed byte has none.
   std::vector<Update> Capture(const Reach& reach);
 
-  // Commands that may write the allocations `reach` reaches were given to `timeline`. If
-  // `ended`, they ended before the call returned, as on a synchronous queue. Otherwise the
-  // service adds a marker after them; if `supersedes`, a marker of the timeline also completes
-  // after all commands given to it before, so that it stands for their markers too. Returns
-  // false if the driver refused the marker.
+  // Allocations by their addresses and identities (see AllocationAt).
+  using Captured = std::vector<std::pair<uint64_t, uint64_t>>;
+  // The allocations `reach` reaches now. Taken at a capture point before Capture, it holds none
+  // that the capture point did not read, such as memory made resident by another thread since.
+  Captured Resolve(const Reach& reach);
+
+  // Commands that may write the `captured` allocations were given to `timeline`. If `ended`,
+  // they ended before the call returned, as on a synchronous queue. Otherwise the service adds
+  // a marker after them; if `supersedes`, a marker of the timeline also completes after all
+  // commands given to it before, so that it stands for their markers too. Returns false if the
+  // driver refused the marker. An allocation freed since is left out.
+  bool Written(const Captured& captured, Timeline timeline, bool supersedes, bool ended);
+  // The same for the allocations `reach` reaches now.
   bool Written(const Reach& reach, Timeline timeline, bool supersedes, bool ended);
 
   // A sync point: the application waited for commands, or found one ended.
@@ -310,6 +318,8 @@ private:
   Allocations::iterator FindLocked(uint64_t address);
   void PlacedLocked(uint64_t address, size_t size);
   Reached ReachLocked(const Reach& reach);
+  // Those of `captured` that are still kept.
+  Reached FindCapturedLocked(const Captured& captured);
   // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `capture`, adds
   // what the host wrote to it to `updates`. Reads its pages without the lock.
   void Read(Lock& lock, uint64_t address, uint64_t id, bool capture, std::vector<Update>& updates);

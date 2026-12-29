@@ -236,14 +236,19 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ('const uint64_t usmLastId = UsmBeforeContextDestroy(hContext);',),
         ('UsmContextDestroyed(hContext, usmLastId);',)),
     'zeCommandQueueExecuteCommandLists': (
-        ('CaptureUsmBeforeExecute(numCommandLists, phCommandLists);',),
-        ('UsmExecuted(hCommandQueue, numCommandLists, phCommandLists);',)),
+        ('const UsmCaptured usmCaptured = CaptureUsmBeforeExecute(numCommandLists, '
+         'phCommandLists);',),
+        ('UsmExecuted(hCommandQueue, usmCaptured);',)),
     'zeCommandListImmediateAppendCommandListsExp': (
-        ('CaptureUsmBeforeAppendLists(hCommandListImmediate, numCommandLists, phCommandLists);',),
-        ('UsmAppendedLists(hCommandListImmediate, numCommandLists, phCommandLists);',)),
+        ('const UsmCaptured usmCaptured = CaptureUsmBeforeAppendLists(hCommandListImmediate, '
+         'numCommandLists, phCommandLists);',),
+        ('UsmAppendedLists(hCommandListImmediate, numCommandLists, phCommandLists, '
+         'usmCaptured);',)),
     'zeCommandListImmediateAppendCommandListsWithParameters': (
-        ('CaptureUsmBeforeAppendLists(hCommandListImmediate, numCommandLists, phCommandLists);',),
-        ('UsmAppendedLists(hCommandListImmediate, numCommandLists, phCommandLists);',)),
+        ('const UsmCaptured usmCaptured = CaptureUsmBeforeAppendLists(hCommandListImmediate, '
+         'numCommandLists, phCommandLists);',),
+        ('UsmAppendedLists(hCommandListImmediate, numCommandLists, phCommandLists, '
+         'usmCaptured);',)),
 }
 
 
@@ -271,8 +276,9 @@ def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
         result[name] = (
             (f'const UsmUse usmUse = UsmUseOf({_addresses(use.reads)}, '
              f'{_addresses(use.writes)}, {kernels}, {everything});',
-             f'CaptureUsmBeforeAppend({use.command_list}, usmUse);'),
-            (f'UsmAppended({use.command_list}, usmUse);',))
+             f'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend({use.command_list}, '
+             f'usmUse);'),
+            (f'UsmAppended({use.command_list}, usmUse, usmCaptured);',))
     for name in waiting_commands:
         before, after = result.get(name, ((), ()))
         result[name] = (before, after + ('UsmWaited();',))
@@ -286,7 +292,7 @@ class WrapperCapture:
     when one is."""
 
     # The variables the statements that follow memory set, declared before the key of the
-    # command: 'UsmUse usmUse{};'.
+    # command: 'UsmUse usmUse{};', 'UsmCaptured usmCaptured{};'.
     memory_declarations: tuple[str, ...]
     # Statements that follow memory, before the wrapper takes the key of its command.
     before_key: tuple[str, ...]

@@ -90,26 +90,32 @@ UsmUse UsmUseOf(std::initializer_list<UsmRange> reads,
                 std::span<const ze_kernel_handle_t> kernels,
                 bool everything);
 
+// The allocations the commands of a capture point may write, taken there. Those another thread
+// adds to what the commands reach afterwards, such as memory it makes resident, are left out:
+// the capture point did not record what the host wrote to them.
+using UsmCaptured = UsmMemoryService::Captured;
+
 // Before an append of `use` to `commandList`: on an immediate command list, records what the
 // host wrote to the memory.
-void CaptureUsmBeforeAppend(ze_command_list_handle_t commandList, const UsmUse& use);
-// After the append succeeded: on an immediate command list, adds a marker after it; on another
-// command list, adds `use` to what the list reaches.
-void UsmAppended(ze_command_list_handle_t commandList, const UsmUse& use);
+UsmCaptured CaptureUsmBeforeAppend(ze_command_list_handle_t commandList, const UsmUse& use);
+// After the append succeeded: on an immediate command list, adds a marker after it, for the
+// memory `captured` before it; on another command list, adds `use` to what the list reaches.
+void UsmAppended(ze_command_list_handle_t commandList,
+                 const UsmUse& use,
+                 const UsmCaptured& captured);
 
 // Before `count` command lists are executed: records what the host wrote to what they reach.
-void CaptureUsmBeforeExecute(uint32_t count, const ze_command_list_handle_t* commandLists);
+UsmCaptured CaptureUsmBeforeExecute(uint32_t count, const ze_command_list_handle_t* commandLists);
 // After they were executed on `queue`.
-void UsmExecuted(ze_command_queue_handle_t queue,
-                 uint32_t count,
-                 const ze_command_list_handle_t* commandLists);
+void UsmExecuted(ze_command_queue_handle_t queue, const UsmCaptured& captured);
 // The same for command lists appended to the immediate command list `immediate`.
-void CaptureUsmBeforeAppendLists(ze_command_list_handle_t immediate,
-                                 uint32_t count,
-                                 const ze_command_list_handle_t* commandLists);
+UsmCaptured CaptureUsmBeforeAppendLists(ze_command_list_handle_t immediate,
+                                        uint32_t count,
+                                        const ze_command_list_handle_t* commandLists);
 void UsmAppendedLists(ze_command_list_handle_t immediate,
                       uint32_t count,
-                      const ze_command_list_handle_t* commandLists);
+                      const ze_command_list_handle_t* commandLists,
+                      const UsmCaptured& captured);
 
 // The application waited for commands, or found that one ended.
 void UsmWaited();

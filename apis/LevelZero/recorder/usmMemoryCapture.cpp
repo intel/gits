@@ -434,21 +434,36 @@ void Record(std::vector<UsmMemoryService::Update> updates) {
   }
 }
 
-void Capture(const Reach& reach) {
+// Records what the host wrote to `reads` and `writes`; returns the allocations of `writes`,
+// taken before the memory is read.
+UsmCaptured Capture(const Reach& reads, const Reach& writes) {
   auto& service = Service();
-  if (!reach.Empty() && service.HasAllocations()) {
+  if (!service.HasAllocations()) {
+    return {};
+  }
+  UsmCaptured captured;
+  if (!writes.Empty()) {
+    captured = service.Resolve(writes);
+  }
+  Reach reach = reads;
+  reach.Add(writes);
+  if (!reach.Empty()) {
     Record(service.Capture(reach));
   }
+  return captured;
 }
 
-// Commands that may write `reach` were given to `timeline` by `command`.
-void Written(
-    const char* command, const Reach& reach, Timeline timeline, bool supersedes, bool synchronous) {
+// Commands that may write the `captured` allocations were given to `timeline` by `command`.
+void Written(const char* command,
+             const UsmCaptured& captured,
+             Timeline timeline,
+             bool supersedes,
+             bool synchronous) {
   auto& service = Service();
-  if (reach.Empty() || !service.HasAllocations()) {
+  if (captured.empty() || !service.HasAllocations()) {
     return;
   }
-  if (!service.Written(reach, timeline, supersedes, synchronous)) {
+  if (!service.Written(captured, timeline, supersedes, synchronous)) {
     RefuseMarker(command);
   }
 }
@@ -565,20 +580,20 @@ UsmUse UsmUseOf(std::initializer_list<UsmRange> reads,
   return use;
 }
 
-void CaptureUsmBeforeAppend(ze_command_list_handle_t commandList, const UsmUse& use) {
+UsmCaptured CaptureUsmBeforeAppend(ze_command_list_handle_t commandList, const UsmUse& use) {
   {
     const std::lock_guard lock(g_Mutex);
     const CommandListInfo& info = CommandListInfoLocked(commandList);
     if (!info.ImmediateMode || info.Capturing) {
-      return;
+      return {};
     }
   }
-  Reach reach = use.Reads;
-  reach.Add(use.Writes);
-  Capture(reach);
+  return Capture(use.Reads, use.Writes);
 }
 
-void UsmAppended(ze_command_list_handle_t commandList, const UsmUse& use) {
+void UsmAppended(ze_command_list_handle_t commandList,
+                 const UsmUse& use,
+                 const UsmCaptured& captured) {
   bool synchronous = false;
   {
     const std::lock_guard lock(g_Mutex);
@@ -593,27 +608,24 @@ void UsmAppended(ze_command_list_handle_t commandList, const UsmUse& use) {
     }
     synchronous = info.ImmediateMode == ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS;
   }
-  Written("an append to an immediate command list", use.Writes, TimelineOf(commandList), true,
+  Written("an append to an immediate command list", captured, TimelineOf(commandList), true,
           synchronous);
 }
 
-void CaptureUsmBeforeExecute(uint32_t count, const ze_command_list_handle_t* commandLists) {
+UsmCaptured CaptureUsmBeforeExecute(uint32_t count, const ze_command_list_handle_t* commandLists) {
   if (!Service().HasAllocations() || commandLists == nullptr) {
-    return;
+    return {};
   }
-  Reach reach;
-  ReachOfLists(count, commandLists, &reach, reach);
-  Capture(reach);
+  Reach reads;
+  Reach writes;
+  ReachOfLists(count, commandLists, &reads, writes);
+  return Capture(reads, writes);
 }
 
-void UsmExecuted(ze_command_queue_handle_t queue,
-                 uint32_t count,
-                 const ze_command_list_handle_t* commandLists) {
-  if (!Service().HasAllocations() || commandLists == nullptr) {
+void UsmExecuted(ze_command_queue_handle_t queue, const UsmCaptured& captured) {
+  if (captured.empty()) {
     return;
   }
-  Reach writes;
-  ReachOfLists(count, commandLists, nullptr, writes);
   bool synchronous = false;
   {
     const std::lock_guard lock(g_Mutex);
@@ -626,29 +638,30 @@ void UsmExecuted(ze_command_queue_handle_t queue,
     }
     synchronous = it->second.Mode == ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS;
   }
-  Written("zeCommandQueueExecuteCommandLists", writes, TimelineOf(queue), false, synchronous);
+  Written("zeCommandQueueExecuteCommandLists", captured, TimelineOf(queue), false, synchronous);
 }
 
-void CaptureUsmBeforeAppendLists(ze_command_list_handle_t immediate,
-                                 uint32_t count,
-                                 const ze_command_list_handle_t* commandLists) {
+UsmCaptured CaptureUsmBeforeAppendLists(ze_command_list_handle_t immediate,
+                                        uint32_t count,
+                                        const ze_command_list_handle_t* commandLists) {
   if (!Service().HasAllocations() || commandLists == nullptr) {
-    return;
+    return {};
   }
   UsmUse use;
   ReachOfLists(count, commandLists, &use.Reads, use.Writes);
-  CaptureUsmBeforeAppend(immediate, use);
+  return CaptureUsmBeforeAppend(immediate, use);
 }
 
 void UsmAppendedLists(ze_command_list_handle_t immediate,
                       uint32_t count,
-                      const ze_command_list_handle_t* commandLists) {
+                      const ze_command_list_handle_t* commandLists,
+                      const UsmCaptured& captured) {
   if (!Service().HasAllocations() || commandLists == nullptr) {
     return;
   }
   UsmUse use;
   ReachOfLists(count, commandLists, &use.Reads, use.Writes);
-  UsmAppended(immediate, use);
+  UsmAppended(immediate, use, captured);
 }
 
 void UsmWaited() {

@@ -611,6 +611,36 @@ void TestUsmResidentMemory() {
   Check("bytes made resident before the service kept them do not count", capture().empty());
 }
 
+void TestUsmWrittenMemoryIsWhatWasCaptured() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> first(64);
+  std::vector<uint8_t> second(64);
+  usm.Allocated(AddressOf(first), first.size(), true);
+  usm.Allocated(AddressOf(second), second.size(), true);
+  Reach resident;
+  resident.Resident = true;
+  usm.MadeResident(AddressOf(first), first.size());
+
+  const UsmMemoryService::Captured captured = usm.Resolve(resident);
+  ++first[0];
+  Check("the capture point records the resident memory",
+        usm.Capture(resident).size() == 1 && captured.size() == 1);
+  ++second[0];
+  usm.MadeResident(AddressOf(second), second.size());
+  usm.Written(captured, 1, true, false);
+  Check("memory made resident after the capture point is not pending",
+        Regions(usm.Capture(At(AddressOf(second)))) == Spans{{0, second.size()}});
+  ++first[1];
+  Check("memory the capture point reached is pending", usm.Capture(resident).empty());
+
+  const UsmMemoryService::Captured freed = usm.Resolve(At(AddressOf(second)));
+  Free(usm, AddressOf(second));
+  usm.Allocated(AddressOf(second), second.size(), true);
+  Check("an allocation freed since the capture point is left out",
+        usm.Written(freed, 1, true, false) && driver.NextMarker == 1001);
+}
+
 Reach Range(uint64_t address, size_t size) {
   Reach reach;
   reach.Ranges.emplace_back(address, address + size);
@@ -749,6 +779,7 @@ int main() {
 #endif
   TestUsmReachOfKernels();
   TestUsmResidentMemory();
+  TestUsmWrittenMemoryIsWhatWasCaptured();
   TestUsmFreeOfAnotherAllocation();
   TestPlainHostMemory();
   TestKernelArgumentObjects();

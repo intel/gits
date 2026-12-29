@@ -211,12 +211,12 @@ class MemoryHooksTest(unittest.TestCase):
         self.assertEqual(hooks['copy'], (
             ('const UsmUse usmUse = UsmUseOf({UsmRange{src, size}}, '
              '{UsmRegionRange(dst, dstRegion, dstPitch, dstSlicePitch)}, {}, false);',
-             'CaptureUsmBeforeAppend(hCommandList, usmUse);'),
-            ('UsmAppended(hCommandList, usmUse);',)))
+             'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(hCommandList, usmUse);'),
+            ('UsmAppended(hCommandList, usmUse, usmCaptured);',)))
         self.assertEqual(hooks['launch'][0], (
             'const UsmUse usmUse = UsmUseOf({}, {}, '
             'std::span<const ze_kernel_handle_t>(&hKernel, 1), false);',
-            'CaptureUsmBeforeAppend(hList, usmUse);'))
+            'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(hList, usmUse);'))
         self.assertEqual(hooks['graph'][0][0],
                          'const UsmUse usmUse = UsmUseOf({}, {}, {}, true);')
 

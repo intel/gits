@@ -193,12 +193,14 @@ class RealSpecificationTest(unittest.TestCase):
         hooks = memory_hooks(WAITING_COMMANDS)
         copy = self.wrapper('zeCommandListAppendMemoryCopy',
                             memory=hooks['zeCommandListAppendMemoryCopy'])
-        self.assertEqual(copy.memory_declarations, ('UsmUse usmUse{};',))
+        self.assertEqual(copy.memory_declarations,
+                         ('UsmUse usmUse{};', 'UsmCaptured usmCaptured{};'))
         self.assertEqual(copy.before_key,
                          ('usmUse = UsmUseOf({UsmRange{srcptr, size}}, '
                           '{UsmRange{dstptr, size}}, {}, false);',
-                          'CaptureUsmBeforeAppend(hCommandList, usmUse);'))
-        self.assertEqual(copy.memory_after_success, ('UsmAppended(hCommandList, usmUse);',))
+                          'usmCaptured = CaptureUsmBeforeAppend(hCommandList, usmUse);'))
+        self.assertEqual(copy.memory_after_success,
+                         ('UsmAppended(hCommandList, usmUse, usmCaptured);',))
         image_copy = self.wrapper('zeCommandListAppendImageCopyFromMemory',
                                   memory=hooks['zeCommandListAppendImageCopyFromMemory'])
         self.assertEqual(image_copy.before_key[0],
