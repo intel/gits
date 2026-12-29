@@ -215,6 +215,13 @@ uint64_t BlockingCallService::FinishAll(std::chrono::milliseconds timeout) {
   return failed;
 }
 
+bool BlockingCallService::Wait(std::chrono::milliseconds timeout) const {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  return std::ranges::all_of(m_Pending, [&](const Pending& pending) {
+    return pending.Done.wait_until(deadline) == std::future_status::ready;
+  });
+}
+
 std::vector<std::pair<uint32_t, uint64_t>> BlockingCallService::PendingCalls() const {
   std::vector<std::pair<uint32_t, uint64_t>> calls;
   calls.reserve(m_Pending.size());

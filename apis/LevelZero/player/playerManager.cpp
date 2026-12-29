@@ -97,7 +97,8 @@ std::unique_ptr<SubcaptureLayer> MakeSubcaptureLayer() {
   return std::make_unique<SubcaptureLayer>(
       range, SubcaptureTarget{player.subcapturePath, player.subcapture.compressionType}, driver,
       std::move(memory), &CommandRunnerBase::CurrentData,
-      [] { return BlockingCallService::Get().PendingCalls(); });
+      [] { return BlockingCallService::Get().PendingCalls(); },
+      [](std::chrono::milliseconds timeout) { return BlockingCallService::Get().Wait(timeout); });
 }
 
 std::filesystem::path SystemDirectory() {

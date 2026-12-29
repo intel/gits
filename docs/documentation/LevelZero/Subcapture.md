@@ -70,8 +70,8 @@ The player stops with an error, and writes no stream, if:
   module linkage, of the information logs of Sysman, of a cache reservation or cache advice, or
   of a setting changed through Sysman, such as a power or frequency limit. The error names the
   command;
-- the work of the replay does not complete where the range starts or ends, as it waits for a
-  signal of a later command;
+- the work of the replay, or a blocking call of it, does not complete where the range starts or
+  ends, as it waits for a signal of a later command, such as one the host gives;
 - the range appends a launch or command lists to a command list that captures into a graph;
 - the stream has fewer launches than the range.
 

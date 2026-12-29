@@ -13,6 +13,7 @@
 #include "stateTracker.h"
 #include "streamHeader.h"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -45,13 +46,16 @@ public:
   using CommandData = std::function<std::pair<const char*, uint64_t>()>;
   // The thread and key of each blocking call of the replay that did not return.
   using PendingCalls = std::function<std::vector<std::pair<uint32_t, uint64_t>>()>;
+  // Waits up to a time for the driver to return from those calls; false if it did not from one.
+  using WaitForCalls = std::function<bool(std::chrono::milliseconds)>;
 
   SubcaptureLayer(LaunchRange range,
                   SubcaptureTarget target,
                   RestoreDriver driver,
                   ReplayMemory memory,
                   CommandData commandData,
-                  PendingCalls pendingCalls);
+                  PendingCalls pendingCalls,
+                  WaitForCalls waitForCalls);
   ~SubcaptureLayer() override;
 
   void Pre(Command& command) override;
@@ -81,6 +85,7 @@ private:
   ReplayMemory m_Memory;
   CommandData m_CommandData;
   PendingCalls m_PendingCalls;
+  WaitForCalls m_WaitForCalls;
   StateTracker m_Tracker;
   Stage m_Stage{Stage::Before};
   uint64_t m_Launches{};

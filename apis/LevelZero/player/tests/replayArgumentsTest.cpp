@@ -1312,8 +1312,13 @@ void TestBlockingCalls() {
       },
       [&] { finished.push_back(10); });
   Check("blocking: started", service.PendingCalls() == Calls{{1, 10}});
+  Check("blocking: a call that waits has not returned",
+        !service.Wait(std::chrono::milliseconds(10)));
   // What the stream has before the return, which the call waits for.
   signal.set_value();
+  Check("blocking: waiting for a call does not finish it",
+        service.Wait(std::chrono::seconds(10)) && finished.empty() &&
+            service.PendingCalls() == Calls{{1, 10}});
   service.Returned(2, 10);
   Check("blocking: not finished at a return of another thread", finished.empty());
   service.Returned(1, 10);

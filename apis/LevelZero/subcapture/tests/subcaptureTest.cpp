@@ -13,10 +13,14 @@
 #include "commandsCustom.h"
 #include "stateRestorer.h"
 #include "stateTracker.h"
+#include "streamFile.h"
 #include "subcaptureLayer.h"
 
 #include <algorithm>
+#include <chrono>
+#include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <string>
@@ -519,6 +523,57 @@ void TestRefusals() {
   }
 }
 
+bool Writes(const std::vector<Written>& written, const std::string& tag) {
+  return std::any_of(written.begin(), written.end(),
+                     [&](const Written& command) { return command.Data == tag; });
+}
+
+void TestReleased() {
+  g_Fake = {};
+  g_Fake.Memory[HOST] = {1, 2, 3, 4};
+  g_Fake.Memory[DEVICE] = {5, 6, 7, 8};
+  g_Fake.Binary = Elf({".text.fill"});
+  Stream stream;
+  Setup(stream);
+
+  zeContextMakeMemoryResidentCommand resident;
+  resident.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  resident.m_ptr.Value = DEVICE;
+  stream.Run(resident, "resident");
+  Check("memory made resident is made resident again", Writes(Restore(stream.Tracker), "resident"));
+  zeContextEvictMemoryCommand evict;
+  evict.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  evict.m_ptr.Value = DEVICE;
+  stream.Run(evict, "evict");
+  Check("evicted memory is not", !Writes(Restore(stream.Tracker), "resident"));
+
+  zeKernelDestroyCommand kernel;
+  kernel.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  stream.Run(kernel, "kernelDestroy");
+  zeModuleDestroyCommand module;
+  module.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
+  stream.Run(module, "moduleDestroy");
+  zeEventDestroyCommand event;
+  event.m_hEvent = Used<ze_event_handle_t>(0x117, EVENT);
+  stream.Run(event, "eventDestroy");
+  zeEventPoolDestroyCommand pool;
+  pool.m_hEventPool = Used<ze_event_pool_handle_t>(0x116, POOL);
+  stream.Run(pool, "poolDestroy");
+  zeMemFreeCommand free;
+  free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  free.m_ptr.Value = HOST;
+  stream.Run(free, "hostFree");
+
+  const std::vector<Written> written = Restore(stream.Tracker);
+  bool released = true;
+  for (const char* tag : {"module", "logDestroy", "kernel", "arg0", "group", "global", "pool",
+                          "event", "host", "kernelDestroy", "moduleDestroy"}) {
+    released = released && !Writes(written, tag);
+  }
+  Check("what was destroyed or freed is not restored", released);
+  Check("what is left is", Writes(written, "context") && Writes(written, "device"));
+}
+
 // The modules of a context go with it, and so does what was done with their build logs.
 void TestContextWithModules() {
   g_Fake = {};
@@ -768,7 +823,8 @@ void TestRangeNotReached() {
   SubcaptureLayer layer(
       {3, 3}, {std::filesystem::temp_directory_path() / "unused", CompressionType::LZ4}, Driver(),
       Memory(), [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
-      [] { return std::vector<std::pair<uint32_t, uint64_t>>{}; });
+      [] { return std::vector<std::pair<uint32_t, uint64_t>>{}; },
+      [](std::chrono::milliseconds) { return true; });
   zeCommandListAppendLaunchKernelCommand launch;
   layer.Pre(launch);
   std::string failure;
@@ -797,6 +853,42 @@ void TestRange() {
   }
 }
 
+// The end of the range with a blocking call that does not return: the new stream would not hold
+// what the call waits for. A process writes one subcapture, so this is its only one.
+void TestRangeEndWithWaitingCall() {
+  g_Fake = {};
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureTest";
+  const std::string bytes = "command";
+  std::string refusal;
+  {
+    SubcaptureLayer layer(
+        {1, 1}, {path, CompressionType::LZ4}, Driver(), Memory(),
+        [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
+        [] {
+          return std::vector<std::pair<uint32_t, uint64_t>>{{1, 1}};
+        },
+        [](std::chrono::milliseconds) { return false; });
+    zeCommandListAppendLaunchKernelCommand launch;
+    launch.m_Return.Value = ZE_RESULT_SUCCESS;
+    launch.m_Key = 1;
+    layer.Pre(launch);
+    Check("the stream is written from the launch",
+          std::filesystem::exists(path / STREAM_FILE_NAME));
+    zeEventHostSignalCommand signal;
+    signal.m_Key = 2;
+    try {
+      layer.Pre(signal);
+    } catch (const std::exception& error) {
+      refusal = error.what();
+    }
+  }
+  Check("a range that ends with a call waiting for a later command is refused",
+        refusal.find("later command") != std::string::npos);
+  Check("no stream is left of it", !std::filesystem::exists(path / STREAM_FILE_NAME));
+  std::filesystem::remove_all(path);
+}
+
 } // namespace
 
 int main() {
@@ -804,12 +896,14 @@ int main() {
   TestSlices();
   TestRefusals();
   TestContextWithModules();
+  TestReleased();
   TestEventDevices();
   TestResidency();
   TestOtherCalls();
   TestBuildLogs();
   TestRangeNotReached();
   TestRange();
+  TestRangeEndWithWaitingCall();
   std::cout << (g_Failures == 0 ? "All checks passed" : "Some checks failed") << std::endl;
   return g_Failures == 0 ? 0 : 1;
 }

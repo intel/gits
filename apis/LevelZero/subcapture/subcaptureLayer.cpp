@@ -25,7 +25,8 @@ namespace gits::levelzero {
 namespace {
 
 // How long the start and the end of the range wait for the work of the replay.
-constexpr uint64_t SYNCHRONIZE_TIMEOUT = 60'000'000'000;
+constexpr std::chrono::seconds WAIT{60};
+constexpr uint64_t SYNCHRONIZE_TIMEOUT = std::chrono::nanoseconds(WAIT).count();
 
 class MarkerSerializer : public stream::CommandSerializer {
 public:
@@ -117,14 +118,16 @@ SubcaptureLayer::SubcaptureLayer(LaunchRange range,
                                  RestoreDriver driver,
                                  ReplayMemory memory,
                                  CommandData commandData,
-                                 PendingCalls pendingCalls)
+                                 PendingCalls pendingCalls,
+                                 WaitForCalls waitForCalls)
     : Layer("Subcapture"),
       m_Range(range),
       m_Target(std::move(target)),
       m_Driver(driver),
       m_Memory(std::move(memory)),
       m_CommandData(std::move(commandData)),
-      m_PendingCalls(std::move(pendingCalls)) {}
+      m_PendingCalls(std::move(pendingCalls)),
+      m_WaitForCalls(std::move(waitForCalls)) {}
 
 SubcaptureLayer::~SubcaptureLayer() {
   // The player failed within the range.
@@ -214,9 +217,11 @@ void SubcaptureLayer::Start(uint32_t threadId) {
     return;
   }
   try {
-    if (!m_PendingCalls().empty()) {
-      throw std::runtime_error("Subcapture: a call of the stream still waits for its work where "
-                               "the range starts; choose another range.");
+    // A call of another thread may still wait for work that completes; one that waits for a
+    // later command of the stream cannot.
+    if (!m_WaitForCalls(WAIT)) {
+      throw std::runtime_error("Subcapture: a call of the stream waits for a signal of a later "
+                               "command where the range starts; choose another range.");
     }
     CheckRestorable(m_Tracker, m_Driver);
     SynchronizeReplay(m_Tracker, m_Driver, SYNCHRONIZE_TIMEOUT);
@@ -234,12 +239,13 @@ void SubcaptureLayer::Start(uint32_t threadId) {
 void SubcaptureLayer::End(uint32_t threadId) {
   auto& session = stream::SubcaptureSession::Get();
   try {
-    const std::vector<std::pair<uint32_t, uint64_t>> pending = m_PendingCalls();
-    // A list with a call that did not return is in use by the thread of the call.
-    if (pending.empty()) {
-      SynchronizeReplay(m_Tracker, m_Driver, SYNCHRONIZE_TIMEOUT);
+    // The new stream does not hold the later commands, so no call of it may wait for one.
+    if (!m_WaitForCalls(WAIT)) {
+      throw std::runtime_error("Subcapture: a call of the range waits for a signal of a later "
+                               "command where the range ends; choose another range.");
     }
-    for (const auto& [thread, key] : pending) {
+    SynchronizeReplay(m_Tracker, m_Driver, SYNCHRONIZE_TIMEOUT);
+    for (const auto& [thread, key] : m_PendingCalls()) {
       BlockingCallReturnedCommand returned(thread, key);
       returned.m_Key = session.CreateStateRestoreKey();
       session.Record(BlockingCallReturnedCommandSerializer(returned));

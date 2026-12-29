@@ -88,6 +88,10 @@ public:
   // the number of calls that timed out or threw, which the player counts as replay failures.
   [[nodiscard]] uint64_t FinishAll(std::chrono::milliseconds timeout = END_OF_STREAM_TIMEOUT);
 
+  // Waits up to `timeout` in all for the driver to return from the calls that were started and
+  // not finished, without finishing them. Returns whether it returned from each.
+  [[nodiscard]] bool Wait(std::chrono::milliseconds timeout) const;
+
   // The recorded thread and the key of each call that was started and not finished.
   std::vector<std::pair<uint32_t, uint64_t>> PendingCalls() const;
 
