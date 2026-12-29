@@ -217,6 +217,8 @@ public:
   // Why the service could not tell the bytes the host wrote from those a device wrote, once it
   // could not; the next update may hold what a device wrote.
   std::optional<std::string> Failure();
+  // Fails the service with `why`, unless it failed already.
+  void Fail(std::string why);
 
   // The calling thread runs a callback of the application while one is alive (see above). Its
   // faults are the application's, also during a read of the service through a device.

@@ -266,6 +266,13 @@ std::optional<std::string> UsmMemoryService::Failure() {
   return m_Failure;
 }
 
+void UsmMemoryService::Fail(std::string why) {
+  const std::lock_guard lock(m_Mutex);
+  if (!m_Failure) {
+    m_Failure = std::move(why);
+  }
+}
+
 UsmMemoryService::CallbackScope::CallbackScope() : m_InService(std::exchange(t_InService, false)) {
   ++t_Callbacks;
 }

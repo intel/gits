@@ -600,7 +600,12 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
   are hashed again, without being recorded, once its commands ended: at a wait, such as
   `clFinish`, `clWaitForEvents`, a blocking command, `clMemBlockingFreeINTEL`, a query that finds
   an event complete or failed, one that gets the end of its command (`clGetEventProfilingInfo`),
-  or when a comparison finds them ended. The recorder changes no protection of memory. A driver
+  or when a comparison finds them ended. Querying a status is not a host synchronization point,
+  so the recorder waits for a command it finds complete (`clWaitForEvents`) before it hashes the
+  pages, except in a callback of the application, where OpenCL leaves a wait undefined: there it
+  relies on the status and warns once. A wait
+  that fails stops the recording, with the error, at the next command before which the recorder
+  compares memory, if there is one. The recorder changes no protection of memory. A driver
   may move a shared allocation to a device when a command uses it, protect it from the host, and
   move it back in its handler of the fault when the host touches it. The recorder does not read
   memory the host cannot read, which would move it: the host cannot have written it since. A

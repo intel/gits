@@ -740,10 +740,16 @@ void TestDeviceReadsFreeTheirHostMemoryAtOnce() {
 }
 
 std::vector<cl_event> g_WaitedEvents;
+cl_int g_WaitResult = CL_SUCCESS;
+// A byte that a command writes, which the host sees only once it waited for the command.
+uint8_t* g_ArrivesOnWait = nullptr;
 
 cl_int CL_API_CALL FakeWaitForEvents(cl_uint count, const cl_event* events) {
   g_WaitedEvents.insert(g_WaitedEvents.end(), events, events + count);
-  return CL_SUCCESS;
+  if (uint8_t* arrives = std::exchange(g_ArrivesOnWait, nullptr)) {
+    *arrives = 1;
+  }
+  return g_WaitResult;
 }
 
 void TestNoWaitForCompletedCommandsInACallback() {
@@ -760,6 +766,87 @@ void TestNoWaitForCompletedCommandsInACallback() {
   Check("which it does outside of one", WaitForCompletedCommands(1, &event) == CL_SUCCESS &&
                                             g_WaitedEvents == std::vector<cl_event>{event});
   g_DispatchTable.clWaitForEvents.store(wait);
+}
+
+cl_int g_EventStatus = CL_COMPLETE;
+
+cl_int CL_API_CALL
+FakeStatusEventInfo(cl_event, cl_event_info name, size_t size, void* value, size_t*) {
+  if (name != CL_EVENT_COMMAND_EXECUTION_STATUS || size < sizeof(cl_int)) {
+    return CL_INVALID_VALUE;
+  }
+  *static_cast<cl_int*>(value) = g_EventStatus;
+  return CL_SUCCESS;
+}
+
+cl_int CL_API_CALL FakeEventReference(cl_event) {
+  return CL_SUCCESS;
+}
+
+// A command that a query of its status reports complete is waited for before the recorder reads
+// what it wrote. This gives the service the driver of the recorder, so only the test of a failed
+// wait may follow it.
+void TestUsmSyncPointWaitsForCompletedCommands() {
+  const auto layer = CreateUsmMemoryLayer();
+  const auto wait = g_DispatchTable.clWaitForEvents.exchange(&FakeWaitForEvents);
+  const auto info = g_DispatchTable.clGetEventInfo.exchange(&FakeStatusEventInfo);
+  const auto retain = g_DispatchTable.clRetainEvent.exchange(&FakeEventReference);
+  const auto release = g_DispatchTable.clReleaseEvent.exchange(&FakeEventReference);
+  auto& usm = UsmMemoryService::Get();
+  std::vector<uint8_t> memory(UsmMemoryService::PAGE_SIZE);
+  const auto address = reinterpret_cast<uint64_t>(memory.data());
+  usm.Allocated(address, memory.size(), false);
+  const auto event = reinterpret_cast<cl_event>(uintptr_t{0x1800});
+  g_WaitedEvents.clear();
+  usm.WrittenAt(address, QUEUE, 1, event, false);
+  g_EventStatus = CL_QUEUED;
+  usm.Waited();
+  Check("a sync point does not wait for a queued command", g_WaitedEvents.empty());
+  g_EventStatus = CL_COMPLETE;
+  g_ArrivesOnWait = &memory[0];
+  usm.Waited();
+  g_ArrivesOnWait = nullptr;
+  Check("a sync point waits for the command a status query reports complete",
+        g_WaitedEvents == std::vector<cl_event>{event});
+  Check("what the command wrote is not taken for a write of the host",
+        usm.CaptureAt(address).empty());
+  memory[1] = 2;
+  Check("which a later write of the host is", usm.CaptureAt(address).size() == 1);
+  usm.WrittenAt(address, QUEUE, 1, reinterpret_cast<cl_event>(uintptr_t{0x1801}), false);
+  g_EventStatus = CL_OUT_OF_RESOURCES;
+  usm.Waited();
+  g_EventStatus = CL_COMPLETE;
+  Check("a sync point does not wait for a command that failed",
+        g_WaitedEvents == std::vector<cl_event>{event});
+  usm.Freed(address, usm.Freeing(address));
+  g_DispatchTable.clWaitForEvents.store(wait);
+  g_DispatchTable.clGetEventInfo.store(info);
+  g_DispatchTable.clRetainEvent.store(retain);
+  g_DispatchTable.clReleaseEvent.store(release);
+}
+
+// When the wait fails, a later one would take what the host wrote meanwhile for what the command
+// wrote, so the recording stops. The failure stays, so this runs last.
+void TestUsmSyncPointWhoseWaitFails() {
+  const auto wait = g_DispatchTable.clWaitForEvents.exchange(&FakeWaitForEvents);
+  const auto info = g_DispatchTable.clGetEventInfo.exchange(&FakeStatusEventInfo);
+  const auto retain = g_DispatchTable.clRetainEvent.exchange(&FakeEventReference);
+  const auto release = g_DispatchTable.clReleaseEvent.exchange(&FakeEventReference);
+  auto& usm = UsmMemoryService::Get();
+  std::vector<uint8_t> memory(UsmMemoryService::PAGE_SIZE);
+  const auto address = reinterpret_cast<uint64_t>(memory.data());
+  usm.Allocated(address, memory.size(), false);
+  usm.WrittenAt(address, QUEUE, 1, reinterpret_cast<cl_event>(uintptr_t{0x1a00}), false);
+  Check("the recording goes on before the wait", !usm.Failure().has_value());
+  g_WaitResult = CL_OUT_OF_RESOURCES;
+  usm.Waited();
+  Check("a sync point whose wait fails stops the recording", usm.Failure().has_value());
+  g_WaitResult = CL_SUCCESS;
+  usm.Freed(address, usm.Freeing(address));
+  g_DispatchTable.clWaitForEvents.store(wait);
+  g_DispatchTable.clGetEventInfo.store(info);
+  g_DispatchTable.clRetainEvent.store(retain);
+  g_DispatchTable.clReleaseEvent.store(release);
 }
 
 // Whether a capture point in the free callback found what the host wrote to the memory.
@@ -872,6 +959,8 @@ int main() {
   TestSvmFreeCallbackKeepsTheMemory();
   TestCallbackReachesTheDriverWithoutPlugins();
   TestNoWaitForCompletedCommandsInACallback();
+  TestUsmSyncPointWaitsForCompletedCommands();
+  TestUsmSyncPointWhoseWaitFails();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

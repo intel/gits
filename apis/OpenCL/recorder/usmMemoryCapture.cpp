@@ -621,7 +621,32 @@ UsmDriver RealDriver() {
     cl_int status = CL_COMPLETE;
     const cl_int result = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire)(
         event, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, nullptr);
-    return result == CL_SUCCESS && status <= CL_COMPLETE;
+    if (result != CL_SUCCESS || status > CL_COMPLETE) {
+      return false;
+    }
+    // What the command wrote is read next. A command that failed is not waited for.
+    if (status != CL_COMPLETE) {
+      return true;
+    }
+    if (UsmMemoryService::CallbackScope::Active()) {
+      static std::once_flag warned;
+      std::call_once(warned, [] {
+        LOG_WARNING << "The OpenCL recorder cannot wait for a completed command in a callback of "
+                       "the application and relies on its event status: what the command wrote, "
+                       "if not yet in the host memory, is recorded as a write of the host.";
+      });
+      return true;
+    }
+    const cl_int waited = WaitForCompletedCommands(1, &event);
+    if (waited == CL_SUCCESS) {
+      return true;
+    }
+    // A later wait would take what the host writes meanwhile for what the command wrote.
+    UsmMemoryService::Get().Fail(
+        "The OpenCL recorder could not wait for a command that completed, error " +
+        std::to_string(waited) +
+        ", so it cannot tell what the host wrote to the memory the command wrote.");
+    return false;
   };
   driver.QueueOf = [](cl_event event) {
     cl_command_queue queue = nullptr;
