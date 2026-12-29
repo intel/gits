@@ -183,6 +183,40 @@ void AddChangedBytes(Regions& regions,
   }
 }
 
+// Adds the bytes from `begin` to `end` to `runs`, the end of each by its start, merged with the
+// runs they touch.
+void AddRun(std::map<uint64_t, uint64_t>& runs, uint64_t begin, uint64_t end) {
+  auto it = runs.upper_bound(begin);
+  if (it != runs.begin() && std::prev(it)->second >= begin) {
+    --it;
+  }
+  while (it != runs.end() && it->first <= end) {
+    begin = std::min(begin, it->first);
+    end = std::max(end, it->second);
+    it = runs.erase(it);
+  }
+  runs.emplace(begin, end);
+}
+
+// Removes the bytes from `begin` to `end` from `runs`.
+void RemoveRun(std::map<uint64_t, uint64_t>& runs, uint64_t begin, uint64_t end) {
+  auto it = runs.upper_bound(begin);
+  if (it != runs.begin() && std::prev(it)->second > begin) {
+    --it;
+  }
+  while (it != runs.end() && it->first < end) {
+    const auto [from, to] = *it;
+    it = runs.erase(it);
+    if (from < begin) {
+      runs.emplace(from, begin);
+    }
+    if (to > end) {
+      runs.emplace(end, to);
+      return;
+    }
+  }
+}
+
 // Takes `lock` unless other threads hold it for 10 ms (see UsmMemoryService::Faulted).
 bool TryLockBriefly(std::unique_lock<std::mutex>& lock) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
@@ -424,6 +458,25 @@ Reach UsmMemoryService::KernelReach(uint64_t kernel) {
   return reach;
 }
 
+void UsmMemoryService::MadeResident(uint64_t address, size_t size) {
+  const std::lock_guard lock(m_Mutex);
+  const uint64_t end = address + size;
+  auto it = m_Allocations.upper_bound(address);
+  if (it != m_Allocations.begin() && address - std::prev(it)->first < std::prev(it)->second.Size) {
+    --it;
+  }
+  for (; it != m_Allocations.end() && it->first < end; ++it) {
+    if (!it->second.Plain && it->second.Size != 0) {
+      AddRun(m_Resident, std::max(address, it->first), std::min(end, it->first + it->second.Size));
+    }
+  }
+}
+
+void UsmMemoryService::Evicted(uint64_t address, size_t size) {
+  const std::lock_guard lock(m_Mutex);
+  RemoveRun(m_Resident, address, address + size);
+}
+
 std::vector<UsmMemoryService::Update> UsmMemoryService::Capture(const Reach& reach) {
   Lock lock(*this);
   auto allocations = ReachLocked(reach);
@@ -600,13 +653,21 @@ UsmMemoryService::Reached UsmMemoryService::ReachLocked(const Reach& reach) {
   for (const uint64_t address : reach.Addresses) {
     add(FindLocked(address));
   }
-  for (const auto& [begin, end] : reach.Ranges) {
+  const auto addRange = [&](uint64_t begin, uint64_t end) {
     auto it = m_Allocations.upper_bound(begin);
     if (it != m_Allocations.begin() && begin - std::prev(it)->first < std::prev(it)->second.Size) {
       --it;
     }
     for (; it != m_Allocations.end() && it->first < end; ++it) {
       add(it);
+    }
+  };
+  for (const auto& [begin, end] : reach.Ranges) {
+    addRange(begin, end);
+  }
+  if (reach.Resident) {
+    for (const auto& [begin, end] : m_Resident) {
+      addRange(begin, end);
     }
   }
   if (reach.IndirectHost || reach.IndirectShared) {
@@ -948,6 +1009,7 @@ UsmMemoryService::Allocations::iterator UsmMemoryService::EraseLocked(
     m_Spare.reset();
     m_SpareSize = 0;
   }
+  RemoveRun(m_Resident, allocation->first, allocation->first + allocation->second.Size);
   const auto next = m_Allocations.erase(allocation);
   m_Count.store(m_Allocations.size(), std::memory_order_relaxed);
   return next;

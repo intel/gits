@@ -51,23 +51,26 @@ struct UsmDriver {
 };
 
 // What a command may read or write of the memory the service keeps: the allocations the bytes at
-// Addresses are in, those that share bytes with Ranges, from the first address to the end, and
-// all host or all shared allocations if a kernel accesses them indirectly
-// (zeKernelSetIndirectAccess).
+// Addresses are in, those that share bytes with Ranges, from the first address to the end, all
+// host or all shared allocations if a kernel accesses them indirectly
+// (zeKernelSetIndirectAccess), and if Resident, those with bytes made resident on a device
+// (zeContextMakeMemoryResident), which any kernel may access through addresses it reads.
 struct Reach {
   std::vector<uint64_t> Addresses;
   std::vector<std::pair<uint64_t, uint64_t>> Ranges;
   bool IndirectHost{};
   bool IndirectShared{};
+  bool Resident{};
 
   void Add(const Reach& other) {
     Addresses.insert(Addresses.end(), other.Addresses.begin(), other.Addresses.end());
     Ranges.insert(Ranges.end(), other.Ranges.begin(), other.Ranges.end());
     IndirectHost = IndirectHost || other.IndirectHost;
     IndirectShared = IndirectShared || other.IndirectShared;
+    Resident = Resident || other.Resident;
   }
   bool Empty() const {
-    return Addresses.empty() && Ranges.empty() && !IndirectHost && !IndirectShared;
+    return Addresses.empty() && Ranges.empty() && !IndirectHost && !IndirectShared && !Resident;
   }
 };
 
@@ -121,8 +124,9 @@ struct Reach {
 // otherwise. An allocation that is to be hashed again once its commands ended stays so until a
 // read of it is kept, so a sync point returns only after the pages were read.
 //
-// A kernel reaches the allocations its arguments of the size of an address point into, and all
-// host or all shared allocations if it accesses them indirectly. Kernels are known by their
+// A kernel reaches the allocations its arguments of the size of an address point into, all host
+// or all shared allocations if it accesses them indirectly, and the allocations with bytes made
+// resident, on any device, at the capture point (Reach::Resident). Kernels are known by their
 // handles, which the recorder forgets when the application destroys them.
 //
 // Host memory the application did not allocate through Level Zero, such as that of malloc,
@@ -191,6 +195,11 @@ public:
   void RemoveKernel(uint64_t kernel);
   // What `kernel` reaches with its arguments now.
   Reach KernelReach(uint64_t kernel);
+
+  // The `size` bytes at `address` were made resident on a device, or evicted (see Reach). Only
+  // the bytes of the allocations kept then count, until they are freed.
+  void MadeResident(uint64_t address, size_t size);
+  void Evicted(uint64_t address, size_t size);
 
   // What the host wrote to an allocation.
   struct Update {
@@ -343,6 +352,9 @@ private:
   // The size of m_Allocations, which HasAllocations reads without the lock.
   std::atomic<size_t> m_Count{0};
   std::unordered_map<uint64_t, KernelArgs> m_Kernels;
+  // The bytes of allocations made resident and not evicted since, the end of each run by its
+  // start.
+  std::map<uint64_t, uint64_t> m_Resident;
   uint64_t m_LastId{};
   // The memory ever allocated, the end of each run of bytes by its start.
   std::map<uint64_t, uint64_t> m_Placed;

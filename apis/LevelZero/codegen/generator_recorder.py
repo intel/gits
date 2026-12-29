@@ -197,6 +197,8 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
     'zeKernelSetIndirectAccess': ((), ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',)),
     'zeKernelDestroy': ((), ('UsmKernelDestroyed(command.m_hKernel.Key);',)),
+    'zeContextMakeMemoryResident': ((), ('UsmMadeResident(ptr, size);',)),
+    'zeContextEvictMemory': ((), ('UsmEvicted(ptr, size);',)),
     'zeModuleGetGlobalPointer': ((), (
         'UsmGlobalPlaced(hModule, command.m_hModule.Key, pGlobalName);',)),
     'zeModuleGetFunctionPointer': _returned_pointer(

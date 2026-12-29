@@ -567,6 +567,50 @@ void TestUsmReachOfKernels() {
   Check("a removed kernel reaches nothing", usm.KernelReach(7).Empty());
 }
 
+void TestUsmResidentMemory() {
+  UsmMemoryService usm;
+  std::vector<uint8_t> shared(64);
+  std::vector<uint8_t> host(64);
+  std::vector<uint8_t> later(64);
+  usm.Allocated(AddressOf(shared), shared.size(), true);
+  usm.Allocated(AddressOf(host), host.size(), false);
+  Reach resident;
+  resident.Resident = true;
+  const auto capture = [&] {
+    ++shared[0];
+    ++host[0];
+    ++later[0];
+    std::vector<uint64_t> result;
+    for (const auto& update : usm.Capture(resident)) {
+      result.push_back(update.Address);
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+  };
+  const auto sorted = [](std::vector<uint64_t> values) {
+    std::sort(values.begin(), values.end());
+    return values;
+  };
+
+  Check("no memory is resident at first", capture().empty());
+  usm.MadeResident(AddressOf(shared, 16), 8);
+  Check("an allocation with bytes made resident is reached",
+        capture() == std::vector<uint64_t>{AddressOf(shared)});
+  usm.MadeResident(AddressOf(host), host.size());
+  usm.Evicted(AddressOf(shared, 16), 4);
+  Check("until all its resident bytes are evicted",
+        capture() == sorted({AddressOf(shared), AddressOf(host)}));
+  usm.Evicted(AddressOf(shared, 20), 4);
+  Check("then it is not", capture() == std::vector<uint64_t>{AddressOf(host)});
+
+  usm.Freed(AddressOf(host), usm.AllocationAt(AddressOf(host)));
+  usm.Allocated(AddressOf(host), host.size(), false);
+  Check("memory allocated where resident memory was freed is not resident", capture().empty());
+  usm.MadeResident(AddressOf(later), later.size());
+  usm.Allocated(AddressOf(later), later.size(), true);
+  Check("bytes made resident before the service kept them do not count", capture().empty());
+}
+
 Reach Range(uint64_t address, size_t size) {
   Reach reach;
   reach.Ranges.emplace_back(address, address + size);
@@ -704,6 +748,7 @@ int main() {
   TestUsmReadsWithoutTheLock();
 #endif
   TestUsmReachOfKernels();
+  TestUsmResidentMemory();
   TestUsmFreeOfAnotherAllocation();
   TestPlainHostMemory();
   TestKernelArgumentObjects();

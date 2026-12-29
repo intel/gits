@@ -73,25 +73,29 @@ struct QueueInfo {
   std::vector<MarkerObject*> Free;
 };
 
-// What the commands appended to a command list that is not immediate reach, as addresses and
-// whether they access host or shared memory indirectly.
+// What the commands appended to a command list that is not immediate reach, as addresses,
+// whether they access host or shared memory indirectly, and whether they reach the memory
+// resident when the list is executed.
 struct ListReach {
   std::unordered_set<uint64_t> Addresses;
   std::set<std::pair<uint64_t, uint64_t>> Ranges;
   bool IndirectHost{};
   bool IndirectShared{};
+  bool Resident{};
 
   void Add(const Reach& reach) {
     Addresses.insert(reach.Addresses.begin(), reach.Addresses.end());
     Ranges.insert(reach.Ranges.begin(), reach.Ranges.end());
     IndirectHost = IndirectHost || reach.IndirectHost;
     IndirectShared = IndirectShared || reach.IndirectShared;
+    Resident = Resident || reach.Resident;
   }
   void AddTo(Reach& reach) const {
     reach.Addresses.insert(reach.Addresses.end(), Addresses.begin(), Addresses.end());
     reach.Ranges.insert(reach.Ranges.end(), Ranges.begin(), Ranges.end());
     reach.IndirectHost = reach.IndirectHost || IndirectHost;
     reach.IndirectShared = reach.IndirectShared || IndirectShared;
+    reach.Resident = reach.Resident || Resident;
   }
 };
 
@@ -552,6 +556,7 @@ UsmUse UsmUseOf(std::initializer_list<UsmRange> reads,
     // had any arguments or indirect access set through the recorder.
     const GITSKey key = HandleKeyService::Get().TryGetKey(typeid(ze_kernel_handle_t), kernel);
     use.Writes.Add(service.KernelReach(key));
+    use.Writes.Resident = true;
   }
   if (everything) {
     use.Writes.IndirectHost = true;
@@ -747,6 +752,14 @@ void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t f
 
 void UsmKernelDestroyed(GITSKey kernel) {
   Service().RemoveKernel(kernel);
+}
+
+void UsmMadeResident(const void* address, size_t size) {
+  Service().MadeResident(AddressOf(address), size);
+}
+
+void UsmEvicted(const void* address, size_t size) {
+  Service().Evicted(AddressOf(address), size);
 }
 
 void UsmImageCreated(ze_image_handle_t image, const ze_image_desc_t* desc, GITSKey key) {

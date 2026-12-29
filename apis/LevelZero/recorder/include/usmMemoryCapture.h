@@ -168,6 +168,10 @@ void UsmFreed(const void* address, const UsmAllocation& allocation);
 void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value);
 void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t flags);
 void UsmKernelDestroyed(GITSKey kernel);
+// The `size` bytes at `address` were made resident on a device, which all kernels may then
+// access, or evicted.
+void UsmMadeResident(const void* address, size_t size);
+void UsmEvicted(const void* address, size_t size);
 
 // The image or image view `image` was created with `desc`, or destroyed.
 void UsmImageCreated(ze_image_handle_t image, const ze_image_desc_t* desc, GITSKey key);
