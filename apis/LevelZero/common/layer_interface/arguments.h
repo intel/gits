@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "spirvModule.h"
 #include "zeTypes.h"
 
 #include <cstddef>
@@ -357,8 +358,7 @@ void VisitHandles(HandleVisitor& visitor, ChainArgument<StypeT>& arg) {
 
 // The specialization constants a module is created with (ze_module_constants_t): the
 // identifier and the bytes of the value of each. The size of a value is that of the
-// constant in the module, which GITS does not read from the module yet, so a module with
-// constants is refused.
+// constant in the SPIR-V module, which the API does not pass.
 struct ModuleConstantsArgument {
   std::vector<uint32_t> Ids{};
   std::vector<ArrayArgument<uint8_t>> Values{};
@@ -366,16 +366,34 @@ struct ModuleConstantsArgument {
 
   ModuleConstantsArgument() {}
 
-  ModuleConstantsArgument(const ze_module_constants_t* v, CaptureScope /*scope*/) {
+  ModuleConstantsArgument(const ze_module_constants_t* v,
+                          ze_module_format_t format,
+                          size_t inputSize,
+                          const uint8_t* pInputModule,
+                          CaptureScope /*scope*/) {
     if (!v) {
       return;
     }
-    if (v->numConstants != 0) {
-      throw std::runtime_error(
-          "Level Zero: a module is created with specialization constants, which GITS does not "
-          "capture yet.");
-    }
     HasValue = true;
+    if (v->numConstants == 0) {
+      return;
+    }
+    if (format != ZE_MODULE_FORMAT_IL_SPIRV) {
+      throw std::runtime_error("Level Zero: a module that is not SPIR-V is created with "
+                               "specialization constants, which GITS cannot size.");
+    }
+    const auto sizes = SpecializationConstantSizes(pInputModule, inputSize);
+    for (uint32_t i = 0; i < v->numConstants; ++i) {
+      const auto size = sizes.find(v->pConstantIds[i]);
+      if (size == sizes.end()) {
+        throw std::runtime_error("Level Zero: a module is created with the specialization "
+                                 "constant " +
+                                 std::to_string(v->pConstantIds[i]) +
+                                 ", which its SPIR-V does not have.");
+      }
+      Ids.push_back(v->pConstantIds[i]);
+      Values.emplace_back(static_cast<const uint8_t*>(v->pConstantValues[i]), size->second);
+    }
   }
 };
 

@@ -29,7 +29,10 @@ from command_support import (  # noqa: E402
 from ddi_tables import ddi_tables  # noqa: E402
 from generator_dispatch import generate_dispatch_files  # noqa: E402
 from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_files  # noqa: E402
-from generator_layer_interface import structures_holding_handles  # noqa: E402
+from generator_layer_interface import (  # noqa: E402
+    CUSTOM_ARGUMENT_SIBLINGS,
+    structures_holding_handles,
+)
 from generator_player import generate_player_files  # noqa: E402
 from generator_recorder import (  # noqa: E402
     MEMORY_USES,
@@ -145,6 +148,8 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertEqual(members['pInputModule'].kind, ArgumentKind.BYTES)
         self.assertEqual((members['pConstants'].kind, members['pConstants'].type),
                          (ArgumentKind.CUSTOM, 'ModuleConstantsArgument'))
+        self.assertEqual(CUSTOM_ARGUMENT_SIBLINGS['ModuleConstantsArgument'],
+                         ('format', 'inputSize', 'pInputModule'))
 
     def test_handle_roles(self):
         self.assertEqual(self.argument('zeDriverGet', 'phDrivers').role, HandleRole.GET)

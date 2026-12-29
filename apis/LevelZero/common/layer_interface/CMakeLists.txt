@@ -33,6 +33,8 @@ add_library(LevelZero_layer_interface STATIC
   commandsCustom.h
   customArguments.h
   layerBase.h
+  spirvModule.h
+  spirvModule.cpp
 )
 
 add_dependencies(LevelZero_layer_interface LevelZero_codegen)

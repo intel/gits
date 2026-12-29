@@ -116,6 +116,20 @@ void TestModuleDescriptor() {
                                                  filledWithConstants.pConstants->numConstants == 0);
   Check("module: no module", filledWithConstants.pInputModule == nullptr);
   Check("module: no build flags", filledWithConstants.pBuildFlags == nullptr);
+
+  ModuleConstantsArgument constants;
+  constants.HasValue = true;
+  constants.Ids = {7, 3};
+  const uint32_t integer = 5;
+  const uint8_t boolean = 1;
+  constants.Values = {ArrayArgument<uint8_t>(reinterpret_cast<const uint8_t*>(&integer), 4),
+                      ArrayArgument<uint8_t>(&boolean, 1)};
+  const ze_module_constants_t* resolved = nullptr;
+  ResolveMember(resolver, resolved, constants);
+  Check("module: constants", resolved != nullptr && resolved->numConstants == 2 &&
+                                 resolved->pConstantIds[0] == 7 && resolved->pConstantIds[1] == 3 &&
+                                 *static_cast<const uint32_t*>(resolved->pConstantValues[0]) == 5 &&
+                                 *static_cast<const uint8_t*>(resolved->pConstantValues[1]) == 1);
 }
 
 void TestChain() {

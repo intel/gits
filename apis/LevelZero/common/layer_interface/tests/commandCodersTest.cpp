@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <typeindex>
@@ -186,15 +187,78 @@ void TestStructures(CoderTest& test) {
   desc.pConstants = &constants;
   test.Check(name, "a module without specialization constants is captured",
              Structure<ze_module_desc_t>(desc, CaptureScope::All).m_pConstants.HasValue);
-  const uint32_t ids[] = {1};
-  const uint32_t value = 2;
-  const void* values[] = {&value};
-  constants.numConstants = 1;
-  constants.pConstantIds = ids;
-  constants.pConstantValues = values;
-  test.Check(name, "a module with specialization constants is refused",
-             Refuses([&] { (void)Structure<ze_module_desc_t>(desc, CaptureScope::All); },
-                     "specialization constants"));
+}
+
+// A SPIR-V module with the specialization constants 7 (a 32-bit integer), 3 (a boolean) and
+// 9 (a 64-bit floating-point number).
+std::vector<uint32_t> SpirvWithConstants() {
+  return {0x07230203, 0x00010000, 0, 20, 0,
+          // OpDecorate SpecId, and a decoration of another kind.
+          0x00040047, 10, 1, 7, 0x00040047, 11, 1, 3, 0x00040047, 12, 1, 9, 0x00040047, 13, 33, 0,
+          // OpTypeInt 32, OpTypeBool, OpTypeFloat 64.
+          0x00040015, 1, 32, 0, 0x00020014, 2, 0x00030016, 3, 64,
+          // OpSpecConstant, OpSpecConstantTrue, OpSpecConstant.
+          0x00040032, 1, 10, 5, 0x00030030, 2, 11, 0x00050032, 3, 12, 0, 0};
+}
+
+void TestSpecializationConstants(CoderTest& test) {
+  const char* name = "specialization constants";
+  const std::vector<uint32_t> spirv = SpirvWithConstants();
+  const auto* bytes = reinterpret_cast<const uint8_t*>(spirv.data());
+  const size_t size = spirv.size() * sizeof(uint32_t);
+  test.Check(name, "the sizes of the types of the constants",
+             SpecializationConstantSizes(bytes, size) ==
+                 std::map<uint32_t, size_t>{{3, 1}, {7, 4}, {9, 8}});
+  test.Check(name, "an instruction past the end is refused",
+             Refuses([&] { SpecializationConstantSizes(bytes, size - sizeof(uint32_t)); },
+                     "does not fit"));
+  std::vector<uint32_t> swapped = spirv;
+  swapped[0] = 0x03022307;
+  test.Check(name, "another byte order is refused",
+             Refuses(
+                 [&] {
+                   SpecializationConstantSizes(reinterpret_cast<const uint8_t*>(swapped.data()),
+                                               size);
+                 },
+                 "magic number"));
+
+  const uint32_t ids[] = {7, 3, 9};
+  const int32_t integer = -2;
+  const uint8_t boolean = 1;
+  const double number = 2.5;
+  const void* values[] = {&integer, &boolean, &number};
+  const ze_module_constants_t constants{3, ids, values};
+  ze_module_desc_t desc{ZE_STRUCTURE_TYPE_MODULE_DESC};
+  desc.format = ZE_MODULE_FORMAT_IL_SPIRV;
+  desc.inputSize = size;
+  desc.pInputModule = bytes;
+  desc.pConstants = &constants;
+  const Structure<ze_module_desc_t> captured(desc, CaptureScope::All);
+  const ModuleConstantsArgument& arg = captured.m_pConstants;
+  test.Check(name, "each value has the size of its constant",
+             arg.Ids == std::vector<uint32_t>{7, 3, 9} && arg.Values.size() == 3 &&
+                 arg.Values[0].Data.size() == 4 && arg.Values[1].Data.size() == 1 &&
+                 arg.Values[2].Data.size() == 8 &&
+                 std::memcmp(arg.Values[0].Data.data(), &integer, 4) == 0 &&
+                 arg.Values[1].Data[0] == 1 &&
+                 std::memcmp(arg.Values[2].Data.data(), &number, 8) == 0);
+  test.Check(
+      name, "the values are laid out after their identifiers",
+      EncodeArgument(arg) ==
+          Join({Bytes(PRESENT, uint64_t{3}, uint32_t{7}, PRESENT, uint64_t{4}, integer, uint32_t{3},
+                      PRESENT, uint64_t{1}, boolean, uint32_t{9}, PRESENT, uint64_t{8}, number)}));
+
+  const uint32_t unknownIds[] = {7, 8};
+  const ze_module_constants_t unknown{2, unknownIds, values};
+  desc.pConstants = &unknown;
+  test.Check(
+      name, "a constant the module does not have is refused",
+      Refuses([&] { (void)Structure<ze_module_desc_t>(desc, CaptureScope::All); }, "constant 8"));
+  desc.pConstants = &constants;
+  desc.format = ZE_MODULE_FORMAT_NATIVE;
+  test.Check(
+      name, "constants of a native module are refused",
+      Refuses([&] { (void)Structure<ze_module_desc_t>(desc, CaptureScope::All); }, "not SPIR-V"));
 }
 
 void TestChains(CoderTest& test) {
@@ -457,6 +521,7 @@ int main(int argc, char** argv) {
   TestOutputPointers(test);
   TestArrays(test);
   TestStructures(test);
+  TestSpecializationConstants(test);
   TestChains(test);
   TestHandleVisitor(test);
   TestKernelTimestampsResults(test);

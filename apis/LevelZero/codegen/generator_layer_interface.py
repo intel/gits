@@ -50,7 +50,7 @@ CUSTOM_COMMANDS: tuple[str, ...] = ('UnsupportedCommand', 'MemoryUpdateCommand')
 CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
     'KernelArgumentValue': ('argSize',),
     'KernelTimestampsResultsArgument': ('pCount',),
-    'ModuleConstantsArgument': (),
+    'ModuleConstantsArgument': ('format', 'inputSize', 'pInputModule'),
 }
 
 # The hand-written argument classes that may hold objects, which VisitHandles walks.
