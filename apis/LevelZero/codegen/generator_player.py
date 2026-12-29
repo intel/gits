@@ -45,9 +45,10 @@ from intermediates import Command, Direction, Parameter, Registry
 # Commands the player cannot give to a driver yet, with why. When the player executes
 # commands, their runners throw.
 NOT_REPLAYED_COMMANDS: dict[str, str] = {
-    'zeMemOpenIpcHandle': 'opens memory of another process, which the player does not replay',
-    'zeVirtualMemReserve': 'reserves virtual memory at an address, which the player does not '
-                           'map to the replay yet',
+    'zeEventCounterBasedGetDeviceAddress':
+        'returns the address of the counter of an event, which the player does not map to the '
+        'address in the replay, where a kernel that gets the address as an argument would '
+        'access the wrong memory',
 }
 
 # The hand-written argument classes whose elements a sibling counts, with the sibling.
@@ -63,6 +64,9 @@ CUSTOM_INPUT_CHECKS: dict[str, tuple[str, tuple[str, ...]]] = {
                                        ('count', 'inputSizes', 'pInputModules')),
 }
 
+_UNMAPPED: Hooks = ((), ('UnmapAllocation(command.m_ptr);',))
+_IMAGE_VIEW_CREATED: Hooks = ((), ('ImageService::Get().Created(*phImageView, *desc);',))
+
 # Statements of the runners of the commands that allocate or free memory or create or destroy
 # images, before the call and after it succeeded (see player/include/allocationMapService.h).
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -72,18 +76,22 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
            ('zeMemAllocHost', 'Host', ', ChainImportsMemory(host_desc)'),
            ('zeMemAllocShared', 'Shared',
             ', ChainImportsMemory(device_desc) || ChainImportsMemory(host_desc)'),
-           ('zeMemAllocDevice', 'Device', ''))},
+           ('zeMemAllocDevice', 'Device', ''), ('zeVirtualMemReserve', 'Device', ''))},
     'zeModuleGetGlobalPointer': ((), ('MapGlobalPointer(command.m_pptr, hModule, pGlobalName);',)),
     'zeModuleGetFunctionPointer': (
         ('const uint64_t recordedFunction = command.m_pfnFunction.Value;',),
         ('MapFunctionPointer(recordedFunction, pfnFunction ? *pfnFunction : nullptr, hModule);',)),
     'zeModuleDestroy': ((), ('UnmapModule(hModule);',)),
-    'zeMemFree': ((), ('UnmapAllocation(command.m_ptr);',)),
-    'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
+    'zeMemFree': _UNMAPPED,
+    'zeMemFreeExt': _UNMAPPED,
+    'zeVirtualMemFree': _UNMAPPED,
+    'zeMemOpenIpcHandle': ((), ('MapIpcAllocation(command.m_pptr, hContext, '
+                                'pptr ? *pptr : nullptr);',)),
+    'zeMemCloseIpcHandle': _UNMAPPED,
     # The images that copies between an image and memory use (see ResolveImageCopy).
     'zeImageCreate': ((), ('ImageService::Get().Created(*phImage, *desc);',)),
-    'zeImageViewCreateExt': ((), ('ImageService::Get().Created(*phImageView, *desc);',)),
-    'zeImageViewCreateExp': ((), ('ImageService::Get().Created(*phImageView, *desc);',)),
+    'zeImageViewCreateExt': _IMAGE_VIEW_CREATED,
+    'zeImageViewCreateExp': _IMAGE_VIEW_CREATED,
     'zeImageDestroy': ((), ('ImageService::Get().Destroyed(hImage);',)),
 }
 
@@ -118,6 +126,38 @@ BLOCKING_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
                           ('zeCommandListBeginCaptureIntoGraphExt', 'Started'),
                           ('zeCommandListEndGraphCaptureExt', 'Ended'))},
 }
+
+# Statements of the runners of the commands that get and put the IPC handles of memory, event
+# pools and counter-based events, before the call and after it succeeded (see
+# player/include/ipcHandleMapService.h).
+_RECORDED_IPC_HANDLE = 'const StructArrayArgument<{}> recordedIpcHandle = command.m_{};'
+IPC_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    **{name: ((_RECORDED_IPC_HANDLE.format(handle, param),),
+              (f'MapIpcHandle(recordedIpcHandle, {param});',))
+       for name, handle, param in (
+           ('zeMemGetIpcHandle', 'ze_ipc_mem_handle_t', 'pIpcHandle'),
+           ('zeMemGetIpcHandleWithProperties', 'ze_ipc_mem_handle_t', 'pIpcHandle'),
+           ('zeEventPoolGetIpcHandle', 'ze_ipc_event_pool_handle_t', 'phIpc'),
+           ('zeEventCounterBasedGetIpcHandle', 'ze_ipc_event_counter_based_handle_t', 'phIpc'))},
+    'zeMemPutIpcHandle': ((), ('UnmapIpcHandle(command.m_handle);',)),
+    'zeEventPoolPutIpcHandle': ((), ('UnmapIpcHandle(command.m_hIpc);',)),
+}
+
+# C conditions on which the runners give commands to the driver, which may change the arguments
+# they name. A command the runner does not give to the driver keeps the result the stream holds.
+_IPC_HANDLE_CONDITION = 'ReplaysIpcHandle(command.m_Return.Value, {})'
+CALL_CONDITIONS: dict[str, str] = {
+    'zeMemOpenIpcHandle': _IPC_HANDLE_CONDITION.format('handle'),
+    'zeMemPutIpcHandle': _IPC_HANDLE_CONDITION.format('handle'),
+    'zeMemGetFileDescriptorFromIpcHandleExp': _IPC_HANDLE_CONDITION.format('ipcHandle'),
+    **{name: _IPC_HANDLE_CONDITION.format('hIpc')
+       for name in ('zeEventPoolOpenIpcHandle', 'zeEventPoolPutIpcHandle',
+                    'zeEventCounterBasedOpenIpcHandle')},
+}
+
+# The parameters that hold an address at which the application asks the driver to place memory,
+# which the driver may place elsewhere (see AddressHint).
+ADDRESS_HINTS = frozenset({('zeVirtualMemReserve', 'pStart')})
 
 # The commands that repeat the bytes of `pattern` at `ptr` (see ResolveFillPattern).
 MEMORY_FILLS = frozenset({'zeCommandListAppendMemoryFill',
@@ -223,6 +263,11 @@ def _argument(registry: Registry, command: Command, member: CommandMember,
     kind = argument.kind
     target = f'command.{member.name}'
     reads = argument.direction == Direction.IN
+    if (command.name, argument.name) in ADDRESS_HINTS:
+        if kind != ArgumentKind.MEMORY or param.pointer_depth != 1 or not reads:
+            raise ValueError(f'{command.name}.{argument.name}: an address hint that is not an '
+                             f'address the command reads')
+        return f'AsParameter<{param.type}>(AddressHint({target}))'
     if kind == ArgumentKind.VALUE:
         return f'static_cast<{param.type}>({target}.Value)'
     if kind == ArgumentKind.HANDLE:
@@ -329,7 +374,7 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                   blocking_target: str | None = None) -> RunnerReplay:
     """What the runner of the enabled `command` does to give it to the driver, with the
     memory it uses as the recorder follows it (MEMORY_USES), the statements of `hooks`
-    (MEMORY_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS) before the call and after it
+    (MEMORY_HOOKS, IPC_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS) before the call and after it
     succeeded, and the parameter `blocking_target` of the queue or the command list on which
     it may block (see blocking_targets). Only the layers get a command that blocked after
     the call, so such a command has no statements after it."""
@@ -387,6 +432,8 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
     if command.name in QUERY_WAITS:
         wait = f'{_real_function(QUERY_WAITS[command.name])}({arguments[0]}, UINT64_MAX)'
         call = f'{_RECORDED} == ZE_RESULT_SUCCESS ? {wait} : {call}'
+    if command.name in CALL_CONDITIONS:
+        call = f'{CALL_CONDITIONS[command.name]} ? {call} : command.m_Return.Value'
     failed_with_outputs, outputs = failure_with_outputs(command, members)
     after_failure = tuple(f'RegisterHandles("{command.name}", command.{member.name});'
                           for member in outputs)
@@ -418,18 +465,20 @@ def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
                    ) -> dict[str, RunnerReplay]:
     """The replay of each command enabled for capture, but those in `not_replayed`
     (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `hooks` (MEMORY_HOOKS,
-    COMMAND_ID_HOOKS and BLOCKING_HOOKS). The addresses a command returns must be mapped by
-    its hooks, or be addresses the player maps already (ADDRESS_QUERIES)."""
+    IPC_HOOKS, COMMAND_ID_HOOKS and BLOCKING_HOOKS). The addresses a command returns must be
+    mapped by its hooks, or be addresses the player maps already (ADDRESS_QUERIES)."""
     not_replayed = NOT_REPLAYED_COMMANDS if not_replayed is None else not_replayed
     memory_uses = MEMORY_USES if memory_uses is None else memory_uses
     if hooks is None:
-        hooks = merged_hooks(MEMORY_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS)
+        hooks = merged_hooks(MEMORY_HOOKS, IPC_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS)
     blocking = blocking_targets(registry.commands)
     enabled = {command.name for command in enabled_commands(registry.commands)}
     for what, names in (('Not replayed commands', not_replayed.keys()),
                         ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys() |
                          WAIT_BEFORE_QUERIES.keys()),
-                        ('Commands with hooks', hooks.keys())):
+                        ('Commands with hooks', hooks.keys()),
+                        ('Commands with call conditions', CALL_CONDITIONS.keys()),
+                        ('Commands with address hints', {name for name, _ in ADDRESS_HINTS})):
         missing = sorted(set(names) - enabled)
         if missing:
             raise ValueError(f'{what} are not enabled for capture: {", ".join(missing)}')

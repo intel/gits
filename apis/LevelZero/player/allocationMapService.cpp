@@ -150,6 +150,11 @@ uint8_t* AllocationMapService::UpdateTarget(uint64_t recorded, size_t size) {
   return PlacePlain(recorded, size);
 }
 
+void* AllocationMapService::Find(uint64_t recorded) const {
+  const auto it = Containing(recorded, true);
+  return it != m_Allocations.end() ? it->second.Replay + (recorded - it->first) : nullptr;
+}
+
 void AllocationMapService::SetTranslateStoredAddresses(bool translate) {
   m_TranslateStoredAddresses = translate;
 }
@@ -329,6 +334,27 @@ void UnmapModule(ze_module_handle_t module) {
 
 void UnmapAllocation(const MemoryArgument& recorded) {
   AllocationMapService::Get().Remove(recorded.Value);
+}
+
+void MapIpcAllocation(const MemoryArgument& recorded, ze_context_handle_t context, void* replay) {
+  if (recorded.Value == 0 || replay == nullptr) {
+    return;
+  }
+  void* base = nullptr;
+  size_t size = 0;
+  const ze_result_t result = g_DispatchTable.zeMemGetAddressRange.load(std::memory_order_acquire)(
+      context, replay, &base, &size);
+  if (result != ZE_RESULT_SUCCESS || base == nullptr) {
+    throw std::runtime_error("Could not get the size of memory opened through a Level Zero IPC "
+                             "handle: " +
+                             Hex(result));
+  }
+  const size_t offset = static_cast<uint8_t*>(replay) - static_cast<uint8_t*>(base);
+  AllocationMapService::Get().Add(recorded.Value, replay, size - offset, AllocationKind::Device);
+}
+
+const void* AddressHint(const MemoryArgument& recorded) {
+  return recorded.Value == 0 ? nullptr : AllocationMapService::Get().Find(recorded.Value);
 }
 
 } // namespace gits::levelzero

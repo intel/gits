@@ -31,6 +31,7 @@ ${AUTO_GENERATED_HEADER}
 #include "commandIdMapService.h"
 #include "handleMapService.h"
 #include "imageService.h"
+#include "ipcHandleMapService.h"
 #include "layerAuto.h"
 #include "playerManager.h"
 #include "replayArgumentResolver.h"

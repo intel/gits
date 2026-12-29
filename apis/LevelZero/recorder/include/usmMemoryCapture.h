@@ -264,6 +264,9 @@ void UsmAllocated(void* allocated,
                   ze_device_handle_t device);
 // Device memory was allocated at the `size` bytes at `allocated`.
 void UsmPlaced(const void* allocated, size_t size);
+// The application opened memory at `opened` in `context` through an IPC handle. Refuses host
+// and shared memory, which the host of another process may write.
+void UsmIpcOpened(ze_context_handle_t context, const void* opened);
 // Modules, kernels and images are identified by their keys, taken before the driver call.
 // Only a successful destroy forgets the object, whose handle may already be in use again.
 // The application got the address of the global variable `name` of `module`, device memory
@@ -331,6 +334,10 @@ void UsmImageDestroyed(ze_image_handle_t image, GITSKey key);
 // access host memory the application did not allocate through Level Zero, which the recorder
 // cannot follow.
 void CheckUsmDevice(ze_device_handle_t device);
+
+// Before physical memory is created with `desc`: refuses host memory, which the application
+// writes through the virtual addresses it maps to, and which the recorder cannot follow.
+void CheckUsmPhysicalMemory(const ze_physical_mem_desc_t* desc);
 
 // Only immediate command lists have a queue mode.
 void UsmCommandListCreated(ze_command_list_handle_t commandList,

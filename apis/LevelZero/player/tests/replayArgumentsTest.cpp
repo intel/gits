@@ -13,6 +13,7 @@
 #include "commandRunnerBase.h"
 #include "handleMapService.h"
 #include "imageService.h"
+#include "ipcHandleMapService.h"
 #include "memoryUpdateRunner.h"
 #include "replayArgumentResolver.h"
 #include "replayArguments.h"
@@ -616,6 +617,12 @@ void TestAllocations() {
         Throws([&] { service.UpdateTarget(HOST + 60, 8); }));
   Check("allocations: no updates of device memory",
         Throws([&] { service.UpdateTarget(DEVICE, 8); }));
+  MemoryArgument hint;
+  hint.Value = DEVICE + 32;
+  Check("allocations: a place asked for at the end of memory", AddressHint(hint) == device + 32);
+  hint.Value = 0x150000;
+  Check("allocations: a place asked for in unknown memory is left to the driver",
+        AddressHint(hint) == nullptr);
 
   service.Remove(DEVICE);
   Check("allocations: freed", Throws([&] { service.Use(DEVICE + 4, UNKNOWN_BYTES); }));
@@ -990,6 +997,47 @@ void TestCommandIds() {
                                    resolved[1] == 2 * COMMAND_LIST_FACTOR + 2);
 }
 
+void TestIpcHandles() {
+  ze_ipc_mem_handle_t recorded{};
+  recorded.data[0] = 1;
+  ze_ipc_mem_handle_t replay{};
+  replay.data[0] = 2;
+  MapIpcHandle(StructArrayArgument<ze_ipc_mem_handle_t>(&recorded, 1, CaptureScope::All), &replay);
+  ze_ipc_mem_handle_t handle = recorded;
+  Check("ipc: a handle the stream got",
+        ReplaysIpcHandle(ZE_RESULT_SUCCESS, handle) && handle.data[0] == 2);
+
+  ze_ipc_mem_handle_t shared{};
+  shared.data[0] = 3;
+  MapIpcHandle(StructArrayArgument<ze_ipc_mem_handle_t>(Presence, &shared), &replay);
+  Check("ipc: a handle of another process keeps a failure",
+        !ReplaysIpcHandle(ZE_RESULT_ERROR_INVALID_ARGUMENT, shared) && shared.data[0] == 3);
+  Check("ipc: a handle of another process that worked",
+        Throws([&] { ReplaysIpcHandle(ZE_RESULT_SUCCESS, shared); }));
+
+  ze_ipc_event_pool_handle_t recordedPool{};
+  recordedPool.data[0] = 1;
+  ze_ipc_event_pool_handle_t replayPool{};
+  replayPool.data[0] = 4;
+  ze_ipc_event_pool_handle_t pool = recordedPool;
+  Check("ipc: no handle of memory for an event pool of the same bytes",
+        Throws([&] { ReplaysIpcHandle(ZE_RESULT_SUCCESS, pool); }));
+  MapIpcHandle(StructArrayArgument<ze_ipc_event_pool_handle_t>(&recordedPool, 1, CaptureScope::All),
+               &replayPool);
+  Check("ipc: a handle of an event pool the stream got",
+        ReplaysIpcHandle(ZE_RESULT_SUCCESS, pool) && pool.data[0] == 4);
+  UnmapIpcHandle(Structure<ze_ipc_event_pool_handle_t>(recordedPool, CaptureScope::All));
+  pool = recordedPool;
+  Check("ipc: a handle of an event pool put",
+        !ReplaysIpcHandle(ZE_RESULT_ERROR_INVALID_ARGUMENT, pool));
+
+  handle = recorded;
+  Check("ipc: handles of memory kept", ReplaysIpcHandle(ZE_RESULT_SUCCESS, handle));
+  UnmapIpcHandle(Structure<ze_ipc_mem_handle_t>(recorded, CaptureScope::All));
+  handle = recorded;
+  Check("ipc: a handle put", !ReplaysIpcHandle(ZE_RESULT_ERROR_INVALID_ARGUMENT, handle));
+}
+
 void TestCopyRegions() {
   TestResolver resolver;
   MemoryArgument memory;
@@ -1224,6 +1272,7 @@ int main() {
   TestPlainMemory();
   TestStoredAddresses();
   TestFillPatterns();
+  TestIpcHandles();
   TestCopyRegions();
   TestImageHostBytes();
   TestImageCopies();

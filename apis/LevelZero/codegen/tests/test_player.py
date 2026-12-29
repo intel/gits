@@ -120,6 +120,10 @@ class RunnerReplaysTest(unittest.TestCase):
         enabled = {command.name for command in self.registry.commands if command.enabled}
         self.assertEqual(set(self.replays), enabled - NOT_REPLAYED_COMMANDS.keys())
 
+    def test_addresses_the_player_does_not_map_are_not_replayed(self):
+        self.assertIn('zeEventCounterBasedGetDeviceAddress', NOT_REPLAYED_COMMANDS)
+        self.assertNotIn('zeEventCounterBasedGetDeviceAddress', self.replays)
+
     def test_found_objects_take_the_keys_of_the_stream(self):
         replay = self.replays['zeDeviceGet']
         self.assertEqual(replay.handle_updates, ('ResolveHandle(resolver, command.m_hDriver);',))
@@ -280,7 +284,55 @@ class RunnerReplaysTest(unittest.TestCase):
             runner_replays(self.registry, self.capture, hooks={
                 name: hooks for name, hooks in MEMORY_HOOKS.items() if name != 'zeMemAllocHost'})
         with self.assertRaisesRegex(ValueError, 'zeMemOpenIpcHandle returns an address'):
-            runner_replays(self.registry, self.capture, not_replayed={})
+            runner_replays(self.registry, self.capture, hooks={
+                name: hooks for name, hooks in MEMORY_HOOKS.items()
+                if name != 'zeMemOpenIpcHandle'})
+
+    def test_virtual_memory_is_mapped(self):
+        reserve = self.replays['zeVirtualMemReserve']
+        self.assertIn('const void* pStart = AsParameter<const void*>(AddressHint('
+                      'command.m_pStart));', reserve.before_call)
+        self.assertEqual(reserve.after_success,
+                         ('MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
+                          'AllocationKind::Device);',))
+        self.assertEqual(self.replays['zeVirtualMemFree'].after_success,
+                         ('UnmapAllocation(command.m_ptr);',))
+        self.assertIn('const void* ptr = AsParameter<const void*>(Resolve(resolver, '
+                      'command.m_ptr));', self.replays['zeVirtualMemMap'].before_call)
+
+    def test_ipc_handles_are_mapped(self):
+        get = self.replays['zeMemGetIpcHandle']
+        self.assertEqual(get.before_call[-1], 'const StructArrayArgument<ze_ipc_mem_handle_t> '
+                                              'recordedIpcHandle = command.m_pIpcHandle;')
+        self.assertEqual(get.after_success[-1], 'MapIpcHandle(recordedIpcHandle, pIpcHandle);')
+        self.assertEqual(self.replays['zeMemPutIpcHandle'].after_success,
+                         ('UnmapIpcHandle(command.m_handle);',))
+        open_handle = self.replays['zeMemOpenIpcHandle']
+        self.assertTrue(open_handle.call.startswith(
+            'ReplaysIpcHandle(command.m_Return.Value, handle) ? g_DispatchTable.'
+            'zeMemOpenIpcHandle.load('), open_handle.call)
+        self.assertTrue(open_handle.call.endswith(' : command.m_Return.Value'), open_handle.call)
+        self.assertEqual(open_handle.after_success,
+                         ('MapIpcAllocation(command.m_pptr, hContext, pptr ? *pptr : nullptr);',))
+        self.assertEqual(self.replays['zeMemCloseIpcHandle'].after_success,
+                         ('UnmapAllocation(command.m_ptr);',))
+
+    def test_ipc_handles_of_events_are_mapped(self):
+        get = self.replays['zeEventPoolGetIpcHandle']
+        self.assertEqual(get.before_call[-1], 'const StructArrayArgument<'
+                                              'ze_ipc_event_pool_handle_t> recordedIpcHandle = '
+                                              'command.m_phIpc;')
+        self.assertEqual(get.after_success[-1], 'MapIpcHandle(recordedIpcHandle, phIpc);')
+        self.assertEqual(self.replays['zeEventPoolPutIpcHandle'].after_success,
+                         ('UnmapIpcHandle(command.m_hIpc);',))
+        self.assertEqual(self.replays['zeEventCounterBasedGetIpcHandle'].after_success[-1],
+                         'MapIpcHandle(recordedIpcHandle, phIpc);')
+        for name in ('zeEventPoolOpenIpcHandle', 'zeEventPoolPutIpcHandle',
+                     'zeEventCounterBasedOpenIpcHandle'):
+            with self.subTest(name=name):
+                call = self.replays[name].call
+                self.assertTrue(call.startswith('ReplaysIpcHandle(command.m_Return.Value, hIpc) '
+                                                f'? g_DispatchTable.{name}.load('), call)
 
     def test_plain_memory_is_known_by_the_bytes_the_command_uses(self):
         copy = self.replays['zeCommandListAppendMemoryCopy'].before_call

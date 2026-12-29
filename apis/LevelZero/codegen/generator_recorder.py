@@ -229,6 +229,13 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
                   ('UsmFreed(ptr, usmAllocation);',)),
     'zeMemFreeExt': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
                      ('UsmFreed(ptr, usmAllocation);',)),
+    'zeVirtualMemReserve': _returned_pointer('pptr', 'UsmPlaced(*pptr, size);'),
+    'zeVirtualMemFree': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
+                         ('UsmFreed(ptr, usmAllocation);',)),
+    'zePhysicalMemCreate': (('CheckUsmPhysicalMemory(desc);',), ()),
+    'zeMemOpenIpcHandle': _returned_pointer('pptr', 'UsmIpcOpened(hContext, *pptr);'),
+    'zeMemCloseIpcHandle': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
+                            ('UsmFreed(ptr, usmAllocation);',)),
     'zeKernelSetArgumentValue': ((), (
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
     'zeKernelSetIndirectAccess': ((), ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',)),

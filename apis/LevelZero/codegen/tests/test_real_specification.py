@@ -288,6 +288,10 @@ class RealSpecificationTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
                                  ('CheckUsmDevice(hDevice);',))
+        # Host memory mapped to virtual memory is written by the CPU without a command.
+        self.assertEqual(self.wrapper('zePhysicalMemCreate',
+                                      memory=hooks['zePhysicalMemCreate']).before_key,
+                         ('CheckUsmPhysicalMemory(desc);',))
         synchronize = self.wrapper('zeFenceHostSynchronize', True,
                                    hooks['zeFenceHostSynchronize'])
         self.assertEqual((synchronize.before_key, synchronize.memory_after_success),

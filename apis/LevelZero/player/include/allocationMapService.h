@@ -80,6 +80,10 @@ public:
   // the service does not hold is placed. Throws for memory the host cannot write.
   uint8_t* UpdateTarget(uint64_t recorded, size_t size);
 
+  // The address in the player of the byte at `recorded`, or null for memory the service does
+  // not hold.
+  void* Find(uint64_t recorded) const;
+
   // Whether TranslateStoredAddress and TranslateStoredAddresses change the values they get.
   void SetTranslateStoredAddresses(bool translate);
   bool TranslatesStoredAddresses() const;
@@ -139,5 +143,14 @@ void MapFunctionPointer(uint64_t recorded, void* replay, ze_module_handle_t modu
 void UnmapModule(ze_module_handle_t module);
 
 void UnmapAllocation(const MemoryArgument& recorded);
+
+// The device memory the stream opened at `recorded` through an IPC handle, which the player
+// opened at `replay` in `context`.
+void MapIpcAllocation(const MemoryArgument& recorded, ze_context_handle_t context, void* replay);
+
+// The address in the player at which the driver is to place memory the stream asked for at
+// `recorded`: where the memory there or ending there is now, or null, which leaves the place
+// to the driver, for an address in no memory the service holds.
+const void* AddressHint(const MemoryArgument& recorded);
 
 } // namespace gits::levelzero

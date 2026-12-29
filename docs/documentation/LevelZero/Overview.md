@@ -99,6 +99,10 @@ gitsPlayer.exe --Common.Shared.Trace.Enabled <stream directory>
   directory is taken from the Windows system directory, a path with a directory as it is.
 - `Common.Player.Execute` set to `false` makes the player read the stream without calling a
   driver, which shows what a stream holds on a system without a Level Zero driver.
+- An IPC handle of memory, of an event pool or of a counter-based event is replaced by the handle
+  the replay got for the same object. The stream does not hold the memory or the events of
+  another process, so the player stops with an error where the recording used successfully a
+  handle that another process shared, and does not run a command that failed with one.
 - A command that fails in the replay with a result other than the one it had when it was
   recorded is logged as an error, and the player logs a summary of them when it exits. If any
   failed and the stream was played to its end, the player exits with a failure.

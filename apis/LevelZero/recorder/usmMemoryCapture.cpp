@@ -966,6 +966,25 @@ void UsmPlaced(const void* allocated, size_t size) {
   Service().Placed(AddressOf(allocated), size);
 }
 
+void UsmIpcOpened(ze_context_handle_t context, const void* opened) {
+  ze_memory_allocation_properties_t properties{ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES};
+  void* base = nullptr;
+  size_t size = 0;
+  if (g_DispatchTable.zeMemGetAllocProperties.load(std::memory_order_acquire)(
+          context, opened, &properties, nullptr) != ZE_RESULT_SUCCESS ||
+      g_DispatchTable.zeMemGetAddressRange.load(std::memory_order_acquire)(
+          context, opened, &base, &size) != ZE_RESULT_SUCCESS ||
+      base == nullptr) {
+    throw std::runtime_error("Could not get the type and size of memory the application opened "
+                             "through a Level Zero IPC handle.");
+  }
+  if (properties.type != ZE_MEMORY_TYPE_DEVICE) {
+    throw std::runtime_error("Level Zero: the application opens host or shared memory through "
+                             "an IPC handle, which GITS does not capture yet.");
+  }
+  UsmPlaced(opened, size - (AddressOf(opened) - AddressOf(base)));
+}
+
 namespace {
 
 // The `size` bytes at `pointer`, which `module` holds until it is destroyed, once.
@@ -1064,6 +1083,14 @@ void UsmImageCreated(ze_image_handle_t image, const ze_image_desc_t* desc, GITSK
 
 void UsmImageDestroyed(ze_image_handle_t image, GITSKey key) {
   ImageService::Get().Destroyed(image, key);
+}
+
+void CheckUsmPhysicalMemory(const ze_physical_mem_desc_t* desc) {
+  if (desc != nullptr && (desc->flags & ZE_PHYSICAL_MEM_FLAG_ALLOCATE_ON_HOST) != 0) {
+    throw std::runtime_error("Level Zero: the application creates physical host memory, which "
+                             "GITS does not capture yet. The CPU writes to it through the virtual "
+                             "memory it is mapped to would be missing from the stream.");
+  }
 }
 
 void CheckUsmDevice(ze_device_handle_t device) {

@@ -26,6 +26,7 @@ add_library(LevelZero_player STATIC
   include/commandIdMapService.h
   include/commandRunnerBase.h
   include/handleMapService.h
+  include/ipcHandleMapService.h
   include/levelZeroCommandFactory.h
   include/logZeErrorLayer.h
   include/memoryUpdateRunner.h
@@ -39,6 +40,7 @@ add_library(LevelZero_player STATIC
   commandIdMapService.cpp
   commandRunnerBase.cpp
   handleMapService.cpp
+  ipcHandleMapService.cpp
   logZeErrorLayer.cpp
   memoryUpdateRunner.cpp
   playerManager.cpp
