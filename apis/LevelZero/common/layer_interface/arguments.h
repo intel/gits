@@ -251,6 +251,23 @@ struct KernelArgumentValue {
   }
 };
 
+// A Windows handle the application imports, which another API exported. The handle means nothing
+// outside the process that recorded the stream, so the stream holds the key of the command that
+// exported it (see externalHandleService.h), which the recorder finds once the import succeeded
+// (HandleVisitor::Visit). Value and ByName, an object the application named instead, are not in
+// a stream.
+struct ExternalHandleArgument {
+  const void* Value{};
+  bool ByName{};
+  bool HasValue{false};
+  GITSKey ExportKey{};
+
+  ExternalHandleArgument() {}
+
+  ExternalHandleArgument(const void* v, const char* name, CaptureScope /*scope*/)
+      : Value(v), ByName(name != nullptr), HasValue(v != nullptr) {}
+};
+
 // Receives the objects an argument holds, wherever they are in it: in arrays, in structures
 // and in chains. VisitHandles walks an argument with it.
 class HandleVisitor {
@@ -262,9 +279,15 @@ public:
 
   // `arg` may be the handle of an image or a sampler.
   virtual void Visit(KernelArgumentValue& /*arg*/) {}
+
+  virtual void Visit(ExternalHandleArgument& /*arg*/) {}
 };
 
 inline void VisitHandles(HandleVisitor& visitor, KernelArgumentValue& arg) {
+  visitor.Visit(arg);
+}
+
+inline void VisitHandles(HandleVisitor& visitor, ExternalHandleArgument& arg) {
   visitor.Visit(arg);
 }
 

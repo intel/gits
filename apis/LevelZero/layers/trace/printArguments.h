@@ -329,6 +329,15 @@ inline void PrintArgument(FastOStream& stream, const KernelArgumentValue& argume
   PrintSmallBytes(stream, argument.Bytes.Data.data(), argument.Bytes.Data.size());
 }
 
+// A Windows handle another API exported is printed as the key of the command that exported it.
+inline void PrintArgument(FastOStream& stream, const ExternalHandleArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  stream << "handle[export=" << argument.ExportKey << "]";
+}
+
 inline void PrintArgument(FastOStream& stream, const ModuleConstantsArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

@@ -11,6 +11,7 @@
 #include "commandCodersAuto.h"
 #include "commandIdMapService.h"
 #include "commandRunnerBase.h"
+#include "externalHandleService.h"
 #include "handleMapService.h"
 #include "imageService.h"
 #include "ipcHandleMapService.h"
@@ -1038,6 +1039,37 @@ void TestIpcHandles() {
   Check("ipc: a handle put", !ReplaysIpcHandle(ZE_RESULT_ERROR_INVALID_ARGUMENT, handle));
 }
 
+void TestImportedWindowsHandles() {
+  auto& exports = stream::ExternalHandleService::Get();
+  void* const replayed = reinterpret_cast<void*>(uintptr_t{0x7600});
+  const stream::ObjectId owner = stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, 6);
+  exports.AddReplayedExport(owner, 200, replayed, false);
+
+  ze_external_semaphore_win32_ext_desc_t win32{ZE_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_WIN32_EXT_DESC};
+  ze_external_semaphore_ext_desc_t desc{ZE_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_EXT_DESC, &win32,
+                                        ZE_EXTERNAL_SEMAPHORE_EXT_FLAG_OPAQUE_WIN32};
+  StructArrayArgument<ze_external_semaphore_ext_desc_t> arg(&desc, 1, CaptureScope::All);
+  auto* node = dynamic_cast<ChainNodeOf<ze_external_semaphore_win32_ext_desc_t>*>(
+      arg.Value[0].m_pNext.Next.get());
+  Check("imported handles: in the chain", node != nullptr && !node->Value.m_handle.HasValue);
+  if (node == nullptr) {
+    return;
+  }
+  TestResolver resolver;
+  const auto handleOf = [&] {
+    const auto* filled =
+        static_cast<const ze_external_semaphore_win32_ext_desc_t*>(Resolve(resolver, arg)->pNext);
+    return filled->handle;
+  };
+  Check("imported handles: none", handleOf() == nullptr);
+  node->Value.m_handle.HasValue = true;
+  node->Value.m_handle.ExportKey = 200;
+  Check("imported handles: the handle the replayed export returned", handleOf() == replayed);
+  node->Value.m_handle.ExportKey = 201;
+  Check("imported handles: an export that was not replayed", Throws([&] { handleOf(); }));
+  exports.RemoveReplayedExports(owner);
+}
+
 void TestCopyRegions() {
   TestResolver resolver;
   MemoryArgument memory;
@@ -1273,6 +1305,7 @@ int main() {
   TestStoredAddresses();
   TestFillPatterns();
   TestIpcHandles();
+  TestImportedWindowsHandles();
   TestCopyRegions();
   TestImageHostBytes();
   TestImageCopies();

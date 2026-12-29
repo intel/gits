@@ -277,6 +277,11 @@ inline void Fill(CoderTest& test, KernelArgumentValue& arg, unsigned depth) {
   arg.Key = arg.Object != KernelArgumentObject::None ? test.Next() : 0;
 }
 
+inline void Fill(CoderTest& test, ExternalHandleArgument& arg, unsigned /*depth*/) {
+  arg.HasValue = test.Present();
+  arg.ExportKey = arg.HasValue ? test.Next() : 0;
+}
+
 void Fill(CoderTest& test, ChainArgument<ze_structure_type_t>& arg, unsigned depth);
 
 inline void Fill(CoderTest& test, KernelTimestampsResultsArgument& arg, unsigned depth) {

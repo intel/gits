@@ -25,8 +25,9 @@ ${AUTO_GENERATED_HEADER}
 // when one is recorded. When one is, the wrapper of a command through which a device may use
 // host or shared memory first records what the host wrote to the memory (see
 // usmMemoryCapture.h). The wrapper of a command that submits work to a queue or an immediate
-// command list in synchronous or default mode then marks where it
-// returned (BlockingCallReturnedCommand).
+// command list in synchronous or default mode then marks where it returned
+// (BlockingCallReturnedCommand). The wrapper of a command that imports a Windows handle
+// another API exported gives the command the key of the export (see externalHandleCapture.h).
 // The wrapper of any other command fails while a stream is recorded, and otherwise gives the
 // layers a marker with the name of the command (see unsupportedCommand.h).
 //
@@ -37,6 +38,7 @@ ${AUTO_GENERATED_HEADER}
 
 #include "captureManager.h"
 #include "commandsAuto.h"
+#include "externalHandleCapture.h"
 #include "handleArgumentUpdaters.h"
 #include "unsupportedCommand.h"
 #include "usmMemoryCapture.h"

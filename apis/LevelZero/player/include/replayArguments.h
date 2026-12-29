@@ -538,6 +538,16 @@ inline void ResolveMember(ArgumentResolver& resolver,
   member = Resolve(resolver, arg);
 }
 
+// The Windows handle the replay of the command with the key `exportKey` exported. Throws if it
+// exported none.
+void* ReplayedExport(uint64_t exportKey);
+
+inline void ResolveMember(ArgumentResolver& /*resolver*/,
+                          void*& member,
+                          const ExternalHandleArgument& arg) {
+  member = arg.HasValue ? ReplayedExport(arg.ExportKey) : nullptr;
+}
+
 template <typename T, typename StypeT>
 void ResolveMember(ArgumentResolver& resolver, T*& member, const ChainArgument<StypeT>& arg) {
   member = Resolve(resolver, arg);

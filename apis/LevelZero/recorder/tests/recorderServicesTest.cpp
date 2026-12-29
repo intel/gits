@@ -6,6 +6,9 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "customArguments.h"
+#include "externalHandleCapture.h"
+#include "externalHandleService.h"
 #include "handleKeyService.h"
 #include "usmMemoryService.h"
 
@@ -18,6 +21,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -32,9 +36,10 @@
 #include "usmMemoryCapture.h"
 #endif
 
-// Tests what the recorder keeps about what the host wrote to host and shared memory, and the
-// objects kernel arguments are, without a Level Zero driver and without a stream. Markers,
-// kernels and handles are made-up numbers; nothing reads through them.
+// Tests what the recorder keeps about what the host wrote to host and shared memory, the
+// objects kernel arguments are and the exports of imported Windows handles, without a Level Zero
+// driver and without a stream. Markers, kernels and handles are made-up numbers; nothing reads
+// through them.
 
 namespace gits::levelzero {
 
@@ -1409,6 +1414,53 @@ void TestKernelArgumentObjects() {
         imageArg.Object == KernelArgumentObject::None && imageArg.Key == 0);
 }
 
+bool RefusesExport(StructArrayArgument<ze_external_semaphore_ext_desc_t>& desc,
+                   GITSKey commandKey) {
+  try {
+    UpdateExportKeys("zeDeviceImportExternalSemaphoreExt", desc, commandKey);
+  } catch (const std::runtime_error&) {
+    return true;
+  }
+  return false;
+}
+
+void TestImportedWindowsHandles() {
+  auto& exports = stream::ExternalHandleService::Get();
+  void* const exported = reinterpret_cast<void*>(uintptr_t{0x7400});
+  const stream::ObjectId owner = stream::MakeObjectId(stream::VulkanObjectKind::Semaphore, 5);
+  exports.AddRecordedExport(owner, 100, exported, false);
+
+  ze_external_semaphore_win32_ext_desc_t win32{};
+  win32.stype = ZE_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_WIN32_EXT_DESC;
+  win32.handle = exported;
+  ze_external_semaphore_ext_desc_t semaphore{};
+  semaphore.stype = ZE_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_EXT_DESC;
+  semaphore.pNext = &win32;
+  semaphore.flags = ZE_EXTERNAL_SEMAPHORE_EXT_FLAG_OPAQUE_WIN32;
+  const auto exportKeyOf = [](const StructArrayArgument<ze_external_semaphore_ext_desc_t>& desc) {
+    const auto* node = dynamic_cast<const ChainNodeOf<ze_external_semaphore_win32_ext_desc_t>*>(
+        desc.Value[0].m_pNext.Next.get());
+    return node != nullptr ? node->Value.m_handle.ExportKey : GITSKey{0};
+  };
+
+  StructArrayArgument<ze_external_semaphore_ext_desc_t> desc(&semaphore, 1, CaptureScope::All);
+  Check("imported handles: the key of the export, in the chain",
+        !RefusesExport(desc, 101) && exportKeyOf(desc) == 100);
+  StructArrayArgument<ze_external_semaphore_ext_desc_t> earlier(&semaphore, 1, CaptureScope::All);
+  Check("imported handles: an export after the import is refused", RefusesExport(earlier, 99));
+
+  win32.handle = reinterpret_cast<void*>(uintptr_t{0x7500});
+  StructArrayArgument<ze_external_semaphore_ext_desc_t> other(&semaphore, 1, CaptureScope::All);
+  Check("imported handles: a handle no recorded command exported is refused",
+        RefusesExport(other, 101));
+
+  win32.handle = nullptr;
+  win32.name = "semaphore";
+  StructArrayArgument<ze_external_semaphore_ext_desc_t> named(&semaphore, 1, CaptureScope::All);
+  Check("imported handles: an object the application named is refused", RefusesExport(named, 101));
+  exports.RemoveRecordedExports(owner);
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -1449,6 +1501,7 @@ int main() {
   TestUsmFreeOfAnotherAllocation();
   TestPlainHostMemory();
   TestKernelArgumentObjects();
+  TestImportedWindowsHandles();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

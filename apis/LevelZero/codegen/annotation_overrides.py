@@ -228,6 +228,8 @@ MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
     ('ze_module_program_exp_desc_t', 'pConstants'): _custom('ModuleProgramConstantsArgument'),
     ('ze_mutable_kernel_argument_exp_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
     ('ze_mutable_kernel_argument_ext_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
+    # A Windows handle another API exported, which is valid only in the recorded process.
+    ('ze_external_semaphore_win32_ext_desc_t', 'handle'): _custom('ExternalHandleArgument'),
     ('ze_image_pitched_exp_desc_t', 'ptr'): _memory(),
     ('ze_external_memmap_sysmem_ext_desc_t', 'pSystemMemory'): _memory('size'),
     ('ze_sub_allocation_t', 'base'): _memory('size'),

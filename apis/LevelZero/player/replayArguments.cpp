@@ -9,6 +9,10 @@
 #include "replayArguments.h"
 
 #include "allocationMapService.h"
+#include "externalHandleService.h"
+
+#include <stdexcept>
+#include <string>
 
 namespace gits::levelzero {
 
@@ -29,6 +33,16 @@ const void* ResolveFillPattern(ArgumentResolver& resolver,
   auto* replay = ResolveOutput(resolver, pattern, size);
   service.TranslateStoredAddresses(destination.Value, replay, size);
   return replay;
+}
+
+void* ReplayedExport(uint64_t exportKey) {
+  void* const handle = stream::ExternalHandleService::Get().GetReplayedExport(exportKey);
+  if (handle == nullptr) {
+    throw std::runtime_error("The stream passes Level Zero a Windows handle that the command " +
+                             std::to_string(exportKey) +
+                             " exported, and that command exported no handle in the replay.");
+  }
+  return handle;
 }
 
 } // namespace gits::levelzero

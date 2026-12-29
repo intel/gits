@@ -66,5 +66,5 @@ set_target_properties(LevelZero_player PROPERTIES FOLDER LevelZero)
 add_executable(LevelZero_player_test
   tests/replayArgumentsTest.cpp
 )
-target_link_libraries(LevelZero_player_test PRIVATE LevelZero_player)
+target_link_libraries(LevelZero_player_test PRIVATE LevelZero_player configuration)
 set_target_properties(LevelZero_player_test PROPERTIES FOLDER LevelZero)

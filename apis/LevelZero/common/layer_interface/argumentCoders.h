@@ -407,6 +407,28 @@ inline void Decode(DecodeCursor& src, KernelArgumentValue& arg) {
   }
 }
 
+// ExternalHandleArgument: whether there is a handle, then, for a handle, the key of the command
+// that exported it.
+
+inline uint64_t GetSize(const ExternalHandleArgument& arg) {
+  return sizeof(uint8_t) + (arg.HasValue ? sizeof(GITSKey) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ExternalHandleArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (arg.HasValue) {
+    Encode(dest, offset, arg.ExportKey);
+  }
+}
+
+inline void Decode(DecodeCursor& src, ExternalHandleArgument& arg) {
+  arg = ExternalHandleArgument();
+  arg.HasValue = DecodeHasValue(src);
+  if (arg.HasValue) {
+    Decode(src, arg.ExportKey);
+  }
+}
+
 // ModuleConstantsArgument: the count, then the identifier and the value of each constant.
 
 inline uint64_t GetSize(const ModuleConstantsArgument& arg) {

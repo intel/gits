@@ -50,6 +50,7 @@ CUSTOM_COMMANDS: tuple[str, ...] = ('UnsupportedCommand', 'MemoryUpdateCommand',
 # The hand-written argument classes (customArguments.h, arguments.h), with the siblings
 # their constructors take after the parameter or the member, before the capture scope.
 CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
+    'ExternalHandleArgument': ('name',),
     'KernelArgumentValue': ('argSize',),
     'KernelTimestampsResultsArgument': ('pCount',),
     'ModuleConstantsArgument': ('format', 'inputSize', 'pInputModule'),
@@ -57,8 +58,9 @@ CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
     'ModuleProgramConstantsArgument': ('count', 'inputSizes', 'pInputModules'),
 }
 
-# The hand-written argument classes that may hold objects, which VisitHandles walks.
-CUSTOM_ARGUMENTS_HOLDING_HANDLES = frozenset({'KernelArgumentValue'})
+# The hand-written argument classes that may hold objects or Windows handles, which
+# VisitHandles walks.
+CUSTOM_ARGUMENTS_HOLDING_HANDLES = frozenset({'ExternalHandleArgument', 'KernelArgumentValue'})
 
 # Arguments whose elements hold nothing the command reads, even where they are [in,out].
 _WRITTEN_ELEMENT_KINDS = frozenset({

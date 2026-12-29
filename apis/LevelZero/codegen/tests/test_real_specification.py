@@ -153,6 +153,22 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertEqual(CUSTOM_ARGUMENT_SIBLINGS['ModuleConstantsArgument'],
                          ('format', 'inputSize', 'pInputModule'))
 
+    def test_imported_windows_handles(self):
+        win32 = self.structs['ze_external_semaphore_win32_ext_desc_t']
+        self.assertTrue(win32.enabled)
+        members = {m.name: m for m in win32.members}
+        self.assertEqual((members['handle'].kind, members['handle'].type),
+                         (ArgumentKind.CUSTOM, 'ExternalHandleArgument'))
+        self.assertEqual(CUSTOM_ARGUMENT_SIBLINGS['ExternalHandleArgument'], ('name',))
+        self.assertIn('ze_external_semaphore_win32_ext_desc_t',
+                      structures_holding_handles(self.structs))
+        name = 'zeDeviceImportExternalSemaphoreExt'
+        imported = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
+        self.assertIn('UpdateHandles(manager, command.m_desc);', imported.before_call)
+        self.assertEqual(imported.memory_after_success,
+                         (f'UpdateExportKeys("{name}", command.m_desc, command.m_Key);',))
+        self.assertFalse(imported.key_after_call)
+
     def test_module_programs(self):
         program = self.structs['ze_module_program_exp_desc_t']
         self.assertTrue(program.enabled)

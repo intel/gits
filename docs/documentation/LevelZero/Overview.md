@@ -69,6 +69,19 @@ memory updates, memory fill patterns and 8-byte kernel argument values. It repla
 the recorded destination address. `LevelZero.Player.TranslateStoredAddresses` set to
 `false` writes them as recorded: use it only for data whose numbers look like such addresses.
 
+## Sharing semaphores with Vulkan
+
+GITS records an application that imports Vulkan semaphores into Level Zero by Windows handles
+(`zeDeviceImportExternalSemaphoreExt` with `ze_external_semaphore_win32_ext_desc_t`) into one
+stream with the commands of both APIs.
+
+- Copy the interceptor of Level Zero next to the executable as above, and record Vulkan with
+  GITS from the start of the application as well, with the same `gits_config.yml`.
+- The stream holds each handle as the key of the command that exported it; the trace shows it as
+  `handle[export=<key>]`.
+- Replay the stream with `gitsPlayer` as usual: the import gets the handle the replay of the
+  Vulkan export returned.
+
 ## Where the recording stops
 
 The recorder stops with an error rather than record a stream that replays differently:
@@ -83,7 +96,9 @@ The recorder stops with an error rather than record a stream that replays differ
 - where `zeCommandQueueExecuteCommandLists` runs command lists that may write host or shared
   memory on a command queue whose creation the recorder did not see;
 - where the driver refuses the marker the recorder adds to learn when commands that may write
-  host or shared memory ended.
+  host or shared memory ended;
+- at a semaphore import that succeeded with a Windows handle no recorded command exported, such
+  as one Direct3D shared, or with an object the application named.
 
 # Replaying a stream
 

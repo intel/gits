@@ -292,6 +292,14 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     **_SIGNAL_RESET,
 }
 
+# Statements of the wrappers of commands that import Windows handles another API exported, after
+# the call succeeded (see externalHandleCapture.h).
+EXTERNAL_HANDLE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    'zeDeviceImportExternalSemaphoreExt': ((), (
+        'UpdateExportKeys("zeDeviceImportExternalSemaphoreExt", command.m_desc, '
+        'command.m_Key);',)),
+}
+
 
 def _addresses(ranges: tuple[MemoryRange, ...]) -> str:
     return '{' + ', '.join(memory_range.expression for memory_range in ranges) + '}'
@@ -313,12 +321,13 @@ def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
                  uses: dict[str, MemoryUse] | None = None,
                  hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
                  ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
-    """The statements of each wrapper that follow host and shared memory, before the key of
-    the command and after the call succeeded, from `uses` (MEMORY_USES) and `hooks`
-    (MEMORY_HOOKS). `waiting_commands` are the points at which the application learns that
-    commands ended, by the events and the fences of WAITED_SIGNALS."""
+    """The statements of each wrapper that follow host and shared memory and imported Windows
+    handles, before the key of the command and after the call succeeded, from `uses`
+    (MEMORY_USES) and `hooks` (MEMORY_HOOKS and EXTERNAL_HANDLE_HOOKS). `waiting_commands` are
+    the points at which the application learns that commands ended, by the events and the
+    fences of WAITED_SIGNALS."""
     uses = MEMORY_USES if uses is None else uses
-    hooks = MEMORY_HOOKS if hooks is None else hooks
+    hooks = {**MEMORY_HOOKS, **EXTERNAL_HANDLE_HOOKS} if hooks is None else hooks
     result = dict(hooks)
     for name, use in uses.items():
         if name in result:
@@ -339,8 +348,8 @@ def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
 @dataclass(frozen=True, kw_only=True)
 class WrapperCapture:
     """What the wrapper of a command enabled for capture does to record it. The layers get
-    the command whether or not a stream is recorded; host and shared memory are followed only
-    when one is."""
+    the command whether or not a stream is recorded; host and shared memory and imported
+    Windows handles are followed only when one is."""
 
     # Type and name of each guard that must outlive the wrapper body on a structured exception.
     recovery_state: tuple[tuple[str, str], ...]
@@ -353,7 +362,7 @@ class WrapperCapture:
     # Statements after the driver returned, whether or not the call succeeded.
     after_call: tuple[str, ...]
     after_success: tuple[str, ...]  # Statements after the call succeeded.
-    # Statements that follow memory, after the call succeeded.
+    # Statements that follow memory and imported Windows handles, after the call succeeded.
     memory_after_success: tuple[str, ...]
     succeeded: str  # C condition: the call succeeded.
     # C condition: the call failed yet wrote some outputs (see OUTPUTS_ON_FAILURE), and the
