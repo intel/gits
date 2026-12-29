@@ -30,6 +30,9 @@ namespace gits {
 class CGits;
 class MessageBus;
 struct Configuration;
+namespace levelzero {
+struct PluginDriverFunctions;
+} // namespace levelzero
 namespace opencl {
 struct PluginDriverFunctions;
 } // namespace opencl
@@ -78,6 +81,9 @@ struct IPluginContext {
   const gits::opencl::PluginDriverFunctions* clDriver = nullptr;
   // True in the player, false in the recorder.
   bool isPlayer = false;
+  // Level Zero: the functions of the driver a plugin may call. Calls through them bypass
+  // GITS, so the recorder does not record them. Null for the other APIs.
+  const gits::levelzero::PluginDriverFunctions* zeDriver = nullptr;
 };
 
 class IPlugin {

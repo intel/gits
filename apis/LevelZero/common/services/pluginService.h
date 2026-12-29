@@ -15,6 +15,8 @@
 
 namespace gits::levelzero {
 
+struct PluginDriverFunctions;
+
 struct PluginInfo {
   std::filesystem::path DllPath;
   void* Dll{};
@@ -35,7 +37,8 @@ public:
   PluginService(const PluginService&) = delete;
   PluginService& operator=(const PluginService&) = delete;
 
-  void LoadPlugins();
+  // `driver`, which the plugins keep, lives as long as the plugins.
+  void LoadPlugins(const PluginDriverFunctions* driver);
   const std::vector<PluginInfo>& GetPlugins() const {
     return m_Plugins;
   }

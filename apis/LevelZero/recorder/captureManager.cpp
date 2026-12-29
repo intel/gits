@@ -12,6 +12,7 @@
 #include "configurator.h"
 #include "encoderLayerAuto.h"
 #include "log.h"
+#include "makePluginDriver.h"
 #include "messageBus.h"
 #include "pluginService.h"
 #include "traceLayerAuto.h"
@@ -68,7 +69,9 @@ CaptureManager::CaptureManager() {
     m_PostLayers.push_back(m_EncoderLayer.get());
   }
   m_PluginService = std::make_unique<PluginService>();
-  m_PluginService->LoadPlugins();
+  // Never destroyed, as the plugins keep it.
+  static const PluginDriverFunctions pluginDriver = MakePluginDriverFunctions();
+  m_PluginService->LoadPlugins(&pluginDriver);
   for (const auto& plugin : m_PluginService->GetPlugins()) {
     if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
       m_PreLayers.push_back(layer);

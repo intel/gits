@@ -74,15 +74,18 @@ void AllocationMapService::Add(
     }
     it = m_Allocations.erase(it);
   }
+  m_ReplayRanges.clear();
   m_Allocations.insert(uncovered.begin(), uncovered.end());
   m_Allocations[recorded] = {static_cast<uint8_t*>(replay), size, kind, module};
 }
 
 void AllocationMapService::Remove(uint64_t recorded) {
+  m_ReplayRanges.clear();
   m_Allocations.erase(recorded);
 }
 
 void AllocationMapService::RemoveModule(ze_module_handle_t module) {
+  m_ReplayRanges.clear();
   std::erase_if(m_Allocations,
                 [&](const auto& allocation) { return allocation.second.Module == module; });
 }
@@ -172,6 +175,73 @@ uint64_t AllocationMapService::TranslateStoredAddress(uint64_t value) const {
     return value;
   }
   return reinterpret_cast<uintptr_t>(it->second.Replay) + (value - it->first);
+}
+
+size_t AllocationMapService::RecordedAddresses(uint8_t* data,
+                                               size_t size,
+                                               uint64_t source,
+                                               size_t* ambiguous) const {
+  if (!m_TranslateStoredAddresses) {
+    return 0;
+  }
+  std::vector<Range>& ranges = m_ReplayRanges;
+  if (ranges.empty()) {
+    for (const auto& [recorded, allocation] : m_Allocations) {
+      if (allocation.Kind != AllocationKind::Plain) {
+        ranges.push_back(
+            {reinterpret_cast<uintptr_t>(allocation.Replay), allocation.Size, recorded});
+      }
+    }
+    std::ranges::sort(ranges, {}, &Range::Replay);
+  }
+  if (ranges.empty()) {
+    return 0;
+  }
+  const uint64_t lowest = ranges.front().Replay;
+  const uint64_t highest = ranges.back().Replay + ranges.back().Size;
+
+  size_t changed = 0;
+  for (size_t word = (WORD_SIZE - source % WORD_SIZE) % WORD_SIZE; word + WORD_SIZE <= size;
+       word += WORD_SIZE) {
+    uint64_t value = 0;
+    std::memcpy(&value, data + word, WORD_SIZE);
+    if (value < lowest || value > highest) {
+      continue;
+    }
+    // The first range after the value: the one before holds it or ends at it, or neither.
+    auto next = std::upper_bound(
+        ranges.begin(), ranges.end(), value,
+        [](uint64_t address, const Range& range) { return address < range.Replay; });
+    const Range* holding = nullptr;
+    const Range* ending = nullptr;
+    while (next != ranges.begin()) {
+      const Range& range = *--next;
+      const uint64_t offset = value - range.Replay;
+      if (offset < range.Size) {
+        holding = &range;
+      } else if (offset == range.Size) {
+        ending = &range;
+      }
+      // Only the range right before can end where the holding one starts.
+      if (range.Replay < value) {
+        break;
+      }
+    }
+    const Range* found = holding != nullptr ? holding : ending;
+    if (found == nullptr) {
+      continue;
+    }
+    const uint64_t recorded = found->Recorded + (value - found->Replay);
+    if (ambiguous != nullptr && holding != nullptr && ending != nullptr &&
+        ending->Recorded + ending->Size != recorded) {
+      ++*ambiguous;
+    }
+    if (recorded != value) {
+      std::memcpy(data + word, &recorded, WORD_SIZE);
+      ++changed;
+    }
+  }
+  return changed;
 }
 
 void AllocationMapService::TranslateStoredAddresses(uint64_t recorded,

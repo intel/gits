@@ -106,7 +106,7 @@ PluginService::~PluginService() {
   }
 }
 
-void PluginService::LoadPlugins() {
+void PluginService::LoadPlugins(const PluginDriverFunctions* driver) {
   auto& cfg = Configurator::Get();
   const auto& pluginNames =
       Configurator::IsPlayer() ? cfg.common.player.plugins : cfg.common.recorder.plugins;
@@ -162,6 +162,7 @@ void PluginService::LoadPlugins() {
     context.msgBus = &MessageBus::get();
     context.logAppender = plog::get();
     context.isPlayer = Configurator::IsPlayer();
+    context.zeDriver = driver;
 
     plugin.DestroyPlugin = reinterpret_cast<DestroyPluginPtr>(
         GetProcAddress(static_cast<HMODULE>(plugin.Dll), "destroyPlugin"));

@@ -16,6 +16,7 @@ source_group("Generated Files" FILES ${GENERATED_SRC})
 # Embed the object in each owner's binary alongside its dispatch::GetRealFunction.
 add_library(LevelZero_dispatch OBJECT
   ${GENERATED_SRC}
+  makePluginDriver.h
   realFunctions.h
 )
 add_dependencies(LevelZero_dispatch LevelZero_codegen)

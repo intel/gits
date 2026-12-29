@@ -33,6 +33,7 @@ add_library(LevelZero_layer_interface STATIC
   commandsCustom.h
   customArguments.h
   layerBase.h
+  pluginDriver.h
   spirvModule.h
   spirvModule.cpp
 )

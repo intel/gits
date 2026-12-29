@@ -15,6 +15,7 @@
 #include "handleMapService.h"
 #include "imageService.h"
 #include "ipcHandleMapService.h"
+#include "makePluginDriver.h"
 #include "memoryUpdateRunner.h"
 #include "replayArgumentResolver.h"
 #include "replayArguments.h"
@@ -827,8 +828,36 @@ void TestStoredAddresses() {
   Check("stored: kernel arguments of plain memory",
         Resolve(resolver, plain) == plain.Bytes.Data.data());
 
+  uint64_t replayed[5] = {host + 8, host + 64, functionReplay, 0x300000, 42};
+  size_t ambiguous = 0;
+  const size_t changed = service.RecordedAddresses(reinterpret_cast<uint8_t*>(replayed),
+                                                   sizeof(replayed), 0, &ambiguous);
+  Check("recorded: the addresses of the stream",
+        changed == 3 && replayed[0] == 0x100008 && replayed[1] == 0x100040 &&
+            replayed[2] == FUNCTION && replayed[3] == 0x300000 && replayed[4] == 42 &&
+            ambiguous == 0);
+  uint8_t adjacent[16]{};
+  service.Add(0x900000, adjacent, 8, AllocationKind::Host);
+  service.Add(0x910000, adjacent + 8, 8, AllocationKind::Host);
+  uint64_t boundary = reinterpret_cast<uintptr_t>(adjacent + 8);
+  service.RecordedAddresses(reinterpret_cast<uint8_t*>(&boundary), sizeof(boundary), 0, &ambiguous);
+  Check("recorded: the start of one allocation and the end of another",
+        boundary == 0x910000 && ambiguous == 1);
+  service.Remove(0x900000);
+  service.Remove(0x910000);
+  uint64_t gone = reinterpret_cast<uintptr_t>(adjacent);
+  Check("recorded: not the address of a removed allocation",
+        service.RecordedAddresses(reinterpret_cast<uint8_t*>(&gone), sizeof(gone), 0, &ambiguous) ==
+                0 &&
+            gone == reinterpret_cast<uintptr_t>(adjacent));
+
   service.SetTranslateStoredAddresses(false);
   Check("stored: not translated when turned off", Resolve(resolver, arg) == arg.Bytes.Data.data());
+  uint64_t untouched = host + 8;
+  Check("recorded: not translated when turned off",
+        service.RecordedAddresses(reinterpret_cast<uint8_t*>(&untouched), sizeof(untouched), 0,
+                                  nullptr) == 0 &&
+            untouched == host + 8);
   service.SetTranslateStoredAddresses(true);
 
   constexpr uint64_t OTHER_FUNCTION = 0x610000;
@@ -1339,6 +1368,26 @@ void TestBlockingCalls() {
         finished == std::vector<uint64_t>{10, 22, 41} && service.PendingCalls().empty());
 }
 
+ze_result_t ZE_APICALL FirstQueryStatus(ze_event_handle_t) {
+  return ZE_RESULT_NOT_READY;
+}
+
+ze_result_t ZE_APICALL ResolvedQueryStatus(ze_event_handle_t) {
+  return ZE_RESULT_SUCCESS;
+}
+
+// The table gets the real function at the first call, after the plugins got theirs.
+void TestPluginDriverFunctions() {
+  auto& entry = g_DispatchTable.zeEventQueryStatus;
+  const auto original = entry.load();
+  entry.store(&FirstQueryStatus);
+  const auto functions = MakePluginDriverFunctions();
+  entry.store(&ResolvedQueryStatus);
+  Check("the functions of plugins call what the dispatch table holds now",
+        functions.zeEventQueryStatus(nullptr) == ZE_RESULT_SUCCESS);
+  entry.store(original);
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -1375,6 +1424,7 @@ int main() {
   TestKernelArgumentObjects();
   TestCommandIds();
   TestBlockingCalls();
+  TestPluginDriverFunctions();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

@@ -98,6 +98,13 @@ public:
   // were at `recorded` in the recorded process.
   void TranslateStoredAddresses(uint64_t recorded, uint8_t* data, size_t size) const;
 
+  // The reverse of TranslateStoredAddresses: gives each 8-byte word of the `size` bytes of
+  // `data`, aligned as one at `source` in the player, that TranslateStoredAddress could have
+  // made the value it translated. Returns how many words changed. Adds to `ambiguous` the
+  // words that are the start of one allocation and the end of another, which give different
+  // recorded addresses; they get that of the start.
+  size_t RecordedAddresses(uint8_t* data, size_t size, uint64_t source, size_t* ambiguous) const;
+
 private:
   struct Allocation {
     uint8_t* Replay{};
@@ -125,10 +132,21 @@ private:
   // from.
   uint8_t* PlacePlain(uint64_t recorded, size_t size);
 
+  // An allocation by where the player holds it.
+  struct Range {
+    uint64_t Replay{};
+    uint64_t Size{};
+    uint64_t Recorded{};
+  };
+
   Allocations m_Allocations;
   // The reserved address space of each window of plain memory, by the index of the window.
   std::map<uint64_t, uint8_t*> m_PlainWindows;
   bool m_TranslateStoredAddresses{true};
+  // The allocations but the plain ones, in the order of their addresses in the player. Made
+  // by RecordedAddresses, which may be called once per row of a large read; empty after a
+  // change of the allocations.
+  mutable std::vector<Range> m_ReplayRanges;
 };
 
 // The memory the stream allocated at `recorded` is at `replay`, `size` bytes long. Zeroes

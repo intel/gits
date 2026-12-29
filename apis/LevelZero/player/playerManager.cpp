@@ -15,6 +15,7 @@
 #include "levelZeroCommandFactory.h"
 #include "log.h"
 #include "logZeErrorLayer.h"
+#include "makePluginDriver.h"
 #include "pluginService.h"
 #include "realFunctions.h"
 #include "traceLayerAuto.h"
@@ -33,6 +34,21 @@ namespace {
 
 // The Level Zero loader of the system. It stays loaded for as long as the process runs.
 dl::SharedObject g_RealLibrary = nullptr;
+
+// The commands a plugin gets hold the addresses of the stream in their pointers and kernel
+// arguments, and the memory of the replay holds those of the replay.
+PluginDriverFunctions MakePlayerPluginDriver() {
+  PluginDriverFunctions functions = MakePluginDriverFunctions();
+  // The pointers of commands are translated whether or not stored addresses are.
+  functions.ReplayAddress = [](uint64_t recorded) {
+    const void* replay = AllocationMapService::Get().Find(recorded);
+    return replay != nullptr ? reinterpret_cast<uintptr_t>(replay) : recorded;
+  };
+  functions.StreamAddresses = [](uint8_t* data, size_t size, uint64_t source, size_t* ambiguous) {
+    return AllocationMapService::Get().RecordedAddresses(data, size, source, ambiguous);
+  };
+  return functions;
+}
 
 std::filesystem::path SystemDirectory() {
   char systemDirectory[MAX_PATH] = {};
@@ -100,7 +116,9 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
     }
   }
   m_PluginService = std::make_unique<PluginService>();
-  m_PluginService->LoadPlugins();
+  // Never destroyed, as the plugins keep it.
+  static const PluginDriverFunctions pluginDriver = MakePlayerPluginDriver();
+  m_PluginService->LoadPlugins(&pluginDriver);
   for (const auto& plugin : m_PluginService->GetPlugins()) {
     if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
       m_PreLayers.push_back(layer);
