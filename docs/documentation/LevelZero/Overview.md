@@ -151,6 +151,8 @@ gitsPlayer.exe --Common.Shared.Trace.Enabled <stream directory>
 - Plugins in `Plugins/LevelZero/`, named in `Common.Player.Plugins`, measure the CPU time
   between kernel launches (`Benchmark`) and count the commands (`Statistics`); see
   [Level Zero plugins](Plugins.md).
+- A stream can be trimmed to a range of kernel launches; see
+  [Level Zero subcapture](Subcapture.md).
 
 ## Trace
 

@@ -84,6 +84,16 @@ void AllocationMapService::Remove(uint64_t recorded) {
   m_Allocations.erase(recorded);
 }
 
+std::vector<std::tuple<uint64_t, const void*, size_t>> AllocationMapService::PlainMemory() const {
+  std::vector<std::tuple<uint64_t, const void*, size_t>> ranges;
+  for (const auto& [recorded, allocation] : m_Allocations) {
+    if (allocation.Kind == AllocationKind::Plain) {
+      ranges.emplace_back(recorded, allocation.Replay, allocation.Size);
+    }
+  }
+  return ranges;
+}
+
 void AllocationMapService::RemoveModule(ze_module_handle_t module) {
   m_ReplayRanges.clear();
   std::erase_if(m_Allocations,

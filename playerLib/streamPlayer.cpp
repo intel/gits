@@ -344,11 +344,12 @@ void PlayStream(const std::filesystem::path& streamPath) {
   // TimerSet constructs it paused, exactly as a local Timer(true) would be.
   Timer& playbackTimer = CGits::Instance().Timers().playback;
 
-  // The Level Zero player has no subcapture. A stream that holds its commands would also stay in
-  // the analysis of the other APIs, which wait for an analysis file of every API of the stream.
+  // The Level Zero subcapture takes no part in the subcapture of a stream with several APIs,
+  // whose other APIs would wait for an analysis file of it.
   if (Configurator::Get().common.player.subcapture.enabled &&
-      header.HasApi(stream::StreamHeader::Api::API_LEVELZERO)) {
-    throw std::runtime_error("GITS can't subcapture a stream that holds Level Zero commands.");
+      header.HasApi(stream::StreamHeader::Api::API_LEVELZERO) && header.HasMultipleApis()) {
+    throw std::runtime_error("GITS can't subcapture a stream that holds Level Zero commands and "
+                             "those of another API.");
   }
 
   std::vector<stream::CommandFactory*> commandFactories;

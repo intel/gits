@@ -674,6 +674,10 @@ void TestAdjacentPlainMemory() {
   auto* updated = service.UpdateTarget(AFTER_DEVICE, 16);
   Check("adjacent: an update can place the buffer first, even after device memory",
         updated != device + sizeof(device) && service.Use(AFTER_DEVICE, 16) == updated);
+  const auto ranges = service.PlainMemory();
+  const std::tuple<uint64_t, const void*, size_t> range{AFTER_HOST, plain, 16};
+  Check("adjacent: the plain range is where the player holds it",
+        std::find(ranges.begin(), ranges.end(), range) != ranges.end());
   service.Remove(AFTER_HOST);
   service.Remove(AFTER_DEVICE);
   service.Remove(HOST);

@@ -118,6 +118,7 @@ nav:
       - Level Zero:
         - 'documentation/LevelZero/Overview.md'
         - 'documentation/LevelZero/Plugins.md'
+        - 'documentation/LevelZero/Subcapture.md'
   - Development:
     - 'development/project.md'
     - Codebase:

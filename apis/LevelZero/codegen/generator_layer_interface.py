@@ -63,7 +63,8 @@ CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
 
 # The hand-written argument classes that may hold objects or Windows handles, which
 # VisitHandles walks.
-CUSTOM_ARGUMENTS_HOLDING_HANDLES = frozenset({'ExternalHandleArgument', 'KernelArgumentValue'})
+CUSTOM_ARGUMENTS_HOLDING_HANDLES = frozenset(
+    {'ExportedHandleArgument', 'ExternalHandleArgument', 'KernelArgumentValue'})
 
 # The hand-written argument classes that hold a Windows handle another API exported, which the
 # recorder gives the key of the command that exported it (see externalHandleCapture.h).

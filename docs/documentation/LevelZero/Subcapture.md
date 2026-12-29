@@ -1,0 +1,78 @@
+---
+icon: octicons/cpu-24
+title: Subcapture
+---
+
+# Subcapture (Level Zero)
+
+Subcapture trims a stream with Level Zero commands only down to a range of kernel launches. It
+produces a new stream that holds the state the range starts with, the commands of the range and
+the waits for their work, so that it replays the launches of the range as the full stream does.
+The trimming happens while `gitsPlayer.exe` replays the full stream, in one run.
+
+Support is limited to applications that launch their kernels on immediate command lists; see
+[What cannot be subcaptured yet](#what-cannot-be-subcaptured-yet). Where the player cannot
+write a stream that replays as the original one, it stops with an error instead.
+
+## Options
+
+- `Common.Player.Subcapture.Enabled` switches subcapture on.
+- `Common.Player.Subcapture.LevelZero.Launches` is a range of launches: a launch (`5`) or an
+  inclusive range (`3-6`). Launch *N* is the *N*-th appended kernel launch of the stream, across
+  all command lists and threads, as the `Dump` and `Benchmark` plugins number them.
+  `Common.Player.Subcapture.Frames` stays empty.
+- `Common.Player.SubcapturePath` is the directory of the new stream; `%r%` in it is
+  `launches-<range>`.
+- `Common.Player.Subcapture.CompressionType` is the compression of the new stream.
+
+``` bat
+gitsPlayer.exe --Common.Player.Subcapture.Enabled --Common.Player.Subcapture.LevelZero.Launches 3-6 <stream directory>
+```
+
+`Common.Player.Execute` must stay on, since the state is read back from the replay.
+
+## What the new stream holds
+
+A range from launch 1 needs no state restore: the new stream holds the commands of the stream
+from its start to the last launch of the range.
+
+A later range starts with a state restore. The player waits for the work of every immediate
+command list and command queue, and writes:
+
+1. The commands that created the objects the application holds and those that gave them their
+   state, such as kernel arguments and group sizes.
+2. The contents of every allocation of device, host and shared memory, and of the memory the
+   application passed to commands without allocating it through Level Zero. Device memory is
+   filled through temporary host memory of the restore.
+3. The signals of the events that are signaled.
+
+The commands of the range follow, then a wait for every immediate command list and command
+queue. A range ends before the command that follows its last launch, so what the application
+reads back after that launch is not part of the new stream.
+
+## What cannot be subcaptured yet
+
+The player stops with an error, and writes no stream, if:
+
+- a kernel launch of the range is appended to a regular command list, which may run after the
+  range ends;
+- the range starts after launch 1 and, at that point, the application holds a regular command
+  list with appended commands, an image, a fence, memory imported from a handle, a module with
+  global variables that kernels can write (constant ones are supported), a build log of a
+  module it destroyed or failed to build, or memory of which it exported a Windows
+  handle;
+- the range starts after launch 1 and follows `zeContextMakeMemoryResident` for memory the
+  application did not allocate through Level Zero, or an eviction of only a part of memory made
+  resident;
+- the range starts after launch 1 and follows a command whose state the restore does not
+  reproduce, such as one of virtual memory, of counter-based events created by their own
+  function, of IPC handles, of external semaphores, of metric queries, of the inspection of
+  module linkage, of the information logs of Sysman, of a cache reservation or cache advice, or
+  of a setting changed through Sysman, such as a power or frequency limit. The error names the
+  command;
+- the work of the replay does not complete where the range starts or ends, as it waits for a
+  signal of a later command;
+- the range appends a launch or command lists to a command list that captures into a graph;
+- the stream has fewer launches than the range.
+
+A stream that Level Zero shares with another API cannot be subcaptured.

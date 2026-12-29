@@ -15,6 +15,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace gits::levelzero {
 
@@ -85,6 +88,10 @@ public:
   // The address in the player of the byte at `recorded`, or null for memory the service does
   // not hold. Without `orEnd`, the end of an allocation is not one of its addresses.
   void* Find(uint64_t recorded, bool orEnd = true) const;
+
+  // For each range of plain memory the service holds: the address of the stream, where the
+  // player holds it and the size.
+  std::vector<std::tuple<uint64_t, const void*, size_t>> PlainMemory() const;
 
   // Whether TranslateStoredAddress and TranslateStoredAddresses change the values they get.
   void SetTranslateStoredAddresses(bool translate);

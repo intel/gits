@@ -1,0 +1,815 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+// Checks which commands the state restore of a subcapture writes. It needs no Level Zero
+// driver.
+
+#include "argumentCoders.h"
+#include "commandsCustom.h"
+#include "stateRestorer.h"
+#include "stateTracker.h"
+#include "subcaptureLayer.h"
+
+#include <algorithm>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace gits;
+using namespace gits::levelzero;
+
+namespace {
+
+unsigned g_Failures = 0;
+
+void Check(const std::string& name, bool passed) {
+  if (!passed) {
+    ++g_Failures;
+    std::cout << "FAILED: " << name << std::endl;
+  }
+}
+
+template <typename T>
+T H(uintptr_t value) {
+  return reinterpret_cast<T>(value);
+}
+
+// The addresses of the stream and the memory of the replay at them.
+constexpr uint64_t HOST = 0x1000;
+constexpr uint64_t DEVICE = 0x2000;
+constexpr uint64_t FREED = 0x3000;
+constexpr uint64_t PLAIN = 0x4000;
+
+struct Fake {
+  std::map<uint64_t, std::vector<uint8_t>> Memory;
+  std::vector<uint8_t> Staging;
+  std::map<ze_event_handle_t, ze_result_t> Events;
+  std::vector<uint8_t> Binary;
+  unsigned Lists{};
+  std::vector<ze_device_handle_t> ListDevices;
+  unsigned Destroyed{};
+  unsigned Freed{};
+} g_Fake;
+
+ze_result_t ZE_APICALL ListSynchronize(ze_command_list_handle_t, uint64_t) {
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL QueueSynchronize(ze_command_queue_handle_t, uint64_t) {
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL EventQueryStatus(ze_event_handle_t event) {
+  return g_Fake.Events[event];
+}
+
+ze_result_t ZE_APICALL ModuleGetNativeBinary(ze_module_handle_t, size_t* size, uint8_t* binary) {
+  *size = g_Fake.Binary.size();
+  if (binary != nullptr) {
+    std::memcpy(binary, g_Fake.Binary.data(), g_Fake.Binary.size());
+  }
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL ListCreateImmediate(ze_context_handle_t,
+                                           ze_device_handle_t device,
+                                           const ze_command_queue_desc_t*,
+                                           ze_command_list_handle_t* list) {
+  g_Fake.ListDevices.push_back(device);
+  *list = H<ze_command_list_handle_t>(0x900 + ++g_Fake.Lists);
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL ListDestroy(ze_command_list_handle_t) {
+  ++g_Fake.Destroyed;
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL AppendMemoryCopy(ze_command_list_handle_t,
+                                        void* destination,
+                                        const void* source,
+                                        size_t size,
+                                        ze_event_handle_t,
+                                        uint32_t,
+                                        ze_event_handle_t*) {
+  std::memcpy(destination, source, size);
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL MemAllocHost(
+    ze_context_handle_t, const ze_host_mem_alloc_desc_t*, size_t size, size_t, void** memory) {
+  g_Fake.Staging.resize(size);
+  *memory = g_Fake.Staging.data();
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL MemFree(ze_context_handle_t, void*) {
+  ++g_Fake.Freed;
+  return ZE_RESULT_SUCCESS;
+}
+
+RestoreDriver Driver() {
+  RestoreDriver driver;
+  driver.zeCommandListHostSynchronize = &ListSynchronize;
+  driver.zeCommandQueueSynchronize = &QueueSynchronize;
+  driver.zeEventQueryStatus = &EventQueryStatus;
+  driver.zeModuleGetNativeBinary = &ModuleGetNativeBinary;
+  driver.zeCommandListCreateImmediate = &ListCreateImmediate;
+  driver.zeCommandListDestroy = &ListDestroy;
+  driver.zeCommandListAppendMemoryCopy = &AppendMemoryCopy;
+  driver.zeMemAllocHost = &MemAllocHost;
+  driver.zeMemFree = &MemFree;
+  return driver;
+}
+
+ReplayMemory Memory() {
+  ReplayMemory memory;
+  memory.Find = [](uint64_t recorded) -> void* {
+    const auto found = g_Fake.Memory.find(recorded);
+    return found != g_Fake.Memory.end() ? found->second.data() : nullptr;
+  };
+  // A byte of 0xEE stands for an address of the replay, 0xAA for that of the stream.
+  memory.RecordedAddresses = [](uint8_t* data, size_t size, uint64_t, size_t*) {
+    for (size_t i = 0; i < size; ++i) {
+      if (data[i] == 0xEE) {
+        data[i] = 0xAA;
+      }
+    }
+  };
+  memory.PlainMemory = [] {
+    std::vector<std::tuple<uint64_t, const void*, size_t>> ranges;
+    if (const auto found = g_Fake.Memory.find(PLAIN); found != g_Fake.Memory.end()) {
+      ranges.emplace_back(PLAIN, found->second.data(), 4);
+    }
+    return ranges;
+  };
+  return memory;
+}
+
+// The native binary of a module, an ELF file with a section of each of the names.
+std::vector<uint8_t> Elf(const std::vector<std::string>& sections) {
+  std::string names(1, '\0');
+  std::vector<uint32_t> offsets;
+  for (const std::string& section : sections) {
+    offsets.push_back(static_cast<uint32_t>(names.size()));
+    names += section + '\0';
+  }
+  const uint64_t tableOffset = 64;
+  const uint64_t headers = tableOffset + names.size();
+  const size_t count = sections.size() + 2;
+  std::vector<uint8_t> binary(static_cast<size_t>(headers) + count * 64);
+  std::memcpy(binary.data(),
+              "\x7f"
+              "ELF\x02",
+              5);
+  const auto write = [&](size_t offset, auto value) {
+    std::memcpy(binary.data() + offset, &value, sizeof(value));
+  };
+  write(0x28, headers);
+  write(0x3A, uint16_t{64});
+  write(0x3C, static_cast<uint16_t>(count));
+  write(0x3E, static_cast<uint16_t>(count - 1));
+  std::memcpy(binary.data() + tableOffset, names.data(), names.size());
+  for (size_t i = 0; i < sections.size(); ++i) {
+    const size_t header = static_cast<size_t>(headers) + (i + 1) * 64;
+    write(header, offsets[i]);
+    write(header + 0x20, uint64_t{16});
+  }
+  const size_t table = static_cast<size_t>(headers) + (count - 1) * 64;
+  write(table + 0x18, tableOffset);
+  write(table + 0x20, static_cast<uint64_t>(names.size()));
+  return binary;
+}
+
+// Gives the tracker commands whose bytes are a tag, by which the written ones are known.
+class Stream {
+public:
+  StateTracker Tracker;
+
+  template <typename CommandT>
+  void Run(CommandT& command, const std::string& tag, ze_result_t result = ZE_RESULT_SUCCESS) {
+    // Commands that return a handle have no result to set.
+    if constexpr (requires { command.m_Return.Value = result; }) {
+      command.m_Return.Value = result;
+    }
+    command.m_Key = ++m_Key;
+    Tracker.Track(command, tag.data(), tag.size());
+  }
+
+private:
+  uint64_t m_Key{};
+};
+
+template <typename T>
+HandleArrayArgument<T> Created(uintptr_t handle, GITSKey key) {
+  const T value = H<T>(handle);
+  HandleArrayArgument<T> argument(&value, 1);
+  argument.Key = {key};
+  return argument;
+}
+
+template <typename T>
+HandleArgument<T> Used(uintptr_t handle, GITSKey key) {
+  HandleArgument<T> argument(H<T>(handle));
+  argument.Key = key;
+  return argument;
+}
+
+constexpr GITSKey DEVICE_KEY = 2;
+constexpr GITSKey CONTEXT = 10;
+constexpr GITSKey IMMEDIATE = 11;
+constexpr GITSKey REGULAR = 12;
+constexpr GITSKey MODULE = 13;
+constexpr GITSKey BUILD_LOG = 14;
+constexpr GITSKey KERNEL = 15;
+constexpr GITSKey POOL = 16;
+constexpr GITSKey EVENT = 17;
+
+void Setup(Stream& stream) {
+  zeInitCommand init;
+  stream.Run(init, "init");
+  zeDeviceGetCommand devices;
+  devices.m_phDevices = Created<ze_device_handle_t>(0x102, DEVICE_KEY);
+  stream.Run(devices, "devices");
+  zeContextCreateCommand context;
+  context.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
+  stream.Run(context, "context");
+  zeContextCreateCommand failed;
+  failed.m_phContext = Created<ze_context_handle_t>(0x1FF, 99);
+  stream.Run(failed, "failed", ZE_RESULT_ERROR_UNKNOWN);
+  zeCommandListCreateImmediateCommand immediate;
+  immediate.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  immediate.m_phCommandList = Created<ze_command_list_handle_t>(0x111, IMMEDIATE);
+  stream.Run(immediate, "immediate");
+  zeCommandListCreateCommand regular;
+  regular.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  regular.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
+  stream.Run(regular, "regular");
+  zeModuleCreateCommand module;
+  module.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  module.m_phModule = Created<ze_module_handle_t>(0x113, MODULE);
+  module.m_phBuildLog = Created<ze_module_build_log_handle_t>(0x114, BUILD_LOG);
+  stream.Run(module, "module");
+  zeModuleBuildLogDestroyCommand log;
+  log.m_hModuleBuildLog = Used<ze_module_build_log_handle_t>(0x114, BUILD_LOG);
+  stream.Run(log, "logDestroy");
+  zeKernelCreateCommand kernel;
+  kernel.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
+  kernel.m_phKernel = Created<ze_kernel_handle_t>(0x115, KERNEL);
+  stream.Run(kernel, "kernel");
+  zeModuleGetGlobalPointerCommand global;
+  global.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
+  stream.Run(global, "global");
+  zeMemAllocHostCommand freed;
+  freed.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  freed.m_size = 4;
+  freed.m_pptr.Value = FREED;
+  stream.Run(freed, "freedAlloc");
+  for (const char* tag : {"arg0old", "arg0"}) {
+    zeKernelSetArgumentValueCommand argument;
+    argument.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+    argument.m_argIndex = 0;
+    stream.Run(argument, tag);
+  }
+  zeKernelSetArgumentValueCommand image;
+  image.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  image.m_argIndex = 1;
+  image.m_pArgValue.Object = KernelArgumentObject::Image;
+  image.m_pArgValue.Key = 98;
+  stream.Run(image, "destroyedImageArgument");
+  zeKernelSetGroupSizeCommand group;
+  group.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  stream.Run(group, "group");
+  zeMemAllocHostCommand host;
+  host.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  host.m_size = 4;
+  host.m_pptr.Value = HOST;
+  stream.Run(host, "host");
+  zeMemAllocDeviceCommand device;
+  device.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  device.m_hDevice = Used<ze_device_handle_t>(0x102, DEVICE_KEY);
+  device.m_size = 4;
+  device.m_pptr.Value = DEVICE;
+  stream.Run(device, "device");
+  zeMemFreeCommand free;
+  free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  free.m_ptr.Value = FREED;
+  stream.Run(free, "free");
+  zeEventPoolCreateCommand pool;
+  pool.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  pool.m_phEventPool = Created<ze_event_pool_handle_t>(0x116, POOL);
+  stream.Run(pool, "pool");
+  zeEventCreateCommand event;
+  event.m_hEventPool = Used<ze_event_pool_handle_t>(0x116, POOL);
+  event.m_phEvent = Created<ze_event_handle_t>(0x117, EVENT);
+  stream.Run(event, "event");
+  zeCommandListAppendLaunchKernelCommand launch;
+  launch.m_hCommandList = Used<ze_command_list_handle_t>(0x111, IMMEDIATE);
+  stream.Run(launch, "launch");
+}
+
+struct Written {
+  unsigned Id{};
+  std::string Data;
+};
+
+std::vector<Written> Restore(const StateTracker& tracker) {
+  std::vector<Written> written;
+  RestoreState(tracker, Driver(), Memory(), 1, [&](const stream::CommandSerializer& command) {
+    written.push_back({command.Id(), std::string(command.Data(), command.Size())});
+  });
+  return written;
+}
+
+MemoryUpdateCommand Update(const Written& written) {
+  MemoryUpdateCommand command;
+  DecodeCursor data(written.Data.data(), written.Data.size());
+  Decode(data, command);
+  return command;
+}
+
+std::string Refusal(const StateTracker& tracker) {
+  try {
+    CheckRestorable(tracker, Driver());
+  } catch (const std::exception& error) {
+    return error.what();
+  }
+  return {};
+}
+
+void TestRestore() {
+  g_Fake = {};
+  g_Fake.Memory[HOST] = {1, 2, 0xEE, 4};
+  g_Fake.Memory[DEVICE] = {5, 0xEE, 7, 8};
+  g_Fake.Memory[PLAIN] = {9, 9, 9, 9};
+  g_Fake.Events[H<ze_event_handle_t>(0x117)] = ZE_RESULT_SUCCESS;
+  g_Fake.Binary = Elf({".text.fill", ".data.const"});
+
+  Stream stream;
+  Setup(stream);
+  Check("a stream of supported commands is restored", Refusal(stream.Tracker).empty());
+  const std::vector<Written> written = Restore(stream.Tracker);
+
+  const std::vector<std::string> recorded = {
+      "init",   "devices", "context", "immediate",  "regular", "module", "kernel", "host",
+      "device", "pool",    "event",   "logDestroy", "global",  "arg0",   "group"};
+  bool creations = written.size() > recorded.size();
+  for (size_t i = 0; creations && i < recorded.size(); ++i) {
+    creations = written[i].Data == recorded[i];
+  }
+  Check("objects are created, then their state set, in the order of the stream", creations);
+
+  const auto id = [](CommandId command) { return static_cast<unsigned>(command); };
+  const std::vector<unsigned> expected = {id(CommandId::ID_META_MEMORY_UPDATE),
+                                          id(CommandId::ID_ZECOMMANDLISTCREATEIMMEDIATE),
+                                          id(CommandId::ID_ZEMEMALLOCHOST),
+                                          id(CommandId::ID_META_MEMORY_UPDATE),
+                                          id(CommandId::ID_ZECOMMANDLISTAPPENDMEMORYCOPY),
+                                          id(CommandId::ID_ZECOMMANDLISTHOSTSYNCHRONIZE),
+                                          id(CommandId::ID_META_MEMORY_UPDATE),
+                                          id(CommandId::ID_ZECOMMANDLISTAPPENDSIGNALEVENT),
+                                          id(CommandId::ID_ZECOMMANDLISTHOSTSYNCHRONIZE),
+                                          id(CommandId::ID_ZECOMMANDLISTDESTROY),
+                                          id(CommandId::ID_ZEMEMFREE)};
+  std::vector<unsigned> ids;
+  for (size_t i = recorded.size(); i < written.size(); ++i) {
+    ids.push_back(written[i].Id);
+  }
+  Check("then the memory and the signaled events", ids == expected);
+  if (ids == expected) {
+    const MemoryUpdateCommand host = Update(written[recorded.size()]);
+    const MemoryUpdateCommand device = Update(written[recorded.size() + 3]);
+    const MemoryUpdateCommand plain = Update(written[recorded.size() + 6]);
+    Check("host memory is written with the addresses of the stream",
+          host.m_Address == HOST && host.m_Data == std::vector<uint8_t>{1, 2, 0xAA, 4});
+    Check("device memory goes through staging memory",
+          device.m_Address != DEVICE && device.m_Data == std::vector<uint8_t>{5, 0xAA, 7, 8});
+    Check("plain memory is written",
+          plain.m_Address == PLAIN && plain.m_Data == std::vector<uint8_t>{9, 9, 9, 9});
+  }
+  Check("the replay releases what the restore made", g_Fake.Destroyed == 1 && g_Fake.Freed == 1);
+
+  g_Fake.Events[H<ze_event_handle_t>(0x117)] = ZE_RESULT_NOT_READY;
+  unsigned signals = 0;
+  for (const Written& command : Restore(stream.Tracker)) {
+    signals += command.Id == id(CommandId::ID_ZECOMMANDLISTAPPENDSIGNALEVENT) ? 1 : 0;
+  }
+  Check("an event that is not signaled stays so", signals == 0);
+}
+
+// Plain memory larger than a slice of the restore, not aligned to a word.
+void TestSlices() {
+  constexpr size_t SIZE = (size_t{16} << 20) + 32;
+  std::vector<uint64_t> words(SIZE / sizeof(uint64_t) + 1);
+  const auto* start = reinterpret_cast<const uint8_t*>(words.data()) + 1;
+  ReplayMemory memory = Memory();
+  memory.PlainMemory = [&] {
+    return std::vector<std::tuple<uint64_t, const void*, size_t>>{{PLAIN + 1, start, SIZE}};
+  };
+  std::vector<std::pair<uintptr_t, size_t>> slices;
+  memory.RecordedAddresses = [&](uint8_t*, size_t size, uint64_t source, size_t*) {
+    slices.emplace_back(static_cast<uintptr_t>(source), size);
+  };
+  const Stream stream;
+  RestoreState(stream.Tracker, Driver(), memory, 1, [](const stream::CommandSerializer&) {});
+  Check("a slice of the contents ends where a word does",
+        slices.size() == 2 && (slices[0].first + slices[0].second) % sizeof(uint64_t) == 0 &&
+            slices[1].first == slices[0].first + slices[0].second &&
+            slices[0].second + slices[1].second == SIZE);
+}
+
+void TestRefusals() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  {
+    Stream stream;
+    Setup(stream);
+    zeCommandListAppendBarrierCommand barrier;
+    barrier.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(barrier, "barrier");
+    Check("an appended barrier is not a launch", stream.Tracker.RegularLaunches() == 0);
+    Check("a regular list with commands is refused",
+          Refusal(stream.Tracker).find("regular command list") != std::string::npos);
+    zeCommandListAppendLaunchKernelCommand regularLaunch;
+    regularLaunch.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(regularLaunch, "regularLaunch");
+    Check("a launch of a regular list is counted", stream.Tracker.RegularLaunches() == 1);
+    zeCommandListResetCommand reset;
+    reset.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(reset, "reset");
+    Check("a reset list is restored", Refusal(stream.Tracker).empty());
+    g_Fake.Binary = Elf({".text.fill", ".bss.global"});
+    Check("a module with writable globals is refused",
+          Refusal(stream.Tracker).find("global variables") != std::string::npos);
+    g_Fake.Binary = Elf({".text.fill", ".data.global_const", ".data.const"});
+    Check("a module with constant globals is not", Refusal(stream.Tracker).empty());
+    g_Fake.Binary = Elf({".text.fill", ".data.global"});
+    Check("one with initialized writable globals is",
+          Refusal(stream.Tracker).find("global variables") != std::string::npos);
+    g_Fake.Binary = {1, 2, 3};
+    Check("a module that cannot be read is refused",
+          Refusal(stream.Tracker).find("ELF") != std::string::npos);
+  }
+  g_Fake.Binary = Elf({".text.fill"});
+  {
+    Stream stream;
+    zeVirtualMemReserveCommand reserve;
+    stream.Run(reserve, "reserve");
+    Check("a command that is not tracked is refused",
+          Refusal(stream.Tracker).find("zeVirtualMemReserve") != std::string::npos);
+  }
+  {
+    Stream stream;
+    Setup(stream);
+    ze_external_memory_export_win32_handle_t exported{
+        ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_WIN32};
+    exported.handle = H<void*>(0x500);
+    ze_memory_allocation_properties_t properties{ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES,
+                                                 &exported};
+    zeMemGetAllocPropertiesCommand query;
+    query.m_ptr.Value = DEVICE + 1;
+    query.m_pMemAllocProperties =
+        StructArrayArgument<ze_memory_allocation_properties_t>(&properties, 1, CaptureScope::All);
+    stream.Run(query, "export");
+    Check("memory of which a handle was exported is refused",
+          Refusal(stream.Tracker).find("export") != std::string::npos);
+    zeMemFreeCommand free;
+    free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    free.m_ptr.Value = DEVICE;
+    stream.Run(free, "free");
+    Check("not once it is freed", Refusal(stream.Tracker).empty());
+  }
+  {
+    Stream stream;
+    zeFenceCreateCommand fence;
+    fence.m_phFence = Created<ze_fence_handle_t>(0x120, 20);
+    stream.Run(fence, "fence");
+    Check("a live fence is refused", Refusal(stream.Tracker).find("fence") != std::string::npos);
+    zeFenceDestroyCommand destroy;
+    destroy.m_hFence = Used<ze_fence_handle_t>(0x120, 20);
+    stream.Run(destroy, "destroy");
+    Check("a destroyed fence is not", Refusal(stream.Tracker).empty());
+  }
+  {
+    Stream stream;
+    Setup(stream);
+    ze_external_memory_import_win32_handle_t import{ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32};
+    import.handle = H<void*>(0x500);
+    const ze_host_mem_alloc_desc_t desc{ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, &import};
+    zeMemAllocHostCommand imported;
+    imported.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    imported.m_host_desc =
+        StructArrayArgument<ze_host_mem_alloc_desc_t>(&desc, 1, CaptureScope::All);
+    imported.m_pptr.Value = 0x5000;
+    stream.Run(imported, "imported");
+    Check("imported memory is refused",
+          Refusal(stream.Tracker).find("imported") != std::string::npos);
+    zeContextDestroyCommand destroy;
+    destroy.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    stream.Run(destroy, "destroy");
+    Check("what a destroyed context held is not restored",
+          stream.Tracker.Objects().empty() && stream.Tracker.Allocations().empty());
+  }
+}
+
+// The modules of a context go with it, and so does what was done with their build logs.
+void TestContextWithModules() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  Stream stream;
+  Setup(stream);
+  zeContextDestroyCommand destroy;
+  destroy.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  stream.Run(destroy, "contextDestroy");
+  Check("no build log of a module of a destroyed context is destroyed again",
+        std::ranges::none_of(Restore(stream.Tracker),
+                             [](const Written& command) { return command.Data == "logDestroy"; }));
+}
+
+void TestEventDevices() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  g_Fake.Events[H<ze_event_handle_t>(0x117)] = ZE_RESULT_SUCCESS;
+  // The device of the list the signal of an event of the pool is restored with.
+  const auto signaledOn = [](bool named) {
+    Stream stream;
+    zeDeviceGetCommand devices;
+    devices.m_phDevices = Created<ze_device_handle_t>(0x102, DEVICE_KEY);
+    stream.Run(devices, "devices");
+    zeContextCreateCommand context;
+    context.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
+    stream.Run(context, "context");
+    zeCommandListCreateImmediateCommand list;
+    list.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    list.m_hDevice = Used<ze_device_handle_t>(0x104, 4);
+    list.m_phCommandList = Created<ze_command_list_handle_t>(0x111, IMMEDIATE);
+    stream.Run(list, "list");
+    zeEventPoolCreateCommand pool;
+    pool.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    pool.m_phEventPool = Created<ze_event_pool_handle_t>(0x116, POOL);
+    if (named) {
+      pool.m_phDevices = Created<ze_device_handle_t>(0x103, 3);
+    }
+    stream.Run(pool, "pool");
+    zeEventCreateCommand event;
+    event.m_hEventPool = Used<ze_event_pool_handle_t>(0x116, POOL);
+    event.m_phEvent = Created<ze_event_handle_t>(0x117, EVENT);
+    stream.Run(event, "event");
+    g_Fake.ListDevices.clear();
+    Restore(stream.Tracker);
+    return g_Fake.ListDevices;
+  };
+  Check("an event is signaled on a device of its pool",
+        signaledOn(true) == std::vector{H<ze_device_handle_t>(0x103)});
+  Check("or one its context is used with",
+        signaledOn(false) == std::vector{H<ze_device_handle_t>(0x104)});
+
+  // Of a context of the second driver, of which only `context` tells something.
+  const auto onSecondDriver = [](const auto& context) {
+    Stream stream;
+    for (const auto& [driver, device] : {std::pair{0x10, 0x102}, std::pair{0x20, 0x105}}) {
+      zeDeviceGetCommand devices;
+      devices.m_hDriver = Used<ze_driver_handle_t>(driver, driver);
+      devices.m_phDevices = Created<ze_device_handle_t>(device, device);
+      stream.Run(devices, "devices" + std::to_string(driver));
+    }
+    context(stream);
+    zeEventPoolCreateCommand pool;
+    pool.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    pool.m_phEventPool = Created<ze_event_pool_handle_t>(0x116, POOL);
+    stream.Run(pool, "pool");
+    zeEventCreateCommand event;
+    event.m_hEventPool = Used<ze_event_pool_handle_t>(0x116, POOL);
+    event.m_phEvent = Created<ze_event_handle_t>(0x117, EVENT);
+    stream.Run(event, "event");
+    g_Fake.ListDevices.clear();
+    Restore(stream.Tracker);
+    return g_Fake.ListDevices;
+  };
+  const std::vector second{H<ze_device_handle_t>(0x105)};
+  Check("or one of the driver of a created context",
+        onSecondDriver([](Stream& stream) {
+          zeContextCreateCommand create;
+          create.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
+          create.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
+          stream.Run(create, "context");
+        }) == second);
+  Check("or of a default context", onSecondDriver([](Stream& stream) {
+                                     zeDriverGetDefaultContextCommand get;
+                                     get.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
+                                     get.m_Return = Used<ze_context_handle_t>(0x110, CONTEXT);
+                                     stream.Run(get, "default");
+                                   }) == second);
+  Check("a device a context was created for",
+        onSecondDriver([](Stream& stream) {
+          zeContextCreateExCommand create;
+          create.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
+          create.m_phDevices = Created<ze_device_handle_t>(0x106, 6);
+          create.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
+          stream.Run(create, "context");
+        }) == std::vector{H<ze_device_handle_t>(0x106)});
+  g_Fake.Memory[HOST] = {1, 2, 3, 4};
+  Check("or the device of memory of the context",
+        onSecondDriver([](Stream& stream) {
+          zeMemAllocSharedCommand alloc;
+          alloc.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+          alloc.m_hDevice = Used<ze_device_handle_t>(0x106, 6);
+          alloc.m_size = 4;
+          alloc.m_pptr.Value = HOST;
+          stream.Run(alloc, "shared");
+        }) == std::vector{H<ze_device_handle_t>(0x106)});
+}
+
+void TestResidency() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  g_Fake.Memory[HOST] = {1, 2, 3, 4};
+  g_Fake.Memory[DEVICE] = {5, 6, 7, 8};
+  Stream stream;
+  Setup(stream);
+  constexpr GITSKey OTHER_DEVICE = 40;
+  const auto change = [&](auto& command, const std::string& tag, GITSKey device, uint64_t address,
+                          size_t size) {
+    command.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    command.m_hDevice = Used<ze_device_handle_t>(0x102, device);
+    command.m_ptr.Value = address;
+    command.m_size = size;
+    stream.Run(command, tag);
+  };
+  const auto resident = [&](const std::string& tag, GITSKey device, uint64_t address, size_t size) {
+    zeContextMakeMemoryResidentCommand command;
+    change(command, tag, device, address, size);
+  };
+  const auto evict = [&](GITSKey device, uint64_t address, size_t size) {
+    zeContextEvictMemoryCommand command;
+    change(command, "evict", device, address, size);
+  };
+  using Tags = std::vector<std::string>;
+  const auto restored = [&] {
+    Tags tags;
+    for (const Written& written : Restore(stream.Tracker)) {
+      if (written.Data == "first" || written.Data == "second" || written.Data == "inner") {
+        tags.push_back(written.Data);
+      }
+    }
+    return tags;
+  };
+
+  resident("first", DEVICE_KEY, HOST, 4);
+  resident("second", OTHER_DEVICE, HOST, 4);
+  resident("inner", DEVICE_KEY, DEVICE + 1, 2);
+  Check("memory is made resident on each device again, also a part of an allocation",
+        restored() == Tags{"first", "second", "inner"});
+  evict(OTHER_DEVICE, HOST, 4);
+  Check("an eviction is of one device", restored() == Tags{"first", "inner"});
+  evict(DEVICE_KEY, DEVICE, 4);
+  Check("and of what it covers", restored() == Tags{"first"} && Refusal(stream.Tracker).empty());
+
+  evict(DEVICE_KEY, HOST, 2);
+  Check("an eviction of a part of what is resident is refused",
+        Refusal(stream.Tracker).find("zeContextEvictMemory") != std::string::npos);
+
+  Stream other;
+  Setup(other);
+  zeContextMakeMemoryResidentCommand unknown;
+  unknown.m_ptr.Value = 0x9000;
+  other.Run(unknown, "unknown");
+  Check("residency of memory the application did not allocate is refused",
+        Refusal(other.Tracker).find("zeContextMakeMemoryResident") != std::string::npos);
+}
+
+void TestOtherCalls() {
+  Stream stream;
+  zesDeviceEnumPowerDomainsCommand domains;
+  stream.Run(domains, "domains");
+  zesPowerGetEnergyCounterCommand counter;
+  stream.Run(counter, "counter");
+  stream.Run(domains, "domains");
+  Check("only the calls of Sysman that give handles are repeated",
+        stream.Tracker.Discovery().size() == 1 && stream.Tracker.Unsupported().empty());
+
+  zeMemGetIpcHandleCommand handle;
+  stream.Run(handle, "handle");
+  Check("an export of an IPC handle is refused",
+        stream.Tracker.Unsupported() == "zeMemGetIpcHandle");
+
+  Stream tools;
+  zetMetricGroupGetCommand groups;
+  tools.Run(groups, "groups");
+  zeFabricVertexGetExpCommand vertices;
+  tools.Run(vertices, "vertices");
+  zerGetDefaultContextCommand context;
+  tools.Run(context, "context");
+  Check("calls that give handles of Tools, fabric and the runtime are repeated",
+        tools.Tracker.Discovery().size() == 3 && tools.Tracker.Unsupported().empty());
+  const auto refused = [](auto command) {
+    Stream created;
+    created.Run(command, "create");
+    return created.Tracker.Unsupported() == command.GetName();
+  };
+  Check("calls that create what the restore does not are refused",
+        refused(zetMetricQueryPoolCreateCommand{}) && refused(zetMetricQueryCreateCommand{}) &&
+            refused(zeModuleInspectLinkageExtCommand{}) &&
+            refused(zesInfoLogCreateInstanceExtCommand{}));
+  Check("calls that change a setting through Sysman are refused",
+        refused(zesPowerSetLimitsExtCommand{}) && refused(zesFrequencySetRangeCommand{}) &&
+            refused(zesDeviceSetHealthStatusExtCommand{}) && refused(zesDeviceResetCommand{}) &&
+            refused(zesRasClearStateExpCommand{}) && refused(zesDiagnosticsRunTestsCommand{}));
+  Check("calls that change how a cache is used are refused",
+        refused(zeDeviceReserveCacheExtCommand{}) && refused(zeDeviceSetCacheAdviceExtCommand{}));
+  Stream queries;
+  zesFirmwareGetFlashProgressCommand progress;
+  queries.Run(progress, "progress");
+  zesDriverEventListenCommand listen;
+  queries.Run(listen, "listen");
+  Check("calls that only read through Sysman are not", queries.Tracker.Unsupported().empty());
+}
+
+void TestBuildLogs() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  Stream stream;
+  zeModuleCreateCommand module;
+  module.m_phModule = Created<ze_module_handle_t>(0x113, MODULE);
+  module.m_phBuildLog = Created<ze_module_build_log_handle_t>(0x114, BUILD_LOG);
+  stream.Run(module, "module");
+  zeModuleDestroyCommand destroy;
+  destroy.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
+  stream.Run(destroy, "destroy");
+  Check("a build log of a destroyed module is refused",
+        Refusal(stream.Tracker).find("build log") != std::string::npos);
+  zeModuleBuildLogDestroyCommand log;
+  log.m_hModuleBuildLog = Used<ze_module_build_log_handle_t>(0x114, BUILD_LOG);
+  stream.Run(log, "logDestroy");
+  Check("once destroyed, nothing of it is restored",
+        Refusal(stream.Tracker).empty() && Restore(stream.Tracker).empty());
+
+  zeModuleCreateCommand broken;
+  broken.m_phBuildLog = Created<ze_module_build_log_handle_t>(0x119, 19);
+  stream.Run(broken, "broken", ZE_RESULT_ERROR_MODULE_BUILD_FAILURE);
+  Check("a build log of a module that failed to build is refused",
+        Refusal(stream.Tracker).find("build log") != std::string::npos);
+  log.m_hModuleBuildLog = Used<ze_module_build_log_handle_t>(0x119, 19);
+  stream.Run(log, "logDestroy");
+  Check("once destroyed, it is not",
+        Refusal(stream.Tracker).empty() && Restore(stream.Tracker).empty());
+}
+
+// A range the stream does not reach writes nothing and fails.
+void TestRangeNotReached() {
+  const std::string bytes = "command";
+  SubcaptureLayer layer(
+      {3, 3}, {std::filesystem::temp_directory_path() / "unused", CompressionType::LZ4}, Driver(),
+      Memory(), [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
+      [] { return std::vector<std::pair<uint32_t, uint64_t>>{}; });
+  zeCommandListAppendLaunchKernelCommand launch;
+  layer.Pre(launch);
+  std::string failure;
+  try {
+    layer.Finish();
+  } catch (const std::exception& error) {
+    failure = error.what();
+  }
+  Check("a range the stream does not reach fails",
+        failure.find("has 1 kernel launches") != std::string::npos);
+}
+
+void TestRange() {
+  const LaunchRange one = LaunchRange::Parse("3");
+  const LaunchRange range = LaunchRange::Parse("3-6");
+  Check("a launch or a range of launches is read",
+        one.First == 3 && one.Last == 3 && range.First == 3 && range.Last == 6);
+  for (const char* text : {"", "0", "6-3", "1-", "a", "-2", "1-2-3"}) {
+    bool refused = false;
+    try {
+      LaunchRange::Parse(text);
+    } catch (const std::exception&) {
+      refused = true;
+    }
+    Check(std::string("another text is refused: ") + text, refused);
+  }
+}
+
+} // namespace
+
+int main() {
+  TestRestore();
+  TestSlices();
+  TestRefusals();
+  TestContextWithModules();
+  TestEventDevices();
+  TestResidency();
+  TestOtherCalls();
+  TestBuildLogs();
+  TestRangeNotReached();
+  TestRange();
+  std::cout << (g_Failures == 0 ? "All checks passed" : "Some checks failed") << std::endl;
+  return g_Failures == 0 ? 0 : 1;
+}

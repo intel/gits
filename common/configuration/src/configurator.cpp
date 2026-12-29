@@ -61,6 +61,8 @@ void Configurator::PrepareSubcapturePath() {
     const auto& subcapture = cfg.common.player.subcapture;
     if (subcapture.frames.empty() && !subcapture.opencl.launches.empty()) {
       str << "launches-" << subcapture.opencl.launches;
+    } else if (subcapture.frames.empty() && !subcapture.levelZero.launches.empty()) {
+      str << "launches-" << subcapture.levelZero.launches;
     } else {
       str << "frames-" << subcapture.frames;
     }

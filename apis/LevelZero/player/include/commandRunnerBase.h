@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace gits::levelzero {
 
@@ -23,6 +24,12 @@ class DecodeCursor;
 // cannot be reported from there. A runner therefore keeps what a decoder refused its
 // command for (see argumentCoders.h) and reports it when the command is run.
 class CommandRunnerBase : public stream::CommandRunner {
+public:
+  // The bytes of the command that runs, for a layer that writes it to another stream.
+  static std::pair<const char*, uint64_t> CurrentData() {
+    return s_CurrentData;
+  }
+
 protected:
   explicit CommandRunnerBase(const char* name) : m_Name(name) {}
 
@@ -43,6 +50,8 @@ protected:
 
 private:
   void DecodeCommand() final;
+
+  static inline std::pair<const char*, uint64_t> s_CurrentData{};
 
   const char* m_Name;
   std::string m_DecodeError;

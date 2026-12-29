@@ -19,6 +19,7 @@ namespace gits::levelzero {
 class Layer;
 class LogZeErrorLayer;
 class PluginService;
+class SubcaptureLayer;
 class TraceLayer;
 class TraceLayerGroup;
 
@@ -58,6 +59,7 @@ private:
   std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
   std::unique_ptr<TraceLayer> m_TraceLayer;
   std::unique_ptr<PluginService> m_PluginService;
+  std::unique_ptr<SubcaptureLayer> m_SubcaptureLayer;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   bool m_Shutdown{false};

@@ -37,6 +37,7 @@ void CommandRunnerBase::CheckDecoded() const {
                                          "version of GITS. The command ") +
                              m_Name + " cannot be decoded: " + m_DecodeError);
   }
+  s_CurrentData = {m_Data, m_DataSize};
 }
 
 void CommandRunnerBase::ThrowNotReplayed() const {

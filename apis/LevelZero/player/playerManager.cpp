@@ -10,6 +10,7 @@
 
 #include "allocationMapService.h"
 #include "blockingCallService.h"
+#include "commandRunnerBase.h"
 #include "configurator.h"
 #include "dynamic_linker.h"
 #include "levelZeroCommandFactory.h"
@@ -18,6 +19,7 @@
 #include "makePluginDriver.h"
 #include "pluginService.h"
 #include "realFunctions.h"
+#include "subcaptureLayer.h"
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 
@@ -48,6 +50,54 @@ PluginDriverFunctions MakePlayerPluginDriver() {
     return AllocationMapService::Get().RecordedAddresses(data, size, source, ambiguous);
   };
   return functions;
+}
+
+// The subcapture of a range of kernel launches, if Common.Player.Subcapture asks for one.
+std::unique_ptr<SubcaptureLayer> MakeSubcaptureLayer() {
+  const auto& player = Configurator::Get().common.player;
+  if (!player.subcapture.enabled) {
+    return nullptr;
+  }
+  if (!player.subcapture.frames.empty()) {
+    throw std::runtime_error("Common.Player.Subcapture.Frames is set, but Level Zero streams "
+                             "have no frames; set Common.Player.Subcapture.LevelZero.Launches.");
+  }
+  if (player.subcapture.levelZero.launches.empty()) {
+    throw std::runtime_error("Common.Player.Subcapture is enabled, but "
+                             "Common.Player.Subcapture.LevelZero.Launches, the range of kernel "
+                             "launches to subcapture, is empty.");
+  }
+  if (!player.execute) {
+    throw std::runtime_error("Common.Player.Subcapture needs the Level Zero commands executed; "
+                             "set Common.Player.Execute to true.");
+  }
+  const LaunchRange range = LaunchRange::Parse(player.subcapture.levelZero.launches);
+
+  RestoreDriver driver;
+#define GITS_RESTORE_FUNCTION(name) driver.name = GITS_CALL_THROUGH_TABLE(name)
+  GITS_RESTORE_FUNCTION(zeCommandListHostSynchronize);
+  GITS_RESTORE_FUNCTION(zeCommandQueueSynchronize);
+  GITS_RESTORE_FUNCTION(zeEventQueryStatus);
+  GITS_RESTORE_FUNCTION(zeCommandListIsGraphCaptureEnabledExt);
+  GITS_RESTORE_FUNCTION(zeModuleGetNativeBinary);
+  GITS_RESTORE_FUNCTION(zeCommandListCreateImmediate);
+  GITS_RESTORE_FUNCTION(zeCommandListDestroy);
+  GITS_RESTORE_FUNCTION(zeCommandListAppendMemoryCopy);
+  GITS_RESTORE_FUNCTION(zeMemAllocHost);
+  GITS_RESTORE_FUNCTION(zeMemFree);
+#undef GITS_RESTORE_FUNCTION
+
+  ReplayMemory memory;
+  memory.Find = [](uint64_t recorded) { return AllocationMapService::Get().Find(recorded); };
+  memory.RecordedAddresses = [](uint8_t* data, size_t size, uint64_t source, size_t* ambiguous) {
+    AllocationMapService::Get().RecordedAddresses(data, size, source, ambiguous);
+  };
+  memory.PlainMemory = [] { return AllocationMapService::Get().PlainMemory(); };
+
+  return std::make_unique<SubcaptureLayer>(
+      range, SubcaptureTarget{player.subcapturePath, player.subcapture.compressionType}, driver,
+      std::move(memory), &CommandRunnerBase::CurrentData,
+      [] { return BlockingCallService::Get().PendingCalls(); });
 }
 
 std::filesystem::path SystemDirectory() {
@@ -105,6 +155,13 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
     m_PreLayers.push_back(m_LogZeErrorLayer.get());
     m_PostLayers.push_back(m_LogZeErrorLayer.get());
   }
+  // Before the trace and the plugins, so the state of a range is read before they run for its
+  // first command.
+  m_SubcaptureLayer = MakeSubcaptureLayer();
+  if (m_SubcaptureLayer != nullptr) {
+    m_PreLayers.push_back(m_SubcaptureLayer.get());
+    m_PostLayers.push_back(m_SubcaptureLayer.get());
+  }
   m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
   if (m_TraceLayerGroup->TracesPreCalls() || m_TraceLayerGroup->TracesPostCalls()) {
     m_TraceLayer = m_TraceLayerGroup->CreateLayer();
@@ -126,9 +183,21 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
     }
   }
   m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_END}, [this](Topic, const MessagePtr&) {
+    // Before the calls that did not return finish: the subcapture writes where they return.
+    std::exception_ptr failure;
+    if (m_SubcaptureLayer != nullptr) {
+      try {
+        m_SubcaptureLayer->Finish();
+      } catch (...) {
+        failure = std::current_exception();
+      }
+    }
     // Timed-out calls never reach the error layer's Post hook.
     m_ReplayFailures += BlockingCallService::Get().FinishAll();
     m_StreamEnded = true;
+    if (failure) {
+      std::rethrow_exception(failure);
+    }
   });
   // The player publishes the exit after the end of the stream, where it catches what a
   // subscriber throws, logs it and exits with a failure, and once more where it does not
@@ -164,6 +233,7 @@ void PlayerManager::Shutdown() {
   m_PreLayers.clear();
   m_PostLayers.clear();
   m_LogZeErrorLayer.reset();
+  m_SubcaptureLayer.reset();
   m_TraceLayer.reset();
   if (m_TraceLayerGroup != nullptr) {
     m_TraceLayerGroup->Flush();

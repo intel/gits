@@ -324,6 +324,8 @@ public:
   virtual void Visit(KernelArgumentValue& /*arg*/) {}
 
   virtual void Visit(ExternalHandleArgument& /*arg*/) {}
+
+  virtual void Visit(ExportedHandleArgument& /*arg*/) {}
 };
 
 inline void VisitHandles(HandleVisitor& visitor, KernelArgumentValue& arg) {
@@ -331,6 +333,10 @@ inline void VisitHandles(HandleVisitor& visitor, KernelArgumentValue& arg) {
 }
 
 inline void VisitHandles(HandleVisitor& visitor, ExternalHandleArgument& arg) {
+  visitor.Visit(arg);
+}
+
+inline void VisitHandles(HandleVisitor& visitor, ExportedHandleArgument& arg) {
   visitor.Visit(arg);
 }
 
