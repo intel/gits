@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -27,6 +28,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1177,6 +1179,155 @@ void TestCommandDuringQuery() {
         g_ReenteredLayer == nullptr && lines.size() == 1);
 }
 
+void TestMapsAndUnmapsDuringQueries() {
+  DumpConfig config;
+  config.Kernels = "+";
+  config.Reads = true;
+  std::vector<uint8_t> first, second, third;
+  Fixture fixture("map_reentry.yml", config);
+  g_Objects[Mem(0)].Bytes = {1};
+  fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+  const auto map = [&](uint64_t key, std::vector<uint8_t>& region) {
+    region = {static_cast<uint8_t>(key)};
+    clEnqueueMapBufferCommand command(1, Queue(), Mem(0), CL_FALSE, CL_MAP_READ, 0, region.size(),
+                                      0, nullptr);
+    command.m_Key = key;
+    command.m_buffer.Key = 10;
+    command.m_Return.Value = reinterpret_cast<uintptr_t>(region.data());
+    fixture.layer->Post(command);
+  };
+  // What the region holds once the driver unmapped it is not its contents.
+  const auto unmap = [&](std::vector<uint8_t>& region) {
+    clEnqueueUnmapMemObjectCommand command(1, Queue(), Mem(0), region.data(), 0, nullptr);
+    fixture.layer->Pre(command);
+    region[0] = 0;
+  };
+  // Whether the entry of `key` is the only one of it, with the contents of its region.
+  const auto recorded = [&](uint64_t key) {
+    const std::string part = "Key: " + std::to_string(key) + ",";
+    size_t found = 0;
+    bool hashed = false;
+    for (const std::string& line : Lines(fixture.path)) {
+      if (Has(line, part)) {
+        ++found;
+        hashed = Has(line, "Hash: " + Hex({static_cast<uint8_t>(key)}));
+      }
+    }
+    return found == 1 && hashed;
+  };
+  const auto inCallback = [](const std::function<void()>& callback) {
+    g_DuringQuery = [callback] {
+      g_InApplicationCallback = true;
+      callback();
+      g_InApplicationCallback = false;
+    };
+  };
+
+  g_LaunchStatus = CL_QUEUED;
+  map(100, first);
+  CompleteReads();
+  g_LaunchStatus = CL_COMPLETE;
+  inCallback([&] { map(101, second); });
+  OtherCommand(*fixture.layer);
+  OtherCommand(*fixture.layer);
+  Check("a map made in a callback that the driver runs while the layer checks the maps is "
+        "recorded",
+        recorded(100) && recorded(101));
+
+  g_LaunchStatus = CL_QUEUED;
+  map(102, first);
+  map(103, second);
+  CompleteReads();
+  inCallback([&] {
+    unmap(first);
+    unmap(second);
+  });
+  OtherCommand(*fixture.layer);
+  OtherCommand(*fixture.layer);
+  Check("a region unmapped in a callback that the driver runs while the layer checks the maps is "
+        "read before the unmap",
+        recorded(102) && recorded(103));
+
+  g_NewReadStatus = CL_QUEUED;
+  fixture.Launch(Kernel(0), 200);
+  g_NewReadStatus = CL_COMPLETE;
+  g_LaunchStatus = CL_COMPLETE;
+  CompleteReads();
+  inCallback([&] {
+    map(104, third);
+    unmap(third);
+  });
+  OtherCommand(*fixture.layer);
+  OtherCommand(*fixture.layer);
+  Check("so is one unmapped in a callback while the layer checks the reads of a launch",
+        recorded(104));
+
+  g_LaunchStatus = CL_QUEUED;
+  map(109, first);
+  inCallback([&] { unmap(first); });
+  OtherCommand(*fixture.layer);
+  CompleteReads();
+  g_LaunchStatus = CL_COMPLETE;
+  OtherCommand(*fixture.layer);
+  std::vector<std::string> unmapped;
+  for (const std::string& line : Lines(fixture.path)) {
+    if (Has(line, "Key: 109,")) {
+      unmapped.push_back(line);
+    }
+  }
+  Check("a region unmapped in a callback before its map completed is skipped, and not hashed later",
+        unmapped.size() == 1 && Has(unmapped[0], "Skipped: NotCompleteAtUnmap}") &&
+            !Has(unmapped[0], "Hash"));
+
+  // While the layer waits for a map, the region is unmapped in a callback that the driver runs on
+  // that thread, or by another thread. The event stays until the wait returned.
+  for (const bool otherThread : {false, true}) {
+    const uint64_t key = otherThread ? 108 : 105;
+    g_LaunchStatus = CL_QUEUED;
+    map(key, first);
+    const cl_event mapped = g_LastMarker;
+    CompleteReads();
+    g_LaunchStatus = CL_COMPLETE;
+    bool unmapInWait = true;
+    bool eventKept = false;
+    g_ArrivesOnWait = [&] {
+      if (!std::exchange(unmapInWait, false)) {
+        return;
+      }
+      if (otherThread) {
+        std::thread([&] { unmap(first); }).join();
+      } else {
+        g_InApplicationCallback = true;
+        unmap(first);
+        g_InApplicationCallback = false;
+      }
+      eventKept = g_Events.count(mapped) == 1;
+    };
+    OtherCommand(*fixture.layer);
+    g_ArrivesOnWait = nullptr;
+    Check(otherThread ? "and one that another thread unmaps while the layer waits for its map"
+                      : "and one unmapped in a callback while the layer waits for its map",
+          !unmapInWait && recorded(key));
+    Check("whose event the unmap leaves to the wait", eventKept);
+  }
+  Check("the events of the maps are released", g_Events.empty());
+
+  g_LaunchStatus = CL_QUEUED;
+  map(106, first);
+  clEnqueueUnmapMemObjectCommand unmapNull(1, Queue(), Mem(0), nullptr, 0, nullptr);
+  fixture.layer->Pre(unmapNull);
+  clEnqueueSVMUnmapCommand svmUnmapNull(1, Queue(), nullptr, 0, nullptr);
+  fixture.layer->Pre(svmUnmapNull);
+  CompleteReads();
+  g_LaunchStatus = CL_COMPLETE;
+  OtherCommand(*fixture.layer);
+  Check("an unmap of a null pointer, which the driver rejects, skips no map", recorded(106));
+
+  g_LaunchStatus = CL_QUEUED;
+  map(107, first);
+  fixture.layer.reset();
+  Check("the layer does not call the driver for a map left at its destruction", !g_Events.empty());
+}
 void TestQueueRelease() {
   DumpConfig config;
   config.Kernels = "+";
@@ -2292,6 +2443,14 @@ void TestMapReads() {
     const auto lines = Lines(fixture.path);
     Check("the player reads the region the replayed map returned",
           lines.size() == 1 && Has(lines[0], "Hash: " + Hex(replayed)));
+    auto failed = map(CL_FALSE, CL_MAP_READ);
+    failed.m_Return.Value = 0;
+    failed.m_HostMemory = replayed.data();
+    failed.m_HostMemorySize = replayed.size();
+    fixture.layer->Post(failed);
+    OtherCommand(*fixture.layer);
+    Check("the player does not read the region of a map that failed when recorded",
+          Lines(fixture.path).size() == 1 && g_Markers == 0);
   }
 
   {
@@ -2451,6 +2610,25 @@ void TestImageConversion() {
         !ConvertToRgb8({CL_RGBA, CL_UNSIGNED_INT8}, bgra, 1, 1, rgb));
 }
 
+// Fails `what` and ends the process if `work` does not end within `timeout`: its threads still
+// use the objects of the test.
+void CheckEndsWithin(const char* what,
+                     std::chrono::milliseconds timeout,
+                     const std::function<void()>& work) {
+  std::promise<void> done;
+  const std::future<void> ended = done.get_future();
+  std::thread worker([&] {
+    work();
+    done.set_value();
+  });
+  if (ended.wait_for(timeout) != std::future_status::ready) {
+    // The worker still runs, so the failures it counts are left alone.
+    std::cout << "FAILED " << what << std::endl;
+    std::_Exit(1);
+  }
+  worker.join();
+}
+
 } // namespace
 } // namespace gits::opencl
 
@@ -2489,6 +2667,9 @@ int main() {
   gits::opencl::TestObjectThatCannotBeAllocated();
   gits::opencl::TestReadsFlushedOnceLaunchEnded();
   gits::opencl::TestCommandDuringQuery();
+  gits::opencl::CheckEndsWithin("maps and unmaps during queries and waits end, with no deadlock",
+                                std::chrono::seconds(60),
+                                gits::opencl::TestMapsAndUnmapsDuringQueries);
   gits::opencl::TestQueueRelease();
   gits::opencl::TestHostMemoryRelease();
   gits::opencl::TestHostMemoryReleaseAndCallbacks();

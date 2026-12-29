@@ -273,7 +273,9 @@ private:
     // The address of the stream that the unmap is given.
     uint64_t Mapped{};
     // A reference to the event of the map, or to a marker after it.
-    cl_event Event{};
+    std::shared_ptr<_cl_event> Event;
+    // Whether the entry is written, after which the region is not read.
+    bool Done{};
   };
 
   // Leaves the queue to the other threads when destroyed, and removes it if it is empty.
@@ -320,7 +322,7 @@ private:
   // Records the regions of the maps that completed. With `skipped`, writes the entries of those
   // that did not, which say Skipped: `skipped`, of the address `unmapped` of the stream, or of
   // any if it is zero. In a callback of the application, only those are checked for an unmap.
-  // Returns the number of maps left, of which other threads check some.
+  // Returns the number of maps left.
   size_t PollMaps(const char* skipped = nullptr, uint64_t unmapped = 0);
   // The argument at `index` is no object, such as an address in shared virtual memory or in
   // unified shared memory.
@@ -488,11 +490,15 @@ private:
   // the layer finds them ended.
   std::vector<cl_event> m_CallbackEvents;
 
-  // Guards what follows it. Taken before m_Mutex when both are. PollMaps holds it while it
-  // queries events, so a command that a callback makes meanwhile on the same thread does not
-  // take it (see g_Polling).
+  // Set by the destructor, before the pending maps are destroyed.
+  bool m_LeaveMapEvents{false};
+
+  // Guards what follows it. Taken before m_Mutex when both are. The driver may run a callback of
+  // the application, which may map and unmap, in a query or a wait of an event, so the mutex is
+  // not held there. A region is read only with it held, while its map is not done, and an unmap
+  // records or skips the maps of its region before it reaches the driver.
   std::mutex m_MapMutex;
-  std::vector<PendingMap> m_PendingMaps;
+  std::vector<std::shared_ptr<PendingMap>> m_PendingMaps;
   std::atomic<bool> m_HasPendingMaps{false};
 
   std::atomic<uint64_t> m_PendingBytes{0};

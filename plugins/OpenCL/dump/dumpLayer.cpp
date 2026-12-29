@@ -183,6 +183,9 @@ DumpLayer::~DumpLayer() {
       static_cast<void>(launch.release());
     }
   }
+  // The events of maps made after the exit began are left too: a release calls the driver, which
+  // may hang at the detach of the DLL.
+  m_LeaveMapEvents = true;
 }
 
 void DumpLayer::Append(const std::string& line) {
@@ -1891,7 +1894,9 @@ const void* DumpLayer::MappedReadMemory(const MapCommand& command) {
     return nullptr;
   }
   if (m_IsPlayer) {
-    return command.m_HostMemory;
+    // A map that failed when recorded has no entry there, and no address by which its unmap
+    // would be found.
+    return command.m_Return.Value != 0 ? command.m_HostMemory : nullptr;
   }
   if (command.GetErrorCode().value_or(CL_SUCCESS) != CL_SUCCESS) {
     return nullptr;
@@ -1923,43 +1928,59 @@ void DumpLayer::RecordMap(const MapCommand& command,
       return;
     }
   }
+  std::shared_ptr<_cl_event> held(event, [this](cl_event completed) {
+    if (!m_LeaveMapEvents) {
+      m_Driver.clReleaseEvent(completed);
+    }
+  });
+  // Declared before the lock, so that a failure to add it releases the event, a call of the
+  // driver, after the unlock.
+  const auto pending = std::make_shared<PendingMap>(
+      PendingMap{std::move(entry), bytes, rowPitch, slicePitch, mapped, std::move(held)});
   const std::lock_guard lock(m_MapMutex);
-  m_PendingMaps.push_back({std::move(entry), bytes, rowPitch, slicePitch, mapped, event});
+  m_PendingMaps.push_back(pending);
   m_HasPendingMaps.store(true, std::memory_order_release);
 }
 
 size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped) {
   const PollingScope polling;
-  // Held while the regions are read, so that no region is unmapped meanwhile.
-  const std::lock_guard lock(m_MapMutex);
-  std::vector<PendingMap> left;
   // In a callback of the application, an unmap checks only its region, which cannot wait for a
   // command outside of callbacks.
   const bool unmapOnly = unmapped != 0 && InApplicationCallback();
-  for (PendingMap& map : m_PendingMaps) {
-    if (unmapOnly && map.Mapped != unmapped) {
-      left.push_back(std::move(map));
-      continue;
-    }
+  std::vector<std::shared_ptr<PendingMap>> checked;
+  {
+    const std::lock_guard lock(m_MapMutex);
+    std::copy_if(m_PendingMaps.begin(), m_PendingMaps.end(), std::back_inserter(checked),
+                 [&](const auto& map) { return !unmapOnly || map->Mapped == unmapped; });
+  }
+  for (const std::shared_ptr<PendingMap>& map : checked) {
     cl_int status = CL_QUEUED;
-    cl_int error = m_Driver.clGetEventInfo(map.Event, CL_EVENT_COMMAND_EXECUTION_STATUS,
+    cl_int error = m_Driver.clGetEventInfo(map->Event.get(), CL_EVENT_COMMAND_EXECUTION_STATUS,
                                            sizeof(status), &status, nullptr);
     if (error == CL_SUCCESS && status == CL_COMPLETE) {
-      error = SynchronizeWithHost(map.Event);
+      error = SynchronizeWithHost(map->Event.get());
     }
-    if (error != CL_SUCCESS || status < 0) {
-      WriteUnread(map.Entry, nullptr, error != CL_SUCCESS ? error : status);
-    } else if (status == CL_COMPLETE) {
-      RecordRead(map.Entry, map.Memory, map.RowPitch, map.SlicePitch);
-    } else if (skipped != nullptr && (unmapped == 0 || map.Mapped == unmapped)) {
-      WriteUnread(map.Entry, skipped, CL_SUCCESS);
-    } else {
-      left.push_back(std::move(map));
+    const bool skip = skipped != nullptr && (unmapped == 0 || map->Mapped == unmapped);
+    if (error == CL_SUCCESS && status > CL_COMPLETE && !skip) {
       continue;
     }
-    m_Driver.clReleaseEvent(map.Event);
+    // Held while the region is read, so that no thread unmaps it meanwhile.
+    const std::lock_guard lock(m_MapMutex);
+    if (map->Done) {
+      // Recorded or skipped meanwhile, such as at an unmap.
+      continue;
+    }
+    if (error != CL_SUCCESS || status < 0) {
+      WriteUnread(map->Entry, nullptr, error != CL_SUCCESS ? error : status);
+    } else if (status == CL_COMPLETE) {
+      RecordRead(map->Entry, map->Memory, map->RowPitch, map->SlicePitch);
+    } else {
+      WriteUnread(map->Entry, skipped, CL_SUCCESS);
+    }
+    map->Done = true;
   }
-  m_PendingMaps = std::move(left);
+  const std::lock_guard lock(m_MapMutex);
+  std::erase_if(m_PendingMaps, [](const auto& map) { return map->Done; });
   m_HasPendingMaps.store(!m_PendingMaps.empty(), std::memory_order_release);
   return m_PendingMaps.size();
 }
@@ -2024,14 +2045,14 @@ void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
 }
 
 void DumpLayer::Pre(clEnqueueUnmapMemObjectCommand& command) {
-  // A callback that the driver runs while this thread checks the maps cannot wait for them.
-  if (!g_Polling && m_HasPendingMaps.load(std::memory_order_acquire)) {
+  // The driver rejects a null pointer, which PollMaps takes for every region.
+  if (command.m_mapped_ptr.Value != 0 && m_HasPendingMaps.load(std::memory_order_acquire)) {
     PollMaps(SKIPPED_NOT_COMPLETE_AT_UNMAP, command.m_mapped_ptr.Value);
   }
 }
 
 void DumpLayer::Pre(clEnqueueSVMUnmapCommand& command) {
-  if (!g_Polling && m_HasPendingMaps.load(std::memory_order_acquire)) {
+  if (command.m_svm_ptr.Value != 0 && m_HasPendingMaps.load(std::memory_order_acquire)) {
     PollMaps(SKIPPED_NOT_COMPLETE_AT_UNMAP, command.m_svm_ptr.Value);
   }
 }
