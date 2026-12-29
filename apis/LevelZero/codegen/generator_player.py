@@ -52,6 +52,16 @@ NOT_REPLAYED_COMMANDS: dict[str, str] = {
 # The hand-written argument classes whose elements a sibling counts, with the sibling.
 COUNTED_CUSTOM_ARGUMENTS: dict[str, str] = {'KernelTimestampsResultsArgument': 'pCount'}
 
+# The hand-written argument classes whose entries and bytes the driver reads without a length
+# of their own, with the function of replayArguments.h that checks them against the siblings
+# that give their counts and sizes.
+CUSTOM_INPUT_CHECKS: dict[str, tuple[str, tuple[str, ...]]] = {
+    'ModuleConstantsArgument': ('CheckInputConstants', ('format', 'inputSize', 'pInputModule')),
+    'ModuleInputsArgument': ('CheckInputModules', ('count', 'inputSizes')),
+    'ModuleProgramConstantsArgument': ('CheckInputProgramConstants',
+                                       ('count', 'inputSizes', 'pInputModules')),
+}
+
 # Statements of the runners of the commands that allocate or free memory or create or destroy
 # images, before the call and after it succeeded (see player/include/allocationMapService.h).
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -198,6 +208,10 @@ def _input_checks(owner: str, arguments: tuple[CapturedArgument, ...],
             checks.append(f'CheckInputRange({target}, {_capacity(arg, source)});')
         if arg.kind in (ArgumentKind.STRING, ArgumentKind.STRING_ARRAY):
             checks.append(f'CheckInputString({target});')
+        if arg.kind == ArgumentKind.CUSTOM and arg.type in CUSTOM_INPUT_CHECKS:
+            check, siblings = CUSTOM_INPUT_CHECKS[arg.type]
+            members = ''.join(f', {source}.m_{sibling}' for sibling in siblings)
+            checks.append(f'{check}({target}{members});')
     return tuple(checks)
 
 

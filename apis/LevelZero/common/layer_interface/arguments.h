@@ -409,6 +409,59 @@ inline bool ChainImportsMemory(const void* desc) {
   return false;
 }
 
+// The modules a program is created from (ze_module_program_exp_desc_t), each as many bytes
+// as its size.
+struct ModuleInputsArgument {
+  std::vector<ArrayArgument<uint8_t>> Modules{};
+  bool HasValue{false};
+
+  ModuleInputsArgument() {}
+
+  ModuleInputsArgument(const uint8_t* const* v,
+                       uint32_t count,
+                       const size_t* inputSizes,
+                       CaptureScope /*scope*/) {
+    if (!v) {
+      return;
+    }
+    HasValue = true;
+    if (count != 0 && inputSizes == nullptr) {
+      throw std::runtime_error("Level Zero: a program is created from modules without their "
+                               "sizes.");
+    }
+    Modules.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      Modules.emplace_back(v[i], inputSizes[i]);
+    }
+  }
+};
+
+// The specialization constants of each module of a program (ze_module_program_exp_desc_t),
+// which only a SPIR-V module has, each of the size of its type in that module.
+struct ModuleProgramConstantsArgument {
+  std::vector<ModuleConstantsArgument> Modules{};
+  bool HasValue{false};
+
+  ModuleProgramConstantsArgument() {}
+
+  ModuleProgramConstantsArgument(const ze_module_constants_t* const* v,
+                                 uint32_t count,
+                                 const size_t* inputSizes,
+                                 const uint8_t* const* pInputModules,
+                                 CaptureScope scope) {
+    if (!v) {
+      return;
+    }
+    HasValue = true;
+    Modules.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      Modules.emplace_back(v[i], ZE_MODULE_FORMAT_IL_SPIRV,
+                           inputSizes != nullptr ? inputSizes[i] : 0,
+                           pInputModules != nullptr ? pInputModules[i] : nullptr, scope);
+    }
+  }
+};
+
 // Refuses a chain that holds a structure GITS does not capture, named `structure`.
 [[noreturn]] inline void RefuseChainedStructure(const char* structure) {
   throw std::runtime_error(std::string("Level Zero: the application chains a ") + structure +

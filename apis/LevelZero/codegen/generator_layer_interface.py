@@ -53,6 +53,8 @@ CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
     'KernelArgumentValue': ('argSize',),
     'KernelTimestampsResultsArgument': ('pCount',),
     'ModuleConstantsArgument': ('format', 'inputSize', 'pInputModule'),
+    'ModuleInputsArgument': ('count', 'inputSizes'),
+    'ModuleProgramConstantsArgument': ('count', 'inputSizes', 'pInputModules'),
 }
 
 # The hand-written argument classes that may hold objects, which VisitHandles walks.

@@ -342,6 +342,24 @@ inline void PrintArgument(FastOStream& stream, const ModuleConstantsArgument& ar
   });
 }
 
+inline void PrintArgument(FastOStream& stream, const ModuleInputsArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintList(stream, argument.Modules.size(),
+            [&](size_t index) { PrintArgument(stream, argument.Modules[index]); });
+}
+
+inline void PrintArgument(FastOStream& stream, const ModuleProgramConstantsArgument& argument) {
+  if (!argument.HasValue) {
+    stream << "nullptr";
+    return;
+  }
+  PrintList(stream, argument.Modules.size(),
+            [&](size_t index) { PrintArgument(stream, argument.Modules[index]); });
+}
+
 inline void PrintArgument(FastOStream& stream, const KernelTimestampsResultsArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

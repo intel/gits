@@ -152,6 +152,17 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertEqual(CUSTOM_ARGUMENT_SIBLINGS['ModuleConstantsArgument'],
                          ('format', 'inputSize', 'pInputModule'))
 
+    def test_module_programs(self):
+        program = self.structs['ze_module_program_exp_desc_t']
+        self.assertTrue(program.enabled)
+        members = {m.name: m for m in program.members}
+        self.assertEqual((members['pInputModules'].kind, members['pInputModules'].type),
+                         (ArgumentKind.CUSTOM, 'ModuleInputsArgument'))
+        self.assertEqual((members['pBuildFlags'].kind, members['pBuildFlags'].length.count),
+                         (ArgumentKind.STRING_ARRAY, 'count'))
+        self.assertEqual((members['pConstants'].kind, members['pConstants'].type),
+                         (ArgumentKind.CUSTOM, 'ModuleProgramConstantsArgument'))
+
     def test_handle_roles(self):
         self.assertEqual(self.argument('zeDriverGet', 'phDrivers').role, HandleRole.GET)
         self.assertEqual(self.argument('zeDeviceGetSubDevices', 'phSubdevices').role,

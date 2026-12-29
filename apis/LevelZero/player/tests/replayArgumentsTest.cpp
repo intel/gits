@@ -146,6 +146,142 @@ void TestModuleDescriptor() {
                                  *static_cast<const uint8_t*>(resolved->pConstantValues[1]) == 1);
 }
 
+void TestModuleProgram() {
+  const uint8_t first[] = {1, 2, 3};
+  const uint8_t second[] = {4, 5};
+  const uint8_t* modules[] = {first, second};
+  const size_t sizes[] = {sizeof(first), sizeof(second)};
+  const char* flags[] = {"-g", nullptr};
+  ze_module_program_exp_desc_t program{ZE_STRUCTURE_TYPE_MODULE_PROGRAM_EXP_DESC};
+  program.count = 2;
+  program.inputSizes = sizes;
+  program.pInputModules = modules;
+  program.pBuildFlags = flags;
+  Structure<ze_module_program_exp_desc_t> arg(program, CaptureScope::All);
+  arg.m_pConstants.HasValue = true;
+  arg.m_pConstants.Modules.resize(2);
+  arg.m_pConstants.Modules[1].HasValue = true;
+
+  TestResolver resolver;
+  ze_module_program_exp_desc_t filled{};
+  ResolveStructure(resolver, arg, filled);
+  Check("program: count and sizes", filled.count == 2 && filled.inputSizes != nullptr &&
+                                        filled.inputSizes[0] == 3 && filled.inputSizes[1] == 2);
+  Check("program: a copy of each module",
+        filled.pInputModules != nullptr && filled.pInputModules[0] != first &&
+            std::memcmp(filled.pInputModules[0], first, sizeof(first)) == 0 &&
+            std::memcmp(filled.pInputModules[1], second, sizeof(second)) == 0);
+  Check("program: the build flags of each module",
+        filled.pBuildFlags != nullptr && std::strcmp(filled.pBuildFlags[0], "-g") == 0 &&
+            filled.pBuildFlags[1] == nullptr);
+  Check("program: the constants of each module",
+        filled.pConstants != nullptr && filled.pConstants[0] == nullptr &&
+            filled.pConstants[1] != nullptr && filled.pConstants[1]->numConstants == 0);
+
+  program.pBuildFlags = nullptr;
+  const Structure<ze_module_program_exp_desc_t> withoutFlags(program, CaptureScope::All);
+  ze_module_program_exp_desc_t filledWithoutFlags{};
+  ResolveStructure(resolver, withoutFlags, filledWithoutFlags);
+  Check("program: no build flags, no constants",
+        filledWithoutFlags.pBuildFlags == nullptr && filledWithoutFlags.pConstants == nullptr);
+
+  arg.m_pBuildFlags.Value[1].HasValue = true;
+  Check("program: a present string must contain at least its terminator",
+        Throws([&] { ResolveStructure(resolver, arg, filled); }));
+  arg.m_pBuildFlags.Value[1].Data = {'x'};
+  Check("program: an unterminated second string",
+        Throws([&] { ResolveStructure(resolver, arg, filled); }));
+  arg.m_pBuildFlags.Value[1].Data = {'\0'};
+  Check("program: an empty string is valid",
+        !Throws([&] { ResolveStructure(resolver, arg, filled); }));
+  arg.m_pBuildFlags.Value.pop_back();
+  Check("program: too few build flags", Throws([&] { ResolveStructure(resolver, arg, filled); }));
+}
+
+// A SPIR-V module with the specialization constants 7 (a 32-bit integer) and 3 (a boolean).
+std::vector<uint32_t> SpirvWithConstants() {
+  return {0x07230203, 0x00010000, 0, 20, 0,          0x00040047, 10, 1, 7,
+          0x00040047, 11,         1, 3,  0x00040015, 1,          32, 0, 0x00020014,
+          2,          0x00040032, 1, 10, 5,          0x00030030, 2,  11};
+}
+
+ModuleConstantsArgument ConstantsOf(std::vector<uint32_t> ids, std::vector<size_t> valueSizes) {
+  ModuleConstantsArgument constants;
+  constants.HasValue = true;
+  constants.Ids = std::move(ids);
+  const std::vector<uint8_t> bytes(16, 1);
+  for (const size_t size : valueSizes) {
+    constants.Values.emplace_back(bytes.data(), size);
+  }
+  return constants;
+}
+
+void TestModuleConstantChecks() {
+  const std::vector<uint32_t> spirv = SpirvWithConstants();
+  const auto* bytes = reinterpret_cast<const uint8_t*>(spirv.data());
+  const size_t size = spirv.size() * sizeof(uint32_t);
+
+  ze_module_desc_t desc{ZE_STRUCTURE_TYPE_MODULE_DESC};
+  desc.format = ZE_MODULE_FORMAT_IL_SPIRV;
+  desc.inputSize = size;
+  desc.pInputModule = bytes;
+  ze_module_constants_t none{};
+  desc.pConstants = &none;
+  Structure<ze_module_desc_t> arg(desc, CaptureScope::All);
+  TestResolver resolver;
+  ze_module_desc_t filled{};
+  const auto resolve = [&] { ResolveStructure(resolver, arg, filled); };
+
+  arg.m_pConstants = ConstantsOf({7, 3}, {4, 1});
+  Check("module constants: values of the sizes of their types", !Throws(resolve));
+  arg.m_pConstants = ConstantsOf({7, 3}, {4});
+  Check("module constants: fewer values than identifiers", Throws(resolve));
+  arg.m_pConstants = ConstantsOf({7}, {8});
+  Check("module constants: a value longer than its type", Throws(resolve));
+  arg.m_pConstants = ConstantsOf({7}, {2});
+  Check("module constants: a value shorter than its type", Throws(resolve));
+  arg.m_pConstants = ConstantsOf({5}, {4});
+  Check("module constants: an identifier the module does not have", Throws(resolve));
+  arg.m_pConstants = ConstantsOf({7}, {4});
+  arg.m_format.Value = ZE_MODULE_FORMAT_NATIVE;
+  Check("module constants: a module that is not SPIR-V", Throws(resolve));
+  arg.m_format.Value = ZE_MODULE_FORMAT_IL_SPIRV;
+
+  const uint8_t second[] = {4, 5};
+  const uint8_t* modules[] = {bytes, second};
+  const size_t sizes[] = {size, sizeof(second)};
+  ze_module_program_exp_desc_t program{ZE_STRUCTURE_TYPE_MODULE_PROGRAM_EXP_DESC};
+  program.count = 2;
+  program.inputSizes = sizes;
+  program.pInputModules = modules;
+  Structure<ze_module_program_exp_desc_t> programArg(program, CaptureScope::All);
+  ze_module_program_exp_desc_t filledProgram{};
+  const auto resolveProgram = [&] { ResolveStructure(resolver, programArg, filledProgram); };
+  Check("program modules: as many as counted", !Throws(resolveProgram));
+
+  programArg.m_pInputModules.Modules.pop_back();
+  Check("program modules: fewer than counted", Throws(resolveProgram));
+  programArg.m_pInputModules.Modules.emplace_back(second, sizeof(second));
+  programArg.m_pInputModules.Modules[1].Data.push_back(6);
+  Check("program modules: a module longer than its size", Throws(resolveProgram));
+  programArg.m_pInputModules.Modules[1].Data.pop_back();
+  programArg.m_pInputModules.Modules[0].Data.pop_back();
+  Check("program modules: a module shorter than its size", Throws(resolveProgram));
+  programArg.m_pInputModules.Modules[0].Data.push_back(0);
+
+  programArg.m_pConstants.HasValue = true;
+  programArg.m_pConstants.Modules = {ConstantsOf({7, 3}, {4, 1}), ConstantsOf({}, {})};
+  Check("program constants: values of the sizes of their types", !Throws(resolveProgram));
+  programArg.m_pConstants.Modules[0] = ConstantsOf({7}, {8});
+  Check("program constants: a value longer than its type", Throws(resolveProgram));
+  programArg.m_pConstants.Modules[0] = ConstantsOf({7, 3}, {4, 1});
+  programArg.m_pConstants.Modules[1] = ConstantsOf({7}, {4});
+  Check("program constants: constants of a module that has none", Throws(resolveProgram));
+  programArg.m_pConstants.Modules[1] = ConstantsOf({}, {});
+  programArg.m_pConstants.Modules.pop_back();
+  Check("program constants: fewer entries than counted", Throws(resolveProgram));
+}
+
 void TestChain() {
   ze_external_memory_export_desc_t exportDesc{ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_DESC};
   exportDesc.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32;
@@ -1053,6 +1189,8 @@ void TestBlockingCalls() {
 int main() {
   using namespace gits::levelzero;
   TestModuleDescriptor();
+  TestModuleProgram();
+  TestModuleConstantChecks();
   TestChain();
   TestHandlesAndAddresses();
   TestWrittenStructure();

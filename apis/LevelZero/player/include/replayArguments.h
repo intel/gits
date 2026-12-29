@@ -83,6 +83,98 @@ inline void CheckInputString(const char* name, const StringArrayArgument& arg) {
   }
 }
 
+// The driver reads as many bytes of each specialization constant as its type in the SPIR-V
+// module takes, which the stream does not state, so each value must have them.
+template <typename FormatT, typename SizeT>
+void CheckInputConstants(const char* name,
+                         const ModuleConstantsArgument& arg,
+                         const FormatT& format,
+                         const SizeT& inputSize,
+                         const ArrayArgument<uint8_t>& module) {
+  if (!arg.HasValue) {
+    return;
+  }
+  const std::string prefix = std::string("Level Zero stream: ") + name;
+  if (arg.Ids.size() != arg.Values.size()) {
+    throw std::runtime_error(prefix + " has " + std::to_string(arg.Ids.size()) +
+                             " constant identifiers and " + std::to_string(arg.Values.size()) +
+                             " values.");
+  }
+  if (arg.Ids.empty()) {
+    return;
+  }
+  if (static_cast<ze_module_format_t>(format.Value) != ZE_MODULE_FORMAT_IL_SPIRV ||
+      !module.HasValue || module.Data.size() != static_cast<size_t>(inputSize.Value)) {
+    throw std::runtime_error(prefix + " has specialization constants without the SPIR-V "
+                                      "module they belong to.");
+  }
+  const auto sizes = SpecializationConstantSizes(module.Data.data(), module.Data.size());
+  for (size_t i = 0; i < arg.Ids.size(); ++i) {
+    const auto size = sizes.find(arg.Ids[i]);
+    if (size == sizes.end()) {
+      throw std::runtime_error(prefix + " has the constant " + std::to_string(arg.Ids[i]) +
+                               ", which its module does not have.");
+    }
+    if (!arg.Values[i].HasValue || arg.Values[i].Data.size() != size->second) {
+      throw std::runtime_error(prefix + " has a value of the constant " +
+                               std::to_string(arg.Ids[i]) + " that is not " +
+                               std::to_string(size->second) + " bytes.");
+    }
+  }
+}
+
+// One module per count, each of the size of its entry in `inputSizes`.
+template <typename CountT, typename SizeT>
+void CheckInputModules(const char* name,
+                       const ModuleInputsArgument& arg,
+                       const CountT& count,
+                       const ArrayArgument<SizeT>& inputSizes) {
+  if (!arg.HasValue) {
+    return;
+  }
+  const size_t modules = static_cast<size_t>(count.Value);
+  if (arg.Modules.size() != modules || (modules != 0 && inputSizes.Data.size() != modules)) {
+    throw std::runtime_error(std::string("Level Zero stream: ") + name + " has " +
+                             std::to_string(arg.Modules.size()) + " modules, expected " +
+                             std::to_string(modules) + ".");
+  }
+  for (size_t i = 0; i < modules; ++i) {
+    if (arg.Modules[i].HasValue && arg.Modules[i].Data.size() != inputSizes.Data[i]) {
+      throw std::runtime_error(std::string("Level Zero stream: ") + name + " has a module " +
+                               std::to_string(i) + " of " +
+                               std::to_string(arg.Modules[i].Data.size()) + " bytes, expected " +
+                               std::to_string(inputSizes.Data[i]) + ".");
+    }
+  }
+}
+
+// The specialization constants of each module of a program, which is SPIR-V.
+template <typename CountT, typename SizeT>
+void CheckInputProgramConstants(const char* name,
+                                const ModuleProgramConstantsArgument& arg,
+                                const CountT& count,
+                                const ArrayArgument<SizeT>& inputSizes,
+                                const ModuleInputsArgument& modules) {
+  if (!arg.HasValue) {
+    return;
+  }
+  const size_t entries = static_cast<size_t>(count.Value);
+  if (arg.Modules.size() != entries) {
+    throw std::runtime_error(std::string("Level Zero stream: ") + name + " has " +
+                             std::to_string(arg.Modules.size()) + " entries, expected " +
+                             std::to_string(entries) + ".");
+  }
+  const ArrayArgument<uint8_t> noModule;
+  for (size_t i = 0; i < entries; ++i) {
+    const bool hasModule =
+        modules.HasValue && i < modules.Modules.size() && i < inputSizes.Data.size();
+    CheckInputConstants(
+        name, arg.Modules[i], Argument<ze_module_format_t>(ZE_MODULE_FORMAT_IL_SPIRV),
+        Argument<uint64_t>(hasModule ? static_cast<uint64_t>(inputSizes.Data[i]) : uint64_t{0}),
+        hasModule ? modules.Modules[i] : noModule);
+  }
+}
+
 template <typename T>
 void ResolveHandle(ArgumentResolver& resolver, HandleArgument<T>& arg) {
   arg.Value = static_cast<T>(resolver.ResolveHandle(typeid(T), arg.Key));
@@ -274,6 +366,18 @@ inline const char** ResolveOutput(ArgumentResolver& resolver,
   return resolver.Allocate<const char*>(std::max(arg.Value.size(), capacity));
 }
 
+// The texts the command reads, each with its terminator.
+inline const char** Resolve(ArgumentResolver& resolver, const StringArrayArgument& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  auto* texts = resolver.Allocate<const char*>(arg.Value.size());
+  for (size_t i = 0; i < arg.Value.size(); ++i) {
+    texts[i] = arg.Value[i].HasValue ? arg.Value[i].Data.data() : nullptr;
+  }
+  return texts;
+}
+
 // `pointer` as the type P of the parameter it is passed for. A stream may hold the elements
 // in another type of the same size, as uint64_t for size_t.
 template <typename P, typename T>
@@ -415,6 +519,12 @@ void ResolveMember(ArgumentResolver& resolver,
   member = Resolve(resolver, arg);
 }
 
+inline void ResolveMember(ArgumentResolver& resolver,
+                          const char**& member,
+                          const StringArrayArgument& arg) {
+  member = Resolve(resolver, arg);
+}
+
 template <typename T>
 void ResolveMember(ArgumentResolver& resolver, T*& member, const MemoryArgument& arg) {
   member = static_cast<T*>(resolver.ResolveAddress(arg.Value, 0));
@@ -449,6 +559,34 @@ inline void ResolveMember(ArgumentResolver& resolver,
   constants->numConstants = static_cast<uint32_t>(count);
   constants->pConstantIds = ids;
   constants->pConstantValues = values;
+  member = constants;
+}
+
+inline void ResolveMember(ArgumentResolver& resolver,
+                          const uint8_t**& member,
+                          const ModuleInputsArgument& arg) {
+  if (!arg.HasValue) {
+    member = nullptr;
+    return;
+  }
+  auto* modules = resolver.Allocate<const uint8_t*>(arg.Modules.size());
+  for (size_t i = 0; i < arg.Modules.size(); ++i) {
+    modules[i] = arg.Modules[i].HasValue ? arg.Modules[i].Data.data() : nullptr;
+  }
+  member = modules;
+}
+
+inline void ResolveMember(ArgumentResolver& resolver,
+                          const ze_module_constants_t**& member,
+                          const ModuleProgramConstantsArgument& arg) {
+  if (!arg.HasValue) {
+    member = nullptr;
+    return;
+  }
+  auto* constants = resolver.Allocate<const ze_module_constants_t*>(arg.Modules.size());
+  for (size_t i = 0; i < arg.Modules.size(); ++i) {
+    ResolveMember(resolver, constants[i], arg.Modules[i]);
+  }
   member = constants;
 }
 

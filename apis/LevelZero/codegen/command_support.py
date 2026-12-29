@@ -247,7 +247,7 @@ class _Resolver:
         return False
 
     def _length(self, declaration: Declaration, value_range: Range | None,
-                siblings: dict[str, Declaration], owner: str) -> Length:
+                siblings: dict[str, Declaration]) -> Length:
         if declaration.array_size is not None:
             return Length(kind=LengthKind.FIXED, count=declaration.array_size)
         if value_range is None:
@@ -283,7 +283,7 @@ class _Resolver:
             raise ValueError(f'{where}: a {override.kind} override of a "{declaration.type}", '
                              f'not of an array of addresses')
         value_range = override.range or declaration.annotations.range
-        length = self._length(declaration, value_range, siblings, owner)
+        length = self._length(declaration, value_range, siblings)
         lengths = siblings[override.length]
         if lengths.pointer_depth != 1 or self.registry.resolve(lengths.base_type) \
                 not in NUMBER_TYPES or lengths.annotations.range != value_range:
@@ -304,7 +304,7 @@ class _Resolver:
         if override.length is not None:
             length = self._length(declaration, Range(begin='0', end=override.length,
                                                      end_is_pointer=override.length_is_pointer),
-                                  siblings, owner)
+                                  siblings)
         elif override.size is not None:
             length = Length(kind=LengthKind.FIXED, count=override.size)
         common = {'name': declaration.name, 'direction': annotations.direction,
@@ -398,7 +398,7 @@ class _Resolver:
                                             length=Length(kind=LengthKind.NULL_TERMINATED),
                                             **common)
                 raise _Unsupported(Unsupported.POINTER, declaration.name)
-            length = self._length(declaration, value_range, siblings, owner)
+            length = self._length(declaration, value_range, siblings)
             if base_type == 'void':
                 return CapturedArgument(kind=ArgumentKind.BYTES, type='uint8_t',
                                         length=length, **common)
@@ -416,14 +416,15 @@ class _Resolver:
                                         length=length, **common)
             raise _Unsupported(Unsupported.TYPE, declaration.name)
 
-        # Texts the driver owns, which the command returns: zeModuleGetKernelNames. A
-        # non-constant char** points to a buffer of the application instead.
+        # Texts the driver owns, which the command returns: zeModuleGetKernelNames; or texts
+        # the application passes, as many as a range states: the build flags of each module
+        # of a program. A non-constant char** points to a buffer of the application instead.
         if depth == 2 and base_type == 'char' and declaration.is_const \
-                and declaration.array_size is None and annotations.direction.is_written:
-            length = (self._length(declaration, value_range, siblings, owner)
-                      if value_range is not None else Length(kind=LengthKind.SINGLE))
+                and declaration.array_size is None \
+                and (annotations.direction.is_written or value_range is not None):
             return CapturedArgument(kind=ArgumentKind.STRING_ARRAY, type='char',
-                                    length=length, **common)
+                                    length=self._length(declaration, value_range, siblings),
+                                    **common)
         if depth == 2 and declaration.base_type in _BYTE_TYPES and value_range is None:
             raise _Unsupported(Unsupported.POINTER, declaration.name)
         raise _Unsupported(Unsupported.TYPE, declaration.name)

@@ -261,6 +261,56 @@ void TestSpecializationConstants(CoderTest& test) {
       Refuses([&] { (void)Structure<ze_module_desc_t>(desc, CaptureScope::All); }, "not SPIR-V"));
 }
 
+void TestModulePrograms(CoderTest& test) {
+  const char* name = "module programs";
+  const std::vector<uint32_t> spirv = SpirvWithConstants();
+  const auto* withConstants = reinterpret_cast<const uint8_t*>(spirv.data());
+  const uint8_t other[] = {1, 2, 3};
+  const uint8_t* modules[] = {other, withConstants};
+  const size_t sizes[] = {sizeof(other), spirv.size() * sizeof(uint32_t)};
+  const char* flags[] = {nullptr, "-g"};
+  const uint32_t ids[] = {9};
+  const double number = 2.5;
+  const void* values[] = {&number};
+  const ze_module_constants_t constants{1, ids, values};
+  const ze_module_constants_t* perModule[] = {nullptr, &constants};
+  ze_module_program_exp_desc_t program{ZE_STRUCTURE_TYPE_MODULE_PROGRAM_EXP_DESC};
+  program.count = 2;
+  program.inputSizes = sizes;
+  program.pInputModules = modules;
+  program.pBuildFlags = flags;
+  program.pConstants = perModule;
+  const Structure<ze_module_program_exp_desc_t> captured(program, CaptureScope::All);
+  const auto& inputs = captured.m_pInputModules;
+  test.Check(name, "each module with its size",
+             inputs.HasValue && inputs.Modules.size() == 2 &&
+                 inputs.Modules[0].Data == std::vector<uint8_t>(other, other + 3) &&
+                 inputs.Modules[1].Data.size() == sizes[1]);
+  test.Check(name, "the build flags of each module",
+             captured.m_pBuildFlags.HasValue && captured.m_pBuildFlags.Value.size() == 2 &&
+                 !captured.m_pBuildFlags.Value[0].HasValue &&
+                 captured.m_pBuildFlags.Value[1].Data == std::vector<char>{'-', 'g', '\0'});
+  const auto& programConstants = captured.m_pConstants;
+  test.Check(name, "the constants of each module, sized by that module",
+             programConstants.HasValue && programConstants.Modules.size() == 2 &&
+                 !programConstants.Modules[0].HasValue &&
+                 programConstants.Modules[1].Ids == std::vector<uint32_t>{9} &&
+                 programConstants.Modules[1].Values[0].Data.size() == 8);
+
+  const ze_module_constants_t* misplaced[] = {&constants, nullptr};
+  program.pConstants = misplaced;
+  test.Check(
+      name, "constants of a module that is not SPIR-V are refused",
+      Refuses([&] { (void)Structure<ze_module_program_exp_desc_t>(program, CaptureScope::All); },
+              "is not a sequence of words"));
+  program.pConstants = nullptr;
+  program.inputSizes = nullptr;
+  test.Check(
+      name, "modules without their sizes are refused",
+      Refuses([&] { (void)Structure<ze_module_program_exp_desc_t>(program, CaptureScope::All); },
+              "without their sizes"));
+}
+
 void TestChains(CoderTest& test) {
   const char* name = "chains";
   ze_device_luid_ext_properties_t luid{};
@@ -543,6 +593,7 @@ int main(int argc, char** argv) {
   TestArrays(test);
   TestStructures(test);
   TestSpecializationConstants(test);
+  TestModulePrograms(test);
   TestChains(test);
   TestHandleVisitor(test);
   TestKernelTimestampsResults(test);

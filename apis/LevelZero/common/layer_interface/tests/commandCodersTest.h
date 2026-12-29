@@ -251,6 +251,26 @@ inline void Fill(CoderTest& test, ModuleConstantsArgument& arg, unsigned depth) 
   }
 }
 
+inline void Fill(CoderTest& test, ModuleInputsArgument& arg, unsigned depth) {
+  if (test.Present()) {
+    arg.HasValue = true;
+    arg.Modules.resize(test.Count(depth));
+    for (ArrayArgument<uint8_t>& module : arg.Modules) {
+      Fill(test, module, depth + 1);
+    }
+  }
+}
+
+inline void Fill(CoderTest& test, ModuleProgramConstantsArgument& arg, unsigned depth) {
+  if (test.Present()) {
+    arg.HasValue = true;
+    arg.Modules.resize(test.Count(depth));
+    for (ModuleConstantsArgument& constants : arg.Modules) {
+      Fill(test, constants, depth + 1);
+    }
+  }
+}
+
 inline void Fill(CoderTest& test, KernelArgumentValue& arg, unsigned depth) {
   Fill(test, arg.Bytes, depth);
   arg.Object = static_cast<KernelArgumentObject>(test.Next() % 3);

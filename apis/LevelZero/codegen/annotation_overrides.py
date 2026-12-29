@@ -222,6 +222,10 @@ MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
     # Each specialization constant has the size of its type in the module, which the API
     # does not pass.
     ('ze_module_desc_t', 'pConstants'): _custom('ModuleConstantsArgument'),
+    # Each module of a program has its own size, and each of its specialization constants the
+    # size of its type in that module.
+    ('ze_module_program_exp_desc_t', 'pInputModules'): _custom('ModuleInputsArgument'),
+    ('ze_module_program_exp_desc_t', 'pConstants'): _custom('ModuleProgramConstantsArgument'),
     ('ze_mutable_kernel_argument_exp_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
     ('ze_mutable_kernel_argument_ext_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
     ('ze_image_pitched_exp_desc_t', 'ptr'): _memory(),

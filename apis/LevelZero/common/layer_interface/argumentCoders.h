@@ -447,4 +447,44 @@ inline void Decode(DecodeCursor& src, ModuleConstantsArgument& arg) {
   }
 }
 
+// ModuleInputsArgument and ModuleProgramConstantsArgument: the count, then each module.
+
+inline uint64_t GetSize(const ModuleInputsArgument& arg) {
+  return sizeof(uint8_t) + (arg.HasValue ? GetSizeOfEachCounted(arg.Modules) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ModuleInputsArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (arg.HasValue) {
+    EncodeEachCounted(dest, offset, arg.Modules);
+  }
+}
+
+inline void Decode(DecodeCursor& src, ModuleInputsArgument& arg) {
+  arg.Modules.clear();
+  arg.HasValue = DecodeHasValue(src);
+  if (arg.HasValue) {
+    DecodeEachCounted(src, arg.Modules);
+  }
+}
+
+inline uint64_t GetSize(const ModuleProgramConstantsArgument& arg) {
+  return sizeof(uint8_t) + (arg.HasValue ? GetSizeOfEachCounted(arg.Modules) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ModuleProgramConstantsArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+  if (arg.HasValue) {
+    EncodeEachCounted(dest, offset, arg.Modules);
+  }
+}
+
+inline void Decode(DecodeCursor& src, ModuleProgramConstantsArgument& arg) {
+  arg.Modules.clear();
+  arg.HasValue = DecodeHasValue(src);
+  if (arg.HasValue) {
+    DecodeEachCounted(src, arg.Modules);
+  }
+}
+
 } // namespace gits::levelzero

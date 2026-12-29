@@ -61,15 +61,28 @@ class ReplayStructuresTest(unittest.TestCase):
     def test_input_members_are_checked_against_their_counts(self):
         self.assertIn('CheckInputRange("ze_module_desc_t.pInputModule", arg.m_pInputModule, '
                       'static_cast<size_t>(arg.m_inputSize.Value));', self.source)
+        self.assertIn('CheckInputRange("ze_module_program_exp_desc_t.pBuildFlags", '
+                      'arg.m_pBuildFlags, static_cast<size_t>(arg.m_count.Value));', self.source)
         for suffix in ('exp', 'ext'):
             name = f'ze_mutable_kernel_argument_{suffix}_desc_t'
             self.assertIn(f'CheckInputRange("{name}.pArgValue", arg.m_pArgValue, '
                           'static_cast<size_t>(arg.m_argSize.Value));', self.source)
 
     def test_string_members_are_checked_for_terminators(self):
-        for name in ('ze_module_desc_t',):
+        for name in ('ze_module_desc_t', 'ze_module_program_exp_desc_t'):
             self.assertIn(f'CheckInputString("{name}.pBuildFlags", arg.m_pBuildFlags);',
                           self.structures[name].input_checks)
+
+    def test_custom_module_arguments_are_checked_against_their_siblings(self):
+        self.assertIn('CheckInputConstants("ze_module_desc_t.pConstants", arg.m_pConstants, '
+                      'arg.m_format, arg.m_inputSize, arg.m_pInputModule);',
+                      self.structures['ze_module_desc_t'].input_checks)
+        program = self.structures['ze_module_program_exp_desc_t'].input_checks
+        self.assertIn('CheckInputModules("ze_module_program_exp_desc_t.pInputModules", '
+                      'arg.m_pInputModules, arg.m_count, arg.m_inputSizes);', program)
+        self.assertIn('CheckInputProgramConstants("ze_module_program_exp_desc_t.pConstants", '
+                      'arg.m_pConstants, arg.m_count, arg.m_inputSizes, arg.m_pInputModules);',
+                      program)
 
     def test_identifiers_of_mutable_commands_are_resolved(self):
         self.assertEqual({name for name, s in self.structures.items() if s.command_ids},
