@@ -181,8 +181,12 @@ struct Reach {
 // does not see the memory freed. Neither does it know what the memory held, so the first capture
 // point records the pages of a fragment whole, also those that are zero. A fragment a later
 // command uses that the host can no longer read wholly was freed and is replaced by those of
-// the bytes the command uses; the host cannot have written the bytes that are gone. Kernels
-// reach no fragment: the recorder refuses devices whose kernels may access such memory.
+// the bytes the command uses; the host cannot have written the bytes that are gone. One that
+// reaches past the bytes a later command uses, and that neither commands nor other threads use,
+// is split so that a capture point reads only its bytes: the application may have freed the
+// rest. The pieces keep the saved bytes of device writes. A capture point that reads all the
+// pieces of an aligned address records the word whole even across fragments. Kernels reach no
+// fragment: the recorder refuses devices whose kernels may access such memory.
 class UsmMemoryService {
 public:
   // Constructed by the first call that asks for it and never destroyed: other threads may
@@ -218,7 +222,8 @@ public:
   void Placed(uint64_t address, size_t size);
 
   // A command uses the `size` bytes at `address` of host memory the application did not
-  // allocate through Level Zero (see above). The bytes no fragment holds become fragments.
+  // allocate through Level Zero (see above). The bytes no fragment holds become fragments, and
+  // the fragments that reach past them are split.
   void PlainUsed(uint64_t address, size_t size);
 
   // The identity of the allocation that starts at `address`, or 0 if none does. A later
@@ -286,6 +291,8 @@ public:
     std::vector<uint64_t> Signals;
     // Nonzero from Reserve until cancellation or transfer to the submitted commands.
     uint64_t Submission{};
+    // Whether Resolve holds its allocations (see Allocation::Resolved) until Reserve.
+    bool Pinned{};
   };
   // One entry per allocation per writer group (unsignaled or grouped by append event).
   // Taken at a capture point before Capture, it holds none
@@ -298,6 +305,8 @@ public:
   // to a device (see above). Register their event or fence before the driver can signal it.
   // Returns once no other thread reads the allocations.
   void Reserve(Captured& captured, uint64_t signal = 0);
+  // The capture point ends without reserving: a read failed, or it has nothing to submit.
+  void Unresolve(Captured& captured);
   // Called immediately before entering the driver, after any wait for the submission lock.
   void Submitting(const Captured& captured, UsmScope scope);
   UsmWait BeforeWait(UsmScope scope);
@@ -366,6 +375,9 @@ private:
     bool Sealed{};
     // The capture points that reserved the allocation (see Reserve).
     std::vector<Writer> Reservations;
+    // The capture points that resolved the allocation and did not reserve it yet. A fragment they
+    // hold is not split, so that their identity stays valid for Reserve.
+    size_t Resolved{};
     // Whether it is being freed (see Freeing).
     bool Freeing{};
     // The reads of its memory without the lock, from the host or through a device.
@@ -423,6 +435,30 @@ private:
     std::vector<uint8_t> Bytes;
     // The changed pages of an allocation without a copy that is compared.
     std::vector<Update::Region> Regions;
+    // Compare incomplete aligned words with other plain fragments. Without a saved copy,
+    // keep the bytes at both edges even on unchanged pages.
+    bool SplitEdges{};
+    uint8_t First[sizeof(uint64_t)]{};
+    uint8_t Last[sizeof(uint64_t)]{};
+  };
+
+  // Bytes known before a partial update, which cannot translate the word on its own.
+  struct PlainWord {
+    uint64_t Before{};
+    uint64_t SavedMask{};
+    bool Changed{};
+    uint64_t ReusedFrom{UINT64_MAX};
+  };
+  // Pieces of a word collected from the fragments successfully compared at one capture point.
+  struct SplitWord : PlainWord {
+    uint64_t Now{};
+    size_t Bytes{};
+    size_t FirstUpdate{};
+    std::vector<size_t> Updates;
+  };
+  struct SplitWords {
+    std::map<uint64_t, SplitWord> Words;
+    std::vector<Update> Updates;
   };
 
   using Allocations = std::map<uint64_t, Allocation>;
@@ -431,14 +467,19 @@ private:
   Allocations::iterator FindLocked(uint64_t address);
   // The allocation `id` that starts at `address`, or the end if none does.
   Allocations::iterator FindIdLocked(uint64_t address, uint64_t id);
+  static void UnpinLocked(Allocations::iterator allocation);
+  // The first allocation that holds `address` or starts after it.
+  Allocations::iterator FirstOverlappingLocked(uint64_t address);
+  bool SplitPlainLocked(Allocations::iterator fragment, uint64_t begin, uint64_t end);
   void PlacedLocked(uint64_t address, size_t size);
   Reached ReachLocked(const Reach& reach);
   // The distinct allocations still reserved by this submission, excluding ones freed or
   // already completed through append events.
   Reached FindCapturedLocked(const Captured& captured);
-  // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `capture`, adds
+  // Hashes the allocation `id` at `address` again if it is Stale, otherwise, if `words`, adds
   // what the host wrote to it to `updates`. Reads its pages without the lock.
-  void Read(Lock& lock, uint64_t address, uint64_t id, bool capture, std::vector<Update>& updates);
+  void Read(
+      Lock& lock, uint64_t address, uint64_t id, SplitWords* words, std::vector<Update>& updates);
   // Reads the pages of `read` without the lock.
   void ReadPages(Lock& lock, PageRead& read);
   static void ReadPageBytes(PageRead& read);
@@ -452,7 +493,9 @@ private:
   void CompleteEventLocked(uint64_t submission, uint64_t event);
   // Keeps `read`, adding an update to `updates`; returns false if another thread hashed the
   // allocation again since the read started.
-  bool KeepReadLocked(PageRead& read, std::vector<Update>& updates);
+  bool KeepReadLocked(PageRead& read, SplitWords* words, std::vector<Update>& updates);
+  void FinishSplitWordsLocked(SplitWords& words, std::vector<Update>& updates);
+  void ForgetSplitWordsLocked(uint64_t address, size_t size);
   // Reads the allocations of `stale`, by their addresses and identities, without recording.
   void Rehash(Lock& lock, const std::vector<std::pair<uint64_t, uint64_t>>& stale);
   // The markers of the commands pending for `allocations`, or any allocation, that no poll found
@@ -469,6 +512,8 @@ private:
   void ForgetSignalLocked(uint64_t signal);
   // One use of `marker` ended; the service releases it after the last one (m_Unreferenced).
   void DropLocked(Marker marker);
+  // The number of times memory was allocated again (see m_Reused).
+  uint64_t ReusedCountLocked() const;
   bool ReadableLocked(uint64_t address, const Allocation& allocation) const;
   // Memory for a copy of `size` bytes, the spare copy if it has the size, which counts at once;
   // null, and the failure recorded, if it does not fit or there is no memory.
@@ -491,6 +536,8 @@ private:
   Allocations m_Allocations;
   // The size of m_Allocations, which HasAllocations reads without the lock.
   std::atomic<size_t> m_Count{0};
+  // Split words updated only in part, and addresses in fragments without a saved copy.
+  std::unordered_map<uint64_t, PlainWord> m_PlainWords;
   std::unordered_map<uint64_t, KernelArgs> m_Kernels;
   // The bytes of allocations made resident and not evicted since, the end of each run by its
   // start.

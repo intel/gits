@@ -1437,6 +1437,171 @@ void TestPlainHostMemory() {
         allocated.AllocationAt(address) == 0 && allocated.AllocationAt(address + PAGE) != 0);
 }
 
+void TestPlainHostMemorySplit() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(3 * PAGE);
+  const uint64_t address = AddressOf(memory);
+  const auto whole = Range(address, memory.size());
+  usm.SetCopyLimit(memory.size());
+  usm.PlainUsed(address, memory.size());
+  usm.Capture(whole);
+  usm.Written(whole, 1, true, false);
+  std::fill(memory.begin(), memory.end(), 7);
+  driver.Ended[1000] = true;
+  usm.Waited();
+
+  // The next copy uses only the middle, crossing the original page boundaries.
+  memory[12] = 8;
+  usm.PlainUsed(address + 13, 2 * PAGE);
+  Check("a smaller copy does not record the bytes the device wrote",
+        usm.Capture(Range(address + 13, 2 * PAGE)).empty());
+  Check("the prefix keeps host changes made before the split",
+        Regions(usm.Capture(whole)) == Spans{{12, 1}});
+  memory[PAGE + 31] = 9;
+  usm.PlainUsed(address + PAGE, PAGE);
+  Check("splitting again keeps the saved bytes of the middle",
+        Regions(usm.Capture(whole)) == Spans{{31, 1}});
+  memory.back() = 10;
+  Check("the suffix keeps its saved bytes within the original copy limit",
+        Regions(usm.Capture(whole)) == Spans{{PAGE - 14, 1}} && !usm.Failure());
+
+  UsmMemoryService host(driver.Get());
+  host.PlainUsed(address, memory.size());
+  host.Capture(whole);
+  host.PlainUsed(address + PAGE, PAGE);
+  Check("a page-aligned split keeps hashes even without a copy", host.Capture(whole).empty());
+}
+
+void TestPlainHostSplitBetweenResolveAndReserve() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(3 * PAGE);
+  const uint64_t address = AddressOf(memory);
+  const auto whole = Range(address, memory.size());
+  usm.SetCopyLimit(memory.size());
+  usm.PlainUsed(address, memory.size());
+  usm.Capture(whole);
+
+  // Another thread's copy of the middle comes between the resolve and the reserve of an append.
+  auto captured = usm.Resolve(whole);
+  usm.PlainUsed(address + PAGE, PAGE);
+  usm.Reserve(captured);
+  usm.Written(captured, 1, true, false);
+  std::fill(memory.begin(), memory.end(), 7);
+  Check("a copy of part of a resolved fragment does not take the writer from its capture point",
+        usm.Capture(whole).empty());
+
+  auto cancelled = usm.Resolve(whole);
+  usm.Unresolve(cancelled);
+  usm.PlainUsed(address + 13, 16);
+  Check("a capture point that never reserved lets the fragment split again",
+        usm.Capture(whole).empty() && !usm.Failure());
+}
+
+void TestPlainHostSplitWords() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(32, 7);
+  const uint64_t address = AddressOf(memory);
+  const auto whole = Range(address, memory.size());
+  constexpr uint64_t POINTER = 0x0000'7FF0'1234'5600;
+  constexpr uint64_t OTHER = POINTER + (uint64_t{1} << 40);
+  driver.Addresses.insert({POINTER, OTHER});
+  usm.Placed(POINTER, PAGE);
+  usm.SetCopyLimit(memory.size());
+  usm.PlainUsed(address, memory.size());
+  usm.Capture(whole);
+  const auto store = [&](uint64_t value) { std::memcpy(&memory[8], &value, sizeof(value)); };
+  const auto capturedWord = [&](const Reach& reach) {
+    const auto updates = usm.Capture(reach);
+    return Regions(updates) == Spans{{8, 8}} && updates[0].Address == address &&
+           updates[0].Regions[0].Data ==
+               std::vector<uint8_t>(memory.begin() + 8, memory.begin() + 16);
+  };
+
+  store(POINTER);
+  usm.Written(whole, 1, true, true);
+  store(POINTER + 1);
+  usm.PlainUsed(address + 13, memory.size() - 13);
+  driver.Protected.insert(address);
+  Check("a partial capture leaves the other fragment and its saved bytes alone",
+        usm.Capture(Range(address + 13, memory.size() - 13)).empty() && !usm.Failure());
+  driver.Protected.erase(address);
+  Check("a split word that held a device-written address is recorded whole",
+        capturedWord(whole) && usm.Capture(whole).empty());
+  store(POINTER);
+  Check("a new address changed only in the prefix is recorded whole", capturedWord(whole));
+  store(OTHER);
+  Check("a change only in the suffix includes the unchanged prefix", capturedWord(whole));
+  const auto prefix = Range(address, 13);
+  store(OTHER + 1);
+  driver.Protected.insert(address + 13);
+  Check("a narrow capture cannot read past its end to complete a pointer",
+        Regions(usm.Capture(prefix)) == Spans{{8, 1}} && !usm.Failure());
+  driver.Protected.erase(address + 13);
+  Check("the next complete capture repairs the previously translated address",
+        capturedWord(whole) && usm.Capture(whole).empty());
+
+  usm.PlainUsed(address + 10, 1);
+  store(POINTER);
+  Reach reversed = Range(address + 13, memory.size() - 13);
+  reversed.Add(whole);
+  Check("one address across several fragments is recorded once in either reach order",
+        capturedWord(reversed) && usm.Capture(whole).empty());
+  usm.Placed(POINTER, PAGE);
+  Check("an unchanged split address is recorded once after reuse",
+        capturedWord(whole) && usm.Capture(whole).empty());
+  store(0);
+  Check("clearing an address across several fragments records one whole word", capturedWord(whole));
+  memory[9] = 1;
+  Check("a split non-address records only the changed byte",
+        Regions(usm.Capture(whole)) == Spans{{9, 1}} && !usm.Failure());
+
+  UsmMemoryService host(driver.Get());
+  store(POINTER);
+  host.PlainUsed(address, memory.size());
+  host.PlainUsed(address + 13, memory.size() - 13);
+  const auto first = host.Capture(whole);
+  Check("a first page update includes the whole split address without duplicate suffix bytes",
+        first.size() == 2 && first[0].Address == address &&
+            first[0].Regions[0].Data == std::vector<uint8_t>(memory.begin(), memory.begin() + 16) &&
+            first[1].Address == address + 13 && first[1].Regions[0].Offset == 3 &&
+            first[1].Regions[0].Data == std::vector<uint8_t>(memory.begin() + 16, memory.end()) &&
+            host.Capture(whole).empty());
+  store(POINTER + 1);
+  const auto cleared = host.Capture(whole);
+  Check("a page without a copy replaces the whole address it used to hold",
+        Regions(cleared) == Spans{{0, 16}} && host.Capture(whole).empty());
+}
+
+// Host memory of malloc that a command used, freed and allocated anew for a later command in
+// the middle of it.
+void TestPlainHostMemoryAllocatedAnew() {
+  FakeUsmDriver driver;
+  UsmMemoryService usm(driver.Get());
+  std::vector<uint8_t> memory(4 * PAGE);
+  const uint64_t address = AddressOf(memory);
+  usm.PlainUsed(address, memory.size());
+  usm.Capture(Range(address, memory.size()));
+  const uint64_t used = address + PAGE + 10;
+  usm.PlainUsed(used, PAGE);
+  // The bytes before those the later command uses are no longer readable.
+  driver.Protected.insert(address);
+  const auto updates = usm.Capture(Range(used, PAGE));
+  Check("a fragment that reaches past the bytes a later command uses is split at them",
+        updates.size() == 1 && updates[0].Address == used && Regions(updates) == Spans{{0, PAGE}} &&
+            !usm.Failure());
+  Check("and the bytes outside them stay fragments",
+        usm.AllocationAt(address) != 0 && usm.AllocationAt(used + PAGE) != 0);
+
+  usm.Written(Range(used, PAGE), 1, true, false);
+  const uint64_t pending = usm.AllocationAt(used);
+  usm.PlainUsed(used + 8, 16);
+  Check("a fragment commands may write is not split",
+        usm.AllocationAt(used) == pending && usm.AllocationAt(used + 8) == 0);
+}
+
 void TestUsmFreeOfAnotherAllocation() {
   UsmMemoryService usm;
   std::vector<uint8_t> memory(64);
@@ -1636,6 +1801,10 @@ int main() {
   TestUsmWrittenMemoryIsWhatWasCaptured();
   TestUsmFreeOfAnotherAllocation();
   TestPlainHostMemory();
+  TestPlainHostMemorySplit();
+  TestPlainHostSplitBetweenResolveAndReserve();
+  TestPlainHostSplitWords();
+  TestPlainHostMemoryAllocatedAnew();
   TestKernelArgumentObjects();
   TestMemoryExportsAfterAddressReuse();
   TestImportedWindowsHandles();

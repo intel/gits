@@ -19,6 +19,7 @@
 #include <iterator>
 #include <memory>
 #include <new>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -152,13 +153,61 @@ void AddRegion(Regions& regions, size_t offset, const uint8_t* data, size_t size
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
 
 // Whether `value` is in one of `ranges` or at its end.
-bool PointsInto(uint64_t value, const Ranges& ranges) {
+bool PointsInto(uint64_t value, std::span<const Ranges::value_type> ranges) {
   return std::any_of(ranges.begin(), ranges.end(), [&](const auto& range) {
     return value - range.first <= range.second - range.first;
   });
 }
 
 constexpr size_t WORD = sizeof(uint64_t);
+
+// The start of the aligned word that holds `address`.
+uint64_t WordStart(uint64_t address) {
+  return address - address % WORD;
+}
+
+// The incomplete aligned words at the ends of a fragment, each at most once.
+template <typename Visit>
+void FragmentEdges(uint64_t address, size_t size, Visit visit) {
+  const size_t first = std::min<size_t>((WORD - address % WORD) % WORD, size);
+  if (first != 0) {
+    visit(0, first);
+  }
+  const size_t last = (address + size) % WORD;
+  if (last != 0 && first < size) {
+    visit(size - last, last);
+  }
+}
+
+// A complete word will replace these bytes at the end or start of a fragment's update.
+void RemoveWordBytes(UsmMemoryService::Update& update, uint64_t word) {
+  auto& regions = update.Regions;
+  if (update.Address <= word) {
+    const size_t offset = word - update.Address;
+    while (!regions.empty() && regions.back().Offset + regions.back().Data.size() > offset) {
+      auto& last = regions.back();
+      const size_t keep = offset > last.Offset ? offset - last.Offset : 0;
+      if (keep != 0) {
+        last.Data.resize(keep);
+        break;
+      }
+      regions.pop_back();
+    }
+  } else {
+    const size_t end = word + WORD - update.Address;
+    auto it = regions.begin();
+    while (it != regions.end() && it->Offset < end) {
+      const size_t bytes = std::min<size_t>(it->Data.size(), end - it->Offset);
+      it->Offset += bytes;
+      it->Data.erase(it->Data.begin(), it->Data.begin() + bytes);
+      if (!it->Data.empty()) {
+        break;
+      }
+      ++it;
+    }
+    regions.erase(regions.begin(), it);
+  }
+}
 
 // The bytes of the page `page` of the allocation of `size` bytes at `address` with those of the
 // 8-byte words, aligned in the address space, that they share with the pages next to it: the
@@ -365,7 +414,7 @@ void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared, boo
   allocation.Size = size;
   allocation.Shared = shared;
   allocation.Id = ++m_LastId;
-  allocation.Reused = m_ReusedBase + m_Reused.size();
+  allocation.Reused = ReusedCountLocked();
   const size_t pages = PageCount(size);
   allocation.Hashes.assign(pages, ZeroHash(PAGE_SIZE));
   if (pages != 0 && size % PAGE_SIZE != 0) {
@@ -382,35 +431,89 @@ void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared, boo
   m_Count.store(m_Allocations.size(), std::memory_order_relaxed);
 }
 
+bool UsmMemoryService::SplitPlainLocked(Allocations::iterator fragment,
+                                        uint64_t begin,
+                                        uint64_t end) {
+  const auto& original = fragment->second;
+  const uint64_t base = fragment->first;
+  const uint64_t last = base + original.Size;
+  Allocations pieces;
+  uint64_t from = base;
+  for (const uint64_t to : {std::max(base, begin), std::min(last, end), last}) {
+    if (from == to) {
+      continue;
+    }
+    auto& piece = pieces[from];
+    piece.Size = to - from;
+    piece.Id = ++m_LastId;
+    piece.Plain = true;
+    piece.Stale = original.Stale;
+    piece.Reused = original.Reused;
+    piece.Hashes.resize(PageCount(piece.Size), UNKNOWN_HASH);
+    const size_t offset = from - base;
+    if (original.Copy) {
+      // The host may already have changed the live bytes since the device finished.
+      piece.Copy = NewCopy(piece.Size);
+      if (!piece.Copy) {
+        NoMemoryLocked(piece.Size);
+        return false;
+      }
+      CopyPages(original.Copy.get() + offset, piece.Copy.get(), piece.Size, piece.Hashes);
+    } else if (offset % PAGE_SIZE == 0) {
+      // Without saved bytes only hashes of identical page ranges can be kept.
+      const size_t first = offset / PAGE_SIZE;
+      for (size_t i = 0; i < piece.Hashes.size(); ++i) {
+        if (PageBytes(piece.Size, i) == PageBytes(original.Size, first + i)) {
+          piece.Hashes[i] = original.Hashes[first + i];
+        }
+      }
+    }
+    from = to;
+  }
+  // The pieces replace exactly the bytes already counted in m_CopyBytes.
+  m_Allocations.erase(fragment);
+  m_Allocations.merge(pieces);
+  return true;
+}
+
 void UsmMemoryService::PlainUsed(uint64_t address, size_t size) {
+  if (size == 0) {
+    return;
+  }
   const Lock lock(*this);
   const uint64_t end = address + size;
-  auto it = m_Allocations.upper_bound(address);
-  if (it != m_Allocations.begin() && address - std::prev(it)->first < std::prev(it)->second.Size) {
-    --it;
-  }
-  std::vector<std::pair<uint64_t, size_t>> gaps;
+  auto it = FirstOverlappingLocked(address);
+  std::vector<std::pair<uint64_t, size_t>> fragments;
   uint64_t covered = address;
   while (it != m_Allocations.end() && it->first < end) {
-    if (it->second.Plain && !ReadableLocked(it->first, it->second)) {
+    Allocation& allocation = it->second;
+    if (allocation.Plain && !ReadableLocked(it->first, allocation)) {
       it = EraseLocked(it);
       continue;
     }
+    const uint64_t last = it->first + allocation.Size;
     if (it->first > covered) {
-      gaps.emplace_back(covered, it->first - covered);
+      fragments.emplace_back(covered, it->first - covered);
     }
-    covered = std::max<uint64_t>(covered, it->first + it->second.Size);
-    ++it;
+    covered = std::max<uint64_t>(covered, last);
+    const auto current = it++;
+    if (allocation.Plain && (current->first < address || last > end) &&
+        allocation.Pending.empty() && allocation.Readers == 0 && allocation.Reservations.empty() &&
+        allocation.Resolved == 0 && !allocation.Freeing) {
+      if (!SplitPlainLocked(current, address, end)) {
+        return;
+      }
+    }
   }
   if (covered < end) {
-    gaps.emplace_back(covered, end - covered);
+    fragments.emplace_back(covered, end - covered);
   }
-  for (const auto& [start, bytes] : gaps) {
+  for (const auto& [start, bytes] : fragments) {
     Allocation fragment;
     fragment.Size = bytes;
     fragment.Plain = true;
     fragment.Id = ++m_LastId;
-    fragment.Reused = m_ReusedBase + m_Reused.size();
+    fragment.Reused = ReusedCountLocked();
     fragment.Hashes.assign(PageCount(bytes), UNKNOWN_HASH);
     m_Allocations[start] = std::move(fragment);
   }
@@ -542,10 +645,7 @@ Reach UsmMemoryService::KernelReach(uint64_t kernel) {
 void UsmMemoryService::MadeResident(uint64_t address, size_t size) {
   const std::lock_guard lock(m_Mutex);
   const uint64_t end = address + size;
-  auto it = m_Allocations.upper_bound(address);
-  if (it != m_Allocations.begin() && address - std::prev(it)->first < std::prev(it)->second.Size) {
-    --it;
-  }
+  auto it = FirstOverlappingLocked(address);
   for (; it != m_Allocations.end() && it->first < end; ++it) {
     if (!it->second.Plain && it->second.Size != 0) {
       AddRun(m_Resident, std::max(address, it->first), std::min(end, it->first + it->second.Size));
@@ -570,9 +670,11 @@ std::vector<UsmMemoryService::Update> UsmMemoryService::Capture(const Reach& rea
     reached.emplace_back(allocation->first, allocation->second.Id);
   }
   std::vector<Update> updates;
+  SplitWords words;
   for (const auto& [address, id] : reached) {
-    Read(lock, address, id, true, updates);
+    Read(lock, address, id, &words, updates);
   }
+  FinishSplitWordsLocked(words, updates);
   return updates;
 }
 
@@ -590,6 +692,10 @@ UsmMemoryService::Captured UsmMemoryService::Resolve(const Reach& reach,
       captured.Allocations.push_back({allocation->first, allocation->second.Id, event});
     }
   }
+  for (const auto& [address, id, event] : captured.Allocations) {
+    ++FindIdLocked(address, id)->second.Resolved;
+  }
+  captured.Pinned = !captured.Allocations.empty();
   return captured;
 }
 
@@ -604,6 +710,8 @@ void UsmMemoryService::Reserve(Captured& captured, uint64_t signal) {
     m_Signals.emplace(handle, SignalState{captured.Submission, partial});
     captured.Signals.push_back(handle);
   };
+  const bool pinned = captured.Pinned;
+  captured.Pinned = false;
   uint64_t lastEvent = 0;
   for (const auto& [address, id, event] : captured.Allocations) {
     const auto it = FindIdLocked(address, id);
@@ -611,6 +719,9 @@ void UsmMemoryService::Reserve(Captured& captured, uint64_t signal) {
       continue;
     }
     it->second.Reservations.push_back({captured.Submission, event});
+    if (pinned) {
+      UnpinLocked(it);
+    }
     // Resolve groups the allocations by event.
     if (event != 0 && event != lastEvent) {
       bind(event, true);
@@ -658,7 +769,27 @@ UsmWait UsmMemoryService::BeforeWait(UsmScope scope) {
   return {scope, m_LastStarted};
 }
 
+void UsmMemoryService::Unresolve(Captured& captured) {
+  const std::lock_guard lock(m_Mutex);
+  if (!captured.Pinned) {
+    return;
+  }
+  captured.Pinned = false;
+  for (const auto& [address, id, event] : captured.Allocations) {
+    if (const auto it = FindIdLocked(address, id); it != m_Allocations.end()) {
+      UnpinLocked(it);
+    }
+  }
+}
+
+void UsmMemoryService::UnpinLocked(Allocations::iterator allocation) {
+  if (allocation->second.Resolved != 0) {
+    --allocation->second.Resolved;
+  }
+}
+
 void UsmMemoryService::Unreserve(Captured& captured) {
+  Unresolve(captured);
   if (captured.Submission == 0) {
     return;
   }
@@ -805,7 +936,7 @@ void UsmMemoryService::SignalReset(uint64_t signal) {
 void UsmMemoryService::Rehash(Lock& lock, const std::vector<std::pair<uint64_t, uint64_t>>& stale) {
   std::vector<Update> none;
   for (const auto& [address, id] : stale) {
-    Read(lock, address, id, false, none);
+    Read(lock, address, id, nullptr, none);
   }
 }
 
@@ -937,6 +1068,14 @@ void UsmMemoryService::UnreserveLocked(Captured& captured,
   m_SubmissionFinished.notify_all();
 }
 
+UsmMemoryService::Allocations::iterator UsmMemoryService::FirstOverlappingLocked(uint64_t address) {
+  auto it = m_Allocations.upper_bound(address);
+  if (it != m_Allocations.begin() && address - std::prev(it)->first < std::prev(it)->second.Size) {
+    --it;
+  }
+  return it;
+}
+
 UsmMemoryService::Allocations::iterator UsmMemoryService::FindIdLocked(uint64_t address,
                                                                        uint64_t id) {
   const auto it = m_Allocations.find(address);
@@ -967,11 +1106,8 @@ UsmMemoryService::Reached UsmMemoryService::ReachLocked(const Reach& reach) {
     add(FindLocked(address));
   }
   const auto addRange = [&](uint64_t begin, uint64_t end) {
-    auto it = m_Allocations.upper_bound(begin);
-    if (it != m_Allocations.begin() && begin - std::prev(it)->first < std::prev(it)->second.Size) {
-      --it;
-    }
-    for (; it != m_Allocations.end() && it->first < end; ++it) {
+    for (auto it = FirstOverlappingLocked(begin); it != m_Allocations.end() && it->first < end;
+         ++it) {
       add(it);
     }
   };
@@ -1013,7 +1149,7 @@ UsmMemoryService::Reached UsmMemoryService::FindCapturedLocked(const Captured& c
 }
 
 void UsmMemoryService::Read(
-    Lock& lock, uint64_t address, uint64_t id, bool capture, std::vector<Update>& updates) {
+    Lock& lock, uint64_t address, uint64_t id, SplitWords* words, std::vector<Update>& updates) {
   // Another thread keeps a read of the allocation in the meantime only as often as it reads it.
   constexpr size_t ATTEMPTS = 16;
   for (size_t attempt = 0; attempt < ATTEMPTS; ++attempt) {
@@ -1026,7 +1162,7 @@ void UsmMemoryService::Read(
       return;
     }
     bool throughDevice = false;
-    if (capture) {
+    if (words) {
       // Commands that ended without the application having waited for them: it cannot know
       // they ended, so it wrote nothing since.
       if (!allocation.Pending.empty()) {
@@ -1059,13 +1195,15 @@ void UsmMemoryService::Read(
     read.Size = allocation.Size;
     read.Rehash = allocation.Stale;
     read.Copied = allocation.Copy != nullptr;
+    read.SplitEdges = allocation.Plain && !read.Rehash && m_Driver.IsAddress &&
+                      (address % WORD != 0 || (address + read.Size) % WORD != 0);
     read.ThroughDevice = throughDevice;
     if (throughDevice) {
       read.ReadThroughDevice = m_Driver.ReadThroughDevice;
     }
     ++allocation.Readers;
     read.Hashes = allocation.Hashes;
-    const uint64_t reused = m_ReusedBase + m_Reused.size();
+    const uint64_t reused = ReusedCountLocked();
     if (!read.Rehash && allocation.Reused < reused) {
       const size_t from = std::max(allocation.Reused, m_ReusedBase) - m_ReusedBase;
       read.Reused.assign(m_Reused.begin() + from, m_Reused.end());
@@ -1088,7 +1226,7 @@ void UsmMemoryService::Read(
                  "the memory before.");
       return;
     }
-    if (KeepReadLocked(read, updates)) {
+    if (KeepReadLocked(read, words, updates)) {
       return;
     }
   }
@@ -1150,6 +1288,19 @@ void UsmMemoryService::ReadPageBytes(PageRead& read) {
       }
       AddRegion(read.Regions, from, words + (from - begin), end - from);
     }
+    if (read.SplitEdges && !read.Copied) {
+      FragmentEdges(read.Address, read.Size, [&](size_t offset, size_t size) {
+        const uint8_t* source = bytes + offset;
+        const auto& regions = read.Regions;
+        if (offset == 0 && !regions.empty() && regions.front().Offset == 0) {
+          source = regions.front().Data.data();
+        } else if (offset != 0 && !regions.empty() &&
+                   regions.back().Offset + regions.back().Data.size() == read.Size) {
+          source = regions.back().Data.data() + regions.back().Data.size() - size;
+        }
+        std::memcpy(offset == 0 ? read.First : read.Last, source, size);
+      });
+    }
   }
 }
 
@@ -1172,7 +1323,9 @@ void UsmMemoryService::ReadPages(Lock& lock, PageRead& read) {
   lock.Relock();
 }
 
-bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updates) {
+bool UsmMemoryService::KeepReadLocked(PageRead& read,
+                                      SplitWords* words,
+                                      std::vector<Update>& updates) {
   if (read.ThroughDevice) {
     CheckMissedFaultsLocked();
   }
@@ -1191,6 +1344,9 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
   }
   allocation.Sealed = read.ThroughDevice && !ReadableLocked(read.Address, allocation);
   if (read.Rehash) {
+    if (allocation.Plain) {
+      ForgetSplitWordsLocked(read.Address, read.Size);
+    }
     ++allocation.Generation;
     allocation.Stale = false;
     allocation.Hashes = std::move(read.Hashes);
@@ -1210,6 +1366,24 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
   }
   Update update;
   update.Address = read.Address;
+  if (read.SplitEdges) {
+    FragmentEdges(read.Address, read.Size, [&](size_t offset, size_t size) {
+      const uint64_t start = read.Address + offset;
+      const size_t at = start % WORD;
+      auto& word = words->Words[start - at];
+      word.Bytes += size;
+      word.ReusedFrom = std::min(word.ReusedFrom, allocation.Reused);
+      if (at == 0) {
+        word.FirstUpdate = words->Updates.size();
+      }
+      word.Updates.push_back(words->Updates.size());
+      if (allocation.Copy) {
+        std::memcpy(reinterpret_cast<uint8_t*>(&word.Before) + at, allocation.Copy.get() + offset,
+                    size);
+        std::memset(reinterpret_cast<uint8_t*>(&word.SavedMask) + at, 0xFF, size);
+      }
+    });
+  }
   if (allocation.Copy) {
     size_t at = 0;
     // The end of the words compared, which the next page may share.
@@ -1235,6 +1409,24 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
   }
   allocation.Reused = std::max(allocation.Reused, read.ReusedCount);
   allocation.Hashes = std::move(read.Hashes);
+  if (read.SplitEdges) {
+    // The copy now holds the bytes compared, including those of unchanged pages.
+    FragmentEdges(read.Address, read.Size, [&](size_t offset, size_t size) {
+      const uint64_t start = read.Address + offset;
+      const size_t at = start % WORD;
+      auto& word = words->Words.at(start - at);
+      const auto* bytes =
+          allocation.Copy ? allocation.Copy.get() + offset : (offset == 0 ? read.First : read.Last);
+      std::memcpy(reinterpret_cast<uint8_t*>(&word.Now) + at, bytes, size);
+      if (!update.Regions.empty()) {
+        const auto& last = update.Regions.back();
+        word.Changed |= offset == 0 ? update.Regions.front().Offset < size
+                                    : last.Offset + last.Data.size() > offset;
+      }
+    });
+    words->Updates.push_back(std::move(update));
+    return true;
+  }
   if (!update.Regions.empty()) {
     if (m_Driver.CreateCommandKey) {
       update.Key = m_Driver.CreateCommandKey();
@@ -1242,6 +1434,60 @@ bool UsmMemoryService::KeepReadLocked(PageRead& read, std::vector<Update>& updat
     updates.push_back(std::move(update));
   }
   return true;
+}
+
+void UsmMemoryService::FinishSplitWordsLocked(SplitWords& words, std::vector<Update>& updates) {
+  for (auto& [address, word] : words.Words) {
+    const bool copied = word.SavedMask == UINT64_MAX;
+    // A narrower capture may have recorded some bytes without enough of the word to translate
+    // it. Keep the original bytes until a capture can compare the complete word.
+    if (const auto it = m_PlainWords.find(address); it != m_PlainWords.end()) {
+      const auto& old = it->second;
+      word.Before = (word.Before & ~old.SavedMask) | (old.Before & old.SavedMask);
+      word.SavedMask |= old.SavedMask;
+      word.Changed |= old.Changed;
+      word.ReusedFrom = std::min(word.ReusedFrom, old.ReusedFrom);
+      m_PlainWords.erase(it);
+    }
+    if (word.Bytes != WORD) {
+      if (word.Changed || word.ReusedFrom < ReusedCountLocked() || word.SavedMask == UINT64_MAX) {
+        m_PlainWords[address] = word;
+      }
+      continue;
+    }
+    const bool now = m_Driver.IsAddress(word.Now);
+    if (now && !copied) {
+      m_PlainWords[address] = {word.Now, UINT64_MAX};
+    }
+    const size_t from = std::max(word.ReusedFrom, m_ReusedBase) - m_ReusedBase;
+    const bool reused = now && PointsInto(word.Now, std::span(m_Reused).subspan(from));
+    if (!word.Changed && !reused) {
+      continue;
+    }
+    if (!now && (word.SavedMask != UINT64_MAX || !m_Driver.IsAddress(word.Before))) {
+      continue;
+    }
+    for (const size_t index : word.Updates) {
+      RemoveWordBytes(words.Updates[index], address);
+    }
+    auto& first = words.Updates[word.FirstUpdate];
+    AddRegion(first.Regions, address - first.Address, reinterpret_cast<const uint8_t*>(&word.Now),
+              WORD);
+  }
+  // Only the updates left after joining words take command keys.
+  for (auto& update : words.Updates) {
+    if (!update.Regions.empty()) {
+      if (m_Driver.CreateCommandKey) {
+        update.Key = m_Driver.CreateCommandKey();
+      }
+      updates.push_back(std::move(update));
+    }
+  }
+}
+
+void UsmMemoryService::ForgetSplitWordsLocked(uint64_t address, size_t size) {
+  FragmentEdges(address, size,
+                [&](size_t offset, size_t) { m_PlainWords.erase(WordStart(address + offset)); });
 }
 
 std::vector<Marker> UsmMemoryService::PinLocked(const Reached& allocations) {
@@ -1331,6 +1577,10 @@ void UsmMemoryService::DropLocked(Marker marker) {
   }
   m_Markers.erase(held);
   m_Unreferenced.push_back(marker);
+}
+
+uint64_t UsmMemoryService::ReusedCountLocked() const {
+  return m_ReusedBase + m_Reused.size();
 }
 
 bool UsmMemoryService::ReadableLocked(uint64_t address, const Allocation& allocation) const {
@@ -1423,6 +1673,9 @@ void UsmMemoryService::CheckMissedFaultsLocked() {
 
 UsmMemoryService::Allocations::iterator UsmMemoryService::EraseLocked(
     Allocations::iterator allocation) {
+  if (allocation->second.Plain) {
+    ForgetSplitWordsLocked(allocation->first, allocation->second.Size);
+  }
   for (const auto& pending : allocation->second.Pending) {
     DropLocked(pending.EndMarker);
   }

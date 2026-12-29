@@ -606,8 +606,13 @@ UsmCaptured Capture(const UsmUse& use, const void* signal) {
   for (const auto& [event, writes] : use.EventWrites) {
     reach.Add(writes);
   }
-  if (!reach.Empty()) {
-    Record(service.Capture(reach));
+  try {
+    if (!reach.Empty()) {
+      Record(service.Capture(reach));
+    }
+  } catch (...) {
+    service.Unresolve(captured);
+    throw;
   }
   service.Reserve(captured, AddressOf(signal));
   return UsmCaptured(std::move(captured));
