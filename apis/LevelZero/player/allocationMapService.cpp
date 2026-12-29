@@ -237,8 +237,11 @@ void UnmapAllocation(const MemoryArgument& recorded) {
   AllocationMapService::Get().Remove(recorded.Value);
 }
 
-const void* TranslateKernelArgument(ArgumentResolver& resolver, size_t size, const void* value) {
-  if (size != WORD_SIZE || value == nullptr) {
+const void* TranslateKernelArgument(ArgumentResolver& resolver,
+                                    const KernelArgumentValue& arg,
+                                    const void* value) {
+  if (arg.Object != KernelArgumentObject::None || arg.Bytes.Data.size() != WORD_SIZE ||
+      value == nullptr) {
     return value;
   }
   uint64_t recorded = 0;

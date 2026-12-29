@@ -54,6 +54,16 @@ void CheckInputRange(const char* name, const T& arg, size_t count) {
   }
 }
 
+inline void CheckInputRange(const char* name, const KernelArgumentValue& arg, size_t argSize) {
+  // A null value can request local memory. Images and samplers always pass one handle.
+  if (arg.Object != KernelArgumentObject::None &&
+      (!arg.Bytes.HasValue || argSize != sizeof(void*))) {
+    throw std::runtime_error(std::string("Level Zero stream: ") + name +
+                             " must contain one image or sampler handle.");
+  }
+  CheckInputRange(name, arg.Bytes, argSize);
+}
+
 inline void CheckInputString(const char* name, const ArrayArgument<char>& arg) {
   if (arg.HasValue && (arg.Data.empty() || arg.Data.back() != '\0')) {
     throw std::runtime_error(std::string("Level Zero stream: ") + name +
@@ -100,6 +110,19 @@ T Resolve(ArgumentResolver& resolver, const Structure<T>& arg) {
   T structure{};
   ResolveStructure(resolver, arg, structure);
   return structure;
+}
+
+// The value of a kernel argument, of which an image or a sampler is its handle in the replay.
+inline const void* Resolve(ArgumentResolver& resolver, const KernelArgumentValue& arg) {
+  if (arg.Object == KernelArgumentObject::None) {
+    return arg.Bytes.HasValue ? arg.Bytes.Data.data() : nullptr;
+  }
+  const std::type_index type = arg.Object == KernelArgumentObject::Image
+                                   ? std::type_index(typeid(ze_image_handle_t))
+                                   : std::type_index(typeid(ze_sampler_handle_t));
+  auto* handle = resolver.Allocate<void*>(1);
+  *handle = resolver.ResolveHandle(type, arg.Key);
+  return handle;
 }
 
 // Memory of which the command uses `size` bytes, or an unknown count for 0.
@@ -307,6 +330,12 @@ void ResolveMember(ArgumentResolver& resolver,
 template <typename T>
 void ResolveMember(ArgumentResolver& resolver, T*& member, const MemoryArgument& arg) {
   member = static_cast<T*>(resolver.ResolveAddress(arg.Value, 0));
+}
+
+inline void ResolveMember(ArgumentResolver& resolver,
+                          const void*& member,
+                          const KernelArgumentValue& arg) {
+  member = Resolve(resolver, arg);
 }
 
 template <typename T, typename StypeT>

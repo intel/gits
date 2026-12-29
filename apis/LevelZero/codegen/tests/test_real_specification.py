@@ -133,7 +133,14 @@ class RealSpecificationTest(unittest.TestCase):
 
     def test_kernel_arguments(self):
         argument = self.argument('zeKernelSetArgumentValue', 'pArgValue')
-        self.assertEqual((argument.kind, argument.length.count), (ArgumentKind.BYTES, 'argSize'))
+        self.assertEqual((argument.kind, argument.type),
+                         (ArgumentKind.CUSTOM, 'KernelArgumentValue'))
+        mutable = {m.name: m for m in self.structs['ze_mutable_kernel_argument_exp_desc_t'].members}
+        self.assertEqual(mutable['pArgValue'].type, 'KernelArgumentValue')
+        self.assertIn('ze_mutable_kernel_argument_exp_desc_t',
+                      structures_holding_handles(self.structs))
+        self.assertIn('UpdateHandles(manager, command.m_pArgValue);',
+                      self.wrapper('zeKernelSetArgumentValue').before_call)
         members = {m.name: m for m in self.structs['ze_module_desc_t'].members}
         self.assertEqual(members['pInputModule'].kind, ArgumentKind.BYTES)
         self.assertEqual((members['pConstants'].kind, members['pConstants'].type),

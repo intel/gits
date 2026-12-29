@@ -6,6 +6,7 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "handleKeyService.h"
 #include "usmMemoryService.h"
 
 #include <algorithm>
@@ -29,9 +30,9 @@
 #include <windows.h>
 #endif
 
-// Tests what the recorder keeps about what the host wrote to host and shared memory, without a
-// Level Zero driver and without a stream. Markers and kernels are made-up numbers; nothing reads
-// through them.
+// Tests what the recorder keeps about what the host wrote to host and shared memory, and the
+// objects kernel arguments are, without a Level Zero driver and without a stream. Markers,
+// kernels and handles are made-up numbers; nothing reads through them.
 
 namespace gits::levelzero {
 
@@ -649,6 +650,40 @@ void TestUsmFreeOfAnotherAllocation() {
         !usm.Contains(address) && usm.AllocationAt(address) == 0 && !usm.HasAllocations());
 }
 
+void TestKernelArgumentObjects() {
+  auto& keys = HandleKeyService::Get();
+  const auto image = reinterpret_cast<ze_image_handle_t>(uintptr_t{0x7100});
+  const auto sampler = reinterpret_cast<ze_sampler_handle_t>(uintptr_t{0x7200});
+  keys.SetKey(typeid(ze_image_handle_t), image, 41);
+  keys.SetKey(typeid(ze_sampler_handle_t), sampler, 42);
+
+  KernelArgumentValue imageArg(&image, sizeof(image), CaptureScope::Read);
+  UpdateKernelArgumentObject(imageArg);
+  Check("kernel arguments: an image",
+        imageArg.Object == KernelArgumentObject::Image && imageArg.Key == 41);
+  KernelArgumentValue samplerArg(&sampler, sizeof(sampler), CaptureScope::Read);
+  UpdateKernelArgumentObject(samplerArg);
+  Check("kernel arguments: a sampler",
+        samplerArg.Object == KernelArgumentObject::Sampler && samplerArg.Key == 42);
+
+  const uint64_t address = 0x7300;
+  KernelArgumentValue other(&address, sizeof(address), CaptureScope::Read);
+  UpdateKernelArgumentObject(other);
+  Check("kernel arguments: another value is no object",
+        other.Object == KernelArgumentObject::None && other.Key == 0 &&
+            keys.TryGetKey(typeid(ze_image_handle_t), reinterpret_cast<const void*>(address)) == 0);
+  const uint32_t number = 0x7100;
+  KernelArgumentValue small(&number, sizeof(number), CaptureScope::Read);
+  UpdateKernelArgumentObject(small);
+  Check("kernel arguments: a value of another size is no object",
+        small.Object == KernelArgumentObject::None);
+
+  keys.RemoveHandle(typeid(ze_image_handle_t), image, 41);
+  UpdateKernelArgumentObject(imageArg);
+  Check("kernel arguments: a destroyed image is no object",
+        imageArg.Object == KernelArgumentObject::None && imageArg.Key == 0);
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -671,6 +706,7 @@ int main() {
   TestUsmReachOfKernels();
   TestUsmFreeOfAnotherAllocation();
   TestPlainHostMemory();
+  TestKernelArgumentObjects();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

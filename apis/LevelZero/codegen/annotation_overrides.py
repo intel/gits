@@ -52,7 +52,7 @@ class OverrideKind(StrEnum):
 class Override:
     kind: OverrideKind | None = None
     argument: str | None = None  # CUSTOM: the argument class.
-    # Sibling holding the length (MEMORY, BYTES, TEXT), or the lengths (MEMORY_ARRAY).
+    # Sibling holding the length (MEMORY, BYTES, TEXT, CUSTOM), or the lengths (MEMORY_ARRAY).
     length: str | None = None
     length_is_pointer: bool = False  # The sibling points to the length.
     # BYTES, TEXT: the constant holding the length, where no sibling does.
@@ -101,6 +101,8 @@ _OPAQUE = Override(kind=OverrideKind.OPAQUE)
 _STRING = Override(kind=OverrideKind.STRING)
 _CHAIN = Override(kind=OverrideKind.CHAIN)
 _RELEASE = Override(release=True)
+_KERNEL_ARGUMENT = Override(kind=OverrideKind.CUSTOM, argument='KernelArgumentValue',
+                            length='argSize')
 
 # Parameters by (command, parameter).
 PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
@@ -162,8 +164,10 @@ PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
     ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pCountBuffer'): _memory(),
     ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pLaunchArgumentsBuffer'): _memory(),
 
+    # Kernel arguments, which may be images or samplers.
+    ('zeKernelSetArgumentValue', 'pArgValue'): _KERNEL_ARGUMENT,
+
     # Bytes and text with a length in a sibling.
-    ('zeKernelSetArgumentValue', 'pArgValue'): _bytes('argSize'),
     ('zeModuleGetNativeBinary', 'pModuleNativeBinary'): _bytes('pSize', length_is_pointer=True),
     ('zeKernelGetBinaryExp', 'pKernelBinary'): _bytes('pSize', length_is_pointer=True),
     ('zeModuleBuildLogGetString', 'pBuildLog'): _text('pSize'),
@@ -218,8 +222,8 @@ MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
     # Each specialization constant has the size of its type in the module, which the API
     # does not pass.
     ('ze_module_desc_t', 'pConstants'): _custom('ModuleConstantsArgument'),
-    ('ze_mutable_kernel_argument_exp_desc_t', 'pArgValue'): _bytes('argSize'),
-    ('ze_mutable_kernel_argument_ext_desc_t', 'pArgValue'): _bytes('argSize'),
+    ('ze_mutable_kernel_argument_exp_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
+    ('ze_mutable_kernel_argument_ext_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
     ('ze_image_pitched_exp_desc_t', 'ptr'): _memory(),
     ('ze_external_memmap_sysmem_ext_desc_t', 'pSystemMemory'): _memory('size'),
     ('ze_sub_allocation_t', 'base'): _memory('size'),

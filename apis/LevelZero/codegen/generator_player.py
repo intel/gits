@@ -67,7 +67,7 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeMemFree': ((), ('UnmapAllocation(command.m_ptr);',)),
     'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
     'zeKernelSetArgumentValue': (
-        ('pArgValue = TranslateKernelArgument(resolver, argSize, pArgValue);',), ()),
+        ('pArgValue = TranslateKernelArgument(resolver, command.m_pArgValue, pArgValue);',), ()),
 }
 
 # The commands that repeat the bytes of `pattern` at `ptr` (see ResolveFillPattern).
@@ -165,8 +165,8 @@ def _argument(registry: Registry, command: Command, member: CommandMember,
         return f'{target}.Value'
     if kind == ArgumentKind.STRUCT:
         return f'Resolve(resolver, {target})'
-    if argument.indirect or kind == ArgumentKind.CUSTOM:
-        raise ValueError(f'{command.name}.{argument.name}: no replay for the kind {kind}')
+    if argument.indirect:
+        raise ValueError(f'{command.name}.{argument.name}: no replay for an indirect {kind}')
     if kind in (ArgumentKind.MEMORY, ArgumentKind.OPAQUE) and param.pointer_depth == 2:
         if reads:
             raise ValueError(f'{command.name}.{argument.name}: no replay for an address the '

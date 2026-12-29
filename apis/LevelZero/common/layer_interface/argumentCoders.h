@@ -376,6 +376,37 @@ void Decode(DecodeCursor& src, ChainArgument<StypeT>& arg) {
   arg.Next->Decode(src);
 }
 
+// KernelArgumentValue: the bytes, then the object, then its key for an object.
+
+inline uint64_t GetSize(const KernelArgumentValue& arg) {
+  return GetSize(arg.Bytes) + sizeof(uint8_t) +
+         (arg.Object != KernelArgumentObject::None ? sizeof(GITSKey) : 0);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const KernelArgumentValue& arg) {
+  Encode(dest, offset, arg.Bytes);
+  Encode(dest, offset, static_cast<uint8_t>(arg.Object));
+  if (arg.Object != KernelArgumentObject::None) {
+    Encode(dest, offset, arg.Key);
+  }
+}
+
+inline void Decode(DecodeCursor& src, KernelArgumentValue& arg) {
+  Decode(src, arg.Bytes);
+  uint8_t object{};
+  Decode(src, object);
+  if (object > static_cast<uint8_t>(KernelArgumentObject::Sampler)) {
+    throw std::runtime_error("Level Zero stream: a kernel argument is an object of the kind " +
+                             std::to_string(object) +
+                             ", which this version of GITS does not know.");
+  }
+  arg.Object = static_cast<KernelArgumentObject>(object);
+  arg.Key = 0;
+  if (arg.Object != KernelArgumentObject::None) {
+    Decode(src, arg.Key);
+  }
+}
+
 // ModuleConstantsArgument: the count, then the identifier and the value of each constant.
 
 inline uint64_t GetSize(const ModuleConstantsArgument& arg) {

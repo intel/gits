@@ -48,9 +48,13 @@ CUSTOM_COMMANDS: tuple[str, ...] = ('UnsupportedCommand', 'MemoryUpdateCommand')
 # The hand-written argument classes (customArguments.h, arguments.h), with the siblings
 # their constructors take after the parameter or the member, before the capture scope.
 CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
+    'KernelArgumentValue': ('argSize',),
     'KernelTimestampsResultsArgument': ('pCount',),
     'ModuleConstantsArgument': (),
 }
+
+# The hand-written argument classes that may hold objects, which VisitHandles walks.
+CUSTOM_ARGUMENTS_HOLDING_HANDLES = frozenset({'KernelArgumentValue'})
 
 # Arguments whose elements hold nothing the command reads, even where they are [in,out].
 _WRITTEN_ELEMENT_KINDS = frozenset({
@@ -345,6 +349,8 @@ def holds_handles(argument: CapturedArgument, holding: set[str]) -> bool:
         return True
     if argument.kind in (ArgumentKind.STRUCT, ArgumentKind.STRUCT_ARRAY):
         return argument.type in holding
+    if argument.kind == ArgumentKind.CUSTOM:
+        return argument.type in CUSTOM_ARGUMENTS_HOLDING_HANDLES
     return False
 
 

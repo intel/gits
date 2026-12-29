@@ -251,6 +251,12 @@ inline void Fill(CoderTest& test, ModuleConstantsArgument& arg, unsigned depth) 
   }
 }
 
+inline void Fill(CoderTest& test, KernelArgumentValue& arg, unsigned depth) {
+  Fill(test, arg.Bytes, depth);
+  arg.Object = static_cast<KernelArgumentObject>(test.Next() % 3);
+  arg.Key = arg.Object != KernelArgumentObject::None ? test.Next() : 0;
+}
+
 void Fill(CoderTest& test, ChainArgument<ze_structure_type_t>& arg, unsigned depth);
 
 inline void Fill(CoderTest& test, KernelTimestampsResultsArgument& arg, unsigned depth) {

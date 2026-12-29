@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -218,6 +219,37 @@ struct MemoryArrayArgument {
 // memory in the process that recorded the stream and has no meaning in another.
 typedef Argument<uint64_t> PointerArgument;
 
+// The objects a kernel argument may be.
+enum class KernelArgumentObject : uint8_t {
+  None,
+  Image,
+  Sampler,
+};
+
+// The value of a kernel argument, as its bytes. A kernel takes an image or a sampler as the
+// value of its handle, which the bytes alone do not tell from other values of that size:
+// the recorder gives Object and Key to a value that is the handle of an image or a sampler
+// it knows (HandleVisitor::Visit), and the stream holds them after the bytes.
+struct KernelArgumentValue {
+  ArrayArgument<uint8_t> Bytes;
+  KernelArgumentObject Object{KernelArgumentObject::None};
+  GITSKey Key{};
+
+  KernelArgumentValue() {}
+
+  KernelArgumentValue(const void* v, size_t size, CaptureScope /*scope*/)
+      : Bytes(static_cast<const uint8_t*>(v), size) {}
+
+  // The handle the bytes hold, or null if they are not as many as those of a handle.
+  const void* Handle() const {
+    const void* handle = nullptr;
+    if (Bytes.Data.size() == sizeof(handle)) {
+      std::memcpy(&handle, Bytes.Data.data(), sizeof(handle));
+    }
+    return handle;
+  }
+};
+
 // Receives the objects an argument holds, wherever they are in it: in arrays, in structures
 // and in chains. VisitHandles walks an argument with it.
 class HandleVisitor {
@@ -226,7 +258,14 @@ public:
 
   // `handle` is an object of the handle type `type`, and `key` its key in the argument.
   virtual void Visit(std::type_index type, const void* handle, GITSKey& key) = 0;
+
+  // `arg` may be the handle of an image or a sampler.
+  virtual void Visit(KernelArgumentValue& /*arg*/) {}
 };
+
+inline void VisitHandles(HandleVisitor& visitor, KernelArgumentValue& arg) {
+  visitor.Visit(arg);
+}
 
 template <typename T>
 void VisitHandles(HandleVisitor& visitor, HandleArgument<T>& arg) {

@@ -100,6 +100,10 @@ public:
     key = GetHandleKey(m_Manager, type, handle);
   }
 
+  void Visit(KernelArgumentValue& arg) override {
+    UpdateKernelArgumentObject(arg);
+  }
+
 private:
   CaptureManager& m_Manager;
 };

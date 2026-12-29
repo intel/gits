@@ -114,7 +114,10 @@ void MapGlobalPointer(const MemoryArgument& recorded, ze_module_handle_t module,
 
 void UnmapAllocation(const MemoryArgument& recorded);
 
-// The value of a kernel argument of `size` bytes, with an address it holds translated.
-const void* TranslateKernelArgument(ArgumentResolver& resolver, size_t size, const void* value);
+// `value`, which Resolve gave for the kernel argument `arg`, with an address it holds
+// translated.
+const void* TranslateKernelArgument(ArgumentResolver& resolver,
+                                    const KernelArgumentValue& arg,
+                                    const void* value);
 
 } // namespace gits::levelzero

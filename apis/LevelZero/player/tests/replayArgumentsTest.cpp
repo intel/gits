@@ -517,14 +517,25 @@ void TestStoredAddresses() {
 
   TestResolver resolver;
   const uint64_t argument = 0x100008;
-  const auto* value = static_cast<const uint64_t*>(TranslateKernelArgument(resolver, 8, &argument));
-  Check("stored: kernel arguments", value != &argument && *value == host + 8);
+  const KernelArgumentValue arg(&argument, sizeof(argument), CaptureScope::Read);
+  const void* recorded = Resolve(resolver, arg);
+  const auto* value =
+      static_cast<const uint64_t*>(TranslateKernelArgument(resolver, arg, recorded));
+  Check("stored: kernel arguments", value != recorded && *value == host + 8);
+  const KernelArgumentValue small(&argument, 4, CaptureScope::Read);
+  const void* smallValue = Resolve(resolver, small);
   Check("stored: kernel arguments of other sizes",
-        TranslateKernelArgument(resolver, 4, &argument) == &argument);
+        TranslateKernelArgument(resolver, small, smallValue) == smallValue);
+  KernelArgumentValue image = arg;
+  image.Object = KernelArgumentObject::Image;
+  image.Key = 5;
+  const void* imageValue = Resolve(resolver, image);
+  Check("stored: images are not translated",
+        TranslateKernelArgument(resolver, image, imageValue) == imageValue);
 
   service.SetTranslateStoredAddresses(false);
   Check("stored: not translated when turned off",
-        TranslateKernelArgument(resolver, 8, &argument) == &argument);
+        TranslateKernelArgument(resolver, arg, recorded) == recorded);
   service.SetTranslateStoredAddresses(true);
 }
 
@@ -578,6 +589,57 @@ void TestFillPatterns() {
         resolved != nullptr && std::memcmp(resolved, expected, sizeof(expected)) == 0);
 }
 
+void TestKernelArgumentObjects() {
+  TestResolver resolver;
+  const uint32_t number = 7;
+  const KernelArgumentValue value(&number, sizeof(number), CaptureScope::Read);
+  Check("kernel arguments: matching byte count",
+        !Throws([&] { CheckInputRange("pArgValue", value, sizeof(number)); }));
+  Check("kernel arguments: reject a mismatched byte count in either direction",
+        Throws([&] { CheckInputRange("pArgValue", value, 64); }) &&
+            Throws([&] { CheckInputRange("pArgValue", value, 1); }));
+  KernelArgumentValue local(nullptr, 64, CaptureScope::Read);
+  Check("kernel arguments: local memory needs no payload",
+        !Throws([&] { CheckInputRange("pArgValue", local, 64); }) && !Resolve(resolver, local));
+  for (auto object : {KernelArgumentObject::Image, KernelArgumentObject::Sampler}) {
+    local.Object = object;
+    KernelArgumentValue shortHandle(&number, 1, CaptureScope::Read);
+    shortHandle.Object = object;
+    Check("kernel arguments: an object needs a present handle of the right size",
+          Throws([&] { CheckInputRange("pArgValue", local, sizeof(void*)); }) &&
+              Throws([&] { CheckInputRange("pArgValue", shortHandle, 1); }) &&
+              Throws([&] { CheckInputRange("pArgValue", shortHandle, sizeof(void*)); }));
+  }
+  const auto* bytes = static_cast<const uint32_t*>(Resolve(resolver, value));
+  Check("kernel arguments: the bytes of a value", bytes != nullptr && *bytes == 7);
+
+  const auto recorded = reinterpret_cast<ze_sampler_handle_t>(uintptr_t{0x9000});
+  KernelArgumentValue sampler(&recorded, sizeof(recorded), CaptureScope::Read);
+  sampler.Object = KernelArgumentObject::Sampler;
+  sampler.Key = 12;
+  const auto* handle = static_cast<void* const*>(Resolve(resolver, sampler));
+  Check("kernel arguments: the handle of the key",
+        handle != nullptr && *handle == reinterpret_cast<void*>(HANDLE_BASE + 12));
+  Check("kernel arguments: of the type of the object",
+        resolver.Types.size() == 1 && resolver.Types[0] == typeid(ze_sampler_handle_t));
+
+  ze_mutable_kernel_argument_exp_desc_t desc{ZE_STRUCTURE_TYPE_MUTABLE_KERNEL_ARGUMENT_EXP_DESC};
+  desc.argSize = sizeof(recorded);
+  desc.pArgValue = &recorded;
+  Structure<ze_mutable_kernel_argument_exp_desc_t> descArg(desc, CaptureScope::All);
+  descArg.m_pArgValue.Object = KernelArgumentObject::Image;
+  descArg.m_pArgValue.Key = 13;
+  ze_mutable_kernel_argument_exp_desc_t filled{};
+  ResolveStructure(resolver, descArg, filled);
+  Check("kernel arguments: in a structure", filled.pArgValue != nullptr &&
+                                                filled.pArgValue != &recorded &&
+                                                *static_cast<void* const*>(filled.pArgValue) ==
+                                                    reinterpret_cast<void*>(HANDLE_BASE + 13));
+  descArg.m_argSize.Value = 64;
+  Check("kernel arguments: reject an oversized mutable image before resolving its handle",
+        Throws([&] { ResolveStructure(resolver, descArg, filled); }) && resolver.Types.size() == 2);
+}
+
 void TestCopyRegions() {
   TestResolver resolver;
   MemoryArgument memory;
@@ -615,6 +677,7 @@ int main() {
   TestStoredAddresses();
   TestFillPatterns();
   TestCopyRegions();
+  TestKernelArgumentObjects();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

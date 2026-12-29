@@ -45,4 +45,21 @@ void HandleKeyService::RemoveHandle(std::type_index type, const void* handle, GI
   }
 }
 
+void UpdateKernelArgumentObject(KernelArgumentValue& arg) {
+  arg.Object = KernelArgumentObject::None;
+  arg.Key = 0;
+  const void* handle = arg.Handle();
+  if (handle == nullptr) {
+    return;
+  }
+  auto& keys = HandleKeyService::Get();
+  if (const GITSKey key = keys.TryGetKey(typeid(ze_image_handle_t), handle); key != 0) {
+    arg.Object = KernelArgumentObject::Image;
+    arg.Key = key;
+  } else if (const GITSKey key = keys.TryGetKey(typeid(ze_sampler_handle_t), handle); key != 0) {
+    arg.Object = KernelArgumentObject::Sampler;
+    arg.Key = key;
+  }
+}
+
 } // namespace gits::levelzero

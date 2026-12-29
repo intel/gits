@@ -332,7 +332,7 @@ class _Resolver:
             return CapturedArgument(kind=ArgumentKind.OPAQUE, **common)
         if override.kind == OverrideKind.CUSTOM:
             return CapturedArgument(kind=ArgumentKind.CUSTOM, type=override.argument,
-                                    **common)
+                                    length=length, **common)
         if length is None:
             raise ValueError(f'{where}: {override.kind} override without a length')
         depth = 2 if override.indirect else 1

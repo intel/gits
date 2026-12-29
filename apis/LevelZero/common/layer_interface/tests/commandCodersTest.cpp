@@ -322,6 +322,35 @@ void TestKernelTimestampsResults(CoderTest& test) {
   test.Check(name, "decoded as encoded", consumedAll && Equal(after, decoded));
 }
 
+void TestKernelArgumentValues(CoderTest& test) {
+  const char* name = "kernel argument values";
+  const uint32_t number = 5;
+  test.Check(name, "a value is its bytes, then no object",
+             EncodeArgument(KernelArgumentValue(&number, sizeof(number), CaptureScope::Read)) ==
+                 Join({Bytes(PRESENT, uint64_t{4}, number), Bytes(uint8_t{0})}));
+  const auto image = reinterpret_cast<ze_image_handle_t>(uintptr_t{0x7000});
+  KernelArgumentValue imageArg(&image, sizeof(image), CaptureScope::Read);
+  test.Check(name, "the handle the bytes hold", imageArg.Handle() == image);
+  test.Check(name, "no handle in bytes of another size",
+             KernelArgumentValue(&number, sizeof(number), CaptureScope::Read).Handle() == nullptr);
+  imageArg.Object = KernelArgumentObject::Image;
+  imageArg.Key = 9;
+  test.Check(name, "an object is its bytes, its kind and its key",
+             EncodeArgument(imageArg) ==
+                 Bytes(PRESENT, uint64_t{8}, uintptr_t{0x7000}, uint8_t{1}, GITSKey{9}));
+  bool consumedAll = false;
+  const auto decoded = DecodeArgument<KernelArgumentValue>(EncodeArgument(imageArg), consumedAll);
+  test.Check(name, "decoded as encoded",
+             consumedAll && decoded.Object == KernelArgumentObject::Image && decoded.Key == 9 &&
+                 decoded.Handle() == image);
+  const auto decodeUnknownKind = [] {
+    bool consumed = false;
+    DecodeArgument<KernelArgumentValue>(Bytes(ABSENT, uint8_t{3}), consumed);
+  };
+  test.Check(name, "an object of an unknown kind is refused",
+             Refuses(decodeUnknownKind, "kernel argument"));
+}
+
 template <typename T>
 bool Truncated(const std::vector<char>& bytes) {
   return Refuses(
@@ -431,6 +460,7 @@ int main(int argc, char** argv) {
   TestChains(test);
   TestHandleVisitor(test);
   TestKernelTimestampsResults(test);
+  TestKernelArgumentValues(test);
   TestUnsupportedCommand(test);
   TestMemoryUpdateCommand(test);
   TestCounts(test);

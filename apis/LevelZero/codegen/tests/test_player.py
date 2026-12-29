@@ -58,6 +58,10 @@ class ReplayStructuresTest(unittest.TestCase):
     def test_input_members_are_checked_against_their_counts(self):
         self.assertIn('CheckInputRange("ze_module_desc_t.pInputModule", arg.m_pInputModule, '
                       'static_cast<size_t>(arg.m_inputSize.Value));', self.source)
+        for suffix in ('exp', 'ext'):
+            name = f'ze_mutable_kernel_argument_{suffix}_desc_t'
+            self.assertIn(f'CheckInputRange("{name}.pArgValue", arg.m_pArgValue, '
+                          'static_cast<size_t>(arg.m_argSize.Value));', self.source)
 
     def test_string_members_are_checked_for_terminators(self):
         for name in ('ze_module_desc_t',):
@@ -224,8 +228,13 @@ class RunnerReplaysTest(unittest.TestCase):
 
     def test_kernel_arguments_are_translated(self):
         before = self.replays['zeKernelSetArgumentValue'].before_call
+        self.assertIn('CheckInputRange("zeKernelSetArgumentValue.pArgValue", command.m_pArgValue, '
+                      'static_cast<size_t>(command.m_argSize.Value));', before[:-1])
         self.assertEqual(before[-1],
-                         'pArgValue = TranslateKernelArgument(resolver, argSize, pArgValue);')
+                         'pArgValue = TranslateKernelArgument(resolver, command.m_pArgValue, '
+                         'pArgValue);')
+        self.assertIn('const void* pArgValue = AsParameter<const void*>(Resolve(resolver, '
+                      'command.m_pArgValue));', before)
 
 
 if __name__ == '__main__':

@@ -68,4 +68,9 @@ private:
   std::unordered_map<TypedHandle, GITSKey, TypedHandleHash> m_Keys;
 };
 
+// Gives `arg` the image or the sampler whose handle its value is. A kernel argument is an
+// object only if its value is the handle of one that has a key: other values of its size
+// give no object a key.
+void UpdateKernelArgumentObject(KernelArgumentValue& arg);
+
 } // namespace gits::levelzero

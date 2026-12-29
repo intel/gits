@@ -50,15 +50,18 @@ target_link_libraries(LevelZero_recorder PRIVATE
 
 set_target_properties(LevelZero_recorder PROPERTIES FOLDER LevelZero)
 
-# Checks the service that follows what the host wrote to host and shared memory. It needs no
-# Level Zero driver and records no stream, so it compiles the service instead of linking the
-# recorder. Run the executable; it prints failures and exits non-zero.
+# Checks the service that follows what the host wrote to host and shared memory, and the keys
+# kernel arguments get. It needs no Level Zero driver and records no stream, so it compiles the
+# services instead of linking the recorder. Run the executable; it prints failures and exits
+# non-zero.
 add_executable(LevelZero_recorder_services_test
   tests/recorderServicesTest.cpp
+  handleKeyService.cpp
   usmMemoryService.cpp
 )
 target_include_directories(LevelZero_recorder_services_test PRIVATE include)
 target_link_libraries(LevelZero_recorder_services_test PRIVATE
+  LevelZero_layer_interface
   xxhash
 )
 set_target_properties(LevelZero_recorder_services_test PROPERTIES FOLDER LevelZero)
