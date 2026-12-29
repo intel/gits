@@ -24,6 +24,7 @@ from command_support import (  # noqa: E402
     HandleRole,
     Length,
     LengthKind,
+    Unsupported,
     resolve_command_support,
 )
 from ddi_tables import ddi_tables  # noqa: E402
@@ -32,6 +33,7 @@ from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_fil
 from generator_layer_interface import (  # noqa: E402
     CUSTOM_ARGUMENT_SIBLINGS,
     structures_holding_handles,
+    structures_importing_handles,
 )
 from generator_player import generate_player_files  # noqa: E402
 from generator_recorder import (  # noqa: E402
@@ -163,11 +165,35 @@ class RealSpecificationTest(unittest.TestCase):
         self.assertIn('ze_external_semaphore_win32_ext_desc_t',
                       structures_holding_handles(self.structs))
         name = 'zeDeviceImportExternalSemaphoreExt'
-        imported = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
+        imported = self.wrapper(name)
         self.assertIn('UpdateHandles(manager, command.m_desc);', imported.before_call)
         self.assertEqual(imported.memory_after_success,
                          (f'UpdateExportKeys("{name}", command.m_desc, command.m_Key);',))
         self.assertFalse(imported.key_after_call)
+
+        memory_import = self.structs['ze_external_memory_import_win32_handle_t']
+        memory = {m.name: m for m in memory_import.members}
+        self.assertEqual((memory['handle'].type, memory['name'].type),
+                         ('ExternalHandleArgument', 'ExternalNameArgument'))
+        name = 'zeMemAllocDevice'
+        allocation = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
+        self.assertEqual(allocation.memory_after_success, (
+            'if (pptr != nullptr) {', '  UsmPlaced(*pptr, size);', '}',
+            f'UpdateExportKeys("{name}", command.m_device_desc, command.m_Key);'))
+        self.assertTrue(allocation.key_after_call)
+
+        for name in ('ze_external_memory_import_fd_t', 'ze_external_semaphore_fd_ext_desc_t'):
+            self.assertEqual(self.structs[name].unsupported, ((Unsupported.PROCESS, 'fd'),))
+
+        # A chain may hold an import wherever the application passes one.
+        name = 'zeMemAllocShared'
+        shared = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
+        self.assertEqual(shared.memory_after_success, (
+            'if (pptr != nullptr) {', '  UsmAllocated(*pptr, size, true, hContext, hDevice);', '}',
+            f'UpdateExportKeys("{name}", command.m_device_desc, command.m_Key);',
+            f'UpdateExportKeys("{name}", command.m_host_desc, command.m_Key);'))
+        copy = self.wrapper('zeCommandListAppendMemoryCopy')
+        self.assertFalse(any('UpdateExportKeys' in s for s in copy.memory_after_success))
 
     def test_module_programs(self):
         program = self.structs['ze_module_program_exp_desc_t']
@@ -192,7 +218,8 @@ class RealSpecificationTest(unittest.TestCase):
     def wrapper(self, command: str, waits: bool = False, memory=((), ())):
         return wrapper_capture(self.registry, self.registry.command(command),
                                self.capture[command], structures_holding_handles(self.structs),
-                               waits, memory)
+                               waits, memory,
+                               importing=structures_importing_handles(self.structs))
 
     def test_memory_uses_name_parameters_of_their_commands(self):
         not_parameters = {'UsmRange', 'UsmRegionRange', 'UsmImageRange', 'sizeof', 'uint64_t'}
@@ -259,7 +286,9 @@ class RealSpecificationTest(unittest.TestCase):
                          'usmUse = UsmUseOf({UsmImageRange(srcptr, hDstImage, pDstRegion, 0, 0)}, '
                          '{}, {});')
         image = self.wrapper('zeImageCreate', memory=hooks['zeImageCreate'])
-        self.assertEqual(image.memory_after_success, ('UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',))
+        self.assertEqual(image.memory_after_success, (
+            'UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',
+            'UpdateExportKeys("zeImageCreate", command.m_desc, command.m_Key);'))
         for name in ('zeImageViewCreateExt', 'zeImageViewCreateExp'):
             with self.subTest(name):
                 view = self.wrapper(name, memory=hooks[name])
@@ -285,9 +314,9 @@ class RealSpecificationTest(unittest.TestCase):
                          ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',))
         allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
         self.assertEqual(allocation.after_success, ('command.CaptureWritten(pptr);',))
-        self.assertEqual(allocation.memory_after_success,
-                         ('if (pptr != nullptr) {',
-                          '  UsmAllocated(*pptr, size, false, hContext, nullptr);', '}',))
+        self.assertEqual(allocation.memory_after_success, (
+            'if (pptr != nullptr) {', '  UsmAllocated(*pptr, size, false, hContext, nullptr);', '}',
+            'UpdateExportKeys("zeMemAllocHost", command.m_host_desc, command.m_Key);'))
         free = self.wrapper('zeMemFree', memory=hooks['zeMemFree'])
         self.assertEqual((free.recovery_state, free.before_key),
                          ((('UsmAllocation', 'usmAllocation'),),
@@ -429,6 +458,20 @@ class RealSpecificationTest(unittest.TestCase):
                       '      manager.RecordBlockingCallReturned(command);\n', source)
         self.assertEqual(source.count('manager.RecordBlockingCallReturned(command);'),
                          len(targets))
+        publish = 'stream::RecordingSession::Get().PublishHostWrites();'
+        self.assertEqual(source.count(publish), len(targets))
+        for name, target in targets.items():
+            with self.subTest(name):
+                wrapper = source.split(f'Wrapper_{name}(', 1)[1].split('\n}', 1)[0]
+                # Queue executions always submit. Appends submit only on immediate lists
+                # outside graph capture. Neither path depends on a tracked USM allocation.
+                condition = ('RecordingEnabled()' if name == 'zeCommandQueueExecuteCommandLists'
+                             else 'submissionMode')
+                mode = f'RecordingEnabled() ? UsmSubmissionMode({target}) : std::nullopt;'
+                submission = wrapper.split(mode, 1)[1]
+                self.assertIn(f'if ({condition}) {{\n      {publish}\n    }}', submission)
+                at = submission.index(publish)
+                self.assertLess(at, submission.index('manager.CreateCommandKey()'))
         self.assertIn('InvokeRecorderOrDie<UsmCaptured>("zeCommandQueueExecuteCommandLists", '
                       '[&](UsmCaptured& usmCaptured)', source)
         self.assertIn('InvokeRecorderOrDie<UsmAllocation>("zeMemFree", '

@@ -137,6 +137,7 @@ class Unsupported(StrEnum):
     POINTER = 'with a pointer to bytes whose length the specification does not state'
     STRUCT = 'with a structure that has a member that is not captured'
     TYPE = 'with an argument of a type that is not captured'
+    PROCESS = 'with a value valid only in the recording process'
     RETURN = 'with a return value that is not captured'
 
 
@@ -352,6 +353,8 @@ class _Resolver:
         annotations = declaration.annotations
         if annotations.direction is None:
             raise _Unsupported(Unsupported.ANNOTATION, declaration.name)
+        if override is not None and override.process_local:
+            raise _Unsupported(Unsupported.PROCESS, declaration.name)
         if override is not None and override.kind is not None:
             return self._overridden(declaration, override, siblings, owner)
 

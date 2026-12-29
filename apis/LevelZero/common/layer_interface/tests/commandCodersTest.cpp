@@ -359,15 +359,20 @@ void TestChains(CoderTest& test) {
   test.Check(name, "a structure of a type GITS does not know is refused",
              Refuses([&] { (void)Structure<ze_device_properties_t>(unknown, CaptureScope::All); },
                      "0x7FFFFFF0 of ze_structure_type_t"));
-  ze_external_memory_import_win32_handle_t win32{};
-  win32.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32;
+  ze_external_memory_export_win32_handle_t win32{};
+  win32.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_WIN32;
   ze_device_mem_alloc_desc_t alloc{};
   alloc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
   alloc.pNext = &win32;
   using AllocDesc = Structure<ze_device_mem_alloc_desc_t>;
   test.Check(name, "a structure GITS does not capture is refused by its name",
              Refuses([&] { (void)AllocDesc(alloc, CaptureScope::All); },
-                     "ze_external_memory_import_win32_handle_t"));
+                     "ze_external_memory_export_win32_handle_t"));
+  ze_external_memmap_sysmem_ext_desc_t mapping{ZE_STRUCTURE_TYPE_EXTERNAL_MEMMAP_SYSMEM_EXT_DESC};
+  ze_host_mem_alloc_desc_t host{ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC, &mapping};
+  test.Check(name, "an external system buffer is refused during host allocation capture",
+             Refuses([&] { (void)Structure<ze_host_mem_alloc_desc_t>(host, CaptureScope::Read); },
+                     "ze_external_memmap_sysmem_ext_desc_t"));
   test.Check(name, "a stream with a structure of a type GITS does not know is refused",
              Refuses(
                  [] {

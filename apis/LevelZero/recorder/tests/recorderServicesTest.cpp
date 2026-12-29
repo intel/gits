@@ -1458,6 +1458,22 @@ void TestImportedWindowsHandles() {
   win32.name = "semaphore";
   StructArrayArgument<ze_external_semaphore_ext_desc_t> named(&semaphore, 1, CaptureScope::All);
   Check("imported handles: an object the application named is refused", RefusesExport(named, 101));
+
+  ze_external_memory_import_win32_handle_t memory{};
+  memory.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32;
+  memory.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32;
+  memory.handle = exported;
+  ze_device_mem_alloc_desc_t alloc{};
+  alloc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
+  alloc.pNext = &memory;
+  StructArrayArgument<ze_device_mem_alloc_desc_t> allocArg(&alloc, 1, CaptureScope::All);
+  UpdateExportKeys("zeMemAllocDevice", allocArg, 101);
+  const auto* memoryNode =
+      dynamic_cast<const ChainNodeOf<ze_external_memory_import_win32_handle_t>*>(
+          allocArg.Value[0].m_pNext.Next.get());
+  Check("imported handles: memory, in the chain of an allocation",
+        memoryNode != nullptr && memoryNode->Value.m_handle.ExportKey == 100 &&
+            !memoryNode->Value.m_name.HasValue);
   exports.RemoveRecordedExports(owner);
 }
 

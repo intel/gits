@@ -62,6 +62,9 @@ class Override:
     indirect: bool = False
     range: Range | None = None  # The range the specification omits or misspells.
     release: bool = False  # The command destroys the object, or frees the memory.
+    # A value valid only in the recording process, such as a file descriptor, which a replay
+    # cannot pass on: the argument is not captured.
+    process_local: bool = False
 
 
 class OverrideError(Exception):
@@ -101,6 +104,7 @@ _OPAQUE = Override(kind=OverrideKind.OPAQUE)
 _STRING = Override(kind=OverrideKind.STRING)
 _CHAIN = Override(kind=OverrideKind.CHAIN)
 _RELEASE = Override(release=True)
+_PROCESS_LOCAL = Override(process_local=True)
 _KERNEL_ARGUMENT = Override(kind=OverrideKind.CUSTOM, argument='KernelArgumentValue',
                             length='argSize')
 
@@ -228,10 +232,17 @@ MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
     ('ze_module_program_exp_desc_t', 'pConstants'): _custom('ModuleProgramConstantsArgument'),
     ('ze_mutable_kernel_argument_exp_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
     ('ze_mutable_kernel_argument_ext_desc_t', 'pArgValue'): _KERNEL_ARGUMENT,
-    # A Windows handle another API exported, which is valid only in the recorded process.
+    # A Windows handle another API exported, which is valid only in the recorded process, and
+    # the name of an object to import, which GITS does not replay.
     ('ze_external_semaphore_win32_ext_desc_t', 'handle'): _custom('ExternalHandleArgument'),
+    ('ze_external_memory_import_win32_handle_t', 'handle'): _custom('ExternalHandleArgument'),
+    ('ze_external_memory_import_win32_handle_t', 'name'): _custom('ExternalNameArgument'),
+    ('ze_external_memory_import_fd_t', 'fd'): _PROCESS_LOCAL,
+    ('ze_external_semaphore_fd_ext_desc_t', 'fd'): _PROCESS_LOCAL,
+    # The imported allocation aliases the original system buffer. Its address alone cannot
+    # recreate that mapping or the contents of the buffer in another process.
+    ('ze_external_memmap_sysmem_ext_desc_t', 'pSystemMemory'): _PROCESS_LOCAL,
     ('ze_image_pitched_exp_desc_t', 'ptr'): _memory(),
-    ('ze_external_memmap_sysmem_ext_desc_t', 'pSystemMemory'): _memory('size'),
     ('ze_sub_allocation_t', 'base'): _memory('size'),
     # Declared as numbers, but addresses the device updates.
     ('ze_event_counter_based_external_sync_allocation_desc_t', 'deviceAddress'): _memory(),
@@ -254,6 +265,8 @@ def _check(owner: str, name: str, override: Override, declarations: dict, kind: 
         raise OverrideError(f'{where}: the specification states the range by now')
     if override.release and annotations.release:
         raise OverrideError(f'{where}: the specification states [release] by now')
+    if override.process_local and override != Override(process_local=True):
+        raise OverrideError(f'{where}: an argument that is not captured has no other override')
     for sibling in (override.length, override.range.end if override.range else None):
         if sibling is not None and sibling not in declarations:
             raise OverrideError(f'{where}: no sibling "{sibling}"')

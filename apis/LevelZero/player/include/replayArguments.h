@@ -548,6 +548,12 @@ inline void ResolveMember(ArgumentResolver& /*resolver*/,
   member = arg.HasValue ? ReplayedExport(arg.ExportKey) : nullptr;
 }
 
+inline void ResolveMember(ArgumentResolver& /*resolver*/,
+                          const void*& member,
+                          const ExternalNameArgument& /*arg*/) {
+  member = nullptr;
+}
+
 template <typename T, typename StypeT>
 void ResolveMember(ArgumentResolver& resolver, T*& member, const ChainArgument<StypeT>& arg) {
   member = Resolve(resolver, arg);

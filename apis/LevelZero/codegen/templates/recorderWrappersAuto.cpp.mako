@@ -40,6 +40,7 @@ ${AUTO_GENERATED_HEADER}
 #include "commandsAuto.h"
 #include "externalHandleCapture.h"
 #include "handleArgumentUpdaters.h"
+#include "recordingSession.h"
 #include "unsupportedCommand.h"
 #include "usmMemoryCapture.h"
 #include "zeDispatchAuto.h"
@@ -88,6 +89,13 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
 % endif
     CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
+% if capture.blocking_target:
+    // Imported memory may be the only memory in use. Publish before taking the
+    // command key, including executions on queues whose mode is unknown.
+    if (${'RecordingEnabled()' if capture.blocking_target == 'hCommandQueue' else 'submissionMode'}) {
+      stream::RecordingSession::Get().PublishHostWrites();
+    }
+% endif
 % if not capture.key_after_call:
     command.m_Key = manager.CreateCommandKey();
 % endif

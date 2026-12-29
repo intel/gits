@@ -20,6 +20,7 @@
 # structure the command reads and writes, only the members it reads are copied then.
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,7 @@ CUSTOM_COMMANDS: tuple[str, ...] = ('UnsupportedCommand', 'MemoryUpdateCommand',
 # their constructors take after the parameter or the member, before the capture scope.
 CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
     'ExternalHandleArgument': ('name',),
+    'ExternalNameArgument': (),
     'KernelArgumentValue': ('argSize',),
     'KernelTimestampsResultsArgument': ('pCount',),
     'ModuleConstantsArgument': ('format', 'inputSize', 'pInputModule'),
@@ -61,6 +63,10 @@ CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
 # The hand-written argument classes that may hold objects or Windows handles, which
 # VisitHandles walks.
 CUSTOM_ARGUMENTS_HOLDING_HANDLES = frozenset({'ExternalHandleArgument', 'KernelArgumentValue'})
+
+# The hand-written argument classes that hold a Windows handle another API exported, which the
+# recorder gives the key of the command that exported it (see externalHandleCapture.h).
+IMPORTED_HANDLE_ARGUMENTS = frozenset({'ExternalHandleArgument'})
 
 # Arguments whose elements hold nothing the command reads, even where they are [in,out].
 _WRITTEN_ELEMENT_KINDS = frozenset({
@@ -360,21 +366,50 @@ def holds_handles(argument: CapturedArgument, holding: set[str]) -> bool:
     return False
 
 
+def _captured_structures(structs: dict[str, StructCapture]) -> dict[str, StructCapture]:
+    return {name: capture for name, capture in structs.items() if capture.enabled}
+
+
+def _structures_where(structs: dict[str, StructCapture],
+                      member_qualifies: Callable[[CapturedArgument, set[str]], bool]) -> set[str]:
+    """The names of the captured structures with a member for which `member_qualifies`,
+    given the structures found so far, each considered after those it holds."""
+    captured = _captured_structures(structs)
+    found: set[str] = set()
+    for name in _ordered_structures(captured):
+        if any(member_qualifies(member, found) for member in captured[name].members):
+            found.add(name)
+    return found
+
+
 def structures_holding_handles(structs: dict[str, StructCapture]) -> set[str]:
     """The names of the captured structures that may hold objects, directly, in the
     structures they hold or in their chains."""
-    captured = {name: capture for name, capture in structs.items() if capture.enabled}
-    holding: set[str] = set()
-    for name in _ordered_structures(captured):
-        if any(holds_handles(member, holding) for member in captured[name].members):
-            holding.add(name)
-    return holding
+    return _structures_where(structs, holds_handles)
+
+
+def may_import_handles(argument: CapturedArgument, importing: set[str]) -> bool:
+    """Whether `argument` may hold a Windows handle another API exported; `importing` are the
+    structures that may (see structures_importing_handles). A chain may hold any structure."""
+    if argument.kind == ArgumentKind.CHAIN:
+        return True
+    if argument.kind in (ArgumentKind.STRUCT, ArgumentKind.STRUCT_ARRAY):
+        return argument.type in importing
+    if argument.kind == ArgumentKind.CUSTOM:
+        return argument.type in IMPORTED_HANDLE_ARGUMENTS
+    return False
+
+
+def structures_importing_handles(structs: dict[str, StructCapture]) -> set[str]:
+    """The names of the captured structures that may hold Windows handles another API
+    exported, directly, in the structures they hold or in their chains."""
+    return _structures_where(structs, may_import_handles)
 
 
 def structure_classes(registry: Registry,
                       structs: dict[str, StructCapture]) -> list[StructureClass]:
     """The classes of the structures that are captured, each after those it holds."""
-    captured = {name: capture for name, capture in structs.items() if capture.enabled}
+    captured = _captured_structures(structs)
     holding = structures_holding_handles(structs)
     return [_structure_class(registry, captured[name], holding)
             for name in _ordered_structures(captured)]

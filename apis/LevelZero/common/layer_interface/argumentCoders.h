@@ -429,6 +429,20 @@ inline void Decode(DecodeCursor& src, ExternalHandleArgument& arg) {
   }
 }
 
+// ExternalNameArgument: whether there is a name.
+
+inline uint64_t GetSize(const ExternalNameArgument& /*arg*/) {
+  return sizeof(uint8_t);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ExternalNameArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+}
+
+inline void Decode(DecodeCursor& src, ExternalNameArgument& arg) {
+  arg.HasValue = DecodeHasValue(src);
+}
+
 // ModuleConstantsArgument: the count, then the identifier and the value of each constant.
 
 inline uint64_t GetSize(const ModuleConstantsArgument& arg) {

@@ -190,6 +190,12 @@ class OverridesTest(unittest.TestCase):
                          ArgumentKind.OPAQUE)
         self.assertEqual(self.argument('zeMemMisspelled', 'pValues').length.count, 'pCount')
 
+    def test_process_local_values_are_not_captured(self):
+        _, commands, _ = resolve({**PARAM_OVERRIDES,
+                                  ('zeMemFill', 'size'): Override(process_local=True)},
+                                 MEMBER_OVERRIDES)
+        self.assertEqual(commands['zeMemFill'].unsupported, ((Unsupported.PROCESS, 'size'),))
+
 
 class OverrideCheckTest(unittest.TestCase):
     def assert_refused(self, param_overrides, message, member_overrides=None):
@@ -232,6 +238,9 @@ class OverrideCheckTest(unittest.TestCase):
         self.assert_refused({('zeMemFill', 'ptr'):
                              Override(kind=OverrideKind.MEMORY, size='ZE_MAX_NAME')},
                             'only a bytes or text override has a size')
+        self.assert_refused({('zeMemFill', 'ptr'):
+                             Override(kind=OverrideKind.MEMORY, process_local=True)},
+                            'not captured has no other override')
 
 
 # Commands with an array of addresses, each with its own length, with text written to a

@@ -69,16 +69,19 @@ memory updates, memory fill patterns and 8-byte kernel argument values. It repla
 the recorded destination address. `LevelZero.Player.TranslateStoredAddresses` set to
 `false` writes them as recorded: use it only for data whose numbers look like such addresses.
 
-## Sharing semaphores with Vulkan
+## Sharing memory and semaphores with Vulkan
 
-GITS records an application that imports Vulkan semaphores into Level Zero by Windows handles
-(`zeDeviceImportExternalSemaphoreExt` with `ze_external_semaphore_win32_ext_desc_t`) into one
-stream with the commands of both APIs.
+GITS records an application that imports Vulkan memory and semaphores into Level Zero by Windows
+handles into one stream with the commands of both APIs: memory through
+`ze_external_memory_import_win32_handle_t`, such as in `zeMemAllocDevice` or `zeImageCreate`,
+semaphores through `zeDeviceImportExternalSemaphoreExt` with
+`ze_external_semaphore_win32_ext_desc_t`.
 
 - Copy the interceptor of Level Zero next to the executable as above, and record Vulkan with
   GITS from the start of the application as well, with the same `gits_config.yml`.
 - The stream holds each handle as the key of the command that exported it; the trace shows it as
-  `handle[export=<key>]`.
+  `handle[export=<key>]`. The contents of imported memory come from the Vulkan commands of the
+  stream.
 - Replay the stream with `gitsPlayer` as usual: the import gets the handle the replay of the
   Vulkan export returned.
 
@@ -97,8 +100,13 @@ The recorder stops with an error rather than record a stream that replays differ
   memory on a command queue whose creation the recorder did not see;
 - where the driver refuses the marker the recorder adds to learn when commands that may write
   host or shared memory ended;
-- at a semaphore import that succeeded with a Windows handle no recorded command exported, such
-  as one Direct3D shared, or with an object the application named.
+- at `zeMemAllocHost` with `ze_external_memmap_sysmem_ext_desc_t`, because the recorder cannot
+  preserve the mapping between the imported allocation and the application's system buffer;
+- at an import of memory or of a semaphore that succeeded with a Windows handle no recorded
+  command exported, such as one Direct3D shared, or with an object the application named;
+- at an import of memory or of a semaphore by a file descriptor
+  (`ze_external_memory_import_fd_t`, `ze_external_semaphore_fd_ext_desc_t`), which is valid only
+  in the recording process.
 
 # Replaying a stream
 

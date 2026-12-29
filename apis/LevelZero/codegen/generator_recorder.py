@@ -22,7 +22,9 @@ from generator_layer_interface import (
     command_members,
     constructor_params,
     holds_handles,
+    may_import_handles,
     structures_holding_handles,
+    structures_importing_handles,
     written_params,
 )
 from intermediates import Command, Direction, Registry
@@ -292,14 +294,6 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     **_SIGNAL_RESET,
 }
 
-# Statements of the wrappers of commands that import Windows handles another API exported, after
-# the call succeeded (see externalHandleCapture.h).
-EXTERNAL_HANDLE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    'zeDeviceImportExternalSemaphoreExt': ((), (
-        'UpdateExportKeys("zeDeviceImportExternalSemaphoreExt", command.m_desc, '
-        'command.m_Key);',)),
-}
-
 
 def _addresses(ranges: tuple[MemoryRange, ...]) -> str:
     return '{' + ', '.join(memory_range.expression for memory_range in ranges) + '}'
@@ -321,13 +315,12 @@ def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
                  uses: dict[str, MemoryUse] | None = None,
                  hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
                  ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
-    """The statements of each wrapper that follow host and shared memory and imported Windows
-    handles, before the key of the command and after the call succeeded, from `uses`
-    (MEMORY_USES) and `hooks` (MEMORY_HOOKS and EXTERNAL_HANDLE_HOOKS). `waiting_commands` are
-    the points at which the application learns that commands ended, by the events and the
-    fences of WAITED_SIGNALS."""
+    """The statements of each wrapper that follow host and shared memory, before the key of
+    the command and after the call succeeded, from `uses` (MEMORY_USES) and `hooks`
+    (MEMORY_HOOKS). `waiting_commands` are the points at which the application learns that
+    commands ended, by the events and the fences of WAITED_SIGNALS."""
     uses = MEMORY_USES if uses is None else uses
-    hooks = {**MEMORY_HOOKS, **EXTERNAL_HANDLE_HOOKS} if hooks is None else hooks
+    hooks = MEMORY_HOOKS if hooks is None else hooks
     result = dict(hooks)
     for name, use in uses.items():
         if name in result:
@@ -467,16 +460,19 @@ def returns_addresses(command: Command, capture: CommandCapture) -> bool:
 def wrapper_capture(registry: Registry, command: Command, capture: CommandCapture,
                     holding: set[str], waits: bool = False,
                     memory: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
-                    blocking_target: str | None = None) -> WrapperCapture:
+                    blocking_target: str | None = None,
+                    importing: set[str] = frozenset()) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to record it. `holding` are the
     structures that may hold objects (see structures_holding_handles), `waits` tells that
     the command is one of WAITING_COMMANDS, `memory` are its statements that follow host
-    and shared memory (see memory_hooks), and `blocking_target` is the parameter of the
-    queue or the command list on which it may block (see blocking_targets)."""
+    and shared memory (see memory_hooks), `blocking_target` is the parameter of the
+    queue or the command list on which it may block (see blocking_targets), and `importing`
+    are the structures that may hold Windows handles another API exported (see
+    structures_importing_handles)."""
     if waits and blocking_target is not None:
         raise ValueError(f'{command.name}: both a waiting command and one that may block')
     members = command_members(registry, command, capture)
-    before, after, after_success = [], [], []
+    before, after, after_success, imports = [], [], [], []
     written = [member for member in members if member.written is not None]
     if written:
         names = ', '.join(param.name for param in written_params(command, members))
@@ -505,6 +501,8 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                 before.append(f'UpdateHandles(manager, {target});')
             if member.written is not None:
                 after_success.append(f'UpdateHandles(manager, {target});')
+        if member.initializer is not None and may_import_handles(argument, importing):
+            imports.append(f'UpdateExportKeys("{command.name}", {target}, command.m_Key);')
     failed_with_outputs, outputs = failure_with_outputs(command, members)
     after_failure = []
     for member in outputs:
@@ -517,7 +515,8 @@ def wrapper_capture(registry: Registry, command: Command, capture: CommandCaptur
                           before_key=before_key,
                           constructor_arguments=', '.join(constructor),
                           before_call=tuple(before), after_call=tuple(after),
-                          after_success=tuple(after_success), memory_after_success=memory[1],
+                          after_success=tuple(after_success),
+                          memory_after_success=memory[1] + tuple(imports),
                           succeeded=success_condition(command),
                           failed_with_outputs=failed_with_outputs,
                           after_failure=tuple(after_failure),
@@ -544,11 +543,12 @@ def generate_recorder_files(registry: Registry, capture: dict[str, CommandCaptur
         raise ValueError(f'Commands that follow host and shared memory have hand-written '
                          f'wrappers: {", ".join(hand_written)}')
     holding = structures_holding_handles(structs)
+    importing = structures_importing_handles(structs)
     blocking = blocking_targets(registry.commands)
     captures = {command.name: wrapper_capture(registry, command, capture[command.name],
                                               holding, command.name in waiting_commands,
                                               memory.get(command.name, ((), ())),
-                                              blocking.get(command.name))
+                                              blocking.get(command.name), importing)
                 for command in commands if command.enabled}
     recorder_dir = output_dir / 'recorder'
     mako_write('recorderWrappersAuto.cpp.mako', recorder_dir / 'recorderWrappersAuto.cpp',

@@ -1067,6 +1067,17 @@ void TestImportedWindowsHandles() {
   Check("imported handles: the handle the replayed export returned", handleOf() == replayed);
   node->Value.m_handle.ExportKey = 201;
   Check("imported handles: an export that was not replayed", Throws([&] { handleOf(); }));
+
+  ze_external_memory_import_win32_handle_t memory{ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32};
+  memory.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32;
+  memory.name = L"memory";
+  Structure<ze_external_memory_import_win32_handle_t> memoryArg(memory, CaptureScope::All);
+  memoryArg.m_handle.HasValue = true;
+  memoryArg.m_handle.ExportKey = 200;
+  ze_external_memory_import_win32_handle_t filled{};
+  ResolveStructure(resolver, memoryArg, filled);
+  Check("imported handles: memory gets the handle, and no name",
+        memoryArg.m_name.HasValue && filled.handle == replayed && filled.name == nullptr);
   exports.RemoveReplayedExports(owner);
 }
 

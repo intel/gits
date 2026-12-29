@@ -264,8 +264,18 @@ struct ExternalHandleArgument {
 
   ExternalHandleArgument() {}
 
-  ExternalHandleArgument(const void* v, const char* name, CaptureScope /*scope*/)
+  ExternalHandleArgument(const void* v, const void* name, CaptureScope /*scope*/)
       : Value(v), ByName(name != nullptr), HasValue(v != nullptr) {}
+};
+
+// The name of an object to import, which a stream does not hold: the recorder refuses an import
+// by name that succeeded (ExternalHandleArgument), and the replay of one that failed gets none.
+struct ExternalNameArgument {
+  bool HasValue{false};
+
+  ExternalNameArgument() {}
+
+  ExternalNameArgument(const void* v, CaptureScope /*scope*/) : HasValue(v != nullptr) {}
 };
 
 // Receives the objects an argument holds, wherever they are in it: in arrays, in structures
