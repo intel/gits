@@ -11,6 +11,7 @@
 #include "commandsCustom.h"
 #include "configurator.h"
 #include "encoderLayerAuto.h"
+#include "log.h"
 #include "messageBus.h"
 #include "pluginService.h"
 #include "traceLayerAuto.h"
@@ -74,6 +75,20 @@ CaptureManager::CaptureManager() {
       m_PostLayers.push_back(layer);
     }
   }
+  const auto anyLayer = [this](bool (LayerBase::*uses)() const) {
+    const auto usedBy = [uses](const Layer* layer) { return (layer->*uses)(); };
+    return std::ranges::any_of(m_PreLayers, usedBy) || std::ranges::any_of(m_PostLayers, usedBy);
+  };
+  m_BuildsCommandArguments = m_Recorder != nullptr || anyLayer(&LayerBase::UsesCommandArguments);
+  m_CreatesCommandKeys = m_Recorder != nullptr || anyLayer(&LayerBase::UsesCommandKeys);
+  if (!m_BuildsCommandArguments || !m_CreatesCommandKeys) {
+    const char* unread = "keys";
+    if (!m_BuildsCommandArguments) {
+      unread = m_CreatesCommandKeys ? "arguments" : "arguments and keys";
+    }
+    LOG_INFO << "No enabled layer reads the " << unread
+             << " of Level Zero commands, so the commands are given to the layers without them.";
+  }
   // The manager is never destroyed, so the handlers stay valid and the trace files are flushed
   // when the process exits. Subscribed last, as a constructor that throws leaves the handlers on
   // destroyed members.
@@ -106,7 +121,7 @@ void CaptureManager::UnlockSubmission() {
 
 uint64_t CaptureManager::CreateCommandKey() {
   if (m_Recorder == nullptr) {
-    return m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
+    return m_CreatesCommandKeys ? m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
   }
   const uint64_t key = stream::RecordingSession::Get().CreateCommandKey();
   t_UnrecordedKeys.push_back(key);

@@ -17,7 +17,8 @@ ${AUTO_GENERATED_HEADER}
 // CaptureActive), that is all it does.
 //
 // The wrapper of a command that is enabled for capture (see codegen/command_support.py)
-// captures the command with its arguments. It copies what the command reads into the
+// captures the command with its arguments, unless no stream is recorded and no layer reads
+// them (see CaptureManager::BuildsCommandArguments). It copies what the command reads into the
 // command class before the call and what the command wrote after the call succeeded, or the
 // outputs a command writes when it fails with some results (OUTPUTS_ON_FAILURE), gives
 // the objects among the arguments their keys (see handleArgumentUpdaters.h), and passes the
@@ -74,25 +75,46 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
       return realFunction(${param_names(cmd)});
     }
 % if cmd.enabled:
+    CaptureManager& manager = CaptureManager::Get();
+    if (!manager.BuildsCommandArguments()) {
+      ${cmd.name}Command command;
+      command.m_ThreadId = CurrentThreadId();
+% if not capture.key_after_call:
+      command.m_Key = manager.CreateCommandKey();
+% endif
+      for (Layer* layer : manager.GetPreLayers()) {
+        layer->Pre(command);
+      }
+      command.m_Return.Value = realFunction(${param_names(cmd)});
+% if capture.key_after_call:
+      command.m_Key = manager.CreateCommandKey();
+% endif
+      for (Layer* layer : manager.GetPostLayers()) {
+        layer->Post(command);
+      }
+      return command.m_Return.Value;
+    }
+    // Whether this call goes to the stream, decided once so that its work before and after the
+    // driver matches. A recorder a plugin closed early takes no more commands.
+    const bool recording = manager.RecorderAcceptsCommands();
 % if capture.blocking_target:
-    const auto submissionMode = RecordingEnabled() ? UsmSubmissionMode(${capture.blocking_target}) : std::nullopt;
+    const auto submissionMode = recording ? UsmSubmissionMode(${capture.blocking_target}) : std::nullopt;
 % endif
 % for line in capture.memory_declarations:
     ${line}
 % endfor
 % if capture.before_key:
-    if (RecordingEnabled()) {
+    if (recording) {
 % for line in capture.before_key:
       ${line}
 % endfor
     }
 % endif
-    CaptureManager& manager = CaptureManager::Get();
     ${cmd.name}Command command(${capture.constructor_arguments});
 % if capture.blocking_target:
     // Imported memory may be the only memory in use. Publish before taking the submission
     // lock or command key, including executions on queues whose mode is unknown.
-    if (${'RecordingEnabled()' if capture.blocking_target == 'hCommandQueue' else 'submissionMode'}) {
+    if (${'recording' if capture.blocking_target == 'hCommandQueue' else 'submissionMode'}) {
       stream::RecordingSession::Get().PublishHostWrites();
     }
     if (submissionMode == ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS) {
@@ -109,7 +131,7 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
       layer->Pre(command);
     }
 % if capture.wait_scope:
-    const UsmWait usmWait = RecordingEnabled() ? UsmBeforeWait(${capture.wait_scope}) : UsmWait{};
+    const UsmWait usmWait = recording ? UsmBeforeWait(${capture.wait_scope}) : UsmWait{};
 % elif capture.blocking_target and ('UsmCaptured', 'usmCaptured') in guards:
     if (!usmCaptured.Empty()) {
       usmCaptured.Submitting(UsmScopeOf(${capture.blocking_target}));
@@ -131,7 +153,7 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
       ${line}
 % endfor
 % if capture.memory_after_success:
-      if (RecordingEnabled()) {
+      if (recording) {
 % for line in capture.memory_after_success:
         ${line}
 % endfor

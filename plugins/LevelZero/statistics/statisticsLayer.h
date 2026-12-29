@@ -51,6 +51,14 @@ public:
   void Post(MemoryUpdateCommand&) override {}
   void Post(BlockingCallReturnedCommand&) override {}
 
+  // Reads only the identifier and the name of a command.
+  bool UsesCommandArguments() const override {
+    return false;
+  }
+  bool UsesCommandKeys() const override {
+    return false;
+  }
+
 private:
   friend class StatisticsLayerTest;
 

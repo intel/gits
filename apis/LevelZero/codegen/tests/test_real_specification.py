@@ -526,9 +526,9 @@ class RealSpecificationTest(unittest.TestCase):
                 wrapper = source.split(f'Wrapper_{name}(', 1)[1].split('\n}', 1)[0]
                 # Queue executions always submit. Appends submit only on immediate lists
                 # outside graph capture. Neither path depends on a tracked USM allocation.
-                condition = ('RecordingEnabled()' if name == 'zeCommandQueueExecuteCommandLists'
+                condition = ('recording' if name == 'zeCommandQueueExecuteCommandLists'
                              else 'submissionMode')
-                mode = f'RecordingEnabled() ? UsmSubmissionMode({target}) : std::nullopt;'
+                mode = f'recording ? UsmSubmissionMode({target}) : std::nullopt;'
                 submission = wrapper.split(mode, 1)[1]
                 self.assertIn(f'if ({condition}) {{\n      {publish}\n    }}', submission)
                 at = submission.index(publish)
@@ -548,6 +548,46 @@ class RealSpecificationTest(unittest.TestCase):
             wrapper_capture(self.registry, self.registry.command('zeCommandQueueSynchronize'),
                             self.capture['zeCommandQueueSynchronize'], set(), True,
                             blocking_target='hCommandQueue')
+
+    def test_commands_without_arguments_when_no_layer_reads_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            generate_recorder_files(self.registry, self.capture, self.structs, output)
+            source = (output / 'recorder' / 'recorderWrappersAuto.cpp').read_text(
+                encoding='utf-8')
+        self.assertEqual(source.count('if (!manager.BuildsCommandArguments()) {'),
+                         source.count('Command command(CurrentThreadId()'))
+        self.assertIn('    CaptureManager& manager = CaptureManager::Get();\n'
+                      '    if (!manager.BuildsCommandArguments()) {\n'
+                      '      zeCommandListAppendLaunchKernelCommand command;\n'
+                      '      command.m_ThreadId = CurrentThreadId();\n'
+                      '      command.m_Key = manager.CreateCommandKey();\n'
+                      '      for (Layer* layer : manager.GetPreLayers()) {\n'
+                      '        layer->Pre(command);\n'
+                      '      }\n'
+                      '      command.m_Return.Value = realFunction(hCommandList, hKernel, '
+                      'pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEvents);\n'
+                      '      for (Layer* layer : manager.GetPostLayers()) {\n'
+                      '        layer->Post(command);\n'
+                      '      }\n'
+                      '      return command.m_Return.Value;\n'
+                      '    }\n'
+                      '    // Whether this call goes to the stream, decided once so that its work '
+                      'before and after the\n'
+                      '    // driver matches. A recorder a plugin closed early takes no more '
+                      'commands.\n'
+                      '    const bool recording = manager.RecorderAcceptsCommands();\n'
+                      '    const auto submissionMode = recording ? '
+                      'UsmSubmissionMode(hCommandList) : std::nullopt;\n'
+                      '    UsmUse usmUse{};\n', source)
+        # A waiting command takes its key when the driver returned, with or without arguments.
+        self.assertIn('      zeEventHostSynchronizeCommand command;\n'
+                      '      command.m_ThreadId = CurrentThreadId();\n'
+                      '      for (Layer* layer : manager.GetPreLayers()) {\n'
+                      '        layer->Pre(command);\n'
+                      '      }\n'
+                      '      command.m_Return.Value = realFunction(hEvent, timeout);\n'
+                      '      command.m_Key = manager.CreateCommandKey();\n', source)
 
     def test_generation(self):
         loader_functions = load_loader_functions(

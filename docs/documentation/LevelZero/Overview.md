@@ -32,7 +32,10 @@ the Windows system directory.
 
 With `Common.Recorder.Enabled` set to `false` no stream is recorded. The trace and the plugins
 named in `Common.Recorder.Plugins` still get every call; if neither is enabled, the calls are
-only forwarded to the real loader, which the log says.
+only forwarded to the real loader, which the log says. The `Benchmark` and `Statistics` plugins
+read no arguments of the calls, so with only these enabled the recorder neither copies the
+arguments nor keys the objects they name; with only `Statistics`, the calls get no keys either.
+The log says which of these the enabled plugins do not need.
 
 !!! note "What a stream holds"
     A stream holds the commands the application called, in the order of the calls, with their

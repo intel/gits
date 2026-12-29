@@ -52,6 +52,11 @@ public:
   void Pre(BlockingCallReturnedCommand&) override {}
   void Post(BlockingCallReturnedCommand&) override {}
 
+  // Reads only the key of a launch, which orders the launches.
+  bool UsesCommandArguments() const override {
+    return false;
+  }
+
 private:
   bool Stopped() const;
   void OnLaunch(Command& command);

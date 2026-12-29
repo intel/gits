@@ -31,6 +31,18 @@ public:
   // Runs after the driver returned, when the command holds what the driver wrote.
   virtual void Post(Command& /*command*/) {}
 
+  // Whether the layer reads the arguments of commands, including the keys of their objects, or
+  // only their identifier, name, key, thread and result. Asked once, when it is loaded. While no
+  // stream is recorded and no layer reads them, the commands have no arguments.
+  virtual bool UsesCommandArguments() const {
+    return true;
+  }
+  // Whether the layer reads the keys of commands. Asked once, when it is loaded. While no stream
+  // is recorded and no layer reads them, the command keys are 0.
+  virtual bool UsesCommandKeys() const {
+    return true;
+  }
+
 private:
   std::string m_Name;
 };

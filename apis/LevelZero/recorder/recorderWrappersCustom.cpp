@@ -105,14 +105,21 @@ ze_result_t CallDriver(DriverHandleT hDriver,
     return getDriverFunction();
   }
   CaptureManager& manager = CaptureManager::Get();
-  CommandT command(CurrentThreadId(), hDriver, name, ppFunctionAddress);
+  // Like the generated wrappers, give the layers only the key, thread and result when none
+  // of them reads the arguments.
+  const bool buildsArguments = manager.BuildsCommandArguments();
+  CommandT command =
+      buildsArguments ? CommandT(CurrentThreadId(), hDriver, name, ppFunctionAddress) : CommandT();
+  command.m_ThreadId = CurrentThreadId();
   command.m_Key = manager.CreateCommandKey();
-  UpdateHandle(manager, command.m_hDriver);
+  if (buildsArguments) {
+    UpdateHandle(manager, command.m_hDriver);
+  }
   for (Layer* layer : manager.GetPreLayers()) {
     layer->Pre(command);
   }
   command.m_Return.Value = getDriverFunction();
-  if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+  if (buildsArguments && command.m_Return.Value == ZE_RESULT_SUCCESS) {
     command.CaptureWritten(ppFunctionAddress);
   }
   for (Layer* layer : manager.GetPostLayers()) {

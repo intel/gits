@@ -56,8 +56,16 @@ public:
   // codegen/generator_recorder.py).
   // Every key must reach RecordCommand or RecordUnsupportedCommand, or SkipUnrecordedKeys on
   // the thread that reserved it, because the stream is written in the order of the keys.
-  // Without a stream the keys only number the commands for the layers, from 1.
+  // Without a stream the keys only number the commands for the layers, from 1, and are 0 when
+  // no layer reads them (see LayerBase::UsesCommandKeys).
   [[nodiscard]] uint64_t CreateCommandKey();
+
+  // Whether the commands the wrappers give the layers have their arguments and the keys of
+  // their objects: while a stream is recorded, or when a layer reads them (see
+  // LayerBase::UsesCommandArguments). Otherwise they have only their key, thread and result.
+  bool BuildsCommandArguments() const {
+    return m_BuildsCommandArguments;
+  }
 
   // Held only for explicitly asynchronous submissions (see UsmSubmissionMode), from
   // reserving the key until the driver returned. The order of submission can matter, also for
@@ -132,6 +140,8 @@ private:
   std::unique_ptr<PluginService> m_PluginService;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
+  bool m_BuildsCommandArguments{};
+  bool m_CreatesCommandKeys{};
   std::atomic<uint64_t> m_CommandKey{0};
   std::atomic<GITSKey> m_HandleKey{0};
   std::atomic<bool> m_RecorderClosing{false};
