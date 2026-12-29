@@ -68,6 +68,16 @@ class ReplayStructuresTest(unittest.TestCase):
             self.assertIn(f'CheckInputString("{name}.pBuildFlags", arg.m_pBuildFlags);',
                           self.structures[name].input_checks)
 
+    def test_identifiers_of_mutable_commands_are_resolved(self):
+        self.assertEqual({name for name, s in self.structures.items() if s.command_ids},
+                         {f'ze_mutable_{what}_{suffix}_t'
+                          for what in ('kernel_argument', 'group_count', 'group_size',
+                                       'global_offset')
+                          for suffix in ('exp_desc', 'ext_desc')})
+        self.assertIn('  ResolveCommandId(resolver, structure.commandId, arg.m_commandId);\n',
+                      self.source)
+        self.assertNotIn('ResolveMember(resolver, structure.commandId', self.source)
+
     def test_structures_held_as_bytes_are_copied_whole(self):
         self.assertTrue(self.structures['ze_group_count_t'].plain)
         self.assertRegex(self.source, r'const Structure<ze_group_count_t>& arg,\s*'
@@ -207,7 +217,7 @@ class RunnerReplaysTest(unittest.TestCase):
 
     def test_returned_addresses_need_hooks(self):
         with self.assertRaisesRegex(ValueError, 'zeMemAllocHost returns an address'):
-            runner_replays(self.registry, self.capture, memory_hooks={
+            runner_replays(self.registry, self.capture, hooks={
                 name: hooks for name, hooks in MEMORY_HOOKS.items() if name != 'zeMemAllocHost'})
         with self.assertRaisesRegex(ValueError, 'zeMemOpenIpcHandle returns an address'):
             runner_replays(self.registry, self.capture, not_replayed={})
@@ -230,8 +240,34 @@ class RunnerReplaysTest(unittest.TestCase):
         before = self.replays['zeKernelSetArgumentValue'].before_call
         self.assertIn('CheckInputRange("zeKernelSetArgumentValue.pArgValue", command.m_pArgValue, '
                       'static_cast<size_t>(command.m_argSize.Value));', before[:-1])
-        self.assertEqual(before[-1],'const void* pArgValue = AsParameter<const void*>(Resolve(resolver, '
-                      'command.m_pArgValue));', before)
+        self.assertEqual(before[-1], 'const void* pArgValue = AsParameter<const void*>('
+                                     'Resolve(resolver, command.m_pArgValue));')
+
+    def test_identifiers_of_mutable_commands_are_mapped(self):
+        get = self.replays['zeCommandListGetNextCommandIdExp']
+        self.assertIn('const ArrayArgument<uint64_t> recordedCommandId = command.m_pCommandId;',
+                      get.before_call)
+        self.assertIn('MapCommandId(command.m_hCommandList, recordedCommandId, pCommandId);',
+                      get.after_success)
+        signal = self.replays['zeCommandListUpdateMutableCommandSignalEventExp'].before_call
+        self.assertEqual(signal[0], 'resolver.SetCommandList(command.m_hCommandList.Key);')
+        self.assertIn('uint64_t commandId = ResolveCommandId(resolver, command.m_commandId);',
+                      signal)
+        self.assertIn('uint64_t* pCommandId = AsParameter<uint64_t*>(ResolveCommandIds('
+                      'resolver, command.m_pCommandId));',
+                      self.replays['zeCommandListUpdateMutableCommandKernelsExt'].before_call)
+        for name in ('zeCommandListReset', 'zeCommandListDestroy'):
+            with self.subTest(name):
+                self.assertIn('UnmapCommandIds(command.m_hCommandList);',
+                              self.replays[name].after_success)
+        self.assertNotIn('resolver.SetCommandList', ''.join(
+            self.replays['zeContextDestroy'].before_call))
+
+    def test_clone_copies_command_ids_only_after_success(self):
+        clone = self.replays['zeCommandListCreateCloneExp']
+        copy = 'CloneCommandIds(command.m_hCommandList, command.m_phClonedCommandList);'
+        self.assertIn(copy, clone.after_success)
+        self.assertNotIn(copy, clone.before_call + clone.after_call + clone.after_failure)
 
 
 if __name__ == '__main__':

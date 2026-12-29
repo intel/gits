@@ -142,6 +142,28 @@ inline const void* Resolve(ArgumentResolver& resolver, const KernelArgumentValue
   return handle;
 }
 
+// The identifier in the replay of a mutable command.
+inline uint64_t ResolveCommandId(ArgumentResolver& resolver, const Argument<uint64_t>& arg) {
+  return resolver.ResolveCommandId(arg.Value);
+}
+
+inline void ResolveCommandId(ArgumentResolver& resolver,
+                             uint64_t& member,
+                             const Argument<uint64_t>& arg) {
+  member = resolver.ResolveCommandId(arg.Value);
+}
+
+inline uint64_t* ResolveCommandIds(ArgumentResolver& resolver, const ArrayArgument<uint64_t>& arg) {
+  if (!arg.HasValue) {
+    return nullptr;
+  }
+  auto* ids = resolver.Allocate<uint64_t>(arg.Data.size());
+  for (size_t i = 0; i < arg.Data.size(); ++i) {
+    ids[i] = resolver.ResolveCommandId(arg.Data[i]);
+  }
+  return ids;
+}
+
 // Memory of which the command uses `size` bytes, or an unknown count for 0.
 inline void* Resolve(ArgumentResolver& resolver, const MemoryArgument& arg, size_t size = 0) {
   return resolver.ResolveAddress(arg.Value, size);

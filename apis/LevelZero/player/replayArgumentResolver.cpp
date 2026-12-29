@@ -9,6 +9,7 @@
 #include "replayArgumentResolver.h"
 
 #include "allocationMapService.h"
+#include "commandIdMapService.h"
 #include "handleMapService.h"
 
 namespace gits::levelzero {
@@ -23,6 +24,10 @@ void* ReplayArgumentResolver::ResolveAddress(uint64_t address, size_t size) {
 
 uint64_t ReplayArgumentResolver::TranslateStoredAddress(uint64_t value) {
   return AllocationMapService::Get().TranslateStoredAddress(value);
+}
+
+uint64_t ReplayArgumentResolver::ResolveCommandId(uint64_t id) {
+  return CommandIdMapService::Get().Translate(CommandList(), id);
 }
 
 } // namespace gits::levelzero

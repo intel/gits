@@ -28,7 +28,11 @@ void ResolveStructure(ArgumentResolver& resolver,
   ${check}
 % endfor
 % for member in structure.members:
+% if member in structure.command_ids:
+  ResolveCommandId(resolver, structure.${member}, arg.m_${member});
+% else:
   ResolveMember(resolver, structure.${member}, arg.m_${member});
+% endif
 % endfor
 }
 % endif

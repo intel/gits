@@ -21,7 +21,8 @@ namespace gits::levelzero {
 
 // What turning the arguments of a command back into what the driver takes needs from the
 // player: the handle of each object a stream names by its key, the address in this process
-// of memory a stream names by its address in the process that recorded it, and memory for
+// of memory a stream names by its address in the process that recorded it, the identifier
+// in this process of each mutable command a stream names by its identifier, and memory for
 // the structures and arrays the call points to. That memory lives as long as the resolver,
 // which outlives the call.
 class ArgumentResolver {
@@ -42,6 +43,18 @@ public:
   // it is an address in memory the player maps, else `value`.
   virtual uint64_t TranslateStoredAddress(uint64_t value) = 0;
 
+  // The command list whose mutable commands the command names by their identifiers.
+  void SetCommandList(GITSKey commandList) {
+    m_CommandList = commandList;
+  }
+  GITSKey CommandList() const {
+    return m_CommandList;
+  }
+
+  // The identifier in this process of the mutable command of CommandList() whose identifier
+  // in the stream is `id`.
+  virtual uint64_t ResolveCommandId(uint64_t id) = 0;
+
   // `count` value-initialized elements. Never null, even for no elements: a pointer to no
   // elements is not a null pointer.
   template <typename T>
@@ -53,6 +66,7 @@ public:
   }
 
 private:
+  GITSKey m_CommandList{};
   std::vector<std::shared_ptr<void>> m_Storage;
 };
 

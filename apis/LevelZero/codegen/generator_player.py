@@ -67,6 +67,22 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
 }
 
+# The parameters and members that hold the identifiers the driver gives the mutable commands
+# of a command list (zeCommandListGetNextCommandIdExp), which may differ in the replay, and
+# the parameter of the command list a command names them for (see
+# player/include/commandIdMapService.h).
+COMMAND_ID = 'commandId'
+COMMAND_IDS = 'pCommandId'
+COMMAND_LIST = 'hCommandList'
+
+# Statements after a call successfully copied or ended the mutable commands of a command list.
+COMMAND_ID_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    'zeCommandListCreateCloneExp': ((), (
+        'CloneCommandIds(command.m_hCommandList, command.m_phClonedCommandList);',)),
+    'zeCommandListReset': ((), ('UnmapCommandIds(command.m_hCommandList);',)),
+    'zeCommandListDestroy': ((), ('UnmapCommandIds(command.m_hCommandList);',)),
+}
+
 # The commands that repeat the bytes of `pattern` at `ptr` (see ResolveFillPattern).
 MEMORY_FILLS = frozenset({'zeCommandListAppendMemoryFill',
                           'zeCommandListAppendMemoryFillWithParameters'})
@@ -225,15 +241,38 @@ def _query_counts(capture: CommandCapture) -> list[str]:
     return statements
 
 
+def _command_ids(command: Command, member: CommandMember, param: Parameter,
+                 before: list[str], after_success: list[str]) -> str | None:
+    """The C expression of the argument the runner passes for `param` if it holds
+    identifiers of mutable commands the command reads, else None. Identifiers the command
+    writes are mapped to those of the stream after it succeeded."""
+    argument = member.argument
+    target = f'command.{member.name}'
+    if argument.name == COMMAND_ID and argument.kind == ArgumentKind.VALUE:
+        return f'ResolveCommandId(resolver, {target})'
+    if argument.name != COMMAND_IDS or argument.kind != ArgumentKind.ARRAY:
+        return None
+    if argument.direction == Direction.IN:
+        return f'AsParameter<{param.type}>(ResolveCommandIds(resolver, {target}))'
+    if not any(p.name == COMMAND_LIST for p in command.params):
+        raise ValueError(f'{command.name}: identifiers of mutable commands of no command list')
+    before.append(f'const ArrayArgument<uint64_t> recordedCommandId = {target};')
+    after_success.append(f'MapCommandId(command.m_{COMMAND_LIST}, recordedCommandId, '
+                         f'{param.name});')
+    return None
+
+
 def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                   memory_use: MemoryUse | None = None,
-                  memory_hooks: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+                  hooks: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
                   ) -> RunnerReplay:
     """What the runner of the enabled `command` does to give it to the driver, with the
-    memory it uses as the recorder follows it (MEMORY_USES) and the statements of
-    `memory_hooks` (MEMORY_HOOKS) before the call and after it succeeded."""
+    memory it uses as the recorder follows it (MEMORY_USES) and the statements of `hooks`
+    (MEMORY_HOOKS, COMMAND_ID_HOOKS) before the call and after it succeeded."""
     members = command_members(registry, command, capture)
     handle_updates, before, after, after_success = [], [], [], []
+    if any(param.name == COMMAND_LIST for param in command.params):
+        before.append(f'resolver.SetCommandList(command.m_{COMMAND_LIST}.Key);')
     if command.name in WAIT_TIMEOUTS or command.name in QUERY_WAITS:
         before.append(f'const ze_result_t {_RECORDED} = command.m_Return.Value;')
     before.extend(_input_checks(command.name, capture.arguments, 'command'))
@@ -262,7 +301,9 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
             value = _plain_memory_argument(plain_memory.pop(param.name), target, param)
             plain_memory_arguments.append(f'{param.type} {param.name} = {value};')
             continue
-        value = _argument(registry, command, member, param)
+        value = _command_ids(command, member, param, before, after_success)
+        if value is None:
+            value = _argument(registry, command, member, param)
         if WAIT_TIMEOUTS.get(command.name) == param.name:
             value = f'WaitTimeout({_RECORDED}, {target}.Value)'
         before.append(f'{param.type} {param.name} = {value};')
@@ -271,8 +312,8 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                          f'{", ".join(sorted(plain_memory))}')
     before.extend(plain_memory_arguments)
     before.extend(_query_counts(capture))
-    before.extend(memory_hooks[0])
-    after_success.extend(memory_hooks[1])
+    before.extend(hooks[0])
+    after_success.extend(hooks[1])
     call = f'{_real_function(command.name)}({", ".join(arguments)})'
     if command.name in QUERY_WAITS:
         wait = f'{_real_function(QUERY_WAITS[command.name])}({arguments[0]}, UINT64_MAX)'
@@ -296,19 +337,23 @@ def _returns_addresses(command: Command, capture: CommandCapture) -> bool:
 def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
                    not_replayed: dict[str, str] | None = None,
                    memory_uses: dict[str, MemoryUse] | None = None,
-                   memory_hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
+                   hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
                    ) -> dict[str, RunnerReplay]:
     """The replay of each command enabled for capture, but those in `not_replayed`
-    (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `memory_hooks`
-    (MEMORY_HOOKS). The addresses a command returns must be mapped by its hooks, or be
+    (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `hooks` (MEMORY_HOOKS and
+    COMMAND_ID_HOOKS). The addresses a command returns must be mapped by its hooks, or be
     addresses the player maps already (ADDRESS_QUERIES)."""
     not_replayed = NOT_REPLAYED_COMMANDS if not_replayed is None else not_replayed
     memory_uses = MEMORY_USES if memory_uses is None else memory_uses
-    memory_hooks = MEMORY_HOOKS if memory_hooks is None else memory_hooks
+    if hooks is None:
+        if MEMORY_HOOKS.keys() & COMMAND_ID_HOOKS.keys():
+            raise ValueError('Commands with memory hooks and command identifier hooks: ' +
+                             ', '.join(sorted(MEMORY_HOOKS.keys() & COMMAND_ID_HOOKS.keys())))
+        hooks = {**MEMORY_HOOKS, **COMMAND_ID_HOOKS}
     enabled = {command.name for command in enabled_commands(registry.commands)}
     for what, names in (('Not replayed commands', not_replayed.keys()),
                         ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys()),
-                        ('Commands with memory hooks', memory_hooks.keys())):
+                        ('Commands with hooks', hooks.keys())):
         missing = sorted(set(names) - enabled)
         if missing:
             raise ValueError(f'{what} are not enabled for capture: {", ".join(missing)}')
@@ -317,11 +362,11 @@ def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
         if command.name in not_replayed:
             continue
         if (_returns_addresses(command, capture[command.name]) and
-                command.name not in memory_hooks and command.name not in ADDRESS_QUERIES):
+                command.name not in hooks and command.name not in ADDRESS_QUERIES):
             raise ValueError(f'{command.name} returns an address that no memory hook maps')
         replays[command.name] = runner_replay(registry, command, capture[command.name],
                                               memory_uses.get(command.name),
-                                              memory_hooks.get(command.name, ((), ())))
+                                              hooks.get(command.name, ((), ())))
     return replays
 
 
@@ -332,18 +377,24 @@ class ReplayStructure:
     name: str  # The C type: 'ze_module_desc_t'.
     plain: bool  # Held as its bytes, so copied whole.
     members: tuple[str, ...] = ()  # The C names of the members it fills one by one.
+    command_ids: tuple[str, ...] = ()  # The members that are identifiers of mutable commands.
     input_checks: tuple[str, ...] = ()  # Statements checking the arrays the structure holds.
 
 
 def replay_structures(registry: Registry,
                       structs: dict[str, StructCapture]) -> list[ReplayStructure]:
     """The structures that are captured, each after those it holds."""
-    return [ReplayStructure(name=structure.name, plain=structure.plain,
-                            members=tuple(member.name.removeprefix('m_')
-                                          for member in structure.members),
-                            input_checks=_input_checks(structure.name,
-                                                       structs[structure.name].members, 'arg'))
-            for structure in structure_classes(registry, structs)]
+    replay = []
+    for structure in structure_classes(registry, structs):
+        captured = structs[structure.name].members
+        command_ids = tuple(member.name for member in captured
+                            if member.name == COMMAND_ID and member.kind == ArgumentKind.VALUE)
+        checks = _input_checks(structure.name, captured, 'arg')
+        replay.append(ReplayStructure(name=structure.name, plain=structure.plain,
+                                      members=tuple(member.name.removeprefix('m_')
+                                                    for member in structure.members),
+                                      command_ids=command_ids, input_checks=checks))
+    return replay
 
 
 def generate_player_files(registry: Registry, capture: dict[str, CommandCapture],

@@ -21,6 +21,7 @@ add_library(LevelZero_player STATIC
   ${GENERATED_SRC}
   include/allocationMapService.h
   include/argumentResolver.h
+  include/commandIdMapService.h
   include/commandRunnerBase.h
   include/handleMapService.h
   include/levelZeroCommandFactory.h
@@ -31,6 +32,7 @@ add_library(LevelZero_player STATIC
   include/replayArguments.h
   include/unsupportedCommandRunner.h
   allocationMapService.cpp
+  commandIdMapService.cpp
   commandRunnerBase.cpp
   handleMapService.cpp
   logZeErrorLayer.cpp

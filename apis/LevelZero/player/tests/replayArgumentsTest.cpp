@@ -8,6 +8,7 @@
 
 #include "allocationMapService.h"
 #include "commandCodersAuto.h"
+#include "commandIdMapService.h"
 #include "commandRunnerBase.h"
 #include "handleMapService.h"
 #include "memoryUpdateRunner.h"
@@ -46,7 +47,10 @@ constexpr uint64_t ADDRESS_OFFSET = 0x7000;
 constexpr uint64_t MAPPED_BASE = 0x100000;
 
 // The handle of a key is HANDLE_BASE plus the key, the address of an address is moved by
-// ADDRESS_OFFSET, and so is a stored value from MAPPED_BASE on.
+// ADDRESS_OFFSET, and so is a stored value from MAPPED_BASE on. The identifier of a mutable
+// command is the key of the command list times COMMAND_LIST_FACTOR plus the identifier.
+constexpr uint64_t COMMAND_LIST_FACTOR = 1000;
+
 class TestResolver : public ArgumentResolver {
 public:
   void* ResolveHandle(std::type_index type, GITSKey key) override {
@@ -62,6 +66,10 @@ public:
 
   uint64_t TranslateStoredAddress(uint64_t value) override {
     return value >= MAPPED_BASE ? value + ADDRESS_OFFSET : value;
+  }
+
+  uint64_t ResolveCommandId(uint64_t id) override {
+    return CommandList() * COMMAND_LIST_FACTOR + id;
   }
 
   std::vector<std::type_index> Types;
@@ -673,6 +681,55 @@ void TestKernelArgumentObjects() {
         Throws([&] { ResolveStructure(resolver, extArg, extFilled); }));
 }
 
+void TestCommandIds() {
+  auto& service = CommandIdMapService::Get();
+  service.Add(5, 1, 11);
+  service.Add(6, 1, 21);
+  Check("command ids: by command list",
+        service.Translate(5, 1) == 11 && service.Translate(6, 1) == 21);
+  Check("command ids: unknown", Throws([&] { service.Translate(5, 2); }));
+  HandleArgument<ze_command_list_handle_t> list;
+  list.Key = 5;
+  service.Add(5, 2, 12);
+  const auto handle = reinterpret_cast<ze_command_list_handle_t>(HANDLE_BASE + 8);
+  HandleArrayArgument<ze_command_list_handle_t> clone(&handle, 1);
+  clone.Key[0] = 8;
+  CloneCommandIds(list, clone);
+  Check("command ids: cloned", service.Translate(8, 1) == 11 && service.Translate(8, 2) == 12);
+  service.Add(8, 1, 81);
+  Check("command ids: changes to the clone are independent", service.Translate(5, 1) == 11);
+  UnmapCommandIds(list);
+  Check("command ids: gone with the command list", Throws([&] { service.Translate(5, 1); }));
+  Check("command ids: the clone survives the original",
+        service.Translate(8, 1) == 81 && service.Translate(8, 2) == 12);
+  service.Remove(8);
+  Check("command ids: gone with the clone", Throws([&] { service.Translate(8, 2); }));
+  Check("command ids: of other command lists kept", service.Translate(6, 1) == 21);
+
+  list.Key = 7;
+  const uint64_t recordedId = 3;
+  const uint64_t replayId = 33;
+  MapCommandId(list, ArrayArgument<uint64_t>(&recordedId, 1), &replayId);
+  ReplayArgumentResolver replayResolver;
+  replayResolver.SetCommandList(7);
+  Check("command ids: written by a command", replayResolver.ResolveCommandId(3) == 33);
+
+  TestResolver resolver;
+  resolver.SetCommandList(2);
+  ze_mutable_group_size_exp_desc_t desc{ZE_STRUCTURE_TYPE_MUTABLE_GROUP_SIZE_EXP_DESC};
+  desc.commandId = 4;
+  desc.groupSizeX = 8;
+  const Structure<ze_mutable_group_size_exp_desc_t> arg(desc, CaptureScope::All);
+  ze_mutable_group_size_exp_desc_t filled{};
+  ResolveStructure(resolver, arg, filled);
+  Check("command ids: in a structure",
+        filled.commandId == 2 * COMMAND_LIST_FACTOR + 4 && filled.groupSizeX == 8);
+  const uint64_t ids[] = {1, 2};
+  const uint64_t* resolved = ResolveCommandIds(resolver, ArrayArgument<uint64_t>(ids, 2));
+  Check("command ids: arrays", resolved != nullptr && resolved[0] == 2 * COMMAND_LIST_FACTOR + 1 &&
+                                   resolved[1] == 2 * COMMAND_LIST_FACTOR + 2);
+}
+
 void TestCopyRegions() {
   TestResolver resolver;
   MemoryArgument memory;
@@ -711,6 +768,7 @@ int main() {
   TestFillPatterns();
   TestCopyRegions();
   TestKernelArgumentObjects();
+  TestCommandIds();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;
