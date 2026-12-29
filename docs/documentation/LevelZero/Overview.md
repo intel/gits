@@ -75,15 +75,18 @@ GITS records an application that imports Vulkan memory and semaphores into Level
 handles into one stream with the commands of both APIs: memory through
 `ze_external_memory_import_win32_handle_t`, such as in `zeMemAllocDevice` or `zeImageCreate`,
 semaphores through `zeDeviceImportExternalSemaphoreExt` with
-`ze_external_semaphore_win32_ext_desc_t`.
+`ze_external_semaphore_win32_ext_desc_t`. The other way, Vulkan imports the Windows handles of
+memory and images that `zeMemGetAllocProperties` and `zeImageGetAllocPropertiesExt` export
+through `ze_external_memory_export_win32_handle_t`.
 
 - Copy the interceptor of Level Zero next to the executable as above, and record Vulkan with
   GITS from the start of the application as well, with the same `gits_config.yml`.
 - The stream holds each handle as the key of the command that exported it; the trace shows it as
-  `handle[export=<key>]`. The contents of imported memory come from the Vulkan commands of the
-  stream.
+  `handle[export=<key>]` in Level Zero. The contents of imported memory come from the commands of
+  the exporting API in the stream.
 - Replay the stream with `gitsPlayer` as usual: the import gets the handle the replay of the
-  Vulkan export returned.
+  export returned. The replay keeps a handle Level Zero exported until the memory is freed or the
+  image destroyed.
 
 ## Where the recording stops
 
@@ -94,6 +97,9 @@ The recorder stops with an error rather than record a stream that replays differ
   no device or the device properties query fails;
 - on a device whose kernels may access any memory of the host, such as that of `malloc`
   (`sharedSystemAllocCapabilities`);
+- at an update of the mutable commands of a command list (zeCommandListUpdateMutableCommands*),
+  or of the signal event of one, while the application holds host or shared memory, since the
+  recorder could not tell which event ends the writes of the changed commands;
 - where a command uses host memory the application did not allocate through Level Zero and the
   recorder cannot tell how many bytes of it;
 - where `zeCommandQueueExecuteCommandLists` runs command lists that may write host or shared
@@ -106,7 +112,17 @@ The recorder stops with an error rather than record a stream that replays differ
   command exported, such as one Direct3D shared, or with an object the application named;
 - at an import of memory or of a semaphore by a file descriptor
   (`ze_external_memory_import_fd_t`, `ze_external_semaphore_fd_ext_desc_t`), which is valid only
-  in the recording process.
+  in the recording process;
+- at an export of a Windows handle of host or shared memory
+  (`ze_external_memory_export_win32_handle_t` in `zeMemGetAllocProperties`), since a consumer in
+  another API may read what the host wrote to it, which no Level Zero command carries into the
+  stream. Export device memory instead;
+- at a command that GITS cannot record with its arguments yet, which the replay would run
+  without;
+- at a function that the driver returns for `zeDriverGetExtensionFunctionAddress` or
+  `zesDriverGetExtensionFunctionAddress` and GITS has no wrapper for, or that the real loader
+  does not export, since the calls the application makes to it would be missing from the
+  stream.
 
 # Replaying a stream
 

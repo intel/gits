@@ -286,6 +286,10 @@ inline void Fill(CoderTest& test, ExternalNameArgument& arg, unsigned /*depth*/)
   arg.HasValue = test.Present();
 }
 
+inline void Fill(CoderTest& test, ExportedHandleArgument& arg, unsigned /*depth*/) {
+  arg.HasValue = test.Present();
+}
+
 void Fill(CoderTest& test, ChainArgument<ze_structure_type_t>& arg, unsigned depth);
 
 inline void Fill(CoderTest& test, KernelTimestampsResultsArgument& arg, unsigned depth) {

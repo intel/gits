@@ -33,6 +33,7 @@
 #include <windows.h>
 
 #include "recorderWrappers.h"
+#include "usmListWrites.h"
 #include "usmMemoryCapture.h"
 #endif
 
@@ -463,6 +464,81 @@ void TestUsmBarrierEvents() {
   first[5] = 10;
   Check("an event the barrier covers does not retire what the barrier signals",
         usm.Capture(a).empty());
+}
+
+// Imported memory holds what another API wrote before, which the player keeps.
+void TestUsmImportedMemory() {
+  UsmMemoryService usm;
+  std::vector<uint8_t> fresh(PAGE), imported(PAGE);
+  fresh[3] = imported[3] = 7;
+  usm.Allocated(AddressOf(fresh), fresh.size(), false);
+  usm.Allocated(AddressOf(imported), imported.size(), false, true);
+  Check("memory that is not imported is taken for zero, and its bytes are recorded",
+        Regions(usm.Capture(At(AddressOf(fresh)))) == Spans{{0, PAGE}});
+  Check("imported memory is taken as it is", usm.Capture(At(AddressOf(imported))).empty());
+  imported[5] = 9;
+  Check("and what the host writes to it then is recorded, the page whole",
+        Regions(usm.Capture(At(AddressOf(imported)))) == Spans{{0, PAGE}});
+}
+
+// What a regular command list holds of the commands that write memory, by event.
+void TestUsmListWrites() {
+  constexpr uint64_t COPY = 61, SIGNAL = 62, BARRIER = 63;
+  const Reach first = At(0x1000);
+  const Reach second = At(0x2000);
+  const auto Collect = [](const ListWrites& list) {
+    UsmUse use;
+    list.AddTo(use.Writes, use.EventWrites, use.EventCovers);
+    return use;
+  };
+
+  // A copy without an event, then the signal of an event, on a list that runs in order.
+  ListWrites ordered;
+  ordered.Append(first, 0, true);
+  ordered.Append({}, SIGNAL, true);
+  auto use = Collect(ordered);
+  Check("an event of an in-order list tells that an unsignaled copy before it ended",
+        use.Writes.Empty() && use.EventWrites.size() == 1 &&
+            use.EventWrites.at(SIGNAL).Addresses == std::vector<uint64_t>{0x1000});
+
+  // The same on a list that does not.
+  ListWrites unordered;
+  unordered.Append(first, 0, false);
+  unordered.Append({}, SIGNAL, false);
+  use = Collect(unordered);
+  Check("an event of another list tells nothing about the commands before it",
+        use.Writes.Addresses == std::vector<uint64_t>{0x1000} && use.EventWrites.empty() &&
+            use.EventCovers.empty());
+
+  // A copy with an event of its own, then another command with one, on a list in order.
+  ListWrites events;
+  events.Append(first, COPY, true);
+  events.Append(second, SIGNAL, true);
+  use = Collect(events);
+  Check("a later event of an in-order list covers the earlier one",
+        use.EventWrites.size() == 2 && use.EventCovers[SIGNAL] == std::vector<uint64_t>{COPY} &&
+            !use.EventCovers.contains(COPY));
+
+  // A barrier covers what is before it on any list, and not what is after.
+  ListWrites barrier;
+  barrier.Append(first, COPY, false);
+  barrier.Append(second, 0, false);
+  barrier.Barrier(BARRIER);
+  barrier.Append(first, 0, false);
+  use = Collect(barrier);
+  Check("a barrier covers the events and the writes before it, and not those after",
+        use.EventCovers[BARRIER] == std::vector<uint64_t>{COPY} &&
+            use.EventWrites.at(BARRIER).Addresses == std::vector<uint64_t>{0x2000} &&
+            use.Writes.Addresses == std::vector<uint64_t>{0x1000});
+
+  // A barrier covers the events another barrier covered.
+  barrier.Barrier(SIGNAL);
+  use = Collect(barrier);
+  Check("a later barrier covers the events of an earlier one too",
+        use.EventCovers[SIGNAL] == std::vector<uint64_t>({COPY, BARRIER}));
+  barrier.Barrier(0);
+  Check("a barrier without an event changes nothing",
+        Collect(barrier).EventCovers == use.EventCovers);
 }
 
 void TestUsmSynchronousAfterAsync() {
@@ -1424,6 +1500,25 @@ bool RefusesExport(StructArrayArgument<ze_external_semaphore_ext_desc_t>& desc,
   return false;
 }
 
+void TestMemoryExportsAfterAddressReuse() {
+  auto& exports = stream::ExternalHandleService::Get();
+  void* const first = reinterpret_cast<void*>(uintptr_t{0x7600});
+  void* const second = reinterpret_cast<void*>(uintptr_t{0x7700});
+  constexpr uint64_t OLD_RANGE = 41;
+  constexpr uint64_t NEW_RANGE = 42;
+  exports.AddRecordedExport(MemoryExportOwner(OLD_RANGE), 100, first, false);
+
+  // The driver reused the address and the new allocation exported a KMT handle before the
+  // recorder got the result of the old free.
+  exports.AddRecordedExport(MemoryExportOwner(NEW_RANGE), 102, second, false);
+  MemoryExportsReleased(OLD_RANGE);
+  Check("exports: the old free releases only its allocation's handles",
+        !exports.HasRecordedExport(first) && exports.GetRecordedExportKey(second, 103) == 102);
+  MemoryExportsReleased(NEW_RANGE);
+  Check("exports: the new free releases the replacement handle",
+        !exports.HasRecordedExport(second));
+}
+
 void TestImportedWindowsHandles() {
   auto& exports = stream::ExternalHandleService::Get();
   void* const exported = reinterpret_cast<void*>(uintptr_t{0x7400});
@@ -1477,6 +1572,29 @@ void TestImportedWindowsHandles() {
   exports.RemoveRecordedExports(owner);
 }
 
+void TestHostMemoryExportsAreRefused() {
+  auto& exports = stream::ExternalHandleService::Get();
+  void* const handle = reinterpret_cast<void*>(uintptr_t{0x7800});
+  ze_external_memory_export_win32_handle_t exported{};
+  exported.stype = ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_WIN32;
+  exported.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32;
+  exported.handle = handle;
+  ze_memory_allocation_properties_t properties{};
+  properties.stype = ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES;
+  properties.pNext = &exported;
+  for (const ze_memory_type_t type : {ZE_MEMORY_TYPE_HOST, ZE_MEMORY_TYPE_SHARED}) {
+    properties.type = type;
+    bool refused = false;
+    try {
+      CheckMemoryExport(&properties);
+    } catch (const std::runtime_error&) {
+      refused = true;
+    }
+    Check("exports: host and shared memory are refused",
+          refused && !exports.HasRecordedExport(handle));
+  }
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -1490,6 +1608,8 @@ int main() {
   TestUsmScopedWaits();
   TestUsmAppendEvents();
   TestUsmBarrierEvents();
+  TestUsmListWrites();
+  TestUsmImportedMemory();
   TestUsmSynchronousAfterAsync();
   TestUsmMemoryTheDriverProtects();
   TestUsmMemoryMovedBeforeItWasCaptured();
@@ -1517,7 +1637,9 @@ int main() {
   TestUsmFreeOfAnotherAllocation();
   TestPlainHostMemory();
   TestKernelArgumentObjects();
+  TestMemoryExportsAfterAddressReuse();
   TestImportedWindowsHandles();
+  TestHostMemoryExportsAreRefused();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

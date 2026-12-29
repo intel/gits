@@ -11,6 +11,7 @@
 #include "layerAuto.h"
 #include "rayTracingReplayService.h"
 
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -66,8 +67,9 @@ public:
   // Stores exported handles for the players of other APIs. See ExternalHandleService.
   void Post(vkGetMemoryWin32HandleKHRCommand& command) override;
   void Post(vkGetSemaphoreWin32HandleKHRCommand& command) override;
-  // An import after an ImportedHandleMetaCommand of its thread imports the handle the replay of
-  // the export returned, and holds the recorded handle again after the call.
+  // An import after an ImportedHandleMetaCommand of its thread, of a semaphore or of memory
+  // (vkAllocateMemory), imports the handle the replay of the export returned, and holds the
+  // recorded handle again after the call.
   void Post(ImportedHandleMetaCommand& command) override;
   void Pre(vkImportSemaphoreWin32HandleKHRCommand& command) override;
   void Post(vkImportSemaphoreWin32HandleKHRCommand& command) override;
@@ -218,6 +220,16 @@ private:
   // The export key of the next import, by recorded thread.
   std::mutex m_ImportedExportKeysMutex;
   std::unordered_map<uint32_t, uint64_t> m_ImportedExportKeys;
+  // The number of keys in m_ImportedExportKeys, which most replays never have.
+  std::atomic<size_t> m_ImportedExportKeysCount{};
+
+  // Gives `*handle`, which the import `command` with the key `commandKey` of the thread
+  // `threadId` holds, the handle the replay of the export returned, if an
+  // ImportedHandleMetaCommand preceded it and the import is `executed`. RestoreImportedHandle
+  // puts the recorded handle back after the call. `handle` may be null.
+  void ReplaceImportedHandle(
+      uint32_t threadId, bool executed, HANDLE* handle, const char* command, uint64_t commandKey);
+  static void RestoreImportedHandle(HANDLE* handle);
 #endif
 
   // The recorder records only the mapped pages the application writes, and a host-visible

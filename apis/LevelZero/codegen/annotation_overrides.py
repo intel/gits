@@ -237,6 +237,8 @@ MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
     ('ze_external_semaphore_win32_ext_desc_t', 'handle'): _custom('ExternalHandleArgument'),
     ('ze_external_memory_import_win32_handle_t', 'handle'): _custom('ExternalHandleArgument'),
     ('ze_external_memory_import_win32_handle_t', 'name'): _custom('ExternalNameArgument'),
+    # A Windows handle the command exports for another API, valid only in the process exporting it.
+    ('ze_external_memory_export_win32_handle_t', 'handle'): _custom('ExportedHandleArgument'),
     ('ze_external_memory_import_fd_t', 'fd'): _PROCESS_LOCAL,
     ('ze_external_semaphore_fd_ext_desc_t', 'fd'): _PROCESS_LOCAL,
     # The imported allocation aliases the original system buffer. Its address alone cannot

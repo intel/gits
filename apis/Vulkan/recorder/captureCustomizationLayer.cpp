@@ -124,13 +124,38 @@ void CaptureCustomizationLayer::Pre(vkCreateImageCommand& command) {
   ModifyImageCreateInfo(s_ImageCreateCommandInfo);
 }
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+namespace {
+thread_local GITSKey tl_importedHandleMetaKey{};
+
+HANDLE ImportedMemoryHandle(const VkMemoryAllocateInfo* allocateInfo) {
+  if (!allocateInfo) {
+    return nullptr;
+  }
+  const auto* info = static_cast<const VkImportMemoryWin32HandleInfoKHR*>(getPNextStructure(
+      allocateInfo->pNext, VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR));
+  return info ? info->handle : nullptr;
+}
+} // namespace
+#endif // VK_USE_PLATFORM_WIN32_KHR
+
 void CaptureCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+  ReserveImportedHandleMeta(ImportedMemoryHandle(command.m_pAllocateInfo.Value));
+#endif
   if (!command.m_pAllocateInfo.Value || !command.m_pMemory.Value) {
     return;
   }
 
   s_AllocateInfo = *command.m_pAllocateInfo.Value;
   command.m_pAllocateInfo.Value = &s_AllocateInfo;
+}
+
+void CaptureCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+  RecordImportedHandleMeta(command.m_ThreadId, ImportedMemoryHandle(command.m_pAllocateInfo.Value),
+                           "vkAllocateMemory", command.m_Key);
+#endif
 }
 
 void CaptureCustomizationLayer::Post(vkFreeMemoryCommand& command) {
@@ -168,38 +193,46 @@ void CaptureCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& comman
       IsNtHandleType(command.m_pGetWin32HandleInfo.Value->handleType));
 }
 
-namespace {
-thread_local GITSKey tl_importedHandleMetaKey{};
-} // namespace
-
 // The meta command precedes the import, so its key is taken before the import takes its own. A
 // handle that no recorded command exported comes from outside the stream and is recorded as
 // before; so is an import by name.
-void CaptureCustomizationLayer::Pre(vkImportSemaphoreWin32HandleKHRCommand& command) {
+void CaptureCustomizationLayer::ReserveImportedHandleMeta(HANDLE handle) {
   tl_importedHandleMetaKey = 0;
-  const VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
-  if (info && info->handle &&
-      stream::ExternalHandleService::Get().HasRecordedExport(info->handle)) {
+  if (handle && stream::ExternalHandleService::Get().HasRecordedExport(handle)) {
     tl_importedHandleMetaKey = m_Manager.CreateCommandKey();
   }
 }
 
-void CaptureCustomizationLayer::Post(vkImportSemaphoreWin32HandleKHRCommand& command) {
+void CaptureCustomizationLayer::RecordImportedHandleMeta(uint32_t threadId,
+                                                         HANDLE handle,
+                                                         const char* command,
+                                                         uint64_t commandKey) {
   if (tl_importedHandleMetaKey == 0) {
     return;
   }
-  ImportedHandleMetaCommand meta(command.m_ThreadId);
+  ImportedHandleMetaCommand meta(threadId);
   meta.m_Key = tl_importedHandleMetaKey;
   tl_importedHandleMetaKey = 0;
-  meta.m_ExportKey.Value = stream::ExternalHandleService::Get().GetRecordedExportKey(
-      command.m_pImportSemaphoreWin32HandleInfo.Value->handle, meta.m_Key);
+  meta.m_ExportKey.Value =
+      stream::ExternalHandleService::Get().GetRecordedExportKey(handle, meta.m_Key);
   if (meta.m_ExportKey.Value == 0) {
     m_Recorder.Skip(meta.m_Key);
-    GITS_ASSERT(false, "vkImportSemaphoreWin32HandleKHR (key " + std::to_string(command.m_Key) +
+    GITS_ASSERT(false, std::string(command) + " (key " + std::to_string(commandKey) +
                            ") imports a handle that another recorded command exported, but no "
                            "export of it precedes the import, so the stream cannot replay it.");
   }
   m_Recorder.Record(meta.m_Key, new ImportedHandleMetaSerializer(meta));
+}
+
+void CaptureCustomizationLayer::Pre(vkImportSemaphoreWin32HandleKHRCommand& command) {
+  const VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
+  ReserveImportedHandleMeta(info ? info->handle : nullptr);
+}
+
+void CaptureCustomizationLayer::Post(vkImportSemaphoreWin32HandleKHRCommand& command) {
+  const VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
+  RecordImportedHandleMeta(command.m_ThreadId, info ? info->handle : nullptr,
+                           "vkImportSemaphoreWin32HandleKHR", command.m_Key);
 }
 #endif // VK_USE_PLATFORM_WIN32_KHR
 

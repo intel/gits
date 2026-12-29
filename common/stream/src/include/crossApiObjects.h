@@ -59,6 +59,13 @@ enum class OpenCLObjectKind : uint32_t {
   Semaphore = 1,
 };
 
+enum class LevelZeroObjectKind : uint32_t {
+  // The recorder uses the allocation's range ID because concurrent frees may finish after
+  // address reuse. The player uses the recorded base address in stream order.
+  Memory = 1,
+  Image,
+};
+
 constexpr StreamHeader::Api ApiOf(OpenGLObjectKind) {
   return StreamHeader::Api::API_OPENGL;
 }
@@ -69,6 +76,10 @@ constexpr StreamHeader::Api ApiOf(VulkanObjectKind) {
 
 constexpr StreamHeader::Api ApiOf(OpenCLObjectKind) {
   return StreamHeader::Api::API_OPENCL;
+}
+
+constexpr StreamHeader::Api ApiOf(LevelZeroObjectKind) {
+  return StreamHeader::Api::API_LEVELZERO;
 }
 
 template <typename KindT>

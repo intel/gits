@@ -277,7 +277,8 @@ class RunnerReplaysTest(unittest.TestCase):
                           'AllocationKind::Shared, ChainImportsMemory(device_desc) || '
                           'ChainImportsMemory(host_desc));',))
         self.assertEqual(self.replays['zeMemFree'].after_success,
-                         ('UnmapAllocation(command.m_ptr);',))
+                         ('UnmapAllocation(command.m_ptr);',
+                          'MemoryExportsReleased(command.m_ptr);'))
 
     def test_returned_addresses_need_hooks(self):
         with self.assertRaisesRegex(ValueError, 'zeMemAllocHost returns an address'):

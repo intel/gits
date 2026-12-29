@@ -443,6 +443,20 @@ inline void Decode(DecodeCursor& src, ExternalNameArgument& arg) {
   arg.HasValue = DecodeHasValue(src);
 }
 
+// ExportedHandleArgument: whether there is a handle.
+
+inline uint64_t GetSize(const ExportedHandleArgument& /*arg*/) {
+  return sizeof(uint8_t);
+}
+
+inline void Encode(char* dest, uint64_t& offset, const ExportedHandleArgument& arg) {
+  EncodeHasValue(dest, offset, arg.HasValue);
+}
+
+inline void Decode(DecodeCursor& src, ExportedHandleArgument& arg) {
+  arg.HasValue = DecodeHasValue(src);
+}
+
 // ModuleConstantsArgument: the count, then the identifier and the value of each constant.
 
 inline uint64_t GetSize(const ModuleConstantsArgument& arg) {

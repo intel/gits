@@ -542,15 +542,40 @@ inline void ResolveMember(ArgumentResolver& resolver,
 // exported none.
 void* ReplayedExport(uint64_t exportKey);
 
+// Keeps the Windows handle that the replay of the command with the key `commandKey` exported
+// from the memory at `replayed` of `context`, which the stream names by `recorded`, through the
+// chain of `properties`, for the players of other APIs until the memory is freed
+// (MemoryExportsReleased).
+void KeepMemoryExports(const ze_memory_allocation_properties_t* properties,
+                       ze_context_handle_t context,
+                       const MemoryArgument& recorded,
+                       const void* replayed,
+                       GITSKey commandKey);
+// The same for the image `image`, until it is destroyed (ImageExportsReleased).
+void KeepImageExports(const ze_image_allocation_ext_properties_t* properties,
+                      GITSKey image,
+                      GITSKey commandKey);
+// The memory the stream allocated at `recorded` was freed.
+void MemoryExportsReleased(const MemoryArgument& recorded);
+void ImageExportsReleased(GITSKey image);
+
 inline void ResolveMember(ArgumentResolver& /*resolver*/,
                           void*& member,
                           const ExternalHandleArgument& arg) {
-  member = arg.HasValue ? ReplayedExport(arg.ExportKey) : nullptr;
+  member = arg.HasValue && arg.ExportKey != ExternalHandleArgument::NO_EXPORT
+               ? ReplayedExport(arg.ExportKey)
+               : nullptr;
 }
 
 inline void ResolveMember(ArgumentResolver& /*resolver*/,
                           const void*& member,
                           const ExternalNameArgument& /*arg*/) {
+  member = nullptr;
+}
+
+inline void ResolveMember(ArgumentResolver& /*resolver*/,
+                          void*& member,
+                          const ExportedHandleArgument& /*arg*/) {
   member = nullptr;
 }
 

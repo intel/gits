@@ -53,8 +53,8 @@
 // again only once it completed.
 //
 // Commands captured into a graph run only when it is executed. Follow their plain memory
-// ranges then, as well as all tracked Level Zero allocations. An update of a mutable command
-// list may change its kernel arguments, so the list may use any Level Zero allocation.
+// ranges then, as well as all tracked Level Zero allocations. An update of the mutable commands
+// of a command list may change what they use, so it is refused while memory is followed.
 //
 // A copy may also read or write host memory the application did not allocate through Level
 // Zero, such as that of malloc, which the recorder follows by the bytes the copy uses (see
@@ -256,12 +256,14 @@ inline void CheckUsmSharedAccess(ze_device_handle_t device,
 }
 
 // `size` bytes of host memory of `context`, or of shared memory of `device` if `shared`, were
-// allocated at `allocated`.
+// allocated at `allocated`. Imported memory holds what another API wrote before, which the
+// player does not clear, so the recorder takes it as it is.
 void UsmAllocated(void* allocated,
                   size_t size,
                   bool shared,
                   ze_context_handle_t context,
-                  ze_device_handle_t device);
+                  ze_device_handle_t device,
+                  bool imported = false);
 // Device memory was allocated at the `size` bytes at `allocated`.
 void UsmPlaced(const void* allocated, size_t size);
 // The application opened memory at `opened` in `context` through an IPC handle. Refuses host
@@ -276,6 +278,9 @@ void UsmGlobalPlaced(ze_module_handle_t module, GITSKey key, const char* name);
 // translates where the stream holds it whole, as it does addresses of memory.
 void UsmFunctionPlaced(GITSKey module, const void* function);
 void UsmModuleDestroyed(GITSKey module);
+// The identity of the allocation starting at `address`, including device memory, or 0 if unknown.
+uint64_t UsmRangeId(const void* address);
+
 // The allocation at an address, taken before a free once no thread reads it, and its free, which
 // forgets only that allocation: another thread may get the address from the driver as soon as
 // the memory is freed, before the free returns. Capture points read it again if the free failed.
@@ -299,6 +304,10 @@ public:
   UsmAllocation& operator=(const UsmAllocation&) = delete;
   ~UsmAllocation() {
     Cancel();
+  }
+
+  uint64_t RangeId() const {
+    return m_Range;
   }
 
 private:
@@ -339,14 +348,23 @@ void CheckUsmDevice(ze_device_handle_t device);
 // writes through the virtual addresses it maps to, and which the recorder cannot follow.
 void CheckUsmPhysicalMemory(const ze_physical_mem_desc_t* desc);
 
-// Only immediate command lists have a queue mode.
+// Only immediate command lists have a queue mode. A list that is `inOrder` runs its commands in
+// order, so the event of a command ends after all commands before it.
 void UsmCommandListCreated(ze_command_list_handle_t commandList,
                            ze_context_handle_t context,
                            ze_device_handle_t device,
-                           std::optional<ze_command_queue_mode_t> mode = std::nullopt);
+                           std::optional<ze_command_queue_mode_t> mode = std::nullopt,
+                           bool inOrder = false);
+
+// Before the signal event of a command of a command list is changed: refuses it while the
+// recorder follows memory, as it ties the commands that write memory to their events.
+void CheckUsmSignalEventUpdate();
+// Before the commands of a command list are changed so that they may use other memory: refuses it
+// while the recorder follows memory, as it cannot tell which event ends the writes of the changed
+// commands.
+void CheckUsmCommandListMutation();
 void UsmCommandListCloned(ze_command_list_handle_t commandList, ze_command_list_handle_t clone);
 void UsmCommandListReset(ze_command_list_handle_t commandList);
-void UsmCommandListMutated(ze_command_list_handle_t commandList);
 void UsmGraphCaptureStarted();
 void UsmGraphCaptureEnded(ze_graph_handle_t graph, GITSKey key);
 void UsmGraphInstantiated(GITSKey graph, GITSKey executable);

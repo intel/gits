@@ -19,6 +19,7 @@ from pathlib import Path
 CODEGEN_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODEGEN_DIR))
 
+from annotation_overrides import MEMBER_OVERRIDES  # noqa: E402
 from command_support import (  # noqa: E402
     ArgumentKind,
     HandleRole,
@@ -185,11 +186,29 @@ class RealSpecificationTest(unittest.TestCase):
         for name in ('ze_external_memory_import_fd_t', 'ze_external_semaphore_fd_ext_desc_t'):
             self.assertEqual(self.structs[name].unsupported, ((Unsupported.PROCESS, 'fd'),))
 
+        exported = {m.name: m for m in
+                    self.structs['ze_external_memory_export_win32_handle_t'].members}
+        self.assertEqual((exported['handle'].kind, exported['handle'].type),
+                         (ArgumentKind.CUSTOM, 'ExportedHandleArgument'))
+        name = 'zeMemGetAllocProperties'
+        properties = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
+        self.assertEqual(properties.memory_after_success[0],
+                         'RecordMemoryExports(pMemAllocProperties, hContext, ptr, command.m_Key);')
+        for name in ('zeMemFree', 'zeMemFreeExt'):
+            with self.subTest(name=name):
+                free = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
+                self.assertEqual(free.before_key, ('usmAllocation = UsmAllocationAt(ptr);',))
+                self.assertEqual(free.memory_after_success[:2], (
+                    'UsmFreed(ptr, usmAllocation);',
+                    'MemoryExportsReleased(usmAllocation.RangeId());'))
+
         # A chain may hold an import wherever the application passes one.
         name = 'zeMemAllocShared'
         shared = self.wrapper(name, memory=memory_hooks(WAITING_COMMANDS)[name])
         self.assertEqual(shared.memory_after_success, (
-            'if (pptr != nullptr) {', '  UsmAllocated(*pptr, size, true, hContext, hDevice);', '}',
+            'if (pptr != nullptr) {',
+            '  UsmAllocated(*pptr, size, true, hContext, hDevice, '
+            'ChainImportsMemory(device_desc) || ChainImportsMemory(host_desc));', '}',
             f'UpdateExportKeys("{name}", command.m_device_desc, command.m_Key);',
             f'UpdateExportKeys("{name}", command.m_host_desc, command.m_Key);'))
         copy = self.wrapper('zeCommandListAppendMemoryCopy')
@@ -267,6 +286,45 @@ class RealSpecificationTest(unittest.TestCase):
                 self.assertEqual(append.memory_after_success, (
                     'UsmAppended(hCommandList, usmUse, usmCaptured, hSignalEvent);',))
 
+    def test_events_of_commands_of_lists_that_run_in_order_end_the_commands_before(self):
+        hooks = memory_hooks()
+        create = self.wrapper('zeCommandListCreate', memory=hooks['zeCommandListCreate'])
+        self.assertEqual(create.memory_after_success[0],
+                         'UsmCommandListCreated(*phCommandList, hContext, hDevice, std::nullopt, '
+                         'desc != nullptr && (desc->flags & ZE_COMMAND_LIST_FLAG_IN_ORDER) != 0);')
+        for name in ('zeCommandListAppendSignalEvent',
+                     'zeCommandListAppendSignalEventWithParameters'):
+            with self.subTest(name):
+                append = self.wrapper(name, memory=hooks[name])
+                self.assertEqual(append.before_key, (
+                    'usmUse = UsmUseOf({}, {}, {});',
+                    'usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, hEvent);'))
+                self.assertEqual(
+                    append.memory_after_success[0],
+                    'UsmAppended(hCommandList, usmUse, usmCaptured, hEvent);')
+
+    def test_changing_the_signal_event_of_a_command_is_refused_while_memory_is_followed(self):
+        hooks = memory_hooks()
+        for name in ('zeCommandListUpdateMutableCommandSignalEventExp',
+                     'zeCommandListUpdateMutableCommandSignalEventExt'):
+            with self.subTest(name):
+                self.assertEqual(self.wrapper(name, memory=hooks[name]).before_key,
+                                 ('CheckUsmSignalEventUpdate();',))
+
+    def test_updating_mutable_commands_is_refused_while_memory_is_followed(self):
+        hooks = memory_hooks()
+        for name in ('zeCommandListUpdateMutableCommandsExp',
+                     'zeCommandListUpdateMutableCommandKernelsExp',
+                     'zeCommandListUpdateMutableCommandsExt',
+                     'zeCommandListUpdateMutableCommandKernelsExt'):
+            with self.subTest(name):
+                capture = self.wrapper(name, memory=hooks[name])
+                self.assertEqual(capture.before_key, ('CheckUsmCommandListMutation();',))
+
+    def test_counter_storage_in_host_memory_is_refused(self):
+        self.assertTrue(MEMBER_OVERRIDES[('ze_event_counter_based_external_sync_allocation_desc_t',
+                                   'hostAddress')].process_local)
+
     def test_wrappers_follow_memory(self):
         hooks = memory_hooks(WAITING_COMMANDS)
         copy = self.wrapper('zeCommandListAppendMemoryCopy',
@@ -315,7 +373,9 @@ class RealSpecificationTest(unittest.TestCase):
         allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
         self.assertEqual(allocation.after_success, ('command.CaptureWritten(pptr);',))
         self.assertEqual(allocation.memory_after_success, (
-            'if (pptr != nullptr) {', '  UsmAllocated(*pptr, size, false, hContext, nullptr);', '}',
+            'if (pptr != nullptr) {',
+            '  UsmAllocated(*pptr, size, false, hContext, nullptr, '
+            'ChainImportsMemory(host_desc));', '}',
             'UpdateExportKeys("zeMemAllocHost", command.m_host_desc, command.m_Key);'))
         free = self.wrapper('zeMemFree', memory=hooks['zeMemFree'])
         self.assertEqual((free.recovery_state, free.before_key),
@@ -387,7 +447,8 @@ class RealSpecificationTest(unittest.TestCase):
                 ('zeModuleDestroy', 'hModule', (),
                  ('UsmModuleDestroyed(command.m_hModule.Key);',)),
                 ('zeImageDestroy', 'hImage', (),
-                 ('UsmImageDestroyed(hImage, command.m_hImage.Key);',))):
+                 ('UsmImageDestroyed(hImage, command.m_hImage.Key);',
+                  'ImageExportsReleased(command.m_hImage.Key);'))):
             with self.subTest(name):
                 destroy = self.wrapper(name, memory=hooks[name])
                 self.assertEqual(destroy.before_key, before)

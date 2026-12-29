@@ -24,10 +24,12 @@ add_library(LevelZero_recorder STATIC
   include/recorderInterface.h
   include/recorderWrappers.h
   include/unsupportedCommand.h
+  include/usmListWrites.h
   include/usmMemoryCapture.h
   include/usmMemoryService.h
   captureManager.cpp
   externalHandleCapture.cpp
+  externalHandleExport.cpp
   handleKeyService.cpp
   recorder.cpp
   recorderWrappersCustom.cpp

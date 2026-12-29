@@ -342,6 +342,10 @@ inline void PrintArgument(FastOStream& stream, const ExternalNameArgument& argum
   stream << (argument.HasValue ? "name" : "nullptr");
 }
 
+inline void PrintArgument(FastOStream& stream, const ExportedHandleArgument& argument) {
+  stream << (argument.HasValue ? "handle" : "nullptr");
+}
+
 inline void PrintArgument(FastOStream& stream, const ModuleConstantsArgument& argument) {
   if (!argument.HasValue) {
     stream << "nullptr";

@@ -38,7 +38,10 @@ public:
   void Pre(vkGetDeviceImageSparseMemoryRequirementsCommand& command) override;
   void Pre(vkGetDeviceImageSparseMemoryRequirementsKHRCommand& command) override;
 
+  // Also records an ImportedHandleMetaCommand before an import of memory by a Win32 handle (see
+  // vkImportSemaphoreWin32HandleKHR).
   void Pre(vkAllocateMemoryCommand& command) override;
+  void Post(vkAllocateMemoryCommand& command) override;
   void Post(vkFreeMemoryCommand& command) override;
   void Post(vkDestroySemaphoreCommand& command) override;
 #ifdef VK_USE_PLATFORM_WIN32_KHR
@@ -52,6 +55,17 @@ public:
 #endif
 
 private:
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+  // Takes the key of the ImportedHandleMetaCommand of an import of `handle` before the import
+  // takes its own, if another recorded command exported the handle, and records that command
+  // after the import `command` with the key `commandKey`.
+  void ReserveImportedHandleMeta(HANDLE handle);
+  void RecordImportedHandleMeta(uint32_t threadId,
+                                HANDLE handle,
+                                const char* command,
+                                uint64_t commandKey);
+#endif
+
   void ModifyImageCreateInfo(VkImageCreateInfo& createInfo);
   // The queried create info has to match the one GITS creates the resource with
   void PatchMemoryRequirementsInfo(PointerArgument<VkDeviceBufferMemoryRequirements>& pInfo);

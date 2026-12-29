@@ -528,8 +528,26 @@ void ReplayCustomizationLayer::Pre(vkQueuePresentKHRCommand& command) {
 // (e.g. an image opened on an existing D3D allocation at capture time, which replay creates anew).
 // Binding it would leave the end of the image without memory. Buffers are left alone - their size
 // does not depend on layout.
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+namespace {
+HANDLE* ImportedMemoryHandle(const VkMemoryAllocateInfo* allocateInfo) {
+  if (!allocateInfo) {
+    return nullptr;
+  }
+  auto* info = const_cast<VkImportMemoryWin32HandleInfoKHR*>(
+      static_cast<const VkImportMemoryWin32HandleInfoKHR*>(getPNextStructure(
+          allocateInfo->pNext, VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR)));
+  return info ? &info->handle : nullptr;
+}
+} // namespace
+#endif // VK_USE_PLATFORM_WIN32_KHR
+
 void ReplayCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
   auto* allocateInfo = command.m_pAllocateInfo.Value;
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+  ReplaceImportedHandle(command.m_ThreadId, m_Manager.ExecuteCommands() && !command.m_Skip,
+                        ImportedMemoryHandle(allocateInfo), "vkAllocateMemory", command.m_Key);
+#endif
   if (!allocateInfo) {
     return;
   }
@@ -570,6 +588,9 @@ void ReplayCustomizationLayer::Pre(vkAllocateMemoryCommand& command) {
 }
 
 void ReplayCustomizationLayer::Post(vkAllocateMemoryCommand& command) {
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+  RestoreImportedHandle(ImportedMemoryHandle(command.m_pAllocateInfo.Value));
+#endif
   if (command.m_Return.Value != VK_SUCCESS) {
     LOG_ERROR << "vkAllocateMemory (key " << command.m_pMemory.Key << ") failed with "
               << command.m_Return.Value << " - size "
@@ -681,43 +702,65 @@ void ReplayCustomizationLayer::Post(vkGetSemaphoreWin32HandleKHRCommand& command
 void ReplayCustomizationLayer::Post(ImportedHandleMetaCommand& command) {
   std::lock_guard lock(m_ImportedExportKeysMutex);
   m_ImportedExportKeys[command.m_ThreadId] = command.m_ExportKey.Value;
+  m_ImportedExportKeysCount.store(m_ImportedExportKeys.size(), std::memory_order_release);
 }
 
 namespace {
 thread_local HANDLE tl_recordedImportHandle{};
 } // namespace
 
-void ReplayCustomizationLayer::Pre(vkImportSemaphoreWin32HandleKHRCommand& command) {
+void ReplayCustomizationLayer::ReplaceImportedHandle(
+    uint32_t threadId, bool executed, HANDLE* handle, const char* command, uint64_t commandKey) {
   tl_recordedImportHandle = nullptr;
+  // A thread that was given a key sees it here, whichever thread locks the mutex.
+  if (m_ImportedExportKeysCount.load(std::memory_order_acquire) == 0) {
+    return;
+  }
   uint64_t exportKey = 0;
   {
     std::lock_guard lock(m_ImportedExportKeysMutex);
-    if (const auto it = m_ImportedExportKeys.find(command.m_ThreadId);
-        it != m_ImportedExportKeys.end()) {
+    if (const auto it = m_ImportedExportKeys.find(threadId); it != m_ImportedExportKeys.end()) {
       exportKey = it->second;
       m_ImportedExportKeys.erase(it);
+      m_ImportedExportKeysCount.store(m_ImportedExportKeys.size(), std::memory_order_release);
     }
   }
-  VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
-  if (exportKey == 0 || !info || !m_Manager.ExecuteCommands() || command.m_Skip) {
+  if (exportKey == 0 || !executed) {
     return;
   }
-  void* handle = stream::ExternalHandleService::Get().GetReplayedExport(exportKey);
+  // The recording gives the key of an export to the command that imports it, which follows.
   if (handle == nullptr) {
-    throw std::runtime_error("vkImportSemaphoreWin32HandleKHR (key " +
-                             std::to_string(command.m_Key) + ") imports a handle of command " +
-                             std::to_string(exportKey) +
+    throw std::runtime_error(std::string(command) + " (key " + std::to_string(commandKey) +
+                             ") follows the export key of command " + std::to_string(exportKey) +
+                             " but imports no Windows handle");
+  }
+  void* replayed = stream::ExternalHandleService::Get().GetReplayedExport(exportKey);
+  if (replayed == nullptr) {
+    throw std::runtime_error(std::string(command) + " (key " + std::to_string(commandKey) +
+                             ") imports a handle of command " + std::to_string(exportKey) +
                              ", which did not export one in this replay");
   }
-  tl_recordedImportHandle = info->handle;
-  info->handle = handle;
+  tl_recordedImportHandle = *handle;
+  *handle = replayed;
+}
+
+void ReplayCustomizationLayer::RestoreImportedHandle(HANDLE* handle) {
+  if (tl_recordedImportHandle != nullptr && handle != nullptr) {
+    *handle = tl_recordedImportHandle;
+  }
+  tl_recordedImportHandle = nullptr;
+}
+
+void ReplayCustomizationLayer::Pre(vkImportSemaphoreWin32HandleKHRCommand& command) {
+  VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
+  ReplaceImportedHandle(command.m_ThreadId, m_Manager.ExecuteCommands() && !command.m_Skip,
+                        info ? &info->handle : nullptr, "vkImportSemaphoreWin32HandleKHR",
+                        command.m_Key);
 }
 
 void ReplayCustomizationLayer::Post(vkImportSemaphoreWin32HandleKHRCommand& command) {
-  if (tl_recordedImportHandle != nullptr && command.m_pImportSemaphoreWin32HandleInfo.Value) {
-    command.m_pImportSemaphoreWin32HandleInfo.Value->handle = tl_recordedImportHandle;
-  }
-  tl_recordedImportHandle = nullptr;
+  VkImportSemaphoreWin32HandleInfoKHR* info = command.m_pImportSemaphoreWin32HandleInfo.Value;
+  RestoreImportedHandle(info ? &info->handle : nullptr);
 }
 #endif
 void ReplayCustomizationLayer::Pre(vkFreeMemoryCommand& command) {}

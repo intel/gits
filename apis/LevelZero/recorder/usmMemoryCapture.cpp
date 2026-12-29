@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "usmMemoryCapture.h"
+#include "usmListWrites.h"
 
 #include "captureManager.h"
 #include "commandsCustom.h"
@@ -80,74 +81,15 @@ struct QueueInfo {
   MarkerObjects Markers;
 };
 
-// What the commands appended to a command list that is not immediate reach, as addresses,
-// whether they access host or shared memory indirectly, and whether they reach the memory
-// resident when the list is executed.
-struct ListReach {
-  std::unordered_set<uint64_t> Addresses;
-  std::set<std::pair<uint64_t, uint64_t>> Ranges;
-  bool IndirectHost{};
-  bool IndirectShared{};
-  bool Resident{};
-
-  void Add(const Reach& reach) {
-    Addresses.insert(reach.Addresses.begin(), reach.Addresses.end());
-    Ranges.insert(reach.Ranges.begin(), reach.Ranges.end());
-    IndirectHost = IndirectHost || reach.IndirectHost;
-    IndirectShared = IndirectShared || reach.IndirectShared;
-    Resident = Resident || reach.Resident;
-  }
-  void Merge(const ListReach& other) {
-    Addresses.insert(other.Addresses.begin(), other.Addresses.end());
-    Ranges.insert(other.Ranges.begin(), other.Ranges.end());
-    IndirectHost = IndirectHost || other.IndirectHost;
-    IndirectShared = IndirectShared || other.IndirectShared;
-    Resident = Resident || other.Resident;
-  }
-  bool Empty() const {
-    return Addresses.empty() && Ranges.empty() && !IndirectHost && !IndirectShared && !Resident;
-  }
-  void AddTo(Reach& reach) const {
-    reach.Addresses.insert(reach.Addresses.end(), Addresses.begin(), Addresses.end());
-    reach.Ranges.insert(reach.Ranges.end(), Ranges.begin(), Ranges.end());
-    reach.IndirectHost = reach.IndirectHost || IndirectHost;
-    reach.IndirectShared = reach.IndirectShared || IndirectShared;
-    reach.Resident = reach.Resident || Resident;
-  }
-};
-
 struct CommandListInfo {
   uint64_t Id{};
   ze_context_handle_t Context{};
   ze_device_handle_t Device{};
   std::optional<ze_command_queue_mode_t> ImmediateMode;
+  bool InOrder{};
   ListReach Reads;
-  ListReach Writes;
-  std::map<uint64_t, ListReach> EventWrites;
-  std::map<uint64_t, std::set<uint64_t>> EventCovers;
+  ListWrites Writes;
 };
-
-// A barrier that signals `event` ends after all commands before it on the list, so waiting for
-// the event also tells that what they write ended: the unsignaled writes move to it, and the
-// events of the others are covered by it.
-void BarrierSignaled(CommandListInfo& info, uint64_t event) {
-  std::set<uint64_t> covered;
-  for (const auto& [other, writes] : info.EventWrites) {
-    covered.insert(other);
-  }
-  for (const auto& [other, events] : info.EventCovers) {
-    covered.insert(other);
-    covered.insert(events.begin(), events.end());
-  }
-  covered.erase(event);
-  if (!covered.empty()) {
-    info.EventCovers[event].insert(covered.begin(), covered.end());
-  }
-  if (!info.Writes.Empty()) {
-    info.EventWrites[event].Merge(info.Writes);
-    info.Writes = {};
-  }
-}
 
 constexpr uint32_t EVENTS_PER_POOL = 64;
 
@@ -184,13 +126,6 @@ uint64_t KeepRange(const void* allocated,
   const std::lock_guard lock(g_RangesMutex);
   g_Ranges[AddressOf(allocated)] = {size, ++g_LastRangeId, context, device};
   return g_LastRangeId;
-}
-
-// The identity of the range that starts at `address`, or 0 if none does.
-uint64_t RangeAt(const void* address) {
-  const std::lock_guard lock(g_RangesMutex);
-  const auto it = g_Ranges.find(AddressOf(address));
-  return it != g_Ranges.end() ? it->second.Id : 0;
 }
 
 // No-op if another range than `id` starts at `address` now.
@@ -700,13 +635,7 @@ UsmUse ReachOfLists(uint32_t count, const ze_command_list_handle_t* commandLists
   for (uint32_t i = 0; i < count; ++i) {
     const CommandListInfo& info = CommandListInfoLocked(commandLists[i]);
     info.Reads.AddTo(use.Reads);
-    info.Writes.AddTo(use.Writes);
-    for (const auto& [event, writes] : info.EventWrites) {
-      writes.AddTo(use.EventWrites[event]);
-    }
-    for (const auto& [event, covered] : info.EventCovers) {
-      use.EventCovers[event].insert(use.EventCovers[event].end(), covered.begin(), covered.end());
-    }
+    info.Writes.AddTo(use.Writes, use.EventWrites, use.EventCovers);
   }
   return use;
 }
@@ -831,18 +760,13 @@ void UsmAppended(ze_command_list_handle_t commandList,
     const std::lock_guard lock(g_Mutex);
     CommandListInfo& info = CommandListInfoLocked(commandList);
     if (!info.ImmediateMode) {
+      const uint64_t event = signal ? AddressOf(signal) : 0;
       if (use.Barrier) {
-        if (signal) {
-          BarrierSignaled(info, AddressOf(signal));
-        }
+        info.Writes.Barrier(event);
         return;
       }
       info.Reads.Add(use.Reads);
-      if (signal && !use.Writes.Empty()) {
-        info.EventWrites[AddressOf(signal)].Add(use.Writes);
-      } else {
-        info.Writes.Add(use.Writes);
-      }
+      info.Writes.Append(use.Writes, event, info.InOrder);
       return;
     }
     synchronous = info.ImmediateMode == ZE_COMMAND_QUEUE_MODE_SYNCHRONOUS;
@@ -951,14 +875,15 @@ void UsmAllocated(void* allocated,
                   size_t size,
                   bool shared,
                   ze_context_handle_t context,
-                  ze_device_handle_t device) {
+                  ze_device_handle_t device,
+                  bool imported) {
   if (shared) {
     CheckUsmSharedAccess(
         device, g_DispatchTable.zeDeviceGetMemoryAccessProperties.load(std::memory_order_acquire));
     WatchUsmAccesses();
   }
   KeepRange(allocated, size, context, device);
-  Service().Allocated(AddressOf(allocated), size, shared);
+  Service().Allocated(AddressOf(allocated), size, shared, imported);
 }
 
 void UsmPlaced(const void* allocated, size_t size) {
@@ -1037,9 +962,15 @@ void UsmModuleDestroyed(GITSKey module) {
   }
 }
 
+uint64_t UsmRangeId(const void* address) {
+  const std::lock_guard lock(g_RangesMutex);
+  const auto it = g_Ranges.find(AddressOf(address));
+  return it != g_Ranges.end() ? it->second.Id : 0;
+}
+
 UsmAllocation UsmAllocationAt(const void* address) {
   const uint64_t start = AddressOf(address);
-  return UsmAllocation(start, Service().Freeing(start), RangeAt(address));
+  return UsmAllocation(start, Service().Freeing(start), UsmRangeId(address));
 }
 
 void UsmFreed(const void* address, UsmAllocation& allocation) {
@@ -1124,13 +1055,15 @@ void CheckUsmDevice(ze_device_handle_t device) {
 void UsmCommandListCreated(ze_command_list_handle_t commandList,
                            ze_context_handle_t context,
                            ze_device_handle_t device,
-                           std::optional<ze_command_queue_mode_t> mode) {
+                           std::optional<ze_command_queue_mode_t> mode,
+                           bool inOrder) {
   const std::lock_guard lock(g_Mutex);
   CommandListInfo info;
   info.Id = ++g_LastQueueOrListId;
   info.Context = context;
   info.Device = device;
   info.ImmediateMode = mode;
+  info.InOrder = inOrder;
   g_CommandLists[commandList] = std::move(info);
 }
 
@@ -1146,15 +1079,24 @@ void UsmCommandListReset(ze_command_list_handle_t commandList) {
   CommandListInfo& info = CommandListInfoLocked(commandList);
   info.Reads = {};
   info.Writes = {};
-  info.EventWrites.clear();
-  info.EventCovers.clear();
 }
 
-void UsmCommandListMutated(ze_command_list_handle_t commandList) {
-  const std::lock_guard lock(g_Mutex);
-  CommandListInfo& info = CommandListInfoLocked(commandList);
-  info.Writes.IndirectHost = true;
-  info.Writes.IndirectShared = true;
+void CheckUsmSignalEventUpdate() {
+  if (Service().HasAllocations()) {
+    throw std::runtime_error("Level Zero: the application changes the signal event of a command "
+                             "of a command list, which GITS does not capture yet while host or "
+                             "shared memory is in use. The recorder could not tell which event "
+                             "ends the commands that write memory.");
+  }
+}
+
+void CheckUsmCommandListMutation() {
+  if (Service().HasAllocations()) {
+    throw std::runtime_error("Level Zero: the application updates the mutable commands of a "
+                             "command list, which GITS does not capture yet while host or "
+                             "shared memory is in use. The recorder could not tell which event "
+                             "ends the commands that write memory after the update.");
+  }
 }
 
 void UsmGraphCaptureStarted() {

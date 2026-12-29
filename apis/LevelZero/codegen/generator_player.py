@@ -23,7 +23,7 @@ from command_support import (
     LengthKind,
     StructCapture,
 )
-from generator_helpers import enabled_commands, mako_write
+from generator_helpers import Hooks, enabled_commands, mako_write, merged_hooks
 from generator_layer_interface import (
     CommandMember,
     command_members,
@@ -69,7 +69,7 @@ _IMAGE_VIEW_CREATED: Hooks = ((), ('ImageService::Get().Created(*phImageView, *d
 
 # Statements of the runners of the commands that allocate or free memory or create or destroy
 # images, before the call and after it succeeded (see player/include/allocationMapService.h).
-MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+MEMORY_HOOKS: dict[str, Hooks] = {
     **{name: ((), (f'MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
                    f'AllocationKind::{kind}{imports});',))
        for name, kind, imports in (
@@ -104,7 +104,7 @@ COMMAND_IDS = 'pCommandId'
 COMMAND_LIST = 'hCommandList'
 
 # Statements after a call successfully copied or ended the mutable commands of a command list.
-COMMAND_ID_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+COMMAND_ID_HOOKS: dict[str, Hooks] = {
     'zeCommandListCreateCloneExp': ((), (
         'CloneCommandIds(command.m_hCommandList, command.m_phClonedCommandList);',)),
     'zeCommandListReset': ((), ('UnmapCommandIds(command.m_hCommandList);',)),
@@ -114,7 +114,7 @@ COMMAND_ID_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # Statements of the runners of the commands that create and destroy the command queues and
 # the immediate command lists that calls may block on, or that make a command list capture
 # into a graph, after the call succeeded (see player/include/blockingCallService.h).
-BLOCKING_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+BLOCKING_HOOKS: dict[str, Hooks] = {
     'zeCommandQueueCreate': ((), (
         'BlockingCallService::Get().QueueCreated(*phCommandQueue, desc->mode);',)),
     'zeCommandListCreateImmediate': ((), (
@@ -131,7 +131,7 @@ BLOCKING_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # pools and counter-based events, before the call and after it succeeded (see
 # player/include/ipcHandleMapService.h).
 _RECORDED_IPC_HANDLE = 'const StructArrayArgument<{}> recordedIpcHandle = command.m_{};'
-IPC_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+IPC_HOOKS: dict[str, Hooks] = {
     **{name: ((_RECORDED_IPC_HANDLE.format(handle, param),),
               (f'MapIpcHandle(recordedIpcHandle, {param});',))
        for name, handle, param in (
@@ -141,6 +141,21 @@ IPC_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
            ('zeEventCounterBasedGetIpcHandle', 'ze_ipc_event_counter_based_handle_t', 'phIpc'))},
     'zeMemPutIpcHandle': ((), ('UnmapIpcHandle(command.m_handle);',)),
     'zeEventPoolPutIpcHandle': ((), ('UnmapIpcHandle(command.m_hIpc);',)),
+}
+
+_MEMORY_EXPORTS_RELEASED: Hooks = ((), ('MemoryExportsReleased(command.m_ptr);',))
+
+# Statements of the runners of the commands that export Windows handles of memory and images for
+# other APIs, and that free that memory or destroy those images, after the call succeeded (see
+# KeepMemoryExports in player/include/replayArguments.h).
+EXPORT_HOOKS: dict[str, Hooks] = {
+    'zeMemGetAllocProperties': ((), (
+        'KeepMemoryExports(pMemAllocProperties, hContext, command.m_ptr, ptr, command.m_Key);',)),
+    'zeImageGetAllocPropertiesExt': ((), (
+        'KeepImageExports(pImageAllocProperties, command.m_hImage.Key, command.m_Key);',)),
+    'zeMemFree': _MEMORY_EXPORTS_RELEASED,
+    'zeMemFreeExt': _MEMORY_EXPORTS_RELEASED,
+    'zeImageDestroy': ((), ('ImageExportsReleased(command.m_hImage.Key);',)),
 }
 
 # C conditions on which the runners give commands to the driver, which may change the arguments
@@ -370,14 +385,14 @@ def _command_ids(command: Command, member: CommandMember, param: Parameter,
 
 def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                   memory_use: MemoryUse | None = None,
-                  hooks: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+                  hooks: Hooks = ((), ()),
                   blocking_target: str | None = None) -> RunnerReplay:
     """What the runner of the enabled `command` does to give it to the driver, with the
     memory it uses as the recorder follows it (MEMORY_USES), the statements of `hooks`
-    (MEMORY_HOOKS, IPC_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS) before the call and after it
-    succeeded, and the parameter `blocking_target` of the queue or the command list on which
-    it may block (see blocking_targets). Only the layers get a command that blocked after
-    the call, so such a command has no statements after it."""
+    (MEMORY_HOOKS, IPC_HOOKS, EXPORT_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS) before the call
+    and after it succeeded, and the parameter `blocking_target` of the queue or the command
+    list on which it may block (see blocking_targets). Only the layers get a command that
+    blocked after the call, so such a command has no statements after it."""
     members = command_members(registry, command, capture)
     handle_updates, before, after, after_success = [], [], [], []
     if any(param.name == COMMAND_LIST for param in command.params):
@@ -446,31 +461,20 @@ def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
                         blocking_target=blocking_target)
 
 
-def merged_hooks(*tables: dict[str, tuple[tuple[str, ...], tuple[str, ...]]]
-                 ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
-    """The statements of the hooks of each command in `tables`, those of the earlier tables
-    first."""
-    merged: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
-    for table in tables:
-        for name, (before, after) in table.items():
-            merged_before, merged_after = merged.get(name, ((), ()))
-            merged[name] = (merged_before + before, merged_after + after)
-    return merged
-
-
 def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
                    not_replayed: dict[str, str] | None = None,
                    memory_uses: dict[str, MemoryUse] | None = None,
-                   hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
-                   ) -> dict[str, RunnerReplay]:
+                   hooks: dict[str, Hooks] | None = None) -> dict[str, RunnerReplay]:
     """The replay of each command enabled for capture, but those in `not_replayed`
     (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `hooks` (MEMORY_HOOKS,
-    IPC_HOOKS, COMMAND_ID_HOOKS and BLOCKING_HOOKS). The addresses a command returns must be
-    mapped by its hooks, or be addresses the player maps already (ADDRESS_QUERIES)."""
+    IPC_HOOKS, EXPORT_HOOKS, COMMAND_ID_HOOKS and BLOCKING_HOOKS). The addresses a command
+    returns must be mapped by its hooks, or be addresses the player maps already
+    (ADDRESS_QUERIES)."""
     not_replayed = NOT_REPLAYED_COMMANDS if not_replayed is None else not_replayed
     memory_uses = MEMORY_USES if memory_uses is None else memory_uses
     if hooks is None:
-        hooks = merged_hooks(MEMORY_HOOKS, IPC_HOOKS, COMMAND_ID_HOOKS, BLOCKING_HOOKS)
+        hooks = merged_hooks(MEMORY_HOOKS, IPC_HOOKS, EXPORT_HOOKS, COMMAND_ID_HOOKS,
+                             BLOCKING_HOOKS)
     blocking = blocking_targets(registry.commands)
     enabled = {command.name for command in enabled_commands(registry.commands)}
     for what, names in (('Not replayed commands', not_replayed.keys()),

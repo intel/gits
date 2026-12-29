@@ -347,7 +347,7 @@ bool UsmMemoryService::HasAllocations() const {
   return m_Count.load(std::memory_order_relaxed) != 0;
 }
 
-void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared) {
+void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared, bool holdsData) {
   const Lock lock(*this);
   PlacedLocked(address, size);
   auto it = m_Allocations.lower_bound(address);
@@ -370,6 +370,13 @@ void UsmMemoryService::Allocated(uint64_t address, size_t size, bool shared) {
   allocation.Hashes.assign(pages, ZeroHash(PAGE_SIZE));
   if (pages != 0 && size % PAGE_SIZE != 0) {
     allocation.Hashes.back() = ZeroHash(size % PAGE_SIZE);
+  }
+  if (holdsData && pages != 0) {
+    // The bytes are as they are, the player does not clear them.
+    if (!HashPages(Bytes(address), size, allocation.Hashes)) {
+      FailLocked("The Level Zero recorder could not read host or shared memory the "
+                 "application allocated from imported memory.");
+    }
   }
   m_Allocations[address] = std::move(allocation);
   m_Count.store(m_Allocations.size(), std::memory_order_relaxed);

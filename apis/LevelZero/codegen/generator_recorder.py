@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from command_support import RETURN, ArgumentKind, CommandCapture, HandleRole, StructCapture
-from generator_helpers import enabled_commands, mako_write
+from generator_helpers import Hooks, enabled_commands, mako_write, merged_hooks
 from generator_layer_interface import (
     CUSTOM_COMMANDS,
     CommandMember,
@@ -196,24 +196,36 @@ MEMORY_USES: dict[str, MemoryUse] = {
         reads=(MemoryRange('pCountBuffer'), MemoryRange('pLaunchArgumentsBuffer')),
         kernels=('phKernels', 'numKernels')),
     'zeCommandListAppendGraphExt': MemoryUse(graph='hGraph'),
+    # On a list that runs its commands in order, an event ends after all commands before it.
+    'zeCommandListAppendSignalEvent': MemoryUse(signal='hEvent'),
+    'zeCommandListAppendSignalEventWithParameters': MemoryUse(signal='hEvent'),
     'zeCommandListAppendBarrier': MemoryUse(barrier=True),
     'zeCommandListAppendMemoryRangesBarrier': MemoryUse(barrier=True),
 }
 
-_APPENDED_LISTS = (
+_FREED: Hooks = (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
+                  ('UsmFreed(ptr, usmAllocation);',))
+_MUTATED: Hooks = (('CheckUsmCommandListMutation();',), ())
+_SIGNAL_UPDATED: Hooks = (('CheckUsmSignalEventUpdate();',), ())
+_IMAGE_VIEW_CREATED: Hooks = ((), (
+    'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',))
+_GRAPH_CAPTURE_STARTED: Hooks = ((), ('UsmGraphCaptureStarted();',))
+_APPENDED_LISTS: Hooks = (
     ('const UsmUse usmUse = UsmUseOfLists(numCommandLists, phCommandLists);',
      'const UsmCaptured usmCaptured = CaptureUsmBeforeAppend(submissionMode, usmUse, hSignalEvent);'),
     ('UsmAppended(hCommandListImmediate, usmUse, usmCaptured, hSignalEvent);',))
-_SIGNAL_RESET: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+_SIGNAL_RESET: dict[str, Hooks] = {
     name: ((f'UsmSignalReset({param});',), ())
     for name, param in (('zeEventHostReset', 'hEvent'), ('zeEventHostSignal', 'hEvent'),
                         ('zeEventDestroy', 'hEvent'), ('zeFenceReset', 'hFence'),
                         ('zeFenceDestroy', 'hFence'))}
 
 
-def _returned_pointer(output: str, statement: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _returned_pointer(output: str, statement: str) -> Hooks:
     return (), (f'if ({output} != nullptr) {{', f'  {statement}', '}')
 
+
+_PLACED: Hooks = _returned_pointer('pptr', 'UsmPlaced(*pptr, size);')
 
 # Statements of the wrappers through which the recorder follows that memory: where it is
 # allocated and freed, the global variables of modules, what kernels reach, the images that
@@ -221,23 +233,21 @@ def _returned_pointer(output: str, statement: str) -> tuple[tuple[str, ...], tup
 # the points at which the application learns that commands ended, with the events and the
 # fences that tell it (see UsmSignalReset). The first ones run before the wrapper takes the
 # key of its command, the second ones after the call succeeded.
-MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+MEMORY_HOOKS: dict[str, Hooks] = {
     'zeMemAllocHost': _returned_pointer(
-        'pptr', 'UsmAllocated(*pptr, size, false, hContext, nullptr);'),
+        'pptr', 'UsmAllocated(*pptr, size, false, hContext, nullptr, '
+               'ChainImportsMemory(host_desc));'),
     'zeMemAllocShared': _returned_pointer(
-        'pptr', 'UsmAllocated(*pptr, size, true, hContext, hDevice);'),
-    'zeMemAllocDevice': _returned_pointer('pptr', 'UsmPlaced(*pptr, size);'),
-    'zeMemFree': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
-                  ('UsmFreed(ptr, usmAllocation);',)),
-    'zeMemFreeExt': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
-                     ('UsmFreed(ptr, usmAllocation);',)),
-    'zeVirtualMemReserve': _returned_pointer('pptr', 'UsmPlaced(*pptr, size);'),
-    'zeVirtualMemFree': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
-                         ('UsmFreed(ptr, usmAllocation);',)),
+        'pptr', 'UsmAllocated(*pptr, size, true, hContext, hDevice, '
+               'ChainImportsMemory(device_desc) || ChainImportsMemory(host_desc));'),
+    'zeMemAllocDevice': _PLACED,
+    'zeMemFree': _FREED,
+    'zeMemFreeExt': _FREED,
+    'zeVirtualMemReserve': _PLACED,
+    'zeVirtualMemFree': _FREED,
     'zePhysicalMemCreate': (('CheckUsmPhysicalMemory(desc);',), ()),
     'zeMemOpenIpcHandle': _returned_pointer('pptr', 'UsmIpcOpened(hContext, *pptr);'),
-    'zeMemCloseIpcHandle': (('const UsmAllocation usmAllocation = UsmAllocationAt(ptr);',),
-                            ('UsmFreed(ptr, usmAllocation);',)),
+    'zeMemCloseIpcHandle': _FREED,
     'zeKernelSetArgumentValue': ((), (
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
     'zeKernelSetIndirectAccess': ((), ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',)),
@@ -250,13 +260,12 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         'pfnFunction', 'UsmFunctionPlaced(command.m_hModule.Key, *pfnFunction);'),
     'zeModuleDestroy': ((), ('UsmModuleDestroyed(command.m_hModule.Key);',)),
     'zeImageCreate': ((), ('UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',)),
-    'zeImageViewCreateExt': ((), (
-        'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',)),
-    'zeImageViewCreateExp': ((), (
-        'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',)),
+    'zeImageViewCreateExt': _IMAGE_VIEW_CREATED,
+    'zeImageViewCreateExp': _IMAGE_VIEW_CREATED,
     'zeImageDestroy': ((), ('UsmImageDestroyed(hImage, command.m_hImage.Key);',)),
     'zeCommandListCreate': (('CheckUsmDevice(hDevice);',), (
-        'UsmCommandListCreated(*phCommandList, hContext, hDevice);',)),
+        'UsmCommandListCreated(*phCommandList, hContext, hDevice, std::nullopt, '
+        'desc != nullptr && (desc->flags & ZE_COMMAND_LIST_FLAG_IN_ORDER) != 0);',)),
     'zeCommandListCreateImmediate': (('CheckUsmDevice(hDevice);',), (
         'UsmCommandListCreated(*phCommandList, hContext, hDevice, altdesc->mode);',)),
     'zeCommandListCreateCloneExp': ((), ('UsmCommandListCloned(hCommandList, '
@@ -265,12 +274,14 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeCommandListDestroy': (
         ('const uint64_t usmListId = UsmCommandListId(hCommandList);',),
         ('UsmCommandListDestroyed(hCommandList, usmListId);',)),
-    'zeCommandListUpdateMutableCommandsExp': ((), ('UsmCommandListMutated(hCommandList);',)),
-    'zeCommandListUpdateMutableCommandKernelsExp': ((), ('UsmCommandListMutated(hCommandList);',)),
-    'zeCommandListUpdateMutableCommandsExt': ((), ('UsmCommandListMutated(hCommandList);',)),
-    'zeCommandListUpdateMutableCommandKernelsExt': ((), ('UsmCommandListMutated(hCommandList);',)),
-    'zeCommandListBeginGraphCaptureExt': ((), ('UsmGraphCaptureStarted();',)),
-    'zeCommandListBeginCaptureIntoGraphExt': ((), ('UsmGraphCaptureStarted();',)),
+    'zeCommandListUpdateMutableCommandSignalEventExp': _SIGNAL_UPDATED,
+    'zeCommandListUpdateMutableCommandSignalEventExt': _SIGNAL_UPDATED,
+    'zeCommandListUpdateMutableCommandsExp': _MUTATED,
+    'zeCommandListUpdateMutableCommandKernelsExp': _MUTATED,
+    'zeCommandListUpdateMutableCommandsExt': _MUTATED,
+    'zeCommandListUpdateMutableCommandKernelsExt': _MUTATED,
+    'zeCommandListBeginGraphCaptureExt': _GRAPH_CAPTURE_STARTED,
+    'zeCommandListBeginCaptureIntoGraphExt': _GRAPH_CAPTURE_STARTED,
     'zeCommandListEndGraphCaptureExt': ((), (
         'UsmGraphCaptureEnded(*phGraph, command.m_phGraph.Key[0]);',)),
     'zeGraphInstantiateExt': ((), (
@@ -294,6 +305,21 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     **_SIGNAL_RESET,
 }
 
+_MEMORY_EXPORTS_RELEASED: Hooks = ((), ('MemoryExportsReleased(usmAllocation.RangeId());',))
+
+# Statements of the wrappers of the commands that export Windows handles of memory and images
+# for other APIs, and that free that memory or destroy those images, after the call succeeded
+# (see externalHandleCapture.h).
+EXPORT_HOOKS: dict[str, Hooks] = {
+    'zeMemGetAllocProperties': ((), (
+        'RecordMemoryExports(pMemAllocProperties, hContext, ptr, command.m_Key);',)),
+    'zeImageGetAllocPropertiesExt': ((), (
+        'RecordImageExports(pImageAllocProperties, command.m_hImage.Key, command.m_Key);',)),
+    'zeMemFree': _MEMORY_EXPORTS_RELEASED,
+    'zeMemFreeExt': _MEMORY_EXPORTS_RELEASED,
+    'zeImageDestroy': ((), ('ImageExportsReleased(command.m_hImage.Key);',)),
+}
+
 
 def _addresses(ranges: tuple[MemoryRange, ...]) -> str:
     return '{' + ', '.join(memory_range.expression for memory_range in ranges) + '}'
@@ -313,14 +339,14 @@ def _usm_use(use: MemoryUse) -> str:
 
 def memory_hooks(waiting_commands: frozenset[str] = frozenset(),
                  uses: dict[str, MemoryUse] | None = None,
-                 hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
-                 ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
-    """The statements of each wrapper that follow host and shared memory, before the key of
-    the command and after the call succeeded, from `uses` (MEMORY_USES) and `hooks`
-    (MEMORY_HOOKS). `waiting_commands` are the points at which the application learns that
-    commands ended, by the events and the fences of WAITED_SIGNALS."""
+                 hooks: dict[str, Hooks] | None = None) -> dict[str, Hooks]:
+    """The statements of each wrapper that follow host and shared memory and the Windows
+    handles exported from it, before the key of the command and after the call succeeded, from
+    `uses` (MEMORY_USES) and `hooks` (MEMORY_HOOKS and EXPORT_HOOKS). `waiting_commands` are
+    the points at which the application learns that commands ended, by the events and the
+    fences of WAITED_SIGNALS."""
     uses = MEMORY_USES if uses is None else uses
-    hooks = MEMORY_HOOKS if hooks is None else hooks
+    hooks = merged_hooks(MEMORY_HOOKS, EXPORT_HOOKS) if hooks is None else hooks
     result = dict(hooks)
     for name, use in uses.items():
         if name in result:
@@ -459,7 +485,7 @@ def returns_addresses(command: Command, capture: CommandCapture) -> bool:
 
 def wrapper_capture(registry: Registry, command: Command, capture: CommandCapture,
                     holding: set[str], waits: bool = False,
-                    memory: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
+                    memory: Hooks = ((), ()),
                     blocking_target: str | None = None,
                     importing: set[str] = frozenset()) -> WrapperCapture:
     """What the wrapper of the enabled `command` does to record it. `holding` are the

@@ -257,10 +257,13 @@ struct KernelArgumentValue {
 // (HandleVisitor::Visit). Value and ByName, an object the application named instead, are not in
 // a stream.
 struct ExternalHandleArgument {
+  // No command has this key, so it is the key of an import that failed in the recording.
+  static constexpr GITSKey NO_EXPORT = 0;
+
   const void* Value{};
   bool ByName{};
   bool HasValue{false};
-  GITSKey ExportKey{};
+  GITSKey ExportKey{NO_EXPORT};
 
   ExternalHandleArgument() {}
 
@@ -277,6 +280,36 @@ struct ExternalNameArgument {
 
   ExternalNameArgument(const void* v, CaptureScope /*scope*/) : HasValue(v != nullptr) {}
 };
+
+// A Windows handle the command exports for another API to import, which means nothing outside
+// the process that exported it: the stream holds only whether the command wrote one, and the
+// recorder and the player keep the handle their call exported with the key of the command (see
+// externalHandleService.h).
+struct ExportedHandleArgument {
+  bool HasValue{false};
+
+  ExportedHandleArgument() {}
+
+  ExportedHandleArgument(const void* v, CaptureScope /*scope*/) : HasValue(v != nullptr) {}
+};
+
+// The structure through which the driver exported a Windows handle in the chain `chain` of the
+// properties of memory or of an image, or null.
+inline const ze_external_memory_export_win32_handle_t* FindWin32HandleExport(const void* chain) {
+  for (auto node = static_cast<const ze_base_properties_t*>(chain); node != nullptr;
+       node = static_cast<const ze_base_properties_t*>(node->pNext)) {
+    if (node->stype == ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_WIN32) {
+      return reinterpret_cast<const ze_external_memory_export_win32_handle_t*>(node);
+    }
+  }
+  return nullptr;
+}
+
+// Whether a handle of the types `flags` is an NT handle rather than a global (KMT) one.
+inline bool IsNtHandleExport(ze_external_memory_type_flags_t flags) {
+  return (flags & (ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32_KMT |
+                   ZE_EXTERNAL_MEMORY_TYPE_FLAG_D3D11_TEXTURE_KMT)) == 0;
+}
 
 // Receives the objects an argument holds, wherever they are in it: in arrays, in structures
 // and in chains. VisitHandles walks an argument with it.

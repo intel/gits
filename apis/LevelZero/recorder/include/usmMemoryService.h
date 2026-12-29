@@ -209,8 +209,9 @@ public:
   bool HasAllocations() const;
 
   // `size` bytes of host memory, or of shared memory if `shared`, were allocated at `address`
-  // (see above). An allocation of the bytes before is forgotten.
-  void Allocated(uint64_t address, size_t size, bool shared);
+  // (see above). An allocation of the bytes before is forgotten. The pages of a new allocation
+  // are taken for zero pages, unless it `holdsData` already, which the service then hashes.
+  void Allocated(uint64_t address, size_t size, bool shared, bool holdsData = false);
 
   // Memory of the stream of another kind, such as device memory, was allocated at the `size`
   // bytes at `address` (see above). Allocated calls it too.

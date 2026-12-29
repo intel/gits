@@ -53,6 +53,7 @@ CUSTOM_COMMANDS: tuple[str, ...] = ('UnsupportedCommand', 'MemoryUpdateCommand',
 CUSTOM_ARGUMENT_SIBLINGS: dict[str, tuple[str, ...]] = {
     'ExternalHandleArgument': ('name',),
     'ExternalNameArgument': (),
+    'ExportedHandleArgument': (),
     'KernelArgumentValue': ('argSize',),
     'KernelTimestampsResultsArgument': ('pCount',),
     'ModuleConstantsArgument': ('format', 'inputSize', 'pInputModule'),

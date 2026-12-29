@@ -1067,6 +1067,8 @@ void TestImportedWindowsHandles() {
   Check("imported handles: the handle the replayed export returned", handleOf() == replayed);
   node->Value.m_handle.ExportKey = 201;
   Check("imported handles: an export that was not replayed", Throws([&] { handleOf(); }));
+  node->Value.m_handle.ExportKey = ExternalHandleArgument::NO_EXPORT;
+  Check("imported handles: an import that failed in the recording", handleOf() == nullptr);
 
   ze_external_memory_import_win32_handle_t memory{ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32};
   memory.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32;
@@ -1079,6 +1081,36 @@ void TestImportedWindowsHandles() {
   Check("imported handles: memory gets the handle, and no name",
         memoryArg.m_name.HasValue && filled.handle == replayed && filled.name == nullptr);
   exports.RemoveReplayedExports(owner);
+}
+
+void TestExportedWindowsHandles() {
+  auto& exports = stream::ExternalHandleService::Get();
+  void* const exported = reinterpret_cast<void*>(uintptr_t{0x7700});
+  ze_external_memory_export_win32_handle_t win32{ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_WIN32};
+  win32.flags = ZE_EXTERNAL_MEMORY_TYPE_FLAG_OPAQUE_WIN32_KMT;
+  win32.handle = exported;
+  ze_image_allocation_ext_properties_t properties{ZE_STRUCTURE_TYPE_IMAGE_ALLOCATION_EXT_PROPERTIES,
+                                                  &win32};
+
+  StructArrayArgument<ze_image_allocation_ext_properties_t> arg(&properties, 1, CaptureScope::All);
+  auto* node = dynamic_cast<ChainNodeOf<ze_external_memory_export_win32_handle_t>*>(
+      arg.Value[0].m_pNext.Next.get());
+  Check("exported handles: in the chain", node != nullptr && node->Value.m_handle.HasValue);
+  ze_external_memory_export_win32_handle_t filled{};
+  if (node != nullptr) {
+    TestResolver resolver;
+    filled.handle = exported;
+    ResolveStructure(resolver, node->Value, filled);
+  }
+  Check("exported handles: the driver writes the handle", filled.handle == nullptr);
+
+  KeepImageExports(&properties, 7, 300);
+  Check("exported handles: kept for the image", exports.GetReplayedExport(300) == exported);
+  ImageExportsReleased(7);
+  Check("exported handles: released with the image", exports.GetReplayedExport(300) == nullptr);
+  properties.pNext = nullptr;
+  KeepImageExports(&properties, 7, 301);
+  Check("exported handles: none", exports.GetReplayedExport(301) == nullptr);
 }
 
 void TestCopyRegions() {
@@ -1317,6 +1349,7 @@ int main() {
   TestFillPatterns();
   TestIpcHandles();
   TestImportedWindowsHandles();
+  TestExportedWindowsHandles();
   TestCopyRegions();
   TestImageHostBytes();
   TestImageCopies();

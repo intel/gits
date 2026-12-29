@@ -176,8 +176,8 @@ class LayerInterfaceTest(unittest.TestCase):
         types = {t.name: t for t in structure_types(self.registry, self.structs)}
         self.assertEqual(set(types),
                          {'ze_structure_type_t', 'zet_structure_type_t', 'zes_structure_type_t'})
-        self.assertIn(('ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_EXPORT_WIN32',
-                       'ze_external_memory_export_win32_handle_t'),
+        self.assertIn(('ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_FD',
+                       'ze_external_memory_import_fd_t'),
                       types['ze_structure_type_t'].refused)
         self.assertIn(('ZE_STRUCTURE_TYPE_EXTERNAL_MEMMAP_SYSMEM_EXT_DESC',
                        'ze_external_memmap_sysmem_ext_desc_t'),
