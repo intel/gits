@@ -595,6 +595,14 @@ Configuration:
             Default: /usr/lib/{arch}-linux-gnu/libvulkan.so.1
             DefaultsPerPlatform:
               - win32: C:\Windows\System32\vulkan-1.dll
+          - Name: libL0
+            Type: std::filesystem::path
+            Default: ze_loader.dll
+            OSVisibility: [WINDOWS]
+            Description:
+              Level Zero loader the recorder forwards the calls of an application to. A file
+              name without a directory is loaded from the Windows system directory; a path
+              with a directory is loaded as given.
           - Name: recordingMode
             Type: RecordingMode
             Deprecated: true
@@ -1692,8 +1700,6 @@ RemovedOptions:
   - Path: Common.Recorder.LibOcloc
     Reason: ocloc support was removed.
   - Path: Common.Player.LibL0
-    Reason: Level Zero support was removed.
-  - Path: Common.Recorder.LibL0
     Reason: Level Zero support was removed.
   - Path: LevelZero
     Reason: Level Zero support was removed.

@@ -10,6 +10,6 @@ ${AUTO_GENERATED_HEADER.replace('//',';')}
 
 LIBRARY ${library_name}
 EXPORTS
-% for cmd in commands:
-	${cmd.name}
+% for name in names:
+	${name}
 % endfor

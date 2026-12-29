@@ -24,6 +24,10 @@ if(MSVC)
     file(APPEND ${recorder_DEF}
       "  GITSRecorderOpenCL\n")
   endif()
+  if(WITH_LEVELZERO)
+    file(APPEND ${recorder_DEF}
+      "  GITSRecorderLevelZero\n")
+  endif()
   if(WITH_VULKAN)
     file(APPEND ${recorder_DEF}
       "  GITSRecorderVulkan2\n")
@@ -67,6 +71,10 @@ endif()
 
 if(WITH_OPENCL)
   set(recorderIfaceLibs ${recorderIfaceLibs} ${libPrefix} OpenCL_recorder)
+endif()
+
+if(WITH_LEVELZERO)
+  set(recorderIfaceLibs ${recorderIfaceLibs} ${libPrefix} LevelZero_recorder)
 endif()
 
 if(WITH_VULKAN)

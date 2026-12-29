@@ -236,7 +236,8 @@ class Command:
     """API function."""
 
     name: str  # 'zeCommandListAppendMemoryCopy'
-    namespace: str  # 'ze', 'zet', 'zes', 'zer'
+    # 'ze', 'zet', 'zes', 'zer'; 'zel' for the loader's own functions (loader_functions.py).
+    namespace: str
     class_name: str  # 'zeCommandList'
     return_type: str  # 'ze_result_t'
     params: list[Parameter]

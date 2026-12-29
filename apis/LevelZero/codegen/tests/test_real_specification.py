@@ -26,13 +26,17 @@ from command_support import (  # noqa: E402
     LengthKind,
     resolve_command_support,
 )
+from ddi_tables import ddi_tables  # noqa: E402
 from generator_dispatch import generate_dispatch_files  # noqa: E402
 from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_files  # noqa: E402
+from generator_recorder import generate_recorder_files  # noqa: E402
 from intermediates_creator import load_registry  # noqa: E402
+from loader_functions import load_loader_functions, parse_loader_header  # noqa: E402
 from test_generators import def_file_words  # noqa: E402
 
-INPUT_JSON_PATH = (CODEGEN_DIR.parents[2] / 'third_party' / 'level-zero' / 'scripts' /
-                   'spec_metadata' / 'input.json')
+LEVEL_ZERO_ROOT = CODEGEN_DIR.parents[2] / 'third_party' / 'level-zero'
+INPUT_JSON_PATH = LEVEL_ZERO_ROOT / 'scripts' / 'spec_metadata' / 'input.json'
+INCLUDE_DIR = LEVEL_ZERO_ROOT / 'include'
 
 # Commands that neither the annotations nor annotation_overrides.py describe completely.
 # A change to this set is a change of what GITS captures, so it is listed here on purpose.
@@ -115,14 +119,35 @@ class RealSpecificationTest(unittest.TestCase):
                          HandleRole.USE)
 
     def test_generation(self):
+        loader_functions = load_loader_functions(
+            INCLUDE_DIR, {command.name for command in self.registry.commands})
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             generate_dispatch_files(self.registry.commands, output)
-            generate_interceptor_files(self.registry.commands, output)
+            generate_recorder_files(self.registry.commands, output)
+            generate_interceptor_files(self.registry.commands, loader_functions,
+                                       ddi_tables(self.registry.commands), output)
             exports = def_file_words((output / 'interceptor' / 'interceptorAuto.def')
                                      .read_text())
         self.assertEqual(exports[:3], ['LIBRARY', WINDOWS_LIBRARY_NAME, 'EXPORTS'])
-        self.assertEqual(exports[3:], [command.name for command in self.registry.commands])
+        # Everything the headers of the loader declare for export, and nothing else.
+        declared = [function.name for header in sorted(INCLUDE_DIR.rglob('*.h'))
+                    for function in parse_loader_header(header.read_text(encoding='utf-8'))]
+        self.assertEqual(len(declared), len(set(declared)))
+        self.assertEqual(sorted(exports[3:]), sorted(declared))
+
+    def test_tables_match_the_headers(self):
+        text = ''.join((INCLUDE_DIR / f'{prefix}_ddi.h').read_text(encoding='utf-8')
+                       for prefix in ('ze', 'zet', 'zes', 'zer'))
+        for table in ddi_tables(self.registry.commands):
+            with self.subTest(table.export):
+                self.assertRegex(text, rf'\b{table.export}\(\s*ze_api_version_t version,'
+                                       rf'[^\n]*\n\s*{table.type}\* pDdiTable')
+                body = re.search(rf'typedef struct _{table.type}\s*\{{(.*?)\}}', text,
+                                 re.DOTALL)
+                # The interceptor sets the members by name, in whatever order they come.
+                self.assertCountEqual([e.member for e in table.entries],
+                                      re.findall(r'\b(pfn\w+);', body.group(1)))
 
 
 if __name__ == '__main__':

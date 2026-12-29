@@ -1,0 +1,35 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+// The version of the Level Zero loader whose exports the interceptor provides, which those
+// inspecting the file version of ze_loader.dll see.
+
+#define VER_VERSION      @LEVEL_ZERO_LOADER_VERSION_MAJOR@,@LEVEL_ZERO_LOADER_VERSION_MINOR@,@LEVEL_ZERO_LOADER_VERSION_PATCH@,0
+#define VER_VERSION_STR  "@LEVEL_ZERO_LOADER_VERSION@\0"
+
+1 VERSIONINFO
+FILEVERSION     VER_VERSION
+PRODUCTVERSION  VER_VERSION
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "FileDescription",  "GITS Level Zero interceptor\0"
+            VALUE "FileVersion",      VER_VERSION_STR
+            VALUE "ProductVersion",   VER_VERSION_STR
+            VALUE "ProductName",      "GITS\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2023-2026 Intel Corporation\0"
+        END
+    END
+
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END

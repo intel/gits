@@ -23,11 +23,14 @@ from command_support import (
     not_enabled_by_reason,
     resolve_command_support,
 )
+from ddi_tables import DdiTable, ddi_tables
 from generator_dispatch import generate_dispatch_files
 from generator_helpers import enabled_commands
 from generator_interceptor import generate_interceptor_files
-from intermediates import Registry
+from generator_recorder import generate_recorder_files
+from intermediates import Command, Registry
 from intermediates_creator import load_registry
+from loader_functions import load_loader_functions
 
 
 def _count(number: int, noun: str) -> str:
@@ -61,8 +64,15 @@ def summary_lines(registry: Registry, capture: dict[str, CommandCapture],
         for name in names:
             details = '; '.join(detail for _, detail in capture[name].unsupported)
             lines.append(f'    {name} ({details})')
-    lines.append(f'Interceptor: {_count(len(registry.commands), "trampoline")}.')
     return lines
+
+
+def interceptor_summary_line(registry: Registry, loader_functions: list[Command],
+                             tables: list[DdiTable]) -> str:
+    return (f'Interceptor: {_count(len(registry.commands), "command")}, '
+            f'{_count(len(loader_functions), "loader function")} and '
+            f'{_count(len(tables), "function table")} '
+            f'({sum(len(table.entries) for table in tables)} members).')
 
 
 def main() -> None:
@@ -70,6 +80,9 @@ def main() -> None:
     parser.add_argument('--input-json', type=Path, required=True,
                         help='Path to the specification metadata of the Level Zero loader '
                              '(scripts/spec_metadata/input.json).')
+    parser.add_argument('--include-dir', type=Path, required=True,
+                        help='Include directory of the Level Zero loader, whose loader/ and '
+                             'layers/ headers declare the functions of the loader itself.')
     parser.add_argument('--output', type=Path, required=True,
                         help='Directory to output generated files (the LevelZero API folder).')
     args = parser.parse_args()
@@ -77,10 +90,15 @@ def main() -> None:
 
     registry = load_registry(args.input_json.absolute())
     capture, structs = resolve_command_support(registry)
+    loader_functions = load_loader_functions(args.include_dir.absolute(),
+                                             {command.name for command in registry.commands})
+    tables = ddi_tables(registry.commands)
 
     generate_dispatch_files(registry.commands, output_dir)
-    generate_interceptor_files(registry.commands, output_dir)
-    print('\n'.join(summary_lines(registry, capture, structs)))
+    generate_recorder_files(registry.commands, output_dir)
+    generate_interceptor_files(registry.commands, loader_functions, tables, output_dir)
+    print('\n'.join(summary_lines(registry, capture, structs) +
+                    [interceptor_summary_line(registry, loader_functions, tables)]))
 
 
 if __name__ == '__main__':

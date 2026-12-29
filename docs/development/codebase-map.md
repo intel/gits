@@ -28,6 +28,7 @@ Each graphics API has its own directory under `apis/` with recorder, player, and
 | [`apis/Vulkan/`](codebase-map-vulkan.md) | Vulkan implementation (current recording/replay backend). Streams are tagged `API_VULKAN` and replay through the Vulkan path. |
 | `apis/OpenGL/` | Work-in-progress new OpenGL implementation. Streams are tagged `API_OPENGL` and replay through the OpenGL path. It replaced the older OpenGLLegacy backend, which has been removed. |
 | `apis/OpenCL/` | Work-in-progress OpenCL implementation. So far it has a code generator driven by the Khronos OpenCL XML registry (`cl.xml`), which `codegen/supplementary_cl.xml` supplements with driver functions the registry lacks; a recorder, linked into the GITS recorder library, that forwards the commands of applications to the real OpenCL library, sending those the library does not export to the driver of the object they are called with, and records them into a stream; an interceptor that stands in for the OpenCL library and hands every command to the recorder; a layer for the Khronos OpenCL ICD loader, which does the same for the commands the real OpenCL library passes through it; a trace layer that the recorder and the player share; and a player, linked into the GITS player library, that decodes the commands of a stream, traces them and gives them to the OpenCL driver again. Windows x64 only. |
+| `apis/LevelZero/` | Work-in-progress Level Zero implementation. So far it has a code generator driven by the specification metadata of the Level Zero loader (`scripts/spec_metadata/input.json`) and the loader's headers; a recorder, linked into the GITS recorder library, that forwards the commands of applications to the real Level Zero loader; and an interceptor that stands in for the loader, exporting what the loader exports: it hands every command to the recorder, forwards the loader's own functions to the real loader, and puts its own commands into the tables of function pointers the loader fills. Windows x64 only. |
 
 ## Scripts and documentation
 
@@ -40,7 +41,7 @@ Each graphics API has its own directory under `apis/` with recorder, player, and
 
 | Directory | Contents |
 |-----------|----------|
-| `CMakeLists.txt` | Top-level CMake project; defines options `WITH_VULKAN`, `WITH_OPENGL`, `WITH_OPENCL` (Windows x64), `WITH_DIRECTX` (Windows x64), `WITH_GUI`, etc. |
+| `CMakeLists.txt` | Top-level CMake project; defines options `WITH_VULKAN`, `WITH_OPENGL`, `WITH_OPENCL` (Windows x64), `WITH_LEVELZERO` (Windows x64), `WITH_DIRECTX` (Windows x64), `WITH_GUI`, etc. |
 | `cmake/` | CMake modules and helpers |
 | `requirements.txt` | Python dependencies for scripts and codegen |
 | `mkdocs.yml` | MkDocs configuration for the documentation in `docs/` |

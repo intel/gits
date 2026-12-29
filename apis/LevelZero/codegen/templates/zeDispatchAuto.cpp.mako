@@ -9,8 +9,8 @@ ${AUTO_GENERATED_HEADER}
 
 #include "zeDispatchAuto.h"
 
-#include "loaderExports.h"
 #include "log.h"
+#include "realFunctions.h"
 
 #include <mutex>
 #include <string>
@@ -22,17 +22,17 @@ LevelZeroDispatchTable g_DispatchTable;
 
 namespace {
 
-// Looks the command `name` up among the exports of the real loader. A miss is not cached,
-// so the next call of the command looks again, and is reported once per command.
-void* ResolveLoaderFunction(const char* name) {
-  void* real = dispatch::GetLoaderExport(name);
+// The real function of the command `name`. A miss is not cached, so the next call of the
+// command looks again, and is reported once per command.
+void* ResolveRealFunction(const char* name) {
+  void* real = dispatch::GetRealFunction(name);
   if (real == nullptr) {
     static std::mutex warningMutex;
     static std::unordered_set<std::string> alreadyWarnedNames;
     const std::lock_guard lock(warningMutex);
     if (alreadyWarnedNames.insert(name).second) {
       LOG_WARNING << "Level Zero function " << name
-                  << " is unavailable: the Level Zero loader does not export it. Calls to it "
+                  << " is unavailable: the Level Zero loader does not provide it. Calls to it "
                      "fail.";
     }
   }
@@ -44,7 +44,7 @@ void* ResolveLoaderFunction(const char* name) {
 % for cmd in commands:
 ${cmd.return_type} ZE_APICALL ResolveAndCall_${cmd.name}(${param_declarations(cmd)}) {
   auto ${real_function} = reinterpret_cast<LevelZeroDispatchTable::${cmd.name}Ptr>(
-      ResolveLoaderFunction("${cmd.name}"));
+      ResolveRealFunction("${cmd.name}"));
   if (${real_function} == nullptr) {
     return ${unavailable_values[cmd.name]};
   }

@@ -15,15 +15,34 @@ from pathlib import Path
 from spec_fixture import CORE_OBJECTS, build_test_registry
 
 from command_support import resolve_command_support
-from generator import summary_lines
+from ddi_tables import ddi_tables
+from generator import interceptor_summary_line, summary_lines
 from generator_dispatch import UNAVAILABLE_COMMAND_RESULT, generate_dispatch_files
-from generator_interceptor import WINDOWS_LIBRARY_NAME, generate_interceptor_files
+from generator_interceptor import (
+    TEARDOWN_RESULT,
+    WINDOWS_LIBRARY_NAME,
+    generate_interceptor_files,
+)
+from generator_recorder import generate_recorder_files
+from loader_functions import parse_loader_header
+
+LOADER_HEADER = """
+ZE_DLLEXPORT ze_result_t ZE_APICALL zelLoaderGetVersions(size_t* num_elems,
+                                                         zel_component_version_t* versions);
+ZE_DLLEXPORT void ZE_APICALL zelLoaderContextTeardown();
+ZE_DLLEXPORT bool ZE_APICALL zelCheckIsLoaderInTearDown();
+"""
 
 
 def def_file_words(text: str) -> list[str]:
     """The words of a module-definition file, without its comments."""
     return [word for line in text.splitlines() if not line.lstrip().startswith(';')
             for word in line.split()]
+
+
+def generate_interceptor(commands, output: Path, loader_header: str = LOADER_HEADER) -> None:
+    generate_interceptor_files(commands, parse_loader_header(loader_header),
+                               ddi_tables(commands), output)
 
 
 class GeneratedFilesTest(unittest.TestCase):
@@ -33,12 +52,12 @@ class GeneratedFilesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             generate_dispatch_files(cls.registry.commands, output)
-            generate_interceptor_files(cls.registry.commands, output)
+            generate_interceptor(cls.registry.commands, output)
             cls.files = {path.relative_to(output).as_posix(): path.read_bytes()
                          for path in output.rglob('*') if path.is_file()}
 
     def text(self, name: str) -> str:
-        return self.files[name].decode('utf-8')
+        return self.files[name].decode('utf-8').replace('\r\n', '\n')
 
     def test_file_set(self):
         self.assertEqual(sorted(self.files), [
@@ -67,18 +86,84 @@ class GeneratedFilesTest(unittest.TestCase):
         self.assertIn('return nullptr;', source)
         self.assertIn('return realFunction(hContext, desc, phModule);', source)
 
-    def test_interceptor(self):
+    def test_interceptor_commands(self):
         source = self.text('interceptor/interceptorAuto.cpp')
         self.assertIn('ZE_INTERCEPTOR_EXPORT ze_result_t ZE_APICALL zeModuleCreate('
                       'ze_context_handle_t hContext, const ze_module_desc_t* desc, '
-                      'ze_module_handle_t* phModule) {', source)
+                      'ze_module_handle_t* phModule) {\n'
+                      '  if (gits::levelzero::IsProcessEnding()) {\n'
+                      f'    return {TEARDOWN_RESULT};\n', source)
         self.assertIn('GetRecorderWrapper("zetContextActivateMetricGroups")', source)
+        self.assertIn('ZE_INTERCEPTOR_EXPORT ze_context_handle_t ZE_APICALL '
+                      'zeDriverGetDefaultContext() {\n'
+                      '  if (gits::levelzero::IsProcessEnding()) {\n'
+                      '    return nullptr;\n', source)
+
+    def test_interceptor_loader_functions(self):
+        source = self.text('interceptor/interceptorAuto.cpp')
+        self.assertIn('GetRealLoaderFunction("zelLoaderGetVersions")', source)
+        self.assertIn('  if (realFunction == nullptr) {\n'
+                      f'    return {UNAVAILABLE_COMMAND_RESULT};\n'
+                      '  }\n'
+                      '  return realFunction(num_elems, versions);\n', source)
+        self.assertIn('ZE_INTERCEPTOR_EXPORT void ZE_APICALL zelLoaderContextTeardown() {\n'
+                      '  if (gits::levelzero::IsProcessEnding()) {\n'
+                      '    return;\n', source)
+        self.assertIn('ZE_INTERCEPTOR_EXPORT bool ZE_APICALL zelCheckIsLoaderInTearDown() {\n'
+                      '  if (gits::levelzero::IsProcessEnding()) {\n'
+                      '    return true;\n', source)
+        self.assertIn('  if (realFunction == nullptr) {\n'
+                      '    return false;\n', source)
+
+    def test_interceptor_tables(self):
+        source = self.text('interceptor/interceptorAuto.cpp')
+        self.assertIn('ZE_INTERCEPTOR_EXPORT ze_result_t ZE_APICALL zeGetModuleProcAddrTable('
+                      'ze_api_version_t version, ze_module_dditable_t* pDdiTable) {', source)
+        self.assertIn('  const ze_result_t result = realFunction(version, pDdiTable);\n'
+                      '  if (result != ZE_RESULT_SUCCESS) {\n'
+                      '    return result;\n'
+                      '  }\n'
+                      '  if (version >= ZE_MAKE_VERSION(1, 0)) {\n'
+                      '    gits::levelzero::ReplaceTableMember(pDdiTable->pfnCreate, '
+                      '&::zeModuleCreate);\n', source)
+        self.assertIn('ReplaceTableMember(pDdiTable->pfnInit, &::zeInit);', source)
+
+    def test_export_list(self):
         exports = def_file_words(self.text('interceptor/interceptorAuto.def'))
         self.assertEqual(exports[:3], ['LIBRARY', WINDOWS_LIBRARY_NAME, 'EXPORTS'])
-        self.assertEqual(exports[3:], [command.name for command in self.registry.commands])
+        self.assertEqual(exports[3:],
+                         [command.name for command in self.registry.commands] +
+                         ['zelLoaderGetVersions', 'zelLoaderContextTeardown',
+                          'zelCheckIsLoaderInTearDown', 'zeGetDeviceProcAddrTable',
+                          'zeGetModuleProcAddrTable', 'zeGetMemProcAddrTable',
+                          'zeGetDriverProcAddrTable', 'zeGetGlobalProcAddrTable',
+                          'zetGetContextProcAddrTable'])
 
 
 class GeneratorErrorTest(unittest.TestCase):
+    def test_recorder_needs_the_commands_with_hand_written_wrappers(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                self.assertRaisesRegex(ValueError, 'zeDriverGetExtensionFunctionAddress'):
+            generate_recorder_files(build_test_registry().commands, Path(directory))
+
+    def test_loader_function_without_values(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                self.assertRaisesRegex(ValueError, 'zelCount.*LOADER_FUNCTION_VALUES'):
+            generate_interceptor(build_test_registry().commands, Path(directory),
+                                 'ZE_DLLEXPORT uint32_t ZE_APICALL zelCount();')
+
+    def test_export_named_twice(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                self.assertRaisesRegex(ValueError, 'Exported more than once: zeInit'):
+            generate_interceptor(build_test_registry().commands, Path(directory),
+                                 'ZE_DLLEXPORT ze_result_t ZE_APICALL zeInit(uint32_t flags);')
+
+    def test_parameter_named_like_an_interceptor_local(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                self.assertRaisesRegex(ValueError, 'zelTake.*"wrapper"'):
+            generate_interceptor(build_test_registry().commands, Path(directory),
+                                 'ZE_DLLEXPORT ze_result_t ZE_APICALL zelTake(void* wrapper);')
+
     def test_non_result_command_needs_a_fail_value(self):
         registry = build_test_registry()
         command = registry.command('zeDriverGetDefaultContext')
@@ -107,7 +192,13 @@ class SummaryTest(unittest.TestCase):
         self.assertIn('  Not enabled: 1 command with an annotation that cannot be resolved:',
                       lines)
         self.assertIn('    zeModuleCreate (desc: ze_module_desc_t::pInputModule)', lines)
-        self.assertEqual(lines[-1], 'Interceptor: 16 trampolines.')
+
+    def test_interceptor_summary(self):
+        registry = build_test_registry()
+        self.assertEqual(
+            interceptor_summary_line(registry, parse_loader_header(LOADER_HEADER),
+                                     ddi_tables(registry.commands)),
+            'Interceptor: 16 commands, 3 loader functions and 6 function tables (16 members).')
 
 
 if __name__ == '__main__':

@@ -11,18 +11,19 @@ ${AUTO_GENERATED_HEADER}
 // zet, zes and zer namespaces. There is a single global instance, `g_DispatchTable`.
 //
 // Each member starts out pointing at its own generated resolve-thunk (see
-// zeDispatchAuto.cpp). The first call through a member looks the command up among the
-// exports of the real Level Zero loader and overwrites the member with the result, so every
-// later call goes straight to the real function. The loader sends a call to the driver
-// owning the handles passed in.
+// zeDispatchAuto.cpp). The first call through a member asks the binary owning the table for
+// the real function of the command (see realFunctions.h) and overwrites the member with the
+// result, so every later call goes straight to the real function. The real functions are
+// those of the Level Zero loader, which sends a call to the driver owning the handles passed
+// in.
 //
-// A command the loader does not export, as an older loader lacks newer ones, fails the way
-// the loader fails a command the driver lacks: it returns ${unavailable_result}, or the
-// value the specification states for failure if it does not return ze_result_t.
+// A command without a real function, as an older loader lacks newer ones, fails the way the
+// loader fails a command the driver lacks: it returns ${unavailable_result}, or the value the
+// specification states for failure if it does not return ze_result_t.
 //
 // The table is an object library linked into each binary that calls the real loader. Each
-// such binary has its own table and supplies dispatch::GetLoaderExport (see
-// loaderExports.h).
+// such binary has its own table and supplies dispatch::GetRealFunction (see
+// realFunctions.h).
 
 #pragma once
 
