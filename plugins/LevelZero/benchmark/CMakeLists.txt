@@ -57,12 +57,6 @@ target_link_libraries(LevelZero_benchmark PRIVATE
 
 set_target_properties(LevelZero_benchmark PROPERTIES FOLDER Plugins/LevelZero)
 
-# Checks the layer with commands made by the test, and the services with times of its choosing.
-# It needs no Level Zero driver. Run the executable; it prints failures and exits non-zero.
-add_executable(LevelZero_benchmark_layer_test tests/benchmarkLayerTest.cpp)
-target_link_libraries(LevelZero_benchmark_layer_test PRIVATE LevelZero_benchmark_layer log)
-set_target_properties(LevelZero_benchmark_layer_test PROPERTIES FOLDER Plugins/LevelZero)
-
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:LevelZero_benchmark>
     DESTINATION Plugins/LevelZero/benchmark OPTIONAL)

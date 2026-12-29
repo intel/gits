@@ -8,7 +8,11 @@
 
 set(STAMP_FILE ${CMAKE_CURRENT_BINARY_DIR}/LevelZero_codegen.stamp)
 
-add_custom_target(LevelZero_codegen DEPENDS ${STAMP_FILE})
+if(WITH_TESTS)
+  set(CODER_TESTS "${CMAKE_CURRENT_BINARY_DIR}/commandCodersTestAuto.cpp")
+  set(CODER_TEST_ARGS --coder-tests "${CODER_TESTS}")
+endif()
+add_custom_target(LevelZero_codegen DEPENDS ${STAMP_FILE} ${CODER_TESTS})
 set_target_properties(LevelZero_codegen PROPERTIES FOLDER LevelZero)
 
 set(SCRIPTS_SRC
@@ -62,7 +66,7 @@ set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/layerAuto.h
-  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/tests/commandCodersTestAuto.cpp
+  ${CODER_TESTS}
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/encoderLayerAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
@@ -86,7 +90,7 @@ add_custom_command(
   COMMAND ${Python3_EXECUTABLE} ${LEVEL_ZERO_SCRIPTS_DIR}/generator.py
           --input-json ${LEVEL_ZERO_INPUT_JSON}
           --include-dir ${LEVEL_ZERO_INCLUDE_DIR}
-          --output ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}
+          --output ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR} ${CODER_TEST_ARGS}
   COMMAND ${CMAKE_COMMAND} -E touch ${STAMP_FILE}
   WORKING_DIRECTORY ${LEVEL_ZERO_SCRIPTS_DIR}
   DEPENDS ${SCRIPTS_SRC} ${MAKO_TEMPLATES} ${LEVEL_ZERO_INPUT_JSON} ${LEVEL_ZERO_LOADER_HEADERS}

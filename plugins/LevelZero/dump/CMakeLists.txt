@@ -55,12 +55,6 @@ target_link_libraries(LevelZero_dump PRIVATE
 
 set_target_properties(LevelZero_dump PROPERTIES FOLDER Plugins/LevelZero)
 
-# Checks the layer with a driver that is a table of fakes. It needs no Level Zero driver. Run
-# the executable; it prints failures and exits non-zero.
-add_executable(LevelZero_dump_layer_test tests/dumpLayerTest.cpp)
-target_link_libraries(LevelZero_dump_layer_test PRIVATE LevelZero_dump_layer log xxhash)
-set_target_properties(LevelZero_dump_layer_test PROPERTIES FOLDER Plugins/LevelZero)
-
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:LevelZero_dump>
     DESTINATION Plugins/LevelZero/dump OPTIONAL)

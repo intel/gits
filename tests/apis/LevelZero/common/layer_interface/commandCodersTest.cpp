@@ -11,6 +11,8 @@
 #include "commandsAuto.h"
 #include "commandsCustom.h"
 
+#include <catch2/catch_test_macros.hpp>
+
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -75,7 +77,8 @@ bool Refuses(Callable&& callable, const char* text) {
   return false;
 }
 
-void TestValuesAndHandles(CoderTest& test) {
+TEST_CASE("Level Zero command coders: values and handles", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "values and handles";
   test.Check(name, "a value is its bytes",
              EncodeArgument(Argument<uint32_t>(0x01020304)) == Bytes(uint32_t{0x01020304}));
@@ -95,7 +98,8 @@ void TestValuesAndHandles(CoderTest& test) {
                  Bytes(uint64_t{0x2040}));
 }
 
-void TestOutputPointers(CoderTest& test) {
+TEST_CASE("Level Zero command coders: output pointers", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "output pointers";
   const zeMemAllocHostCommand absent(1, nullptr, nullptr, 64, 0, nullptr);
   test.Check(name, "a missing allocation output", EncodeArgument(absent.m_pptr) == Bytes(ABSENT));
@@ -116,7 +120,8 @@ void TestOutputPointers(CoderTest& test) {
              consumed && decoded.HasValue && decoded.Value == 0);
 }
 
-void TestArrays(CoderTest& test) {
+TEST_CASE("Level Zero command coders: arrays", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "arrays";
   const uint32_t numbers[] = {7, 8, 9};
   const uint32_t* none = nullptr;
@@ -158,7 +163,8 @@ void TestArrays(CoderTest& test) {
                  Bytes(PRESENT, uint64_t{2}, uint64_t{0x2000}, uint64_t{0}));
 }
 
-void TestStructures(CoderTest& test) {
+TEST_CASE("Level Zero command coders: structures", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "structures";
   const ze_group_count_t groups = {4, 5, 6};
   const StructArrayArgument<ze_group_count_t> plain(&groups, 1, CaptureScope::All);
@@ -201,7 +207,8 @@ std::vector<uint32_t> SpirvWithConstants() {
           0x00040032, 1, 10, 5, 0x00030030, 2, 11, 0x00050032, 3, 12, 0, 0};
 }
 
-void TestSpecializationConstants(CoderTest& test) {
+TEST_CASE("Level Zero command coders: specialization constants", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "specialization constants";
   const std::vector<uint32_t> spirv = SpirvWithConstants();
   const auto* bytes = reinterpret_cast<const uint8_t*>(spirv.data());
@@ -261,7 +268,8 @@ void TestSpecializationConstants(CoderTest& test) {
       Refuses([&] { (void)Structure<ze_module_desc_t>(desc, CaptureScope::All); }, "not SPIR-V"));
 }
 
-void TestModulePrograms(CoderTest& test) {
+TEST_CASE("Level Zero command coders: module programs", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "module programs";
   const std::vector<uint32_t> spirv = SpirvWithConstants();
   const auto* withConstants = reinterpret_cast<const uint8_t*>(spirv.data());
@@ -311,7 +319,8 @@ void TestModulePrograms(CoderTest& test) {
               "without their sizes"));
 }
 
-void TestChains(CoderTest& test) {
+TEST_CASE("Level Zero command coders: chains", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "chains";
   ze_device_luid_ext_properties_t luid{};
   luid.stype = ZE_STRUCTURE_TYPE_DEVICE_LUID_EXT_PROPERTIES;
@@ -394,7 +403,8 @@ public:
   std::vector<std::type_index> Types;
 };
 
-void TestHandleVisitor(CoderTest& test) {
+TEST_CASE("Level Zero command coders: handle visitor", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "handle visitor";
   ze_runtime_requirements_module_desc_t requirements{};
   requirements.stype = ZE_STRUCTURE_TYPE_RUNTIME_REQUIREMENTS_MODULE_DESC;
@@ -416,7 +426,8 @@ void TestHandleVisitor(CoderTest& test) {
              handles.Key == std::vector<GITSKey>{0x10, 0x20});
 }
 
-void TestKernelTimestampsResults(CoderTest& test) {
+TEST_CASE("Level Zero command coders: kernel timestamps results", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "kernel timestamps results";
   ze_kernel_timestamp_result_t kernel[2]{};
   kernel[1].global.kernelEnd = 9;
@@ -441,7 +452,8 @@ void TestKernelTimestampsResults(CoderTest& test) {
   test.Check(name, "decoded as encoded", consumedAll && Equal(after, decoded));
 }
 
-void TestKernelArgumentValues(CoderTest& test) {
+TEST_CASE("Level Zero command coders: kernel argument values", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "kernel argument values";
   const uint32_t number = 5;
   test.Check(name, "a value is its bytes, then no object",
@@ -481,7 +493,8 @@ bool Truncated(const std::vector<char>& bytes) {
       "truncated command payload");
 }
 
-void TestUnsupportedCommand(CoderTest& test) {
+TEST_CASE("Level Zero command coders: unsupported command", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "unsupported command";
   UnsupportedCommand command(7, "zeCommandListAppendHostFunction");
   command.m_Key = 3;
@@ -504,7 +517,8 @@ void TestUnsupportedCommand(CoderTest& test) {
              Truncated<UnsupportedCommand>(Bytes(uint64_t{3}, uint32_t{7}, uint64_t{2}, 'a')));
 }
 
-void TestMemoryUpdateCommand(CoderTest& test) {
+TEST_CASE("Level Zero command coders: memory update command", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "memory update command";
   MemoryUpdateCommand command(7);
   command.m_Key = 3;
@@ -537,7 +551,9 @@ void TestMemoryUpdateCommand(CoderTest& test) {
              Truncated<MemoryUpdateCommand>({bytes.begin(), bytes.end() - 1}));
 }
 
-void TestBlockingCallReturnedCommand(CoderTest& test) {
+TEST_CASE("Level Zero command coders: blocking call returned command",
+          "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "blocking call returned command";
   BlockingCallReturnedCommand command(7, 41);
   command.m_Key = 45;
@@ -558,7 +574,8 @@ void TestBlockingCallReturnedCommand(CoderTest& test) {
              Truncated<BlockingCallReturnedCommand>({bytes.begin(), bytes.end() - 1}));
 }
 
-void TestCounts(CoderTest& test) {
+TEST_CASE("Level Zero command coders: counts", "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
   const char* name = "counts";
   const uint64_t tooMany = std::numeric_limits<uint64_t>::max();
   test.Check(name, "more elements than fit into memory are refused",
@@ -583,45 +600,17 @@ void TestCounts(CoderTest& test) {
              Truncated<ModuleConstantsArgument>(Bytes(PRESENT, uint64_t{1}, uint32_t{5})));
 }
 
+TEST_CASE("Level Zero command coders: round trips of every captured command",
+          "[LevelZero][commandCoders]") {
+  CoderTest test(20261211);
+  // Every pass fills the commands with other arguments.
+  for (unsigned pass = 0; pass < 100; ++pass) {
+    CAPTURE(pass);
+    const unsigned commands = RunCommandRoundTrips(test);
+    REQUIRE(commands > 0);
+  }
+}
+
 } // namespace
 
 } // namespace gits::levelzero
-
-int main(int argc, char** argv) {
-  using namespace gits::levelzero;
-  // Every pass fills the commands with other arguments.
-  const unsigned passes =
-      argc > 1 ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10)) : 100;
-
-  CoderTest test(20261211);
-  TestValuesAndHandles(test);
-  TestOutputPointers(test);
-  TestArrays(test);
-  TestStructures(test);
-  TestSpecializationConstants(test);
-  TestModulePrograms(test);
-  TestChains(test);
-  TestHandleVisitor(test);
-  TestKernelTimestampsResults(test);
-  TestKernelArgumentValues(test);
-  TestUnsupportedCommand(test);
-  TestMemoryUpdateCommand(test);
-  TestBlockingCallReturnedCommand(test);
-  TestCounts(test);
-
-  unsigned commands = 0;
-  for (unsigned pass = 0; pass < passes; ++pass) {
-    commands = RunCommandRoundTrips(test);
-  }
-  if (commands == 0) {
-    test.Check("commands", "no command is enabled for capture", false);
-  }
-
-  if (test.Failures() != 0) {
-    std::cout << test.Failures() << " checks failed" << std::endl;
-    return 1;
-  }
-  std::cout << "All command coder tests passed: " << commands << " commands, " << passes
-            << " round trips each" << std::endl;
-  return 0;
-}

@@ -449,7 +449,8 @@ def structure_types(registry: Registry,
 
 def generate_layer_interface_files(registry: Registry, capture: dict[str, CommandCapture],
                                    structs: dict[str, StructCapture],
-                                   command_ids: dict[str, int], output_dir: Path) -> None:
+                                   command_ids: dict[str, int], output_dir: Path,
+                                   coder_tests: Path | None = None) -> None:
     """Generate the files of common/layer_interface.
 
     `capture` and `structs` say how the commands and the structures are captured (see
@@ -483,5 +484,5 @@ def generate_layer_interface_files(registry: Registry, capture: dict[str, Comman
                  'commandIndexAuto.h', 'commandCodersAuto.h', 'commandCodersAuto.cpp',
                  'commandSerializersAuto.h', 'commandSerializersAuto.cpp', 'layerAuto.h'):
         mako_write(f'{name}.mako', layer_interface_dir / name, **objects)
-    mako_write('commandCodersTestAuto.cpp.mako',
-               layer_interface_dir / 'tests' / 'commandCodersTestAuto.cpp', **objects)
+    if coder_tests is not None:
+        mako_write('commandCodersTestAuto.cpp.mako', coder_tests, **objects)

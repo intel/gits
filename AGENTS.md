@@ -65,7 +65,7 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
 - For API or plugin changes, append the relevant label to the CTest command, e.g. `-L Vulkan`,
-  `-L OpenGL` or `-L OpenCL`. Use `-L codegen` for generator tests.
+  `-L OpenGL`, `-L OpenCL` or `-L LevelZero`. Use `-L codegen` for generator tests.
 - For shared code or test infrastructure changes, run the full suite without a label.
 - Only enabled backends are tested. Report what ran, any failures and what could not run and why.
 

@@ -12,9 +12,10 @@
 
 #include "yaml-cpp/yaml.h"
 
+#include <catch2/catch_test_macros.hpp>
+
 #include <atomic>
 #include <filesystem>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -37,15 +38,6 @@ public:
 
 namespace {
 
-unsigned g_Failures = 0;
-
-void Check(const char* what, bool passed) {
-  if (!passed) {
-    ++g_Failures;
-    std::cout << "FAILED " << what << std::endl;
-  }
-}
-
 // The names and numbers of the ApiCalls section.
 using CallCounts = std::vector<std::pair<std::string, uint64_t>>;
 
@@ -57,8 +49,8 @@ std::filesystem::path TempDirectory() {
 // through the base class, as the player and the recorder give them.
 struct Fixture {
   Fixture(const char* name, bool isCapture, bool isRecording) {
-    output = std::filesystem::temp_directory_path() / "gits_statistics_test" /
-             (std::string(name) + ".yml");
+    std::filesystem::create_directories(TempDirectory());
+    output = TempDirectory() / (std::string(name) + ".yml");
     std::error_code error;
     std::filesystem::remove(output, error);
     StatisticsConfig config;
@@ -116,16 +108,18 @@ struct Fixture {
   std::unique_ptr<StatisticsLayer> layer;
 };
 
-void TestPlayer() {
+TEST_CASE("Level Zero statistics: player", "[LevelZero][statistics]") {
   Fixture fixture("player", false, false);
   fixture.Finish();
   fixture.Finish();
-  Check("nothing is written before the exit", fixture.CallsNum() == -1);
+  UNSCOPED_INFO("nothing is written before the exit");
+  CHECK(fixture.CallsNum() == -1);
   fixture.Publish(PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT);
-  Check("the player writes every call at the exit", fixture.CallsNum() == 2);
+  UNSCOPED_INFO("the player writes every call at the exit");
+  CHECK(fixture.CallsNum() == 2);
 }
 
-void TestCommandKinds() {
+TEST_CASE("Level Zero statistics: command kinds", "[LevelZero][statistics]") {
   Fixture fixture("kinds", false, false);
   fixture.Finish();
   UnsupportedCommand unsupported(1, "zeUnsupportedFunction");
@@ -133,15 +127,17 @@ void TestCommandKinds() {
   MemoryUpdateCommand update(1);
   fixture.Give(update);
   fixture.Publish(PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT);
-  Check("memory updates are not counted", fixture.CallsNum() == 2);
-  Check("a command is counted by its name", fixture.Num("zeCommandListClose") == 1);
-  Check("a command that is not supported is counted by its name",
-        fixture.Num("zeUnsupportedFunction") == 1);
+  UNSCOPED_INFO("memory updates are not counted");
+  CHECK(fixture.CallsNum() == 2);
+  UNSCOPED_INFO("a command is counted by its name");
+  CHECK(fixture.Num("zeCommandListClose") == 1);
+  UNSCOPED_INFO("a command that is not supported is counted by its name");
+  CHECK(fixture.Num("zeUnsupportedFunction") == 1);
 }
 
 // A command that is not enabled for capture is counted by its name, the markers GITS adds are
 // not counted, and the file lists the commands in the order of their names.
-void TestNames() {
+TEST_CASE("Level Zero statistics: names", "[LevelZero][statistics]") {
   Fixture fixture("names", false, false);
   fixture.Finish();
   UnsupportedCommand unsupported(1, "zeUnsupportedFunction");
@@ -154,14 +150,16 @@ void TestNames() {
   fixture.Publish(PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT);
   const CallCounts expected = {
       {"zeCommandListClose", 1}, {"zeCommandListReset", 1}, {"zeUnsupportedFunction", 2}};
-  Check("the calls are listed by name", fixture.Calls() == expected);
-  Check("every call is counted once", fixture.CallsNum() == 4);
-  Check("each command is listed once",
-        YAML::LoadFile(fixture.output.string())["Statistics"]["ApiFunctionsNum"].as<int>() == 3);
+  UNSCOPED_INFO("the calls are listed by name");
+  CHECK(fixture.Calls() == expected);
+  UNSCOPED_INFO("every call is counted once");
+  CHECK(fixture.CallsNum() == 4);
+  UNSCOPED_INFO("each command is listed once");
+  CHECK(YAML::LoadFile(fixture.output.string())["Statistics"]["ApiFunctionsNum"].as<int>() == 3);
 }
 
 // The threads of the application call commands at the same time.
-void TestThreads() {
+TEST_CASE("Level Zero statistics: threads", "[LevelZero][statistics]") {
   constexpr int threadCount = 8;
   constexpr int callsPerThread = 20000;
   Fixture fixture("threads", false, false);
@@ -186,8 +184,10 @@ void TestThreads() {
   fixture.Publish(PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT);
   const unsigned half = threadCount / 2 * callsPerThread;
   const CallCounts expected = {{"zeCommandListClose", half}, {"zeUnsupportedFunction", half}};
-  Check("no call of any thread is lost", fixture.Calls() == expected);
-  Check("the total is that of every thread", fixture.CallsNum() == threadCount * callsPerThread);
+  UNSCOPED_INFO("no call of any thread is lost");
+  CHECK(fixture.Calls() == expected);
+  UNSCOPED_INFO("the total is that of every thread");
+  CHECK(fixture.CallsNum() == threadCount * callsPerThread);
 }
 
 // The counting stops while the threads of the application call commands: the file holds every
@@ -251,68 +251,58 @@ void TestStopWhileCounting(bool isRecording, int round) {
   }
   const CallCounts expected = {{"zeCommandListClose", closes},
                                {"zeUnsupportedFunction", unsupported}};
-  Check("the file holds the calls counted before the stop", fixture.Calls() == expected);
-  Check("the total is that of the calls counted before the stop",
-        fixture.CallsNum() == static_cast<int>(closes + unsupported));
+  UNSCOPED_INFO("the file holds the calls counted before the stop");
+  CHECK(fixture.Calls() == expected);
+  UNSCOPED_INFO("the total is that of the calls counted before the stop");
+  CHECK(fixture.CallsNum() == static_cast<int>(closes + unsupported));
 }
 
 // A plugin closes the recorder before the application exits; the stream holds the commands up
 // to the close.
-void TestRecorderClose() {
+TEST_CASE("Level Zero statistics: recorder close", "[LevelZero][statistics]") {
   {
     Fixture fixture("close_stream", true, true);
     fixture.Finish();
     // The recorder handles the request first, publishing both notifications before returning.
     fixture.Publish(PUBLISHER_RECORDER, TOPIC_RECORDER_CLOSING);
     std::thread([&] { fixture.Finish(); }).join();
-    Check("nothing is written before the stream is saved", fixture.CallsNum() == -1);
+    UNSCOPED_INFO("nothing is written before the stream is saved");
+    CHECK(fixture.CallsNum() == -1);
     fixture.Publish(PUBLISHER_RECORDER, TOPIC_STREAM_SAVED);
     fixture.Publish(PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER);
     fixture.Finish();
     fixture.Publish(PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT);
-    Check("the commands after the close of the recorder are left out", fixture.CallsNum() == 1);
+    UNSCOPED_INFO("the commands after the close of the recorder are left out");
+    CHECK(fixture.CallsNum() == 1);
   }
   {
     Fixture fixture("close_no_stream", true, false);
     fixture.Finish();
     fixture.Publish(PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER);
-    Check("without a stream the results are written when the recorder closes",
-          fixture.CallsNum() == 1);
+    UNSCOPED_INFO("without a stream the results are written when the recorder closes");
+    CHECK(fixture.CallsNum() == 1);
     fixture.Finish();
     std::filesystem::remove(fixture.output);
     fixture.Publish(PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT);
-    Check("the results are written once", fixture.CallsNum() == -1);
+    UNSCOPED_INFO("the results are written once");
+    CHECK(fixture.CallsNum() == -1);
   }
   {
     Fixture fixture("exit_no_stream", true, false);
     fixture.Finish();
     fixture.Publish(PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT);
-    Check("without a stream or a close the results are written at the exit",
-          fixture.CallsNum() == 1);
+    UNSCOPED_INFO("without a stream or a close the results are written at the exit");
+    CHECK(fixture.CallsNum() == 1);
+  }
+}
+
+TEST_CASE("Level Zero statistics: stop while counting", "[LevelZero][statistics]") {
+  for (int round = 0; round < 20; ++round) {
+    CAPTURE(round);
+    TestStopWhileCounting(true, round);
+    TestStopWhileCounting(false, round);
   }
 }
 
 } // namespace
 } // namespace gits::levelzero
-
-int main() {
-  using namespace gits::levelzero;
-  std::error_code error;
-  std::filesystem::create_directories(
-      std::filesystem::temp_directory_path() / "gits_statistics_test", error);
-  TestPlayer();
-  TestCommandKinds();
-  TestNames();
-  TestThreads();
-  for (int round = 0; round < 20; ++round) {
-    TestStopWhileCounting(true, round);
-    TestStopWhileCounting(false, round);
-  }
-  TestRecorderClose();
-  if (g_Failures != 0) {
-    std::cout << g_Failures << " checks failed" << std::endl;
-    return 1;
-  }
-  std::cout << "All checks passed" << std::endl;
-  return 0;
-}

@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-CODEGEN_DIR = Path(__file__).resolve().parents[1]
+CODEGEN_DIR = Path(__file__).resolve().parents[4] / 'apis' / 'LevelZero' / 'codegen'
 sys.path.insert(0, str(CODEGEN_DIR))
 
 from command_support import resolve_command_support  # noqa: E402

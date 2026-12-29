@@ -95,7 +95,7 @@ cmake --build build --config Release --target gits_tests --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Use `-L OpenCL`, `-L OpenGL`, `-L Vulkan` or `-L common` to run one group, or `-L codegen`
+Use `-L LevelZero`, `-L OpenCL`, `-L OpenGL`, `-L Vulkan` or `-L common` to run one group, or `-L codegen`
 to run only generator tests. Only enabled backends are included. CTest runs each discovered
 Catch2 case in a separate process. Use `-N` to list cases and `-R` to filter by name.
 

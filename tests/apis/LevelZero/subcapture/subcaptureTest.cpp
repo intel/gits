@@ -7,7 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 // Checks which commands the state restore of a subcapture writes. It needs no Level Zero
-// driver.
+// driver. A process writes one subcapture, so CTest runs each case in a process of its own.
 
 #include "argumentCoders.h"
 #include "commandCodersAuto.h"
@@ -17,11 +17,12 @@
 #include "streamFile.h"
 #include "subcaptureLayer.h"
 
+#include <catch2/catch_test_macros.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <iostream>
 #include <map>
 #include <string>
 #include <vector>
@@ -30,15 +31,6 @@ using namespace gits;
 using namespace gits::levelzero;
 
 namespace {
-
-unsigned g_Failures = 0;
-
-void Check(const std::string& name, bool passed) {
-  if (!passed) {
-    ++g_Failures;
-    std::cout << "FAILED: " << name << std::endl;
-  }
-}
 
 template <typename T>
 T H(uintptr_t value) {
@@ -364,7 +356,7 @@ std::string Refusal(const StateTracker& tracker) {
   return {};
 }
 
-void TestRestore() {
+TEST_CASE("Level Zero subcapture: restore", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Memory[HOST] = {1, 2, 0xEE, 4};
   g_Fake.Memory[DEVICE] = {5, 0xEE, 7, 8};
@@ -374,7 +366,8 @@ void TestRestore() {
 
   Stream stream;
   Setup(stream);
-  Check("a stream of supported commands is restored", Refusal(stream.Tracker).empty());
+  UNSCOPED_INFO("a stream of supported commands is restored");
+  CHECK(Refusal(stream.Tracker).empty());
   const std::vector<Written> written = Restore(stream.Tracker);
 
   const std::vector<std::string> recorded = {
@@ -384,7 +377,8 @@ void TestRestore() {
   for (size_t i = 0; creations && i < recorded.size(); ++i) {
     creations = written[i].Data == recorded[i];
   }
-  Check("objects are created, then their state set, in the order of the stream", creations);
+  UNSCOPED_INFO("objects are created, then their state set, in the order of the stream");
+  CHECK(creations);
 
   const auto id = [](CommandId command) { return static_cast<unsigned>(command); };
   const std::vector<unsigned> expected = {id(CommandId::ID_META_MEMORY_UPDATE),
@@ -404,30 +398,33 @@ void TestRestore() {
   for (size_t i = recorded.size(); i < written.size(); ++i) {
     ids.push_back(written[i].Id);
   }
-  Check("then the memory, the state of the kernels and the signaled events", ids == expected);
+  UNSCOPED_INFO("then the memory, the state of the kernels and the signaled events");
+  CHECK(ids == expected);
   if (ids == expected) {
     const MemoryUpdateCommand host = Update(written[recorded.size()]);
     const MemoryUpdateCommand device = Update(written[recorded.size() + 3]);
     const MemoryUpdateCommand plain = Update(written[recorded.size() + 6]);
-    Check("host memory is written with the addresses of the stream",
-          host.m_Address == HOST && host.m_Data == std::vector<uint8_t>{1, 2, 0xAA, 4});
-    Check("device memory goes through staging memory",
-          device.m_Address != DEVICE && device.m_Data == std::vector<uint8_t>{5, 0xAA, 7, 8});
-    Check("plain memory is written",
-          plain.m_Address == PLAIN && plain.m_Data == std::vector<uint8_t>{9, 9, 9, 9});
+    UNSCOPED_INFO("host memory is written with the addresses of the stream");
+    CHECK((host.m_Address == HOST && host.m_Data == std::vector<uint8_t>{1, 2, 0xAA, 4}));
+    UNSCOPED_INFO("device memory goes through staging memory");
+    CHECK((device.m_Address != DEVICE && device.m_Data == std::vector<uint8_t>{5, 0xAA, 7, 8}));
+    UNSCOPED_INFO("plain memory is written");
+    CHECK((plain.m_Address == PLAIN && plain.m_Data == std::vector<uint8_t>{9, 9, 9, 9}));
   }
-  Check("the replay releases what the restore made", g_Fake.Destroyed == 1 && g_Fake.Freed == 1);
+  UNSCOPED_INFO("the replay releases what the restore made");
+  CHECK((g_Fake.Destroyed == 1 && g_Fake.Freed == 1));
 
   g_Fake.Events[H<ze_event_handle_t>(0x117)] = ZE_RESULT_NOT_READY;
   unsigned signals = 0;
   for (const Written& command : Restore(stream.Tracker)) {
     signals += command.Id == id(CommandId::ID_ZECOMMANDLISTAPPENDSIGNALEVENT) ? 1 : 0;
   }
-  Check("an event that is not signaled stays so", signals == 0);
+  UNSCOPED_INFO("an event that is not signaled stays so");
+  CHECK(signals == 0);
 }
 
 // Plain memory larger than a slice of the restore, not aligned to a word.
-void TestSlices() {
+TEST_CASE("Level Zero subcapture: slices", "[LevelZero][subcapture]") {
   constexpr size_t SIZE = (size_t{16} << 20) + 32;
   std::vector<uint64_t> words(SIZE / sizeof(uint64_t) + 1);
   const auto* start = reinterpret_cast<const uint8_t*>(words.data()) + 1;
@@ -441,13 +438,13 @@ void TestSlices() {
   };
   const Stream stream;
   RestoreState(stream.Tracker, Driver(), memory, 1, [](const stream::CommandSerializer&) {});
-  Check("a slice of the contents ends where a word does",
-        slices.size() == 2 && (slices[0].first + slices[0].second) % sizeof(uint64_t) == 0 &&
-            slices[1].first == slices[0].first + slices[0].second &&
-            slices[0].second + slices[1].second == SIZE);
+  UNSCOPED_INFO("a slice of the contents ends where a word does");
+  CHECK((slices.size() == 2 && (slices[0].first + slices[0].second) % sizeof(uint64_t) == 0 &&
+         slices[1].first == slices[0].first + slices[0].second &&
+         slices[0].second + slices[1].second == SIZE));
 }
 
-void TestRefusals() {
+TEST_CASE("Level Zero subcapture: refusals", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   {
@@ -456,12 +453,15 @@ void TestRefusals() {
     zeCommandListAppendBarrierCommand barrier;
     barrier.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(barrier, "barrier");
-    Check("an appended barrier is not a launch", stream.Tracker.RegularLaunches() == 0);
-    Check("a regular list with commands is restored", Refusal(stream.Tracker).empty());
+    UNSCOPED_INFO("an appended barrier is not a launch");
+    CHECK(stream.Tracker.RegularLaunches() == 0);
+    UNSCOPED_INFO("a regular list with commands is restored");
+    CHECK(Refusal(stream.Tracker).empty());
     zeCommandListAppendLaunchKernelCommand regularLaunch;
     regularLaunch.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(regularLaunch, "regularLaunch");
-    Check("a launch of a regular list is counted", stream.Tracker.RegularLaunches() == 1);
+    UNSCOPED_INFO("a launch of a regular list is counted");
+    CHECK(stream.Tracker.RegularLaunches() == 1);
     zeCommandListResetCommand reset;
     reset.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(reset, "reset");
@@ -469,13 +469,14 @@ void TestRefusals() {
     zeCommandListGetNextCommandIdExpCommand mutableId;
     mutableId.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(mutableId, "mutableId");
-    Check("a list with mutable commands is refused",
-          Refusal(stream.Tracker).find("mutable") != std::string::npos);
+    UNSCOPED_INFO("a list with mutable commands is refused");
+    CHECK(Refusal(stream.Tracker).find("mutable") != std::string::npos);
     stream.Run(reset, "reset");
-    Check("a reset list is not", Refusal(stream.Tracker).empty());
+    UNSCOPED_INFO("a reset list is not");
+    CHECK(Refusal(stream.Tracker).empty());
     stream.Run(mutableId, "mutableId");
-    Check("a list that gave an id before anything was appended to it is",
-          Refusal(stream.Tracker).find("mutable") != std::string::npos);
+    UNSCOPED_INFO("a list that gave an id before anything was appended to it is");
+    CHECK(Refusal(stream.Tracker).find("mutable") != std::string::npos);
     stream.Run(reset, "reset");
     zeCommandListCreateCloneExpCommand clone;
     clone.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
@@ -483,27 +484,28 @@ void TestRefusals() {
     Stream cloning;
     Setup(cloning);
     cloning.Run(clone, "clone");
-    Check("a clone is refused",
-          Refusal(cloning.Tracker).find("zeCommandListCreateCloneExp") != std::string::npos);
+    UNSCOPED_INFO("a clone is refused");
+    CHECK(Refusal(cloning.Tracker).find("zeCommandListCreateCloneExp") != std::string::npos);
     g_Fake.Binary = Elf({".text.fill", ".bss.global"});
-    Check("a module with writable globals is refused",
-          Refusal(stream.Tracker).find("global variables") != std::string::npos);
+    UNSCOPED_INFO("a module with writable globals is refused");
+    CHECK(Refusal(stream.Tracker).find("global variables") != std::string::npos);
     g_Fake.Binary = Elf({".text.fill", ".data.global_const", ".data.const"});
-    Check("a module with constant globals is not", Refusal(stream.Tracker).empty());
+    UNSCOPED_INFO("a module with constant globals is not");
+    CHECK(Refusal(stream.Tracker).empty());
     g_Fake.Binary = Elf({".text.fill", ".data.global"});
-    Check("one with initialized writable globals is",
-          Refusal(stream.Tracker).find("global variables") != std::string::npos);
+    UNSCOPED_INFO("one with initialized writable globals is");
+    CHECK(Refusal(stream.Tracker).find("global variables") != std::string::npos);
     g_Fake.Binary = {1, 2, 3};
-    Check("a module that cannot be read is refused",
-          Refusal(stream.Tracker).find("ELF") != std::string::npos);
+    UNSCOPED_INFO("a module that cannot be read is refused");
+    CHECK(Refusal(stream.Tracker).find("ELF") != std::string::npos);
   }
   g_Fake.Binary = Elf({".text.fill"});
   {
     Stream stream;
     zeVirtualMemReserveCommand reserve;
     stream.Run(reserve, "reserve");
-    Check("a command that is not tracked is refused",
-          Refusal(stream.Tracker).find("zeVirtualMemReserve") != std::string::npos);
+    UNSCOPED_INFO("a command that is not tracked is refused");
+    CHECK(Refusal(stream.Tracker).find("zeVirtualMemReserve") != std::string::npos);
   }
   {
     Stream stream;
@@ -518,13 +520,14 @@ void TestRefusals() {
     query.m_pMemAllocProperties =
         StructArrayArgument<ze_memory_allocation_properties_t>(&properties, 1, CaptureScope::All);
     stream.Run(query, "export");
-    Check("memory of which a handle was exported is refused",
-          Refusal(stream.Tracker).find("export") != std::string::npos);
+    UNSCOPED_INFO("memory of which a handle was exported is refused");
+    CHECK(Refusal(stream.Tracker).find("export") != std::string::npos);
     zeMemFreeCommand free;
     free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
     free.m_ptr.Value = DEVICE;
     stream.Run(free, "free");
-    Check("not once it is freed", Refusal(stream.Tracker).empty());
+    UNSCOPED_INFO("not once it is freed");
+    CHECK(Refusal(stream.Tracker).empty());
   }
   {
     Stream stream;
@@ -538,13 +541,13 @@ void TestRefusals() {
         StructArrayArgument<ze_host_mem_alloc_desc_t>(&desc, 1, CaptureScope::All);
     imported.m_pptr.Value = 0x5000;
     stream.Run(imported, "imported");
-    Check("imported memory is refused",
-          Refusal(stream.Tracker).find("imported") != std::string::npos);
+    UNSCOPED_INFO("imported memory is refused");
+    CHECK(Refusal(stream.Tracker).find("imported") != std::string::npos);
     zeContextDestroyCommand destroy;
     destroy.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
     stream.Run(destroy, "destroy");
-    Check("what a destroyed context held is not restored",
-          stream.Tracker.Objects().empty() && stream.Tracker.Allocations().empty());
+    UNSCOPED_INFO("what a destroyed context held is not restored");
+    CHECK((stream.Tracker.Objects().empty() && stream.Tracker.Allocations().empty()));
   }
 }
 
@@ -553,7 +556,7 @@ bool Writes(const std::vector<Written>& written, const std::string& tag) {
                      [&](const Written& command) { return command.Data == tag; });
 }
 
-void TestReleased() {
+TEST_CASE("Level Zero subcapture: released", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Memory[HOST] = {1, 2, 3, 4};
   g_Fake.Memory[DEVICE] = {5, 6, 7, 8};
@@ -569,14 +572,16 @@ void TestReleased() {
   global.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
   stream.Run(global, "global");
   const std::vector<Written> repeated = Restore(stream.Tracker);
-  Check("a pointer that was asked for twice is asked for once",
-        std::ranges::count(repeated, "global", &Written::Data) == 1);
-  Check("memory made resident is made resident again", Writes(Restore(stream.Tracker), "resident"));
+  UNSCOPED_INFO("a pointer that was asked for twice is asked for once");
+  CHECK(std::ranges::count(repeated, "global", &Written::Data) == 1);
+  UNSCOPED_INFO("memory made resident is made resident again");
+  CHECK(Writes(Restore(stream.Tracker), "resident"));
   zeContextEvictMemoryCommand evict;
   evict.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   evict.m_ptr.Value = DEVICE;
   stream.Run(evict, "evict");
-  Check("evicted memory is not", !Writes(Restore(stream.Tracker), "resident"));
+  UNSCOPED_INFO("evicted memory is not");
+  CHECK(!Writes(Restore(stream.Tracker), "resident"));
 
   zeKernelDestroyCommand kernel;
   kernel.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
@@ -601,8 +606,10 @@ void TestReleased() {
                           "event", "host", "kernelDestroy", "moduleDestroy"}) {
     released = released && !Writes(written, tag);
   }
-  Check("what was destroyed or freed is not restored", released);
-  Check("what is left is", Writes(written, "context") && Writes(written, "device"));
+  UNSCOPED_INFO("what was destroyed or freed is not restored");
+  CHECK(released);
+  UNSCOPED_INFO("what is left is");
+  CHECK((Writes(written, "context") && Writes(written, "device")));
 }
 
 // What a tag stands for: bytes that name an address.
@@ -625,7 +632,7 @@ void Launch(Stream& stream, const std::string& tag) {
 }
 
 // The modules of a context go with it, and so does what was done with their build logs.
-void TestContextWithModules() {
+TEST_CASE("Level Zero subcapture: context with modules", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   Stream stream;
@@ -633,12 +640,12 @@ void TestContextWithModules() {
   zeContextDestroyCommand destroy;
   destroy.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   stream.Run(destroy, "contextDestroy");
-  Check("no build log of a module of a destroyed context is destroyed again",
-        !Writes(Restore(stream.Tracker), "logDestroy"));
+  UNSCOPED_INFO("no build log of a module of a destroyed context is destroyed again");
+  CHECK(!Writes(Restore(stream.Tracker), "logDestroy"));
 }
 
 // A pointer into freed memory, where a smaller block was allocated and freed since.
-void TestFreedRanges() {
+TEST_CASE("Level Zero subcapture: freed ranges", "[LevelZero][subcapture]") {
   Stream stream;
   Setup(stream);
   const auto allocate = [&](size_t size) {
@@ -661,8 +668,8 @@ void TestFreedRanges() {
   argument.m_pArgValue = KernelArgumentValue(&address, sizeof(address), CaptureScope::All);
   stream.Run(argument, "pointer");
   Launch(stream, "launch");
-  Check("a smaller block does not hide the freed one around it",
-        !stream.Tracker.CanAppendAgain(stream.Tracker.Objects().at(REGULAR).Contents.back()));
+  UNSCOPED_INFO("a smaller block does not hide the freed one around it");
+  CHECK(!stream.Tracker.CanAppendAgain(stream.Tracker.Objects().at(REGULAR).Contents.back()));
 }
 
 // The tags written, in their order, of those in `tags`.
@@ -677,7 +684,7 @@ std::vector<std::string> Order(const std::vector<Written>& written,
   return order;
 }
 
-void TestRegularLists() {
+TEST_CASE("Level Zero subcapture: regular lists", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Memory[HOST] = {1, 2, 3, 4};
   g_Fake.Memory[DEVICE] = {5, 6, 7, 8};
@@ -698,14 +705,15 @@ void TestRegularLists() {
 
   const std::vector<std::string> tags = {"first",   "launch1", "second", "launch2",
                                          "launch3", "third",   "close"};
-  Check("each append of a list follows the state its kernel had",
-        Order(Restore(stream.Tracker), tags) == tags);
+  UNSCOPED_INFO("each append of a list follows the state its kernel had");
+  CHECK(Order(Restore(stream.Tracker), tags) == tags);
 
   const auto left = [&] {
     return RestoreState(stream.Tracker, Driver(), Memory(), 1,
                         [](const stream::CommandSerializer&) {});
   };
-  Check("no list is left empty", left().empty());
+  UNSCOPED_INFO("no list is left empty");
+  CHECK(left().empty());
 
   zeCommandListAppendMemoryCopyCommand bytes;
   bytes.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
@@ -719,14 +727,15 @@ void TestRegularLists() {
   free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   free.m_ptr.Value = DEVICE;
   stream.Run(free, "free");
-  Check("a list that names freed memory is left empty",
-        left() == std::set<GITSKey>{REGULAR} && !Writes(Restore(stream.Tracker), "launch1"));
+  UNSCOPED_INFO("a list that names freed memory is left empty");
+  CHECK((left() == std::set<GITSKey>{REGULAR} && !Writes(Restore(stream.Tracker), "launch1")));
   zeMemAllocHostCommand again;
   again.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   again.m_size = 4;
   again.m_pptr.Value = DEVICE;
   stream.Run(again, "again");
-  Check("unless it is allocated again", left().empty());
+  UNSCOPED_INFO("unless it is allocated again");
+  CHECK(left().empty());
 
   zeCommandListAppendSignalEventCommand signal;
   signal.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
@@ -735,10 +744,11 @@ void TestRegularLists() {
   zeEventDestroyCommand destroy;
   destroy.m_hEvent = Used<ze_event_handle_t>(0x117, EVENT);
   stream.Run(destroy, "destroyEvent");
-  Check("a list that uses a destroyed object is left empty", left() == std::set<GITSKey>{REGULAR});
+  UNSCOPED_INFO("a list that uses a destroyed object is left empty");
+  CHECK(left() == std::set<GITSKey>{REGULAR});
 }
 
-void TestFreedArgument() {
+TEST_CASE("Level Zero subcapture: freed argument", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   g_Fake.Memory[HOST] = {1, 2, 3, 4};
@@ -753,18 +763,19 @@ void TestFreedArgument() {
   stream.Run(argument, "pointer");
   Launch(stream, "launch");
   const ListCommand& appended = stream.Tracker.Objects().at(REGULAR).Contents.back();
-  Check("a launch can be appended again", stream.Tracker.CanAppendAgain(appended));
+  UNSCOPED_INFO("a launch can be appended again");
+  CHECK(stream.Tracker.CanAppendAgain(appended));
   zeMemFreeCommand free;
   free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   free.m_ptr.Value = DEVICE;
   stream.Run(free, "free");
-  Check("not once the memory of an argument is freed",
-        !stream.Tracker.CanAppendAgain(stream.Tracker.Objects().at(REGULAR).Contents.back()));
+  UNSCOPED_INFO("not once the memory of an argument is freed");
+  CHECK(!stream.Tracker.CanAppendAgain(stream.Tracker.Objects().at(REGULAR).Contents.back()));
 }
 
 // A copy from the memory of another context, which is not restored once that context is gone,
 // also where its memory is allocated again.
-void TestSourceContext() {
+TEST_CASE("Level Zero subcapture: source context", "[LevelZero][subcapture]") {
   Stream stream;
   Setup(stream);
   zeContextCreateCommand context;
@@ -790,18 +801,20 @@ void TestSourceContext() {
   const ListCommand created = copy(0x120, 30, 0x8000);
   // The default context of a driver, which no command of the stream creates.
   const ListCommand byDefault = copy(0x121, 31, 0);
-  Check("a copy from another context is appended again",
-        stream.Tracker.CanAppendAgain(created) && stream.Tracker.CanAppendAgain(byDefault));
+  UNSCOPED_INFO("a copy from another context is appended again");
+  CHECK((stream.Tracker.CanAppendAgain(created) && stream.Tracker.CanAppendAgain(byDefault)));
   zeContextDestroyCommand destroy;
   destroy.m_hContext = Used<ze_context_handle_t>(0x120, 30);
   stream.Run(destroy, "destroySource");
   allocate(0x110, CONTEXT);
-  Check("not once that context is destroyed", !stream.Tracker.CanAppendAgain(created));
-  Check("one from a living context still is", stream.Tracker.CanAppendAgain(byDefault));
+  UNSCOPED_INFO("not once that context is destroyed");
+  CHECK(!stream.Tracker.CanAppendAgain(created));
+  UNSCOPED_INFO("one from a living context still is");
+  CHECK(stream.Tracker.CanAppendAgain(byDefault));
 }
 
 // A command that uses more bytes than the memory allocated again where it was.
-void TestSmallerMemory() {
+TEST_CASE("Level Zero subcapture: smaller memory", "[LevelZero][subcapture]") {
   Stream stream;
   Setup(stream);
   const auto allocate = [&](uint64_t address, size_t size) {
@@ -846,17 +859,21 @@ void TestSmallerMemory() {
   const ListCommand beyond = appended();
   free(0x8000);
   allocate(0x8000, 8);
-  Check("a copy that fits the new memory is appended again", stream.Tracker.CanAppendAgain(little));
-  Check("one that does not is not", !stream.Tracker.CanAppendAgain(much));
-  Check("nor is a copy of a region that does not", !stream.Tracker.CanAppendAgain(region));
-  Check("nor one of a region that starts past it", !stream.Tracker.CanAppendAgain(beyond));
+  UNSCOPED_INFO("a copy that fits the new memory is appended again");
+  CHECK(stream.Tracker.CanAppendAgain(little));
+  UNSCOPED_INFO("one that does not is not");
+  CHECK(!stream.Tracker.CanAppendAgain(much));
+  UNSCOPED_INFO("nor is a copy of a region that does not");
+  CHECK(!stream.Tracker.CanAppendAgain(region));
+  UNSCOPED_INFO("nor one of a region that starts past it");
+  CHECK(!stream.Tracker.CanAppendAgain(beyond));
   free(0x8000);
   allocate(0x8000, 64);
-  Check("all fit memory of the old size",
-        stream.Tracker.CanAppendAgain(much) && stream.Tracker.CanAppendAgain(region));
+  UNSCOPED_INFO("all fit memory of the old size");
+  CHECK((stream.Tracker.CanAppendAgain(much) && stream.Tracker.CanAppendAgain(region)));
 }
 
-void TestEventDevices() {
+TEST_CASE("Level Zero subcapture: event devices", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   g_Fake.Events[H<ze_event_handle_t>(0x117)] = ZE_RESULT_SUCCESS;
@@ -889,10 +906,10 @@ void TestEventDevices() {
     Restore(stream.Tracker);
     return g_Fake.ListDevices;
   };
-  Check("an event is signaled on a device of its pool",
-        signaledOn(true) == std::vector{H<ze_device_handle_t>(0x103)});
-  Check("or one its context is used with",
-        signaledOn(false) == std::vector{H<ze_device_handle_t>(0x104)});
+  UNSCOPED_INFO("an event is signaled on a device of its pool");
+  CHECK(signaledOn(true) == std::vector{H<ze_device_handle_t>(0x103)});
+  UNSCOPED_INFO("or one its context is used with");
+  CHECK(signaledOn(false) == std::vector{H<ze_device_handle_t>(0x104)});
 
   // Of a context of the second driver, of which only `context` tells something.
   const auto onSecondDriver = [](const auto& context) {
@@ -917,21 +934,22 @@ void TestEventDevices() {
     return g_Fake.ListDevices;
   };
   const std::vector second{H<ze_device_handle_t>(0x105)};
-  Check("or one of the driver of a created context",
-        onSecondDriver([](Stream& stream) {
+  UNSCOPED_INFO("or one of the driver of a created context");
+  CHECK(onSecondDriver([](Stream& stream) {
           zeContextCreateCommand create;
           create.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
           create.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
           stream.Run(create, "context");
         }) == second);
-  Check("or of a default context", onSecondDriver([](Stream& stream) {
-                                     zeDriverGetDefaultContextCommand get;
-                                     get.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
-                                     get.m_Return = Used<ze_context_handle_t>(0x110, CONTEXT);
-                                     stream.Run(get, "default");
-                                   }) == second);
-  Check("a device a context was created for",
-        onSecondDriver([](Stream& stream) {
+  UNSCOPED_INFO("or of a default context");
+  CHECK(onSecondDriver([](Stream& stream) {
+          zeDriverGetDefaultContextCommand get;
+          get.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
+          get.m_Return = Used<ze_context_handle_t>(0x110, CONTEXT);
+          stream.Run(get, "default");
+        }) == second);
+  UNSCOPED_INFO("a device a context was created for");
+  CHECK(onSecondDriver([](Stream& stream) {
           zeContextCreateExCommand create;
           create.m_hDriver = Used<ze_driver_handle_t>(0x20, 0x20);
           create.m_phDevices = Created<ze_device_handle_t>(0x106, 6);
@@ -939,8 +957,8 @@ void TestEventDevices() {
           stream.Run(create, "context");
         }) == std::vector{H<ze_device_handle_t>(0x106)});
   g_Fake.Memory[HOST] = {1, 2, 3, 4};
-  Check("or the device of memory of the context",
-        onSecondDriver([](Stream& stream) {
+  UNSCOPED_INFO("or the device of memory of the context");
+  CHECK(onSecondDriver([](Stream& stream) {
           zeMemAllocSharedCommand alloc;
           alloc.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
           alloc.m_hDevice = Used<ze_device_handle_t>(0x106, 6);
@@ -950,7 +968,7 @@ void TestEventDevices() {
         }) == std::vector{H<ze_device_handle_t>(0x106)});
 }
 
-void TestMemoryAdvice() {
+TEST_CASE("Level Zero subcapture: memory advice", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   g_Fake.Memory[HOST] = {1, 2, 3, 4};
@@ -998,31 +1016,31 @@ void TestMemoryAdvice() {
   constexpr ze_memory_advice_t PREFERRED = ZE_MEMORY_ADVICE_SET_PREFERRED_LOCATION;
   advise(0x111, IMMEDIATE, HOST, READ_MOSTLY);
   advise(0x112, REGULAR, DEVICE, PREFERRED);
-  Check("advice of an immediate list is given again, before the memory",
-        restored() == Given{{HOST, READ_MOSTLY}} && beforeMemory);
+  UNSCOPED_INFO("advice of an immediate list is given again, before the memory");
+  CHECK((restored() == Given{{HOST, READ_MOSTLY}} && beforeMemory));
   execute();
-  Check("that of a regular list once it ran",
-        restored() == Given{{HOST, READ_MOSTLY}, {DEVICE, PREFERRED}} && beforeMemory);
+  UNSCOPED_INFO("that of a regular list once it ran");
+  CHECK((restored() == Given{{HOST, READ_MOSTLY}, {DEVICE, PREFERRED}} && beforeMemory));
   advise(0x111, IMMEDIATE, HOST, NOT_READ_MOSTLY);
   advise(0x111, IMMEDIATE, HOST, READ_MOSTLY);
-  Check("each once, in the order in which it was given last",
-        restored() == Given{{DEVICE, PREFERRED}, {HOST, NOT_READ_MOSTLY}, {HOST, READ_MOSTLY}});
+  UNSCOPED_INFO("each once, in the order in which it was given last");
+  CHECK(restored() == Given{{DEVICE, PREFERRED}, {HOST, NOT_READ_MOSTLY}, {HOST, READ_MOSTLY}});
 
   zeMemFreeCommand free;
   free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   free.m_ptr.Value = DEVICE;
   stream.Run(free, "free");
   execute();
-  Check("advice for freed memory is not given",
-        restored() == Given{{HOST, NOT_READ_MOSTLY}, {HOST, READ_MOSTLY}} &&
-            Refusal(stream.Tracker).empty());
+  UNSCOPED_INFO("advice for freed memory is not given");
+  CHECK((restored() == Given{{HOST, NOT_READ_MOSTLY}, {HOST, READ_MOSTLY}} &&
+         Refusal(stream.Tracker).empty()));
 
   advise(0x111, IMMEDIATE, 0x9000, READ_MOSTLY);
-  Check("advice for memory the application did not allocate is refused",
-        Refusal(stream.Tracker).find("zeCommandListAppendMemAdvise") != std::string::npos);
+  UNSCOPED_INFO("advice for memory the application did not allocate is refused");
+  CHECK(Refusal(stream.Tracker).find("zeCommandListAppendMemAdvise") != std::string::npos);
 }
 
-void TestResidency() {
+TEST_CASE("Level Zero subcapture: residency", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   g_Fake.Memory[HOST] = {1, 2, 3, 4};
@@ -1060,35 +1078,37 @@ void TestResidency() {
   resident("first", DEVICE_KEY, HOST, 4);
   resident("second", OTHER_DEVICE, HOST, 4);
   resident("inner", DEVICE_KEY, DEVICE + 1, 2);
-  Check("memory is made resident on each device again, also a part of an allocation",
-        restored() == Tags{"first", "second", "inner"});
+  UNSCOPED_INFO("memory is made resident on each device again, also a part of an allocation");
+  CHECK(restored() == Tags{"first", "second", "inner"});
   evict(OTHER_DEVICE, HOST, 4);
-  Check("an eviction is of one device", restored() == Tags{"first", "inner"});
+  UNSCOPED_INFO("an eviction is of one device");
+  CHECK(restored() == Tags{"first", "inner"});
   evict(DEVICE_KEY, DEVICE, 4);
-  Check("and of what it covers", restored() == Tags{"first"} && Refusal(stream.Tracker).empty());
+  UNSCOPED_INFO("and of what it covers");
+  CHECK((restored() == Tags{"first"} && Refusal(stream.Tracker).empty()));
 
   evict(DEVICE_KEY, HOST, 2);
-  Check("an eviction of a part of what is resident is refused",
-        Refusal(stream.Tracker).find("zeContextEvictMemory") != std::string::npos);
+  UNSCOPED_INFO("an eviction of a part of what is resident is refused");
+  CHECK(Refusal(stream.Tracker).find("zeContextEvictMemory") != std::string::npos);
 
   Stream other;
   Setup(other);
   zeContextMakeMemoryResidentCommand unknown;
   unknown.m_ptr.Value = 0x9000;
   other.Run(unknown, "unknown");
-  Check("residency of memory the application did not allocate is refused",
-        Refusal(other.Tracker).find("zeContextMakeMemoryResident") != std::string::npos);
+  UNSCOPED_INFO("residency of memory the application did not allocate is refused");
+  CHECK(Refusal(other.Tracker).find("zeContextMakeMemoryResident") != std::string::npos);
 }
 
-void TestOtherCalls() {
+TEST_CASE("Level Zero subcapture: other calls", "[LevelZero][subcapture]") {
   Stream stream;
   zesDeviceEnumPowerDomainsCommand domains;
   stream.Run(domains, "domains");
   zesPowerGetEnergyCounterCommand counter;
   stream.Run(counter, "counter");
   stream.Run(domains, "domains");
-  Check("only the calls of Sysman that give handles are repeated",
-        stream.Tracker.Discovery().size() == 1 && stream.Tracker.Unsupported().empty());
+  UNSCOPED_INFO("only the calls of Sysman that give handles are repeated");
+  CHECK((stream.Tracker.Discovery().size() == 1 && stream.Tracker.Unsupported().empty()));
 
   zeCommandListCreateCommand regular;
   regular.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
@@ -1102,16 +1122,16 @@ void TestOtherCalls() {
     stream.Run(reset, "reset");
     return marked;
   };
-  Check("every call that gives the id of a command marks its list mutable",
-        mutableAfter(zeCommandListGetNextCommandIdExpCommand{}) &&
-            mutableAfter(zeCommandListGetNextCommandIdExtCommand{}) &&
-            mutableAfter(zeCommandListGetNextCommandIdWithKernelsExpCommand{}) &&
-            mutableAfter(zeCommandListGetNextCommandIdWithKernelsExtCommand{}));
+  UNSCOPED_INFO("every call that gives the id of a command marks its list mutable");
+  CHECK((mutableAfter(zeCommandListGetNextCommandIdExpCommand{}) &&
+         mutableAfter(zeCommandListGetNextCommandIdExtCommand{}) &&
+         mutableAfter(zeCommandListGetNextCommandIdWithKernelsExpCommand{}) &&
+         mutableAfter(zeCommandListGetNextCommandIdWithKernelsExtCommand{})));
 
   zeMemGetIpcHandleCommand handle;
   stream.Run(handle, "handle");
-  Check("an export of an IPC handle is refused",
-        stream.Tracker.Unsupported() == "zeMemGetIpcHandle");
+  UNSCOPED_INFO("an export of an IPC handle is refused");
+  CHECK(stream.Tracker.Unsupported() == "zeMemGetIpcHandle");
 
   Stream tools;
   zetMetricGroupGetCommand groups;
@@ -1120,32 +1140,33 @@ void TestOtherCalls() {
   tools.Run(vertices, "vertices");
   zerGetDefaultContextCommand context;
   tools.Run(context, "context");
-  Check("calls that give handles of Tools, fabric and the runtime are repeated",
-        tools.Tracker.Discovery().size() == 3 && tools.Tracker.Unsupported().empty());
+  UNSCOPED_INFO("calls that give handles of Tools, fabric and the runtime are repeated");
+  CHECK((tools.Tracker.Discovery().size() == 3 && tools.Tracker.Unsupported().empty()));
   const auto refused = [](auto command) {
     Stream created;
     created.Run(command, "create");
     return created.Tracker.Unsupported() == command.GetName();
   };
-  Check("calls that create what the restore does not are refused",
-        refused(zetMetricQueryPoolCreateCommand{}) && refused(zetMetricQueryCreateCommand{}) &&
-            refused(zeModuleInspectLinkageExtCommand{}) &&
-            refused(zesInfoLogCreateInstanceExtCommand{}));
-  Check("calls that change a setting through Sysman are refused",
-        refused(zesPowerSetLimitsExtCommand{}) && refused(zesFrequencySetRangeCommand{}) &&
-            refused(zesDeviceSetHealthStatusExtCommand{}) && refused(zesDeviceResetCommand{}) &&
-            refused(zesRasClearStateExpCommand{}) && refused(zesDiagnosticsRunTestsCommand{}));
-  Check("calls that change how a cache is used are refused",
-        refused(zeDeviceReserveCacheExtCommand{}) && refused(zeDeviceSetCacheAdviceExtCommand{}));
+  UNSCOPED_INFO("calls that create what the restore does not are refused");
+  CHECK((refused(zetMetricQueryPoolCreateCommand{}) && refused(zetMetricQueryCreateCommand{}) &&
+         refused(zeModuleInspectLinkageExtCommand{}) &&
+         refused(zesInfoLogCreateInstanceExtCommand{})));
+  UNSCOPED_INFO("calls that change a setting through Sysman are refused");
+  CHECK((refused(zesPowerSetLimitsExtCommand{}) && refused(zesFrequencySetRangeCommand{}) &&
+         refused(zesDeviceSetHealthStatusExtCommand{}) && refused(zesDeviceResetCommand{}) &&
+         refused(zesRasClearStateExpCommand{}) && refused(zesDiagnosticsRunTestsCommand{})));
+  UNSCOPED_INFO("calls that change how a cache is used are refused");
+  CHECK((refused(zeDeviceReserveCacheExtCommand{}) && refused(zeDeviceSetCacheAdviceExtCommand{})));
   Stream queries;
   zesFirmwareGetFlashProgressCommand progress;
   queries.Run(progress, "progress");
   zesDriverEventListenCommand listen;
   queries.Run(listen, "listen");
-  Check("calls that only read through Sysman are not", queries.Tracker.Unsupported().empty());
+  UNSCOPED_INFO("calls that only read through Sysman are not");
+  CHECK(queries.Tracker.Unsupported().empty());
 }
 
-void TestBuildLogs() {
+TEST_CASE("Level Zero subcapture: build logs", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   Stream stream;
@@ -1156,27 +1177,27 @@ void TestBuildLogs() {
   zeModuleDestroyCommand destroy;
   destroy.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
   stream.Run(destroy, "destroy");
-  Check("a build log of a destroyed module is refused",
-        Refusal(stream.Tracker).find("build log") != std::string::npos);
+  UNSCOPED_INFO("a build log of a destroyed module is refused");
+  CHECK(Refusal(stream.Tracker).find("build log") != std::string::npos);
   zeModuleBuildLogDestroyCommand log;
   log.m_hModuleBuildLog = Used<ze_module_build_log_handle_t>(0x114, BUILD_LOG);
   stream.Run(log, "logDestroy");
-  Check("once destroyed, nothing of it is restored",
-        Refusal(stream.Tracker).empty() && Restore(stream.Tracker).empty());
+  UNSCOPED_INFO("once destroyed, nothing of it is restored");
+  CHECK((Refusal(stream.Tracker).empty() && Restore(stream.Tracker).empty()));
 
   zeModuleCreateCommand broken;
   broken.m_phBuildLog = Created<ze_module_build_log_handle_t>(0x119, 19);
   stream.Run(broken, "broken", ZE_RESULT_ERROR_MODULE_BUILD_FAILURE);
-  Check("a build log of a module that failed to build is refused",
-        Refusal(stream.Tracker).find("build log") != std::string::npos);
+  UNSCOPED_INFO("a build log of a module that failed to build is refused");
+  CHECK(Refusal(stream.Tracker).find("build log") != std::string::npos);
   log.m_hModuleBuildLog = Used<ze_module_build_log_handle_t>(0x119, 19);
   stream.Run(log, "logDestroy");
-  Check("once destroyed, it is not",
-        Refusal(stream.Tracker).empty() && Restore(stream.Tracker).empty());
+  UNSCOPED_INFO("once destroyed, it is not");
+  CHECK((Refusal(stream.Tracker).empty() && Restore(stream.Tracker).empty()));
 }
 
 // A range the stream does not reach writes nothing and fails.
-void TestRangeNotReached() {
+TEST_CASE("Level Zero subcapture: range not reached", "[LevelZero][subcapture]") {
   const std::string bytes = "command";
   SubcaptureLayer layer(
       {3, 3}, {std::filesystem::temp_directory_path() / "unused", CompressionType::LZ4}, Driver(),
@@ -1191,11 +1212,11 @@ void TestRangeNotReached() {
   } catch (const std::exception& error) {
     failure = error.what();
   }
-  Check("a range the stream does not reach fails",
-        failure.find("has 1 kernel launches") != std::string::npos);
+  UNSCOPED_INFO("a range the stream does not reach fails");
+  CHECK(failure.find("has 1 kernel launches") != std::string::npos);
 }
 
-void TestFences() {
+TEST_CASE("Level Zero subcapture: fences", "[LevelZero][subcapture]") {
   g_Fake = {};
   g_Fake.Binary = Elf({".text.fill"});
   Stream stream;
@@ -1210,7 +1231,8 @@ void TestFences() {
   fence.m_hCommandQueue = Used<ze_command_queue_handle_t>(0x118, 18);
   fence.m_phFence = Created<ze_fence_handle_t>(0x120, 20);
   stream.Run(fence, "fence");
-  Check("a fence is restored", Refusal(stream.Tracker).empty());
+  UNSCOPED_INFO("a fence is restored");
+  CHECK(Refusal(stream.Tracker).empty());
 
   const auto id = [](CommandId command) { return static_cast<unsigned>(command); };
   const auto ids = [&] {
@@ -1222,8 +1244,8 @@ void TestFences() {
     }
     return written;
   };
-  Check("a signaled fence is signaled by its queue",
-        ids() == std::vector<unsigned>{id(CommandId::ID_ZEFENCERESET),
+  UNSCOPED_INFO("a signaled fence is signaled by its queue");
+  CHECK(ids() == std::vector<unsigned>{id(CommandId::ID_ZEFENCERESET),
                                        id(CommandId::ID_ZECOMMANDLISTCREATE),
                                        id(CommandId::ID_ZECOMMANDLISTCLOSE),
                                        id(CommandId::ID_ZECOMMANDQUEUEEXECUTECOMMANDLISTS),
@@ -1232,15 +1254,15 @@ void TestFences() {
                                        id(CommandId::ID_META_BLOCKING_CALL_RETURNED),
                                        id(CommandId::ID_ZECOMMANDLISTDESTROY)});
   g_Fake.Fence = ZE_RESULT_NOT_READY;
-  Check("one that is not is only reset",
-        ids() == std::vector<unsigned>{id(CommandId::ID_ZEFENCERESET)});
+  UNSCOPED_INFO("one that is not is only reset");
+  CHECK(ids() == std::vector<unsigned>{id(CommandId::ID_ZEFENCERESET)});
 }
 
-void TestRange() {
+TEST_CASE("Level Zero subcapture: range", "[LevelZero][subcapture]") {
   const LaunchRange one = LaunchRange::Parse("3");
   const LaunchRange range = LaunchRange::Parse("3-6");
-  Check("a launch or a range of launches is read",
-        one.First == 3 && one.Last == 3 && range.First == 3 && range.Last == 6);
+  UNSCOPED_INFO("a launch or a range of launches is read");
+  CHECK((one.First == 3 && one.Last == 3 && range.First == 3 && range.Last == 6));
   for (const char* text : {"", "0", "6-3", "1-", "a", "-2", "1-2-3"}) {
     bool refused = false;
     try {
@@ -1248,14 +1270,15 @@ void TestRange() {
     } catch (const std::exception&) {
       refused = true;
     }
-    Check(std::string("another text is refused: ") + text, refused);
+    UNSCOPED_INFO(std::string("another text is refused: ") + text);
+    CHECK(refused);
   }
 }
 
 // A range whose launch is in a regular list ends once the list ran. Its blocking call does not
 // return: the new stream would not hold what the call waits for. A process writes one
 // subcapture, so this is its only one.
-void TestRangeEnd() {
+TEST_CASE("Level Zero subcapture: range end", "[LevelZero][subcapture]") {
   g_Fake = {};
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureTest";
@@ -1279,7 +1302,8 @@ void TestRangeEnd() {
     zeCommandListCreateCommand list;
     list.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
     run(list);
-    Check("the stream is written from its start", std::filesystem::exists(path / STREAM_FILE_NAME));
+    UNSCOPED_INFO("the stream is written from its start");
+    CHECK(std::filesystem::exists(path / STREAM_FILE_NAME));
     zeCommandListAppendLaunchKernelCommand launch;
     launch.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     run(launch);
@@ -1294,7 +1318,8 @@ void TestRangeEnd() {
       execute.m_phCommandLists.Key = {REGULAR};
       run(execute);
     } catch (const std::exception& error) {
-      Check(std::string("the range lasts until the list ran: ") + error.what(), false);
+      UNSCOPED_INFO(std::string("the range lasts until the list ran: ") + error.what());
+      CHECK(false);
     }
     try {
       zeEventHostSignalCommand signal;
@@ -1303,15 +1328,16 @@ void TestRangeEnd() {
       refusal = error.what();
     }
   }
-  Check("a range that ends with a call waiting for a later command is refused",
-        refusal.find("later command") != std::string::npos);
-  Check("no stream is left of it", !std::filesystem::exists(path / STREAM_FILE_NAME));
+  UNSCOPED_INFO("a range that ends with a call waiting for a later command is refused");
+  CHECK(refusal.find("later command") != std::string::npos);
+  UNSCOPED_INFO("no stream is left of it");
+  CHECK(!std::filesystem::exists(path / STREAM_FILE_NAME));
   std::filesystem::remove_all(path);
 }
 
 // A clone of a list the restore left empty holds nothing either. TestRangeEnd writes the one
 // subcapture of its process, so this test runs in another.
-void TestClonedEmptyList() {
+TEST_CASE("Level Zero subcapture: cloned empty list", "[LevelZero][subcapture]") {
   g_Fake = {};
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureCloneTest";
@@ -1364,15 +1390,15 @@ void TestClonedEmptyList() {
       refusal = error.what();
     }
   }
-  Check("a clone of a list left empty is not executed",
-        refusal.find("freed memory") != std::string::npos);
+  UNSCOPED_INFO("a clone of a list left empty is not executed");
+  CHECK(refusal.find("freed memory") != std::string::npos);
   std::filesystem::remove_all(path);
 }
 
 // A launch appended to a clone, after its reset, keeps the range open until it ran. It runs
 // with any clone made of that list. This test writes a subcapture, so it runs in its own
 // process too.
-void TestClonedListLaunch() {
+TEST_CASE("Level Zero subcapture: cloned list launch", "[LevelZero][subcapture]") {
   g_Fake = {};
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureCloneLaunchTest";
@@ -1419,21 +1445,23 @@ void TestClonedListLaunch() {
     clone(0x119, 19, 0x11a, 20);
     zeEventHostSignalCommand signal;
     run(signal);
-    Check("a launch appended to a clone keeps the range open", !ended);
+    UNSCOPED_INFO("a launch appended to a clone keeps the range open");
+    CHECK(!ended);
     zeCommandQueueExecuteCommandListsCommand execute;
     const ze_command_list_handle_t handle = H<ze_command_list_handle_t>(0x11a);
     execute.m_phCommandLists = HandleArrayArgument<ze_command_list_handle_t>(&handle, 1);
     execute.m_phCommandLists.Key = {20};
     run(execute);
     run(signal);
-    Check("until a list that holds it ran", ended);
+    UNSCOPED_INFO("until a list that holds it ran");
+    CHECK(ended);
   }
   std::filesystem::remove_all(path);
 }
 
 // Advice of a call that did not return where the range starts. Here it is for memory the
 // application did not allocate, which the restore refuses where it knows of it.
-void TestBlockedAdvice() {
+TEST_CASE("Level Zero subcapture: blocked advice", "[LevelZero][subcapture]") {
   g_Fake = {};
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureAdviceTest";
@@ -1469,8 +1497,8 @@ void TestBlockedAdvice() {
       refusal = error.what();
     }
   }
-  Check("the range starts with the advice of a call that did not return",
-        refusal.find("zeCommandListAppendMemAdvise") != std::string::npos);
+  UNSCOPED_INFO("the range starts with the advice of a call that did not return");
+  CHECK(refusal.find("zeCommandListAppendMemAdvise") != std::string::npos);
   std::filesystem::remove_all(path);
 }
 
@@ -1517,55 +1545,19 @@ void TestGraphCapture(bool lists) {
       refusal = error.what();
     }
   }
-  Check("a command that a graph captures is refused", refusal.find("graph") != std::string::npos);
-  Check("no stream is left of it", !std::filesystem::exists(path / STREAM_FILE_NAME));
+  UNSCOPED_INFO("a command that a graph captures is refused");
+  CHECK(refusal.find("graph") != std::string::npos);
+  UNSCOPED_INFO("no stream is left of it");
+  CHECK(!std::filesystem::exists(path / STREAM_FILE_NAME));
   std::filesystem::remove_all(path);
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-  if (argc > 1) {
-    if (std::string_view(argv[1]).starts_with("graph")) {
-      TestGraphCapture(std::string_view(argv[1]) == "graphLists");
-    } else if (std::string_view(argv[1]) == "blockedAdvice") {
-      TestBlockedAdvice();
-    } else if (std::string_view(argv[1]) == "clone") {
-      TestClonedEmptyList();
-    } else {
-      TestClonedListLaunch();
-    }
-    return g_Failures == 0 ? 0 : 1;
-  }
-  TestRestore();
-  TestSlices();
-  TestRefusals();
-  TestReleased();
-  TestContextWithModules();
-  TestFreedRanges();
-  TestSmallerMemory();
-  TestSourceContext();
-  TestRegularLists();
-  TestFreedArgument();
-  TestEventDevices();
-  TestMemoryAdvice();
-  TestResidency();
-  TestOtherCalls();
-  TestBuildLogs();
-  TestRangeNotReached();
-  TestFences();
-  TestRange();
-  TestRangeEnd();
-  const std::string clone = "\"" + std::string(argv[0]) + "\" clone";
-  Check("the test of a cloned empty list passes", std::system(clone.c_str()) == 0);
-  for (const char* graph : {"graph", "graphLists"}) {
-    const std::string command = "\"" + std::string(argv[0]) + "\" " + graph;
-    Check("the test of a capture into a graph passes", std::system(command.c_str()) == 0);
-  }
-  const std::string advice = "\"" + std::string(argv[0]) + "\" blockedAdvice";
-  Check("the test of advice of a blocked call passes", std::system(advice.c_str()) == 0);
-  const std::string cloneLaunch = "\"" + std::string(argv[0]) + "\" cloneLaunch";
-  Check("the test of a launch of a cloned list passes", std::system(cloneLaunch.c_str()) == 0);
-  std::cout << (g_Failures == 0 ? "All checks passed" : "Some checks failed") << std::endl;
-  return g_Failures == 0 ? 0 : 1;
+TEST_CASE("Level Zero subcapture: capture into a graph", "[LevelZero][subcapture]") {
+  TestGraphCapture(false);
 }
+
+TEST_CASE("Level Zero subcapture: capture of lists into a graph", "[LevelZero][subcapture]") {
+  TestGraphCapture(true);
+}
+
+} // namespace

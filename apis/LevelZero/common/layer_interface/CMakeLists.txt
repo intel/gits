@@ -17,11 +17,8 @@ set(GENERATED_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/commandSerializersAuto.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/layerAuto.h
 )
-set(GENERATED_TEST_SRC
-  ${CMAKE_CURRENT_SOURCE_DIR}/tests/commandCodersTestAuto.cpp
-)
-set_source_files_properties(${GENERATED_SRC} ${GENERATED_TEST_SRC} PROPERTIES GENERATED TRUE)
-source_group("Generated Files" FILES ${GENERATED_SRC} ${GENERATED_TEST_SRC})
+set_source_files_properties(${GENERATED_SRC} PROPERTIES GENERATED TRUE)
+source_group("Generated Files" FILES ${GENERATED_SRC})
 
 # What the recorder and the player share about the commands of a stream: the
 # command classes, their layout in a stream and the layer interface.
@@ -48,12 +45,3 @@ target_link_libraries(LevelZero_layer_interface PUBLIC
 )
 
 set_target_properties(LevelZero_layer_interface PROPERTIES FOLDER LevelZero)
-
-# Checks the layout of the commands in a stream. It needs no Level Zero driver.
-add_executable(LevelZero_command_coders_test
-  ${GENERATED_TEST_SRC}
-  tests/commandCodersTest.cpp
-  tests/commandCodersTest.h
-)
-target_link_libraries(LevelZero_command_coders_test PRIVATE LevelZero_layer_interface)
-set_target_properties(LevelZero_command_coders_test PROPERTIES FOLDER LevelZero)

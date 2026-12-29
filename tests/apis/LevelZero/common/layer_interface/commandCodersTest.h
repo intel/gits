@@ -14,10 +14,11 @@
 #include "commandSerializer.h"
 #include "customArguments.h"
 
+#include <catch2/catch_test_macros.hpp>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <iostream>
 #include <random>
 #include <vector>
 
@@ -63,14 +64,9 @@ class CoderTest {
 public:
   explicit CoderTest(uint64_t seed) : m_Random(seed) {}
 
-  unsigned Failures() const {
-    return m_Failures;
-  }
-
-  void Check(const char* test, const char* what, bool passed) {
+  void Check(const char* command, const char* field, bool passed) {
     if (!passed) {
-      ++m_Failures;
-      std::cout << "FAILED " << test << ": " << what << std::endl;
+      FAIL_CHECK(command << ": " << field);
     }
   }
 
@@ -158,7 +154,6 @@ public:
 
 private:
   std::mt19937_64 m_Random;
-  unsigned m_Failures{};
 };
 
 // Fill gives an argument test data. `depth` is the number of structures the argument is

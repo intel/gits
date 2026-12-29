@@ -37,9 +37,3 @@ target_link_libraries(LevelZero_trace
 )
 
 set_target_properties(LevelZero_trace PROPERTIES FOLDER LevelZero)
-
-# Checks how the trace prints arguments and commands, without a Level Zero driver. Run the
-# executable; it prints failures and exits non-zero.
-add_executable(LevelZero_print_arguments_test tests/printArgumentsTest.cpp)
-target_link_libraries(LevelZero_print_arguments_test PRIVATE LevelZero_trace common)
-set_target_properties(LevelZero_print_arguments_test PROPERTIES FOLDER LevelZero)

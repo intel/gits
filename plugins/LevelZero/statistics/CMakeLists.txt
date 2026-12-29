@@ -53,12 +53,6 @@ target_link_libraries(LevelZero_statistics PRIVATE
 
 set_target_properties(LevelZero_statistics PROPERTIES FOLDER Plugins/LevelZero)
 
-# Checks the layer with commands made by the test and a message bus of its own. It needs no
-# Level Zero driver. Run the executable; it prints failures and exits non-zero.
-add_executable(LevelZero_statistics_layer_test tests/statisticsLayerTest.cpp)
-target_link_libraries(LevelZero_statistics_layer_test PRIVATE LevelZero_statistics_layer log)
-set_target_properties(LevelZero_statistics_layer_test PROPERTIES FOLDER Plugins/LevelZero)
-
 if(MSVC)
   install(FILES $<TARGET_PDB_FILE:LevelZero_statistics>
     DESTINATION Plugins/LevelZero/statistics OPTIONAL)

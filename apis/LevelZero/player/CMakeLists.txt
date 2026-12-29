@@ -59,12 +59,3 @@ target_link_libraries(LevelZero_player
 )
 
 set_target_properties(LevelZero_player PROPERTIES FOLDER LevelZero)
-
-# Checks that the structures a stream holds come back as the driver takes them, and that the
-# memory of a stream maps to the replay. It needs no Level Zero driver. Run the executable; it
-# prints failures and exits non-zero.
-add_executable(LevelZero_player_test
-  tests/replayArgumentsTest.cpp
-)
-target_link_libraries(LevelZero_player_test PRIVATE LevelZero_player LevelZero_dispatch configuration)
-set_target_properties(LevelZero_player_test PROPERTIES FOLDER LevelZero)

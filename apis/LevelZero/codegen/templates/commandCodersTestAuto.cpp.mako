@@ -7,7 +7,7 @@
 // ===================== end_copyright_notice ==============================
 ${AUTO_GENERATED_HEADER}
 
-// Round trips of every Level Zero command enabled for capture (see tests/commandCodersTest.h):
+// Round trips of every Level Zero command enabled for capture (see commandCodersTest.h):
 // a command filled with test data is encoded, decoded and encoded again. The structures and
 // the chains are filled by the functions below, which the argument classes of
 // commandCodersTest.h call.

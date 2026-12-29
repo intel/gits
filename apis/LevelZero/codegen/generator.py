@@ -89,6 +89,8 @@ def main() -> None:
                              'layers/ headers declare the functions of the loader itself.')
     parser.add_argument('--output', type=Path, required=True,
                         help='Directory to output generated files (the LevelZero API folder).')
+    parser.add_argument('--coder-tests', type=Path,
+                        help='Generate command coder round trips at this path.')
     parser.add_argument('--assign-command-ids', action='store_true',
                         help='Append the identifiers of the enabled commands that command_ids.json '
                              'does not list yet. Without it such a command is an error.')
@@ -105,7 +107,8 @@ def main() -> None:
                                        args.assign_command_ids)
 
     generate_dispatch_files(registry.commands, output_dir)
-    generate_layer_interface_files(registry, capture, structs, command_ids, output_dir)
+    generate_layer_interface_files(registry, capture, structs, command_ids, output_dir,
+                                   args.coder_tests)
     generate_recorder_files(registry, capture, structs, output_dir)
     generate_player_files(registry, capture, structs, output_dir)
     generate_trace_files(registry, capture, structs, output_dir)

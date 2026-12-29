@@ -10,6 +10,8 @@
 #include "commandsCustom.h"
 #include "dumpLayer.h"
 
+#include <catch2/catch_test_macros.hpp>
+
 #include <xxhash.h>
 
 #include <chrono>
@@ -19,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -33,15 +36,6 @@
 
 namespace gits::levelzero {
 namespace {
-
-unsigned g_Failures = 0;
-
-void Check(const char* what, bool passed) {
-  if (!passed) {
-    ++g_Failures;
-    std::cout << "FAILED " << what << std::endl;
-  }
-}
 
 template <typename Handle>
 Handle H(uintptr_t value) {
@@ -58,6 +52,7 @@ struct FakeAllocation {
 };
 
 struct FakeDriver {
+  std::function<void()> OnCopy;
   std::map<uintptr_t, FakeAllocation> Allocations;
   // What each list runs when it executes, in order.
   std::map<ze_command_list_handle_t, std::vector<std::function<void()>>> Lists;
@@ -145,7 +140,8 @@ ze_result_t ZE_APICALL MemAllocHost(
 }
 
 ze_result_t ZE_APICALL MemFree(ze_context_handle_t, void* pointer) {
-  Check("frees its own memory only", g_Driver.Staging.erase(pointer) == 1);
+  UNSCOPED_INFO("frees its own memory only");
+  CHECK(g_Driver.Staging.erase(pointer) == 1);
   return ZE_RESULT_SUCCESS;
 }
 
@@ -154,7 +150,8 @@ ze_result_t ZE_APICALL EventPoolCreate(ze_context_handle_t,
                                        uint32_t,
                                        ze_device_handle_t*,
                                        ze_event_pool_handle_t* pool) {
-  Check("the pool is host visible", (desc->flags & ZE_EVENT_POOL_FLAG_HOST_VISIBLE) != 0);
+  UNSCOPED_INFO("the pool is host visible");
+  CHECK((desc->flags & ZE_EVENT_POOL_FLAG_HOST_VISIBLE) != 0);
   *pool = H<ze_event_pool_handle_t>(++g_Driver.Pools);
   ++g_Driver.LivePools;
   return ZE_RESULT_SUCCESS;
@@ -169,7 +166,8 @@ ze_result_t ZE_APICALL EventCreate(ze_event_pool_handle_t,
                                    const ze_event_desc_t* desc,
                                    ze_event_handle_t* event) {
   // Only a host scope makes what a copy wrote visible to the host once a query succeeds.
-  Check("the event signals with host scope", desc->signal == ZE_EVENT_SCOPE_FLAG_HOST);
+  UNSCOPED_INFO("the event signals with host scope");
+  CHECK(desc->signal == ZE_EVENT_SCOPE_FLAG_HOST);
   g_Driver.Events.push_back(std::make_unique<FakeEvent>());
   *event = reinterpret_cast<ze_event_handle_t>(g_Driver.Events.back().get());
   ++g_Driver.LiveEvents;
@@ -221,6 +219,9 @@ ze_result_t ZE_APICALL AppendMemoryCopy(ze_command_list_handle_t list,
                                         uint32_t,
                                         ze_event_handle_t*) {
   ++g_Driver.Copies;
+  if (g_Driver.OnCopy) {
+    g_Driver.OnCopy();
+  }
   g_Driver.Lists[list].push_back(
       [destination, source, size] { std::memcpy(destination, source, size); });
   return ZE_RESULT_SUCCESS;
@@ -453,7 +454,7 @@ bool EndsWith(const std::string& line, const std::string& end) {
   return line.size() >= end.size() && line.compare(line.size() - end.size(), end.size(), end) == 0;
 }
 
-void TestReadAfterLaunch() {
+TEST_CASE("Level Zero dump: read after launch", "[LevelZero][dump]") {
   Fixture fixture("read.yml");
   auto* device = fixture.Allocate<uint64_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(device));
@@ -461,29 +462,33 @@ void TestReadAfterLaunch() {
   fixture.SetArgument(2, 7);
   device[0] = 1;
   fixture.Launch();
-  Check("the entry waits for the read", fixture.Lines().empty());
-  Check("an allocation is copied once", g_Driver.Copies == 1);
+  UNSCOPED_INFO("the entry waits for the read");
+  CHECK(fixture.Lines().empty());
+  UNSCOPED_INFO("an allocation is copied once");
+  CHECK(g_Driver.Copies == 1);
   // The copy runs after the launch wrote the memory.
   device[0] = 2;
   g_Driver.Execute();
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
   const std::string hash = Hash(device, 4 * sizeof(uint64_t));
-  Check("an entry for each address", lines.size() == 2);
+  UNSCOPED_INFO("an entry for each address");
+  CHECK(lines.size() == 2);
   if (lines.size() == 2) {
-    Check("the entry of the start of the allocation",
-          lines[0] == Line(101, 1, "0",
+    UNSCOPED_INFO("the entry of the start of the allocation");
+    CHECK(lines[0] == Line(101, 1, "0",
                            "Object: " + Address(device) +
                                ", Offset: 0, Type: DeviceUSM, Size: 32, Hash: " + hash));
-    Check("the entry of an address within it",
-          lines[1] == Line(101, 1, "1",
+    UNSCOPED_INFO("the entry of an address within it");
+    CHECK(lines[1] == Line(101, 1, "1",
                            "Object: " + Address(device) +
                                ", Offset: 8, Type: DeviceUSM, Size: 32, Hash: " + hash));
   }
-  Check("the memory of the reads is freed", g_Driver.Staging.empty());
+  UNSCOPED_INFO("the memory of the reads is freed");
+  CHECK(g_Driver.Staging.empty());
 }
 
-void TestArgumentsOfTheAppend() {
+TEST_CASE("Level Zero dump: arguments of the append", "[LevelZero][dump]") {
   Fixture fixture("append.yml");
   auto* first = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_SHARED);
   auto* second = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_HOST);
@@ -495,12 +500,12 @@ void TestArgumentsOfTheAppend() {
   g_Driver.Execute();
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("the arguments are those of the append",
-        lines.size() == 1 && lines[0].find("Object: " + Address(first)) != std::string::npos &&
-            lines[0].find("Type: SharedUSM") != std::string::npos);
+  UNSCOPED_INFO("the arguments are those of the append");
+  CHECK((lines.size() == 1 && lines[0].find("Object: " + Address(first)) != std::string::npos &&
+         lines[0].find("Type: SharedUSM") != std::string::npos));
 }
 
-void TestNumbering() {
+TEST_CASE("Level Zero dump: numbering", "[LevelZero][dump]") {
   Fixture fixture("numbering.yml", "3");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -515,11 +520,11 @@ void TestNumbering() {
   g_Driver.Execute();
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("failed and unsupported launches count",
-        lines.size() == 1 && lines[0].find("Launch: 3,") != std::string::npos);
+  UNSCOPED_INFO("failed and unsupported launches count");
+  CHECK((lines.size() == 1 && lines[0].find("Launch: 3,") != std::string::npos));
 }
 
-void TestSkippedLists() {
+TEST_CASE("Level Zero dump: skipped lists", "[LevelZero][dump]") {
   Fixture fixture("lists.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -530,13 +535,14 @@ void TestSkippedLists() {
   g_Driver.Capturing.insert(IMMEDIATE);
   fixture.Launch();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("launches that cannot be read say why",
-        lines.size() == 2 && EndsWith(lines[0], "Offset: 0, Skipped: MutableCommandList}") &&
-            EndsWith(lines[1], "Offset: 0, Skipped: GraphCapture}"));
-  Check("nothing is appended to them", g_Driver.Lists[REGULAR].empty() && g_Driver.Copies == 0);
+  UNSCOPED_INFO("launches that cannot be read say why");
+  CHECK((lines.size() == 2 && EndsWith(lines[0], "Offset: 0, Skipped: MutableCommandList}") &&
+         EndsWith(lines[1], "Offset: 0, Skipped: GraphCapture}")));
+  UNSCOPED_INFO("nothing is appended to them");
+  CHECK((g_Driver.Lists[REGULAR].empty() && g_Driver.Copies == 0));
 }
 
-void TestMultipleKernelsAndImages() {
+TEST_CASE("Level Zero dump: multiple kernels and images", "[LevelZero][dump]") {
   Fixture fixture("multiple.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -553,17 +559,17 @@ void TestMultipleKernelsAndImages() {
   g_Driver.Execute();
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("each kernel of a launch has its arguments",
-        lines.size() == 2 &&
-            lines[0] == Line(7, 1, "0.0",
-                             "Object: " + Address(memory) +
-                                 ", Offset: 0, Type: DeviceUSM, "
-                                 "Size: 16, Hash: " +
-                                 Hash(memory, 16)) &&
-            lines[1] == Line(7, 1, "1.1", "Object: O5, Skipped: UnknownImage"));
+  UNSCOPED_INFO("each kernel of a launch has its arguments");
+  CHECK((lines.size() == 2 &&
+         lines[0] == Line(7, 1, "0.0",
+                          "Object: " + Address(memory) +
+                              ", Offset: 0, Type: DeviceUSM, "
+                              "Size: 16, Hash: " +
+                              Hash(memory, 16)) &&
+         lines[1] == Line(7, 1, "1.1", "Object: O5, Skipped: UnknownImage")));
 }
 
-void TestWaits() {
+TEST_CASE("Level Zero dump: waits", "[LevelZero][dump]") {
   Fixture fixture("waits.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_HOST);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -571,26 +577,53 @@ void TestWaits() {
   fixture.Launch(IMMEDIATE, SIGNAL);
   zeEventHostSynchronizeCommand synchronize(1, SIGNAL, UINT64_MAX);
   fixture.Hooks->Post(synchronize);
-  Check("a host wait for the launch waits for the reads", fixture.Lines().size() == 1);
+  UNSCOPED_INFO("a host wait for the launch waits for the reads");
+  CHECK(fixture.Lines().size() == 1);
 
   fixture.Launch();
   zeMemFreeCommand free(1, CONTEXT, memory);
   fixture.Hooks->Pre(free);
-  Check("a free waits for the reads", fixture.Lines().size() == 2);
+  UNSCOPED_INFO("a free waits for the reads");
+  CHECK(fixture.Lines().size() == 2);
 
   fixture.Launch();
   zeCommandListDestroyCommand destroy(1, IMMEDIATE);
   fixture.Hooks->Pre(destroy);
-  Check("the destruction of the list waits for the reads", fixture.Lines().size() == 3);
+  UNSCOPED_INFO("the destruction of the list waits for the reads");
+  CHECK(fixture.Lines().size() == 3);
 
   zeContextDestroyCommand context(1, CONTEXT);
   fixture.Hooks->Pre(context);
-  Check("the events are destroyed with the context",
-        g_Driver.LiveEvents == 0 && g_Driver.LivePools == 0 && g_Driver.Staging.empty());
+  UNSCOPED_INFO("the events are destroyed with the context");
+  CHECK((g_Driver.LiveEvents == 0 && g_Driver.LivePools == 0 && g_Driver.Staging.empty()));
+}
+
+// A host wait of another thread that comes while the reads are being appended.
+TEST_CASE("Level Zero dump: wait during the append of the reads", "[LevelZero][dump]") {
+  Fixture fixture("waitDuringAppend.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_HOST);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  auto launch = fixture.LaunchCommand(IMMEDIATE, SIGNAL);
+  fixture.Hooks->Pre(launch);
+
+  zeEventHostSynchronizeCommand synchronize(2, SIGNAL, UINT64_MAX);
+  std::future<void> waiting;
+  bool returned = false;
+  g_Driver.OnCopy = [&] {
+    if (!waiting.valid()) {
+      waiting = std::async(std::launch::async, [&] { fixture.Hooks->Post(synchronize); });
+      returned = waiting.wait_for(std::chrono::milliseconds(200)) == std::future_status::ready;
+    }
+  };
+  fixture.Hooks->Post(launch);
+  REQUIRE(waiting.valid());
+  waiting.get();
+  UNSCOPED_INFO("the wait returns only after the reads");
+  CHECK((!returned && fixture.Lines().size() == 1));
 }
 
 // The host waits for a launch or copy of another thread before its reads are appended.
-void TestEarlyWaits() {
+TEST_CASE("Level Zero dump: early waits", "[LevelZero][dump]") {
   Fixture fixture("earlyWaits.yml", "+", Functions(), 1 << 20, true);
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_HOST);
   uint32_t plain[4]{};
@@ -603,9 +636,9 @@ void TestEarlyWaits() {
   fixture.Hooks->Post(synchronize);
   fixture.Hooks->Post(launch);
   fixture.Poll();
-  Check("a launch the host waited for before its reads is not read",
-        fixture.Lines().size() == 1 &&
-            EndsWith(fixture.Lines()[0], "Skipped: HostWaitedBeforeReads}"));
+  UNSCOPED_INFO("a launch the host waited for before its reads is not read");
+  CHECK((fixture.Lines().size() == 1 &&
+         EndsWith(fixture.Lines()[0], "Skipped: HostWaitedBeforeReads}")));
 
   zeCommandListAppendMemoryCopyCommand copy(1, IMMEDIATE, plain, memory, sizeof(plain), SIGNAL, 0,
                                             nullptr);
@@ -614,8 +647,9 @@ void TestEarlyWaits() {
   fixture.Hooks->Post(query);
   fixture.Hooks->Post(copy);
   fixture.Poll();
-  Check("nor is such a copy", fixture.Lines().size() == 2 &&
-                                  EndsWith(fixture.Lines()[1], "Skipped: HostWaitedBeforeReads}"));
+  UNSCOPED_INFO("nor is such a copy");
+  CHECK((fixture.Lines().size() == 2 &&
+         EndsWith(fixture.Lines()[1], "Skipped: HostWaitedBeforeReads}")));
 
   auto next = fixture.LaunchCommand(IMMEDIATE, SIGNAL);
   fixture.Hooks->Pre(next);
@@ -624,11 +658,11 @@ void TestEarlyWaits() {
   fixture.Hooks->Post(next);
   g_Driver.Execute();
   fixture.Poll();
-  Check("one the host did not wait for is",
-        fixture.Lines().size() == 3 && fixture.Lines()[2].find("Hash: ") != std::string::npos);
+  UNSCOPED_INFO("one the host did not wait for is");
+  CHECK((fixture.Lines().size() == 3 && fixture.Lines()[2].find("Hash: ") != std::string::npos));
 }
 
-void TestNotComplete() {
+TEST_CASE("Level Zero dump: not complete", "[LevelZero][dump]") {
   Fixture fixture("exit.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -636,14 +670,16 @@ void TestNotComplete() {
   fixture.Launch();
   zeMemFreeCommand free(1, CONTEXT, memory);
   fixture.Hooks->Pre(free);
-  Check("a wait for reads that do not complete ends", fixture.Lines().empty());
-  Check("they are counted at the exit", fixture.Dump->Drain(std::chrono::milliseconds(20)) == 1);
+  UNSCOPED_INFO("a wait for reads that do not complete ends");
+  CHECK(fixture.Lines().empty());
+  UNSCOPED_INFO("they are counted at the exit");
+  CHECK(fixture.Dump->Drain(std::chrono::milliseconds(20)) == 1);
   const std::vector<std::string> lines = fixture.Lines();
-  Check("their entries say so",
-        lines.size() == 1 && EndsWith(lines[0], "Offset: 0, Skipped: NotCompleteAtExit}"));
+  UNSCOPED_INFO("their entries say so");
+  CHECK((lines.size() == 1 && EndsWith(lines[0], "Offset: 0, Skipped: NotCompleteAtExit}")));
 }
 
-void TestAbandonedMemory() {
+TEST_CASE("Level Zero dump: abandoned memory", "[LevelZero][dump]") {
   Fixture fixture("abandoned.yml", "+", Functions(), 16);
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -656,12 +692,12 @@ void TestAbandonedMemory() {
   fixture.Submit({REGULAR});
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("memory of reads that did not complete stays counted",
-        lines.size() == 2 && EndsWith(lines[0], "Skipped: NotComplete}") &&
-            EndsWith(lines[1], "Skipped: MemoryLimit}"));
+  UNSCOPED_INFO("memory of reads that did not complete stays counted");
+  CHECK((lines.size() == 2 && EndsWith(lines[0], "Skipped: NotComplete}") &&
+         EndsWith(lines[1], "Skipped: MemoryLimit}")));
 }
 
-void TestMemoryLimit() {
+TEST_CASE("Level Zero dump: memory limit", "[LevelZero][dump]") {
   Fixture fixture("limit.yml", "+", Functions(), 16);
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -670,9 +706,9 @@ void TestMemoryLimit() {
   g_Driver.Execute();
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("a read over the limit is skipped", lines.size() == 2 &&
-                                                EndsWith(lines[0], "Skipped: MemoryLimit}") &&
-                                                lines[1].find("Hash: ") != std::string::npos);
+  UNSCOPED_INFO("a read over the limit is skipped");
+  CHECK((lines.size() == 2 && EndsWith(lines[0], "Skipped: MemoryLimit}") &&
+         lines[1].find("Hash: ") != std::string::npos));
 }
 
 std::string Executed(uint64_t execution, const uint32_t* memory, const std::string& hash) {
@@ -681,13 +717,13 @@ std::string Executed(uint64_t execution, const uint32_t* memory, const std::stri
          ", Offset: 0, Type: DeviceUSM, Size: 16, Hash: " + hash + "}";
 }
 
-void TestRegularList() {
+TEST_CASE("Level Zero dump: regular list", "[LevelZero][dump]") {
   Fixture fixture("regular.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
   fixture.Launch(REGULAR);
-  Check("nothing is read before the list is executed",
-        g_Driver.Copies == 1 && fixture.Lines().empty());
+  UNSCOPED_INFO("nothing is read before the list is executed");
+  CHECK((g_Driver.Copies == 1 && fixture.Lines().empty()));
   memory[0] = 1;
   const std::string first = Hash(memory, 16);
   fixture.Submit({REGULAR});
@@ -697,33 +733,38 @@ void TestRegularList() {
   fixture.Submit({REGULAR});
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("each execution has its entry", lines.size() == 2 &&
-                                            lines[0] == Executed(1, memory, first) &&
-                                            lines[1] == Executed(2, memory, second));
-  Check("the list keeps its memory", g_Driver.Staging.size() == 1);
+  UNSCOPED_INFO("each execution has its entry");
+  CHECK((lines.size() == 2 && lines[0] == Executed(1, memory, first) &&
+         lines[1] == Executed(2, memory, second)));
+  UNSCOPED_INFO("the list keeps its memory");
+  CHECK(g_Driver.Staging.size() == 1);
 
   fixture.Submit({REGULAR}, false, ZE_RESULT_ERROR_DEVICE_LOST);
   fixture.Poll();
-  Check("a failed execution has no entries", fixture.Lines().size() == 2);
+  UNSCOPED_INFO("a failed execution has no entries");
+  CHECK(fixture.Lines().size() == 2);
 
   fixture.Submit({REGULAR, REGULAR});
   const std::vector<std::string> repeated = fixture.Lines();
-  Check("a list executed twice at once is not read",
-        repeated.size() == 4 && repeated[2].find("Execution: 4,") != std::string::npos &&
-            repeated[3].find("Execution: 5,") != std::string::npos &&
-            EndsWith(repeated[3], "Skipped: RepeatedInSubmission}"));
+  UNSCOPED_INFO("a list executed twice at once is not read");
+  CHECK((repeated.size() == 4 && repeated[2].find("Execution: 4,") != std::string::npos &&
+         repeated[3].find("Execution: 5,") != std::string::npos &&
+         EndsWith(repeated[3], "Skipped: RepeatedInSubmission}")));
 
   fixture.Submit({REGULAR, REGULAR}, false, ZE_RESULT_ERROR_DEVICE_LOST);
-  Check("a failed submission of a list twice at once has no entries", fixture.Lines().size() == 4);
+  UNSCOPED_INFO("a failed submission of a list twice at once has no entries");
+  CHECK(fixture.Lines().size() == 4);
 
   fixture.Reset(REGULAR);
-  Check("a reset frees the memory of the list", g_Driver.Staging.empty());
+  UNSCOPED_INFO("a reset frees the memory of the list");
+  CHECK(g_Driver.Staging.empty());
   fixture.Submit({REGULAR});
   fixture.Poll();
-  Check("a reset list has no launches", fixture.Lines().size() == 4);
+  UNSCOPED_INFO("a reset list has no launches");
+  CHECK(fixture.Lines().size() == 4);
 }
 
-void TestStopDumpingRegularList() {
+TEST_CASE("Level Zero dump: stop dumping regular list", "[LevelZero][dump]") {
   Fixture fixture("stopped.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -735,12 +776,12 @@ void TestStopDumpingRegularList() {
   memory[0] = 7;
   fixture.Submit({REGULAR});
   const std::vector<std::string> lines = fixture.Lines();
-  Check("an execution after the dumping stopped overwrites no entry and adds none",
-        lines.size() == 1 && lines[0] == Executed(1, memory, hash));
+  UNSCOPED_INFO("an execution after the dumping stopped overwrites no entry and adds none");
+  CHECK((lines.size() == 1 && lines[0] == Executed(1, memory, hash)));
 }
 
 // The driver may not reset or destroy a list whose reads still run.
-void TestListWithRunningReads() {
+TEST_CASE("Level Zero dump: list with running reads", "[LevelZero][dump]") {
   Fixture fixture("running.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -748,11 +789,13 @@ void TestListWithRunningReads() {
   fixture.Submit({REGULAR}, false);
   zeCommandListResetCommand reset(1, REGULAR);
   fixture.Hooks->Pre(reset);
-  Check("a reset waits for the reads of the list", fixture.Lines().size() == 1);
+  UNSCOPED_INFO("a reset waits for the reads of the list");
+  CHECK(fixture.Lines().size() == 1);
   fixture.Submit({REGULAR}, false);
   zeCommandListDestroyCommand destroy(1, REGULAR);
   fixture.Hooks->Pre(destroy);
-  Check("a destroy waits for the reads of the list", fixture.Lines().size() == 2);
+  UNSCOPED_INFO("a destroy waits for the reads of the list");
+  CHECK(fixture.Lines().size() == 2);
   fixture.Hooks->Post(destroy);
 }
 
@@ -767,7 +810,7 @@ zeCommandQueueExecuteCommandListsCommand Execution(Fixture& fixture,
 }
 
 // An execution may start before the one before it returned, as on another queue.
-void TestStopDumpingDuringOverlappingExecutions() {
+TEST_CASE("Level Zero dump: stop dumping during overlapping executions", "[LevelZero][dump]") {
   Fixture fixture("overlapping.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -781,16 +824,17 @@ void TestStopDumpingDuringOverlappingExecutions() {
   fixture.Hooks->Post(first);
   g_Driver.Run(REGULAR);
   fixture.Poll();
-  Check("the return of an execution leaves the entries of the next one held",
-        fixture.Lines().size() == 1 && fixture.Lines()[0] == Executed(1, memory, hash));
+  UNSCOPED_INFO("the return of an execution leaves the entries of the next one held");
+  CHECK((fixture.Lines().size() == 1 && fixture.Lines()[0] == Executed(1, memory, hash)));
   fixture.Dump->StopDumping();
   fixture.Hooks->Post(second);
   fixture.Poll();
-  Check("which the next one drops where it returns after the stop", fixture.Lines().size() == 1);
+  UNSCOPED_INFO("which the next one drops where it returns after the stop");
+  CHECK(fixture.Lines().size() == 1);
 }
 
 // The recorder does not write an execution that returns while it closes.
-void TestStopDumpingDuringExecution() {
+TEST_CASE("Level Zero dump: stop dumping during execution", "[LevelZero][dump]") {
   Fixture fixture("closingExecution.yml", "+", Functions(), 1 << 20, false, true);
   const auto files = [&fixture]() {
     std::vector<std::string> names;
@@ -807,11 +851,11 @@ void TestStopDumpingDuringExecution() {
   fixture.Hooks->Pre(first);
   g_Driver.Run(REGULAR);
   fixture.Poll();
-  Check("an execution has no entry before it returned",
-        fixture.Lines().empty() && files() == std::vector<std::string>{".held"});
+  UNSCOPED_INFO("an execution has no entry before it returned");
+  CHECK((fixture.Lines().empty() && files() == std::vector<std::string>{".held"}));
   fixture.Hooks->Post(first);
-  Check("it has one once it did",
-        fixture.Lines().size() == 1 && files() == std::vector<std::string>{".bin"});
+  UNSCOPED_INFO("it has one once it did");
+  CHECK((fixture.Lines().size() == 1 && files() == std::vector<std::string>{".bin"}));
 
   auto second = Execution(fixture, REGULAR);
   fixture.Hooks->Pre(second);
@@ -826,14 +870,15 @@ void TestStopDumpingDuringExecution() {
   fixture.Hooks->Post(third);
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("one that returns after the stop has none, those before keep theirs",
-        lines.size() == 2 && lines[0] == Executed(1, memory, hash) &&
-            lines[1] == Executed(2, memory, hash));
-  Check("nor does it leave files", files() == std::vector<std::string>{".bin", ".bin"});
+  UNSCOPED_INFO("one that returns after the stop has none, those before keep theirs");
+  CHECK((lines.size() == 2 && lines[0] == Executed(1, memory, hash) &&
+         lines[1] == Executed(2, memory, hash)));
+  UNSCOPED_INFO("nor does it leave files");
+  CHECK(files() == std::vector<std::string>{".bin", ".bin"});
 }
 
 // The same where the reads of the execution complete only after it returned.
-void TestStopDumpingBeforeExecutionCompletes() {
+TEST_CASE("Level Zero dump: stop dumping before execution completes", "[LevelZero][dump]") {
   Fixture fixture("closingLate.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -847,10 +892,11 @@ void TestStopDumpingBeforeExecutionCompletes() {
   fixture.Hooks->Post(command);
   g_Driver.Run(REGULAR);
   fixture.Poll();
-  Check("reads that complete after that return have no entry either", fixture.Lines().empty());
+  UNSCOPED_INFO("reads that complete after that return have no entry either");
+  CHECK(fixture.Lines().empty());
 }
 
-void TestClonedList() {
+TEST_CASE("Level Zero dump: cloned list", "[LevelZero][dump]") {
   Fixture fixture("clone.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -863,18 +909,20 @@ void TestClonedList() {
   zeCommandListDestroyCommand destroy(1, REGULAR);
   fixture.Hooks->Pre(destroy);
   fixture.Hooks->Post(destroy);
-  Check("a clone keeps the memory", g_Driver.Staging.size() == 1);
+  UNSCOPED_INFO("a clone keeps the memory");
+  CHECK(g_Driver.Staging.size() == 1);
   fixture.Submit({CLONE});
   zeMemFreeCommand free(1, CONTEXT, memory);
   fixture.Hooks->Pre(free);
-  Check("a free waits for the reads of an execution", fixture.Lines().size() == 1);
+  UNSCOPED_INFO("a free waits for the reads of an execution");
+  CHECK(fixture.Lines().size() == 1);
   zeContextDestroyCommand context(1, CONTEXT);
   fixture.Hooks->Pre(context);
-  Check("the context frees the memory and the events of its lists",
-        g_Driver.Staging.empty() && g_Driver.LiveEvents == 0 && g_Driver.LivePools == 0);
+  UNSCOPED_INFO("the context frees the memory and the events of its lists");
+  CHECK((g_Driver.Staging.empty() && g_Driver.LiveEvents == 0 && g_Driver.LivePools == 0));
 }
 
-void TestListNotDestroyed() {
+TEST_CASE("Level Zero dump: list not destroyed", "[LevelZero][dump]") {
   Fixture fixture("inUse.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -888,27 +936,29 @@ void TestListNotDestroyed() {
   fixture.Submit({REGULAR});
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("a list that is not destroyed keeps its launches",
-        lines.size() == 1 && lines[0] == Executed(1, memory, hash));
+  UNSCOPED_INFO("a list that is not destroyed keeps its launches");
+  CHECK((lines.size() == 1 && lines[0] == Executed(1, memory, hash)));
   destroy.m_Return.Value = ZE_RESULT_SUCCESS;
   fixture.Hooks->Pre(destroy);
   fixture.Hooks->Post(destroy);
-  Check("a destroyed list frees its memory", g_Driver.Staging.empty());
+  UNSCOPED_INFO("a destroyed list frees its memory");
+  CHECK(g_Driver.Staging.empty());
 }
 
-void TestExecutionNotComplete() {
+TEST_CASE("Level Zero dump: execution not complete", "[LevelZero][dump]") {
   Fixture fixture("stuck.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
   g_Driver.CompleteOnWait = false;
   fixture.Launch(REGULAR);
   fixture.Submit({REGULAR}, false);
-  Check("it is counted at the exit", fixture.Dump->Drain(std::chrono::milliseconds(20)) == 1);
+  UNSCOPED_INFO("it is counted at the exit");
+  CHECK(fixture.Dump->Drain(std::chrono::milliseconds(20)) == 1);
   fixture.Submit({REGULAR});
   const std::vector<std::string> lines = fixture.Lines();
-  Check("memory still in use is not read again",
-        lines.size() == 2 && EndsWith(lines[0], "Skipped: NotCompleteAtExit}") &&
-            EndsWith(lines[1], "Skipped: NotComplete}"));
+  UNSCOPED_INFO("memory still in use is not read again");
+  CHECK((lines.size() == 2 && EndsWith(lines[0], "Skipped: NotCompleteAtExit}") &&
+         EndsWith(lines[1], "Skipped: NotComplete}")));
 }
 
 Fixture ReadingFixture(const char* name) {
@@ -927,7 +977,7 @@ std::string ReadLine(uint64_t key,
          ", Type: " + type + ", Size: " + std::to_string(size) + ", Hash: " + hash + "}";
 }
 
-void TestCopies() {
+TEST_CASE("Level Zero dump: copies", "[LevelZero][dump]") {
   Fixture fixture = ReadingFixture("copies.yml");
   auto* device = fixture.Allocate<uint32_t>(8, ZE_MEMORY_TYPE_DEVICE);
   auto* host = fixture.Allocate<uint32_t>(8, ZE_MEMORY_TYPE_HOST);
@@ -941,22 +991,24 @@ void TestCopies() {
   g_Driver.Execute();
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("only what the host can see is recorded, from its source",
-        lines.size() == 1 && lines[0] == ReadLine(101, "zeCommandListAppendMemoryCopy", device, 8,
-                                                  "DeviceUSM", 16, Hash(device + 2, 16)));
+  UNSCOPED_INFO("only what the host can see is recorded, from its source");
+  CHECK((lines.size() == 1 && lines[0] == ReadLine(101, "zeCommandListAppendMemoryCopy", device, 8,
+                                                   "DeviceUSM", 16, Hash(device + 2, 16))));
 
   // The free of the source waits for the read of it.
   fixture.CopyMemory(host, plain, 32);
   zeMemFreeCommand free(1, CONTEXT, host);
   fixture.Hooks->Pre(free);
-  Check("a free of the source waits for the read", fixture.Lines().size() == 2);
+  UNSCOPED_INFO("a free of the source waits for the read");
+  CHECK(fixture.Lines().size() == 2);
 
   // A read of host memory: the destination is not read, so it may be gone.
   fixture.CopyMemory(device, nullptr, 16);
-  Check("a copy without a destination is not read", g_Driver.Copies == 2);
+  UNSCOPED_INFO("a copy without a destination is not read");
+  CHECK(g_Driver.Copies == 2);
 }
 
-void TestRegionCopy() {
+TEST_CASE("Level Zero dump: region copy", "[LevelZero][dump]") {
   Fixture fixture = ReadingFixture("region.yml");
   // 4 rows of 8 bytes, of which the region is 2 rows of 3 bytes at (1, 1).
   auto* device = fixture.Allocate<uint8_t>(32, ZE_MEMORY_TYPE_DEVICE);
@@ -973,12 +1025,12 @@ void TestRegionCopy() {
   fixture.Poll();
   const uint8_t rows[6]{9, 10, 11, 17, 18, 19};
   const std::vector<std::string> lines = fixture.Lines();
-  Check("a region is read without the bytes between its rows",
-        lines.size() == 1 && lines[0] == ReadLine(101, "zeCommandListAppendMemoryCopyRegion",
-                                                  device, 9, "DeviceUSM", 6, Hash(rows, 6)));
+  UNSCOPED_INFO("a region is read without the bytes between its rows");
+  CHECK((lines.size() == 1 && lines[0] == ReadLine(101, "zeCommandListAppendMemoryCopyRegion",
+                                                   device, 9, "DeviceUSM", 6, Hash(rows, 6))));
 }
 
-void TestReadsOfRegularList() {
+TEST_CASE("Level Zero dump: reads of regular list", "[LevelZero][dump]") {
   Fixture fixture = ReadingFixture("copies_regular.yml");
   auto* device = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   uint32_t plain[4]{};
@@ -988,13 +1040,13 @@ void TestReadsOfRegularList() {
   fixture.Submit({REGULAR});
   fixture.Poll();
   const std::vector<std::string> lines = fixture.Lines();
-  Check("each execution has its read",
-        lines.size() == 2 && lines[0].find("Key: 101, Execution: 1,") != std::string::npos &&
-            lines[1].find("Key: 101, Execution: 2,") != std::string::npos &&
-            EndsWith(lines[1], "Hash: " + Hash(device, 16) + "}"));
+  UNSCOPED_INFO("each execution has its read");
+  CHECK((lines.size() == 2 && lines[0].find("Key: 101, Execution: 1,") != std::string::npos &&
+         lines[1].find("Key: 101, Execution: 2,") != std::string::npos &&
+         EndsWith(lines[1], "Hash: " + Hash(device, 16) + "}")));
 }
 
-void TestSkippedCopies() {
+TEST_CASE("Level Zero dump: skipped copies", "[LevelZero][dump]") {
   Fixture fixture = ReadingFixture("copies_skipped.yml");
   auto* device = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   uint32_t plain[4]{};
@@ -1009,18 +1061,20 @@ void TestSkippedCopies() {
   other.m_Key = ++fixture.Key;
   fixture.Hooks->Post(other);
   const std::vector<std::string> lines = fixture.Lines();
-  Check("what is not read says why", lines.size() == 2 &&
-                                         EndsWith(lines[0], "Object: O5, Skipped: UnknownImage}") &&
-                                         EndsWith(lines[1], "Offset: 0, Skipped: OtherContext}"));
-  Check("nothing is appended for them", g_Driver.Lists[IMMEDIATE].empty());
+  UNSCOPED_INFO("what is not read says why");
+  CHECK((lines.size() == 2 && EndsWith(lines[0], "Object: O5, Skipped: UnknownImage}") &&
+         EndsWith(lines[1], "Offset: 0, Skipped: OtherContext}")));
+  UNSCOPED_INFO("nothing is appended for them");
+  CHECK(g_Driver.Lists[IMMEDIATE].empty());
 
   Fixture off("copies_off.yml");
   auto* memory = off.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   off.CopyMemory(memory, plain, 16);
-  Check("without Reads no copy is read", g_Driver.Copies == 0);
+  UNSCOPED_INFO("without Reads no copy is read");
+  CHECK(g_Driver.Copies == 0);
 }
 
-void TestImages() {
+TEST_CASE("Level Zero dump: images", "[LevelZero][dump]") {
   Fixture fixture("images.yml", "+", Functions(), 1 << 20, true);
   const ze_image_handle_t image = fixture.CreateImage(5, 4, 3, 1);
   fixture.CreateImage(6, 4, 3, 1, ZE_IMAGE_FORMAT_LAYOUT_NV12);
@@ -1041,11 +1095,11 @@ void TestImages() {
   fixture.Poll();
   const std::string hash = Hash(g_Driver.Images[image].data(), 48);
   std::vector<std::string> lines = fixture.Lines();
-  Check("an image argument is read once, whole",
-        lines.size() == 3 && g_Driver.Copies == 1 &&
-            EndsWith(lines[0], "Arg: 0, Object: O5, Type: Image, Size: 48, Hash: " + hash + "}") &&
-            EndsWith(lines[1], "Arg: 1, Object: O6, Skipped: ImageFormat}") &&
-            EndsWith(lines[2], "Arg: 2, Object: O5, Type: Image, Size: 48, Hash: " + hash + "}"));
+  UNSCOPED_INFO("an image argument is read once, whole");
+  CHECK((lines.size() == 3 && g_Driver.Copies == 1 &&
+         EndsWith(lines[0], "Arg: 0, Object: O5, Type: Image, Size: 48, Hash: " + hash + "}") &&
+         EndsWith(lines[1], "Arg: 1, Object: O6, Skipped: ImageFormat}") &&
+         EndsWith(lines[2], "Arg: 2, Object: O5, Type: Image, Size: 48, Hash: " + hash + "}")));
 
   uint8_t plain[48]{};
   const ze_image_region_t region{1, 1, 0, 2, 2, 1};
@@ -1062,11 +1116,11 @@ void TestImages() {
   std::vector<uint8_t> rows(texels.begin() + 20, texels.begin() + 28);
   rows.insert(rows.end(), texels.begin() + 36, texels.begin() + 44);
   lines = fixture.Lines();
-  Check("a copy from an image reads its region",
-        lines.size() == 4 &&
-            EndsWith(lines[3], "Command: zeCommandListAppendImageCopyToMemory, Object: O5, "
-                               "Type: Image, Size: 16, Hash: " +
-                                   Hash(rows.data(), 16) + "}"));
+  UNSCOPED_INFO("a copy from an image reads its region");
+  CHECK((lines.size() == 4 &&
+         EndsWith(lines[3], "Command: zeCommandListAppendImageCopyToMemory, Object: O5, "
+                            "Type: Image, Size: 16, Hash: " +
+                                Hash(rows.data(), 16) + "}")));
 
   // The image is read as before after a destroy of it that failed.
   destroy.m_Return.Value = ZE_RESULT_ERROR_HANDLE_OBJECT_IN_USE;
@@ -1077,22 +1131,23 @@ void TestImages() {
   fixture.Hooks->Pre(destroy);
   fixture.Hooks->Post(destroy);
   lines = fixture.Lines();
-  Check("an image that is not destroyed is kept",
-        lines.size() == 5 &&
-            EndsWith(lines[4], "Type: Image, Size: 16, Hash: " + Hash(rows.data(), 16) + "}"));
+  UNSCOPED_INFO("an image that is not destroyed is kept");
+  CHECK((lines.size() == 5 &&
+         EndsWith(lines[4], "Type: Image, Size: 16, Hash: " + Hash(rows.data(), 16) + "}")));
 }
 
-void TestStopDumping() {
+TEST_CASE("Level Zero dump: stop dumping", "[LevelZero][dump]") {
   Fixture fixture("stop.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
   fixture.Dump->StopDumping();
   fixture.Launch();
-  Check("no launch is dumped after the stop", g_Driver.Copies == 0 && fixture.Lines().empty());
+  UNSCOPED_INFO("no launch is dumped after the stop");
+  CHECK((g_Driver.Copies == 0 && fixture.Lines().empty()));
 }
 
 // The recorder does not write a launch that returns while it closes.
-void TestStopDumpingDuringLaunch() {
+TEST_CASE("Level Zero dump: stop dumping during launch", "[LevelZero][dump]") {
   Fixture fixture("closing.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
@@ -1102,8 +1157,8 @@ void TestStopDumpingDuringLaunch() {
   fixture.Hooks->Post(launch);
   g_Driver.Execute();
   fixture.Poll();
-  Check("a launch that returns after the stop is not dumped",
-        g_Driver.Copies == 0 && fixture.Lines().empty());
+  UNSCOPED_INFO("a launch that returns after the stop is not dumped");
+  CHECK((g_Driver.Copies == 0 && fixture.Lines().empty()));
 }
 
 // The addresses of the stream, which the replay maps to its own memory.
@@ -1138,7 +1193,7 @@ size_t StreamAddresses(uint8_t* data, size_t size, uint64_t, size_t*) {
   return changed;
 }
 
-void TestPlayerAddresses() {
+TEST_CASE("Level Zero dump: player addresses", "[LevelZero][dump]") {
   PluginDriverFunctions functions = Functions();
   functions.ReplayAddress = &ReplayAddress;
   functions.StreamAddresses = &StreamAddresses;
@@ -1152,12 +1207,12 @@ void TestPlayerAddresses() {
   fixture.Poll();
   const uint64_t expected[4] = {RECORDED + 16};
   const std::vector<std::string> lines = fixture.Lines();
-  Check("the player writes the addresses of the stream",
-        lines.size() == 1 && lines[0] == Line(101, 1, "0",
-                                              "Object: " + Hex(RECORDED) +
-                                                  ", Offset: 8, Type: DeviceUSM, "
-                                                  "Size: 32, Hash: " +
-                                                  Hash(expected, sizeof(expected))));
+  UNSCOPED_INFO("the player writes the addresses of the stream");
+  CHECK((lines.size() == 1 && lines[0] == Line(101, 1, "0",
+                                               "Object: " + Hex(RECORDED) +
+                                                   ", Offset: 8, Type: DeviceUSM, "
+                                                   "Size: 32, Hash: " +
+                                                   Hash(expected, sizeof(expected)))));
 
   // Rows of half an address: 4 rows of 4 bytes, one after another.
   Fixture rows("player_region.yml", "-", functions, 1 << 20, true);
@@ -1175,9 +1230,9 @@ void TestPlayerAddresses() {
   rows.Poll();
   const uint64_t stored[2] = {RECORDED + 16, RECORDED + 24};
   const std::vector<std::string> read = rows.Lines();
-  Check("also of an address that two rows share",
-        read.size() == 1 &&
-            read[0].find("Hash: " + Hash(stored, sizeof(stored)) + "}") != std::string::npos);
+  UNSCOPED_INFO("also of an address that two rows share");
+  CHECK((read.size() == 1 &&
+         read[0].find("Hash: " + Hash(stored, sizeof(stored)) + "}") != std::string::npos));
 
   // The high half of an address, of which the copy reads nothing else.
   const ze_copy_region_t half{4, 0, 0, 4, 1, 0};
@@ -1188,10 +1243,10 @@ void TestPlayerAddresses() {
   g_Driver.Execute();
   rows.Poll();
   const std::vector<std::string> halves = rows.Lines();
-  Check("and of the part of one that is read",
-        halves.size() == 2 &&
-            EndsWith(halves[1], "Size: 4, Hash: " +
-                                    Hash(reinterpret_cast<const uint8_t*>(stored) + 4, 4) + "}"));
+  UNSCOPED_INFO("and of the part of one that is read");
+  CHECK((halves.size() == 2 &&
+         EndsWith(halves[1], "Size: 4, Hash: " +
+                                 Hash(reinterpret_cast<const uint8_t*>(stored) + 4, 4) + "}")));
 
   // The destination starts where the allocation ends, which the replay holds elsewhere.
   Fixture after("player_adjacent.yml", "-", functions, 1 << 20, true);
@@ -1203,44 +1258,9 @@ void TestPlayerAddresses() {
   g_Driver.Execute();
   after.Poll();
   g_Plain = 0;
-  Check("a destination at the end of an allocation is not of it", after.Lines().size() == 1);
-}
-
-int Run() {
-  TestReadAfterLaunch();
-  TestArgumentsOfTheAppend();
-  TestNumbering();
-  TestSkippedLists();
-  TestMultipleKernelsAndImages();
-  TestWaits();
-  TestEarlyWaits();
-  TestNotComplete();
-  TestMemoryLimit();
-  TestRegularList();
-  TestStopDumpingRegularList();
-  TestListWithRunningReads();
-  TestStopDumpingDuringOverlappingExecutions();
-  TestStopDumpingDuringExecution();
-  TestStopDumpingBeforeExecutionCompletes();
-  TestClonedList();
-  TestListNotDestroyed();
-  TestExecutionNotComplete();
-  TestCopies();
-  TestRegionCopy();
-  TestReadsOfRegularList();
-  TestSkippedCopies();
-  TestImages();
-  TestAbandonedMemory();
-  TestStopDumping();
-  TestStopDumpingDuringLaunch();
-  TestPlayerAddresses();
-  std::cout << (g_Failures == 0 ? "All checks passed" : "Some checks failed") << std::endl;
-  return g_Failures == 0 ? 0 : 1;
+  UNSCOPED_INFO("a destination at the end of an allocation is not of it");
+  CHECK(after.Lines().size() == 1);
 }
 
 } // namespace
 } // namespace gits::levelzero
-
-int main() {
-  return gits::levelzero::Run();
-}

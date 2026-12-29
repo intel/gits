@@ -80,3 +80,20 @@ if(TARGET Vulkan_benchmark)
   target_include_directories(Vulkan_plugin_tests PRIVATE ${PLUGINS_DIR}/Vulkan/benchmark/services)
   target_link_libraries(Vulkan_plugin_tests PRIVATE plugin_utils)
 endif()
+
+if(TARGET LevelZero_benchmark_layer AND TARGET LevelZero_statistics_layer)
+  gits_add_tests(LevelZero_plugin_tests LevelZero
+    LevelZero/benchmark/benchmarkLayerTest.cpp
+    LevelZero/statistics/statisticsLayerTest.cpp
+  )
+  add_dependencies(LevelZero_plugin_tests LevelZero_codegen)
+  target_link_libraries(LevelZero_plugin_tests PRIVATE
+    LevelZero_benchmark_layer LevelZero_statistics_layer log
+  )
+endif()
+
+if(TARGET LevelZero_dump_layer)
+  gits_add_tests(LevelZero_dump_tests LevelZero LevelZero/dump/dumpLayerTest.cpp)
+  add_dependencies(LevelZero_dump_tests LevelZero_codegen)
+  target_link_libraries(LevelZero_dump_tests PRIVATE LevelZero_dump_layer log xxhash)
+endif()
