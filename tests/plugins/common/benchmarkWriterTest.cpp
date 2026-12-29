@@ -92,6 +92,19 @@ void TestLaunchesWithFrames() {
         opencl.Write(LAUNCHES, 3) == path && Contents(path) == LAUNCHES);
 }
 
+void TestLaunchesOfTwoApis() {
+  MessageBus bus;
+  const std::string path = PathOf("two.csv");
+  const std::string openclPath = PathOf("two_OpenCL.csv");
+  const std::string levelZeroPath = PathOf("two_LevelZero.csv");
+  BenchmarkWriter opencl("OpenCL", Table::Launches, path, bus);
+  BenchmarkWriter levelZero("LevelZero", Table::Launches, path, bus);
+  Check("launches of two APIs go to a file each",
+        opencl.Write(LAUNCHES, 3) == openclPath && levelZero.Write("x\n", 0) == levelZeroPath &&
+            Contents(openclPath) == LAUNCHES && Contents(levelZeroPath) == "x\n" &&
+            !std::filesystem::exists(path));
+}
+
 void TestFrames() {
   {
     MessageBus bus;
@@ -141,6 +154,7 @@ TEST_CASE("Benchmark writers share files across APIs", "[benchmarkWriter]") {
   std::filesystem::create_directories(g_Dir, error);
   TestOneApi();
   TestLaunchesWithFrames();
+  TestLaunchesOfTwoApis();
   TestFrames();
   TestNames();
   std::filesystem::remove_all(g_Dir, error);

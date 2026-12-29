@@ -24,9 +24,9 @@ namespace gits {
 //   file is written once: a writer does not write a file that the writer of another API wrote
 //   earlier in the process with at least as many frames, so a writer without frames does not
 //   replace one with frames.
-// - A table of launches has other columns, so it goes to `<stem>_<api><extension>` when a writer
-//   of frames of another API in the process writes the same file. A file left by an earlier
-//   process is still overwritten.
+// - A table of launches has other columns and numbers the launches of its API only, so it goes
+//   to `<stem>_<api><extension>` when a writer of another API in the process, of frames or of
+//   launches, writes the same file. A file left by an earlier process is still overwritten.
 class BenchmarkWriter {
 public:
   using Table = BenchmarkFileMessage::Table;

@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace gits {
 
@@ -90,6 +91,33 @@ std::string FormatMemorySize(size_t bytes) {
     oss << gib << " GiB";
   }
   return oss.str();
+}
+
+ResultSubscriptions::ResultSubscriptions(MessageBus& msgBus,
+                                         bool isCapture,
+                                         bool isRecording,
+                                         std::function<void()> write,
+                                         std::function<void()> stop)
+    : m_MsgBus(msgBus) {
+  const auto subscribe = [this](Topic topic, std::function<void()> callback) {
+    m_Ids.push_back(m_MsgBus.subscribe(
+        topic, [callback = std::move(callback)](Topic, const MessagePtr&) { callback(); }));
+  };
+  if (isCapture && !isRecording) {
+    subscribe({PUBLISHER_PLUGIN, TOPIC_CLOSE_RECORDER}, write);
+    subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT}, write);
+  } else if (isCapture) {
+    subscribe({PUBLISHER_RECORDER, TOPIC_RECORDER_CLOSING}, stop);
+    subscribe({PUBLISHER_RECORDER, TOPIC_STREAM_SAVED}, write);
+  } else {
+    subscribe({PUBLISHER_PLAYER, TOPIC_PROGRAM_EXIT}, write);
+  }
+}
+
+ResultSubscriptions::~ResultSubscriptions() {
+  for (const unsigned id : m_Ids) {
+    m_MsgBus.unsubscribe(id);
+  }
 }
 
 } // namespace gits

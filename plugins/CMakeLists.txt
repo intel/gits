@@ -60,6 +60,7 @@ endif()
 
 if(BUILD_LEVELZERO_PLUGINS)
   add_subdirectory(LevelZero/statistics)
+  add_subdirectory(LevelZero/benchmark)
 endif()
 
 if(BUILD_OPENGL_PLUGINS)

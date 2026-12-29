@@ -13,7 +13,9 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace gits {
 // Log message with LogLevel::TRACE
@@ -31,4 +33,26 @@ YAML::Node LoadPluginConfig(const std::filesystem::path& configYamlPath,
                             const std::string& pluginName);
 
 std::string FormatMemorySize(size_t bytes);
+
+// Subscribes a plugin that writes its results once to the messages after which it writes them:
+// the exit of the player, the saving of the stream by the recorder, or, when the recorder writes
+// no stream, its close. While a stream is recorded, `stop` runs when the recorder starts to
+// close, as a close request may not reach the plugin until after the recorder saved the stream.
+// Unsubscribes when destroyed, so the member that holds it is declared after the members its
+// callbacks use.
+class ResultSubscriptions {
+public:
+  ResultSubscriptions(MessageBus& msgBus,
+                      bool isCapture,
+                      bool isRecording,
+                      std::function<void()> write,
+                      std::function<void()> stop);
+  ~ResultSubscriptions();
+  ResultSubscriptions(const ResultSubscriptions&) = delete;
+  ResultSubscriptions& operator=(const ResultSubscriptions&) = delete;
+
+private:
+  MessageBus& m_MsgBus;
+  std::vector<unsigned> m_Ids;
+};
 } // namespace gits

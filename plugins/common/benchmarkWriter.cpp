@@ -76,7 +76,8 @@ std::string BenchmarkWriter::Write(const std::string& csv, size_t rows) {
   {
     const std::lock_guard<std::mutex> lock(m_Mutex);
     if (m_Table == Table::Launches &&
-        m_FilesOfOtherApis.contains({Table::Frames, normalizedPath})) {
+        (m_FilesOfOtherApis.contains({Table::Frames, normalizedPath}) ||
+         m_FilesOfOtherApis.contains({Table::Launches, normalizedPath}))) {
       path.replace_filename(path.stem().string() + "_" + m_Api + path.extension().string());
       normalizedPath = NormalizedPath(path.string());
     }
