@@ -18,6 +18,7 @@ gitsPlayer.exe --Common.Player.Plugins=[Statistics] <stream directory>
 | Name | Folder | Summary |
 |------|--------|---------|
 | `Benchmark` | `benchmark` | Writes the CPU time between kernel launches to a CSV file and logs the launch rate. Enabled by default during recording. |
+| `Dump` | `dump` | Writes a hash of the memory of the kernel arguments after launches, to compare a recording with its replay. |
 | `Statistics` | `statistics` | Counts the Level Zero commands by name in a YAML report. |
 
 ## Benchmark
@@ -30,6 +31,48 @@ The **Benchmark** plugin measures CPU time as the [OpenCL `Benchmark`](../OpenCL
 | `WarmupLaunches` | `3` | Number of initial launches excluded from the launch rate. |
 
 The player writes the file into the working directory when it exits; the recorder into `Common.Recorder.DumpDirectoryPath` when it has saved the stream or, with `Common.Recorder.Enabled` off, when it closes or the application exits. When OpenCL, or an API with frames, writes its benchmark to the same file in the process, the launches go to `benchmark_LevelZero.csv`, and those of OpenCL to `benchmark_OpenCL.csv`. The measurement ends when the recorder stops recording or the results are written, and a command that returns after that, also on another thread, counts neither in the file nor in the log. The log has the launches after the warm-up with their time and rate, and the number of commands with the time from the start of the first to the end of the last.
+
+## Dump
+
+The **Dump** plugin writes a hash of the contents of the memory of the kernel arguments after launches, so that the output of a recording and that of its replay can be compared, and changes no command of the application. For each argument of a selected launch that is an address in unified shared memory (USM) allocated through Level Zero, it reads the whole allocation and writes one line:
+
+```
+- {Kind: Kernel, Key: 13, Launch: 1, Kernel: "fill", Arg: 0, Object: 0x000001f2a4c00000, Offset: 0, Type: DeviceUSM, Size: 16384, Hash: 0x6e513ec46ccb5874}
+```
+
+`Key` is the key of the launch in the stream, `Object` the address of the allocation in the stream, `Offset` that of the argument in it, `Type` `DeviceUSM`, `HostUSM` or `SharedUSM`, and `Hash` the XXH3 of its bytes. Launch N is the N-th launch, failed ones included, as the [`Benchmark`](#benchmark) plugin numbers them; only those that succeeded are read. The recorder numbers launches as the application appends them, so launches that several threads append at the same time may have other numbers there than in the player. A launch of several kernels names each argument as `<kernel>.<argument>`. The player gives the words of the bytes that are addresses of its memory the addresses of the stream, unless `LevelZero.Player.TranslateStoredAddresses` is off.
+
+The reads are appended to the immediate command list of the launch, between two barriers, and the entries are written once they completed. So that they see the memory the launch left, a free of the memory, the destruction of the list or of the context, a host wait for the event of the launch and, in the player, the write of what the host wrote wait for them, for up to 5 seconds. A command of another command list that waits for the event of a launch on the device may run before the reads do.
+
+An argument that is not read has an entry that says why:
+
+| Entry | Meaning |
+|-------|---------|
+| `Skipped: RegularCommandList` | The launch was appended to a regular command list, which is not read yet. |
+| `Skipped: GraphCapture` | The command list was capturing into a graph. |
+| `Skipped: Image` | The argument is an image, which is not read yet. |
+| `Skipped: MemoryLimit` | The reads that did not complete hold `MaxPendingBytes`. |
+| `Skipped: OutOfHostMemory` | The host memory to read into could not be allocated. |
+| `Skipped: AmbiguousAddress` | The player found an address that is the end of one allocation and the start of another. |
+| `Skipped: NotComplete`, `Skipped: NotCompleteAtExit` | The reads did not complete before their command list or context was destroyed, or before the exit. |
+| `Error: <code>` | A call of the plugin failed with this result. |
+
+Memory a kernel reaches only through pointers in other memory (indirect access), memory not allocated through Level Zero and global variables of modules are not read.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `Output` | `levelzero_dump.yml` | File of the entries. A relative path is in `Common.Recorder.DumpDirectoryPath` in the recorder and in the working directory in the player. |
+| `Kernels` | `-` | Launches after which the memory of their arguments is read: `-` none, `+` all, or a range such as `1-7,14`. |
+| `RawData` | `false` | Write the bytes to `<Output>.data/K<key>_A<argument>.bin` as well. |
+| `MaxPendingBytes` | `1073741824` | Most bytes the reads that did not complete may hold; an allocation that does not fit is skipped while others are pending. |
+
+Record with the plugin, then replay with it and compare the two files with `UtilityScripts/gits_opencl_dump_compare/compare_dumps.py`, which reads the entries of both backends:
+
+``` bat
+set GITS_PLUGIN_DUMP_KERNELS=+
+gitsPlayer.exe --Common.Player.Plugins=[Dump] <stream directory>
+python compare_dumps.py <recorder dump> <player dump>
+```
 
 ## Statistics
 

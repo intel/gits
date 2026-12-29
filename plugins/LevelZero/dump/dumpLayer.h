@@ -1,0 +1,243 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "bit_range.h"
+#include "commandsAuto.h"
+#include "commandsCustom.h"
+#include "layerAuto.h"
+#include "pluginDriver.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace gits::levelzero {
+
+struct DumpConfig {
+  // The file the entries are appended to, one line each.
+  std::string Output;
+  // The launches of kernels after which the memory of their arguments is read, by number
+  // (see BitRange): "-" for none, "+" for all. Only the launches that succeeded are read.
+  std::string Kernels;
+  // Whether the bytes are written to files too, not only their hash.
+  bool RawData{false};
+  // The most bytes the reads that did not complete may hold. An allocation that does not fit
+  // is not read, unless no read is pending.
+  uint64_t MaxPendingBytes{uint64_t{1} << 30};
+};
+
+// Writes a hash of the contents of the memory of the kernel arguments after launches, so that
+// the output of a recording and the output of its replay can be compared: one line of YAML
+// for each argument that is an image or an address in unified shared memory (USM) allocated
+// through Level Zero, whose whole allocation is read. The entry names the allocation by its
+// address in the stream and the offset of the argument in it. The player gives the words of
+// the bytes that are addresses of its memory the addresses of the stream, unless
+// LevelZero.Player.TranslateStoredAddresses is off.
+//
+// The reads are appended to the immediate command list of the launch, between two barriers,
+// into host memory of the layer, and signal an event of the layer when done. Events of the
+// layer signal with host scope, so the copied bytes are visible to the host once a query
+// says the event completed. The layer checks after each command and writes the entries of
+// the reads that completed. Launches appended to regular command lists, or to a list that
+// captures into a graph, are not read; their entries say why.
+//
+// A command that frees or writes memory the reads use waits for them, and so does a
+// successful host wait for the event of a launch, after which the host may write the memory.
+// A command of another command list that waits for the event of a launch may run before the
+// reads do.
+//
+// Launch N is the N-th zeCommandListAppendLaunchKernel,
+// zeCommandListAppendLaunchKernelWithParameters, zeCommandListAppendLaunchCooperativeKernel,
+// zeCommandListAppendLaunchKernelIndirect, zeCommandListAppendLaunchMultipleKernelsIndirect or
+// zeCommandListAppendLaunchKernelWithArguments, failed ones included, as the Benchmark plugin
+// numbers them.
+//
+// The layer may run on several threads of the application.
+class DumpLayer : public Layer {
+public:
+  // How long a command that must follow the reads waits for them.
+  static constexpr std::chrono::milliseconds READ_WAIT{5000};
+
+  DumpLayer(const DumpConfig& config,
+            const PluginDriverFunctions& driver,
+            std::chrono::milliseconds readWait = READ_WAIT);
+  DumpLayer(const DumpLayer&) = delete;
+  DumpLayer& operator=(const DumpLayer&) = delete;
+
+  // Writes the entries of the reads that complete within `wait`, and those of the others as
+  // skipped. Returns the number of launches whose reads did not complete. Called at the exit.
+  size_t Drain(std::chrono::milliseconds wait);
+  // Dumps no launch after this; the reads of those dumped are still written. Called when the
+  // recorder closes, as the commands after that are not in the stream.
+  void StopDumping();
+
+  void Post(Command& command) override;
+
+  void Post(zeCommandListCreateCommand& command) override;
+  void Post(zeCommandListCreateImmediateCommand& command) override;
+  void Post(zeCommandListCreateCloneExpCommand& command) override;
+  void Pre(zeCommandListDestroyCommand& command) override;
+  void Pre(zeContextDestroyCommand& command) override;
+
+  void Post(zeKernelCreateCommand& command) override;
+  void Post(zeKernelDestroyCommand& command) override;
+  void Post(zeKernelSetArgumentValueCommand& command) override;
+
+  // A launch takes the values of the arguments of its kernel when it is appended, so they are
+  // kept before the call and read after it, which for a call that blocks may be later in the
+  // stream.
+  void Pre(zeCommandListAppendLaunchKernelCommand& command) override;
+  void Post(zeCommandListAppendLaunchKernelCommand& command) override;
+  void Pre(zeCommandListAppendLaunchKernelWithParametersCommand& command) override;
+  void Post(zeCommandListAppendLaunchKernelWithParametersCommand& command) override;
+  void Pre(zeCommandListAppendLaunchCooperativeKernelCommand& command) override;
+  void Post(zeCommandListAppendLaunchCooperativeKernelCommand& command) override;
+  void Pre(zeCommandListAppendLaunchKernelIndirectCommand& command) override;
+  void Post(zeCommandListAppendLaunchKernelIndirectCommand& command) override;
+  void Pre(zeCommandListAppendLaunchMultipleKernelsIndirectCommand& command) override;
+  void Post(zeCommandListAppendLaunchMultipleKernelsIndirectCommand& command) override;
+  // A launch GITS cannot record yet counts too.
+  void Post(UnsupportedCommand& command) override;
+
+  void Pre(zeMemFreeCommand& command) override;
+  void Pre(zeMemFreeExtCommand& command) override;
+  // The player writes what the host wrote where the stream says, at once.
+  void Pre(MemoryUpdateCommand& command) override;
+  void Post(zeEventHostSynchronizeCommand& command) override;
+  void Post(zeEventQueryStatusCommand& command) override;
+
+private:
+  struct KernelArgument {
+    bool IsImage{false};
+    // The 8 bytes of the value, which may be an address.
+    uint64_t Value{};
+    GITSKey Image{};
+  };
+  using KernelArguments = std::map<uint32_t, KernelArgument>;
+
+  struct CommandList {
+    ze_context_handle_t Context{};
+    bool Immediate{false};
+  };
+
+  // A launch as it was appended.
+  struct Launch {
+    struct Kernel {
+      std::string Name;
+      KernelArguments Arguments;
+    };
+
+    uint64_t Number{};
+    std::vector<Kernel> Kernels;
+  };
+
+  // The host memory an allocation of the arguments of a launch is read into.
+  struct Copy {
+    const void* Base{};
+    size_t Size{};
+    void* Staging{};
+    const char* Skipped{};
+    ze_result_t Error{ZE_RESULT_SUCCESS};
+  };
+
+  struct Entry {
+    // The line up to the object and the offset in it.
+    std::string Start;
+    // What the line says after them when nothing was read.
+    const char* Type{};
+    const char* Skipped{};
+    ze_result_t Error{ZE_RESULT_SUCCESS};
+    // The index of the copy of the allocation, or NO_COPY.
+    size_t Copy{};
+    std::string RawName;
+  };
+  static constexpr size_t NO_COPY = static_cast<size_t>(-1);
+
+  // The reads after a launch that did not complete.
+  struct Reads {
+    ze_context_handle_t Context{};
+    ze_command_list_handle_t List{};
+    // The event of the launch.
+    ze_event_handle_t LaunchSignal{};
+    // The event of the layer that the reads signal.
+    ze_event_handle_t Done{};
+    std::vector<Copy> Copies;
+    std::vector<Entry> Entries;
+  };
+
+  struct Events {
+    std::vector<ze_event_pool_handle_t> Pools;
+    std::vector<ze_event_handle_t> All;
+    std::vector<ze_event_handle_t> Free;
+  };
+
+  void Appending(const Command& command, const std::vector<ze_kernel_handle_t>& kernels);
+  void Appended(const Command& command,
+                ze_result_t result,
+                ze_command_list_handle_t list,
+                ze_event_handle_t signal);
+  // The entries of the arguments of `launch` appended to a list of `context`, and the copies of
+  // the allocations they are in.
+  void Describe(const Command& command, const Launch& launch, Reads& reads);
+  // Appends the reads of the copies of `reads` to its list. Returns whether any is pending.
+  bool Enqueue(Reads& reads);
+  std::string KernelName(ze_kernel_handle_t kernel);
+  // The address in the replay of the address `recorded` of the stream.
+  uint64_t ReplayAddress(uint64_t recorded) const;
+  ze_event_handle_t AcquireEvent(ze_context_handle_t context, ze_result_t& error);
+  void ReleaseEvent(ze_context_handle_t context, ze_event_handle_t event);
+
+  // Writes the entries of the reads that completed. The callers hold m_Mutex.
+  void PollLocked();
+  void PollListLocked(std::deque<std::unique_ptr<Reads>>& queue);
+  // Waits for the reads that `matches`, and writes their entries. `what` names what waits in
+  // the warning for reads that did not complete.
+  template <typename Matches>
+  void WaitForReadsLocked(const Matches& matches, const char* what);
+  // Writes the entries of `reads`, which completed, and frees their memory.
+  void CompleteLocked(Reads& reads);
+  // Writes the entries of `reads` without their bytes. Their memory is left to the copies,
+  // which may still write it.
+  void AbandonLocked(Reads& reads, const char* skipped, ze_result_t error);
+  void WriteLocked(const Entry& entry, const std::string& rest);
+  void FreeStaging(Reads& reads);
+  void WaitForAllocation(uint64_t recorded, const char* what);
+
+  const DumpConfig m_Config;
+  const PluginDriverFunctions m_Driver;
+  const std::chrono::milliseconds m_ReadWait;
+  const BitRange m_Kernels;
+  std::atomic<bool> m_Stopped{false};
+  std::atomic<bool> m_HasPending{false};
+
+  // Guards what follows.
+  std::mutex m_Mutex;
+  std::ofstream m_File;
+  uint64_t m_Launches{};
+  std::map<ze_kernel_handle_t, KernelArguments> m_KernelArguments;
+  std::map<ze_command_list_handle_t, CommandList> m_Lists;
+  // The launches appended and not yet returned, by the keys of their commands.
+  std::map<uint64_t, Launch> m_Appending;
+  // The reads of each list complete in order, as each set of them ends with a barrier.
+  std::map<ze_command_list_handle_t, std::deque<std::unique_ptr<Reads>>> m_Pending;
+  std::map<ze_context_handle_t, Events> m_Events;
+  uint64_t m_PendingBytes{};
+  bool m_WarnedMemory{false};
+  bool m_WarnedAmbiguous{false};
+};
+
+} // namespace gits::levelzero
