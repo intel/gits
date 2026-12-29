@@ -12,9 +12,9 @@ ${AUTO_GENERATED_HEADER}
 // real function of its command: the interceptor forwards the calls of the application to
 // it, and the application gets it in place of an extension function it asks for.
 //
-// Each one logs its name and forwards the call through the dispatch table (see
-// zeDispatchAuto.h), whose members are always callable. When no stream is recorded and no
-// layer wants the commands (see CaptureActive), that is all it does.
+// Each one forwards the call through the dispatch table (see zeDispatchAuto.h), whose members
+// are always callable. When no stream is recorded and no layer wants the commands (see
+// CaptureActive), that is all it does.
 //
 // The wrapper of a command that is enabled for capture (see codegen/command_support.py)
 // captures the command with its arguments. It copies what the command reads into the
@@ -53,7 +53,6 @@ namespace {
 % for cmd in commands:
 ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) noexcept {
   return InvokeRecorderOrDie("${cmd.name}", [&] {
-    LogCommandName("${cmd.name}");
     const auto realFunction = g_DispatchTable.${cmd.name}.load(std::memory_order_acquire);
     if (!CaptureActive()) {
       return realFunction(${param_names(cmd)});

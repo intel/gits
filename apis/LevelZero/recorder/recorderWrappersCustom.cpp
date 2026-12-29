@@ -121,16 +121,14 @@ ze_result_t CallDriver(DriverHandleT hDriver,
   return command.m_Return.Value;
 }
 
-// The body of the wrappers of `command`, one of the two commands that return extension
-// functions, recorded as `CommandT`. `getDriverFunction` asks the driver for the function
-// `name`, storing it in `*ppFunctionAddress`.
+// The body of the wrappers of the two commands that return extension functions, recorded as
+// `CommandT`. `getDriverFunction` asks the driver for the function `name`, storing it in
+// `*ppFunctionAddress`.
 template <typename CommandT, typename DriverHandleT, typename GetDriverFunction>
-ze_result_t LookUpExtensionFunction(const char* command,
-                                    DriverHandleT hDriver,
+ze_result_t LookUpExtensionFunction(DriverHandleT hDriver,
                                     const char* name,
                                     void** ppFunctionAddress,
                                     GetDriverFunction getDriverFunction) {
-  LogCommandName(command);
   const ze_result_t result =
       CallDriver<CommandT>(hDriver, name, ppFunctionAddress, getDriverFunction);
   if (result == ZE_RESULT_SUCCESS && name != nullptr && ppFunctionAddress != nullptr &&
@@ -145,7 +143,7 @@ ze_result_t ZE_APICALL Wrapper_zeDriverGetExtensionFunctionAddress(
   static constexpr char command[] = "zeDriverGetExtensionFunctionAddress";
   return InvokeRecorderOrDie(command, [&] {
     return LookUpExtensionFunction<zeDriverGetExtensionFunctionAddressCommand>(
-        command, hDriver, name, ppFunctionAddress, [&] {
+        hDriver, name, ppFunctionAddress, [&] {
           return g_DispatchTable.zeDriverGetExtensionFunctionAddress.load(
               std::memory_order_acquire)(hDriver, name, ppFunctionAddress);
         });
@@ -157,7 +155,7 @@ ze_result_t ZE_APICALL Wrapper_zesDriverGetExtensionFunctionAddress(
   static constexpr char command[] = "zesDriverGetExtensionFunctionAddress";
   return InvokeRecorderOrDie(command, [&] {
     return LookUpExtensionFunction<zesDriverGetExtensionFunctionAddressCommand>(
-        command, hDriver, name, ppFunctionAddress, [&] {
+        hDriver, name, ppFunctionAddress, [&] {
           return g_DispatchTable.zesDriverGetExtensionFunctionAddress.load(
               std::memory_order_acquire)(hDriver, name, ppFunctionAddress);
         });

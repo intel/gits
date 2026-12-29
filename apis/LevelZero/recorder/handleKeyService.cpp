@@ -53,12 +53,13 @@ void UpdateKernelArgumentObject(KernelArgumentValue& arg) {
     return;
   }
   auto& keys = HandleKeyService::Get();
-  if (const GITSKey key = keys.TryGetKey(typeid(ze_image_handle_t), handle); key != 0) {
+  if (const GITSKey imageKey = keys.TryGetKey(typeid(ze_image_handle_t), handle); imageKey != 0) {
     arg.Object = KernelArgumentObject::Image;
-    arg.Key = key;
-  } else if (const GITSKey key = keys.TryGetKey(typeid(ze_sampler_handle_t), handle); key != 0) {
+    arg.Key = imageKey;
+  } else if (const GITSKey samplerKey = keys.TryGetKey(typeid(ze_sampler_handle_t), handle);
+             samplerKey != 0) {
     arg.Object = KernelArgumentObject::Sampler;
-    arg.Key = key;
+    arg.Key = samplerKey;
   }
 }
 

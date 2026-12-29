@@ -35,9 +35,6 @@ void* CheckedWrapper(Command wrapper) noexcept {
   return reinterpret_cast<void*>(wrapper);
 }
 
-// Logs a call of the command `name`.
-void LogCommandName(const char* name);
-
 // Logs that the wrapper of `command` failed because of `details` and ends the process.
 [[noreturn]] void FatalRecorderError(const char* command, const char* details) noexcept;
 

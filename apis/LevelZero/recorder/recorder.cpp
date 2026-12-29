@@ -109,12 +109,6 @@ void* FindRecorderWrapper(const char* name) {
   return GetGeneratedRecorderWrapper(name);
 }
 
-void LogCommandName(const char* name) {
-  // TODO: Remove name-only call logging when the commands can be traced with their
-  // arguments.
-  LOG_TRACE << name;
-}
-
 [[noreturn]] void FatalRecorderError(const char* command, const char* details) noexcept {
   try {
     LOG_ERROR << "Failure in the Level Zero recorder during " << command << ": " << details;
