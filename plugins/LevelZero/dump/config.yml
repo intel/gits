@@ -19,9 +19,10 @@ Config:
   # Launches of kernels after which the memory of their arguments is read: '-' none, '+' all,
   # or a range such as '1-7,14'. An argument that is an address in unified shared memory is read
   # as its whole allocation. Launch N is the N-th launch, failed ones included; only those that
-  # succeeded, on an immediate command list, are read.
+  # succeeded are read, on a regular command list each time it is executed.
   Kernels: '-'
   RawData: false # Write the bytes to files next to the output as well.
-  # The most bytes the reads after launches that did not complete yet may hold. An allocation
-  # that does not fit is not read while others are pending; its entry says Skipped: MemoryLimit.
+  # The most bytes the reads may hold: those that did not complete yet, and those of regular
+  # command lists until the list is reset or destroyed. An allocation that does not fit is not
+  # read while others are held; its entry says Skipped: MemoryLimit.
   MaxPendingBytes: 1073741824

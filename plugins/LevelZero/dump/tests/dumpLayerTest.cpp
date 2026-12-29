@@ -28,7 +28,8 @@
 #include <vector>
 
 // Checks the layer with commands made by the test and a driver that is a table of fakes,
-// whose command lists run their copies when the test says so. It needs no Level Zero driver.
+// whose command lists run their copies when the test says so: immediate lists once, regular
+// lists as often as they are executed. It needs no Level Zero driver.
 
 namespace gits::levelzero {
 namespace {
@@ -60,6 +61,7 @@ struct FakeDriver {
   std::map<uintptr_t, FakeAllocation> Allocations;
   // What each list runs when it executes, in order.
   std::map<ze_command_list_handle_t, std::vector<std::function<void()>>> Lists;
+  std::set<ze_command_list_handle_t> Regular;
   std::set<ze_command_list_handle_t> Capturing;
   std::map<void*, std::unique_ptr<std::vector<uint8_t>>> Staging;
   std::vector<std::unique_ptr<FakeEvent>> Events;
@@ -70,12 +72,19 @@ struct FakeDriver {
   // Whether a host wait for an event runs the lists first.
   bool CompleteOnWait{true};
 
+  // Runs what was appended to the immediate lists.
   void Execute() {
     for (auto& [list, operations] : Lists) {
-      for (const auto& operation : operations) {
-        operation();
+      if (!Regular.contains(list)) {
+        Run(list);
+        operations.clear();
       }
-      operations.clear();
+    }
+  }
+
+  void Run(ze_command_list_handle_t list) {
+    for (const auto& operation : Lists[list]) {
+      operation();
     }
   }
 };
@@ -244,21 +253,26 @@ const auto REGULAR = H<ze_command_list_handle_t>(0x21);
 const auto KERNEL = H<ze_kernel_handle_t>(0x30);
 const auto OTHER_KERNEL = H<ze_kernel_handle_t>(0x31);
 const auto SIGNAL = H<ze_event_handle_t>(0x40);
+const auto CLONE = H<ze_command_list_handle_t>(0x22);
 
 // A layer of its own output, with an immediate list, a regular list and a kernel.
 struct Fixture {
   explicit Fixture(const char* name,
                    const std::string& kernels = "+",
                    const PluginDriverFunctions& functions = Functions(),
-                   uint64_t maxPendingBytes = 1 << 20) {
+                   uint64_t maxPendingBytes = 1 << 20,
+                   bool rawData = false) {
     g_Driver = FakeDriver{};
     Path = std::filesystem::temp_directory_path() / "gits_levelzero_dump_test" / name;
+    std::filesystem::remove_all(Path.string() + ".data");
     DumpConfig config;
+    config.RawData = rawData;
     config.Output = Path.string();
     config.Kernels = kernels;
     config.MaxPendingBytes = maxPendingBytes;
     Dump = std::make_unique<DumpLayer>(config, functions, std::chrono::milliseconds(100));
     Hooks = Dump.get();
+    g_Driver.Regular = {REGULAR, CLONE};
 
     ze_command_list_handle_t list = nullptr;
     zeCommandListCreateImmediateCommand immediate(1, CONTEXT, nullptr, nullptr, &list);
@@ -295,6 +309,32 @@ struct Fixture {
     auto command = LaunchCommand(list, signal);
     Hooks->Pre(command);
     Hooks->Post(command);
+  }
+
+  // Executes the lists as the application does, and runs them on the device unless
+  // `run` is false.
+  void Submit(std::vector<ze_command_list_handle_t> lists,
+              bool run = true,
+              ze_result_t result = ZE_RESULT_SUCCESS) {
+    zeCommandQueueExecuteCommandListsCommand command(1, H<ze_command_queue_handle_t>(0x50),
+                                                     static_cast<uint32_t>(lists.size()),
+                                                     lists.data(), nullptr);
+    command.m_Key = ++Key;
+    command.m_Return.Value = result;
+    Hooks->Pre(command);
+    if (run && result == ZE_RESULT_SUCCESS) {
+      for (const ze_command_list_handle_t list : lists) {
+        g_Driver.Run(list);
+      }
+    }
+    Hooks->Post(command);
+  }
+
+  void Reset(ze_command_list_handle_t list) {
+    zeCommandListResetCommand command(1, list);
+    Hooks->Pre(command);
+    Hooks->Post(command);
+    g_Driver.Lists[list].clear();
   }
 
   // Any command, after which the layer checks the reads.
@@ -415,12 +455,15 @@ void TestSkippedLists() {
   Fixture fixture("lists.yml");
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  uint64_t identifier = 0;
+  zeCommandListGetNextCommandIdExpCommand next(1, REGULAR, nullptr, &identifier);
+  fixture.Hooks->Post(next);
   fixture.Launch(REGULAR);
   g_Driver.Capturing.insert(IMMEDIATE);
   fixture.Launch();
   const std::vector<std::string> lines = fixture.Lines();
   Check("launches that cannot be read say why",
-        lines.size() == 2 && EndsWith(lines[0], "Offset: 0, Skipped: RegularCommandList}") &&
+        lines.size() == 2 && EndsWith(lines[0], "Offset: 0, Skipped: MutableCommandList}") &&
             EndsWith(lines[1], "Offset: 0, Skipped: GraphCapture}"));
   Check("nothing is appended to them", g_Driver.Lists[REGULAR].empty() && g_Driver.Copies == 0);
 }
@@ -493,6 +536,24 @@ void TestNotComplete() {
         lines.size() == 1 && EndsWith(lines[0], "Offset: 0, Skipped: NotCompleteAtExit}"));
 }
 
+void TestAbandonedMemory() {
+  Fixture fixture("abandoned.yml", "+", Functions(), 16);
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  g_Driver.CompleteOnWait = false;
+  fixture.Launch();
+  zeCommandListDestroyCommand destroy(1, IMMEDIATE);
+  fixture.Hooks->Pre(destroy);
+  fixture.Launch(REGULAR);
+  g_Driver.CompleteOnWait = true;
+  fixture.Submit({REGULAR});
+  fixture.Poll();
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("memory of reads that did not complete stays counted",
+        lines.size() == 2 && EndsWith(lines[0], "Skipped: NotComplete}") &&
+            EndsWith(lines[1], "Skipped: MemoryLimit}"));
+}
+
 void TestMemoryLimit() {
   Fixture fixture("limit.yml", "+", Functions(), 16);
   auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
@@ -505,6 +566,242 @@ void TestMemoryLimit() {
   Check("a read over the limit is skipped", lines.size() == 2 &&
                                                 EndsWith(lines[0], "Skipped: MemoryLimit}") &&
                                                 lines[1].find("Hash: ") != std::string::npos);
+}
+
+std::string Executed(uint64_t execution, const uint32_t* memory, const std::string& hash) {
+  return "- {Kind: Kernel, Key: 101, Launch: 1, Execution: " + std::to_string(execution) +
+         ", Kernel: \"fill\", Arg: 0, Object: " + Address(memory) +
+         ", Offset: 0, Type: DeviceUSM, Size: 16, Hash: " + hash + "}";
+}
+
+void TestRegularList() {
+  Fixture fixture("regular.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  Check("nothing is read before the list is executed",
+        g_Driver.Copies == 1 && fixture.Lines().empty());
+  memory[0] = 1;
+  const std::string first = Hash(memory, 16);
+  fixture.Submit({REGULAR});
+  // The next execution collects what the one before read, without a poll in between.
+  memory[0] = 2;
+  const std::string second = Hash(memory, 16);
+  fixture.Submit({REGULAR});
+  fixture.Poll();
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("each execution has its entry", lines.size() == 2 &&
+                                            lines[0] == Executed(1, memory, first) &&
+                                            lines[1] == Executed(2, memory, second));
+  Check("the list keeps its memory", g_Driver.Staging.size() == 1);
+
+  fixture.Submit({REGULAR}, false, ZE_RESULT_ERROR_DEVICE_LOST);
+  fixture.Poll();
+  Check("a failed execution has no entries", fixture.Lines().size() == 2);
+
+  fixture.Submit({REGULAR, REGULAR});
+  const std::vector<std::string> repeated = fixture.Lines();
+  Check("a list executed twice at once is not read",
+        repeated.size() == 4 && repeated[2].find("Execution: 4,") != std::string::npos &&
+            repeated[3].find("Execution: 5,") != std::string::npos &&
+            EndsWith(repeated[3], "Skipped: RepeatedInSubmission}"));
+
+  fixture.Submit({REGULAR, REGULAR}, false, ZE_RESULT_ERROR_DEVICE_LOST);
+  Check("a failed submission of a list twice at once has no entries", fixture.Lines().size() == 4);
+
+  fixture.Reset(REGULAR);
+  Check("a reset frees the memory of the list", g_Driver.Staging.empty());
+  fixture.Submit({REGULAR});
+  fixture.Poll();
+  Check("a reset list has no launches", fixture.Lines().size() == 4);
+}
+
+void TestStopDumpingRegularList() {
+  Fixture fixture("stopped.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  const std::string hash = Hash(memory, 16);
+  fixture.Submit({REGULAR}, false);
+  g_Driver.Run(REGULAR);
+  fixture.Dump->StopDumping();
+  memory[0] = 7;
+  fixture.Submit({REGULAR});
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("an execution after the dumping stopped overwrites no entry and adds none",
+        lines.size() == 1 && lines[0] == Executed(1, memory, hash));
+}
+
+// The driver may not reset or destroy a list whose reads still run.
+void TestListWithRunningReads() {
+  Fixture fixture("running.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  fixture.Submit({REGULAR}, false);
+  zeCommandListResetCommand reset(1, REGULAR);
+  fixture.Hooks->Pre(reset);
+  Check("a reset waits for the reads of the list", fixture.Lines().size() == 1);
+  fixture.Submit({REGULAR}, false);
+  zeCommandListDestroyCommand destroy(1, REGULAR);
+  fixture.Hooks->Pre(destroy);
+  Check("a destroy waits for the reads of the list", fixture.Lines().size() == 2);
+  fixture.Hooks->Post(destroy);
+}
+
+zeCommandQueueExecuteCommandListsCommand Execution(Fixture& fixture,
+                                                   ze_command_list_handle_t list) {
+  zeCommandQueueExecuteCommandListsCommand command(1, H<ze_command_queue_handle_t>(0x50), 1,
+                                                   nullptr, nullptr);
+  command.m_phCommandLists.Value = {list};
+  command.m_Key = ++fixture.Key;
+  command.m_Return.Value = ZE_RESULT_SUCCESS;
+  return command;
+}
+
+// An execution may start before the one before it returned, as on another queue.
+void TestStopDumpingDuringOverlappingExecutions() {
+  Fixture fixture("overlapping.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  const std::string hash = Hash(memory, 16);
+  auto first = Execution(fixture, REGULAR);
+  fixture.Hooks->Pre(first);
+  g_Driver.Run(REGULAR);
+  auto second = Execution(fixture, REGULAR);
+  fixture.Hooks->Pre(second);
+  fixture.Hooks->Post(first);
+  g_Driver.Run(REGULAR);
+  fixture.Poll();
+  Check("the return of an execution leaves the entries of the next one held",
+        fixture.Lines().size() == 1 && fixture.Lines()[0] == Executed(1, memory, hash));
+  fixture.Dump->StopDumping();
+  fixture.Hooks->Post(second);
+  fixture.Poll();
+  Check("which the next one drops where it returns after the stop", fixture.Lines().size() == 1);
+}
+
+// The recorder does not write an execution that returns while it closes.
+void TestStopDumpingDuringExecution() {
+  Fixture fixture("closingExecution.yml", "+", Functions(), 1 << 20, true);
+  const auto files = [&fixture]() {
+    std::vector<std::string> names;
+    for (const auto& file : std::filesystem::directory_iterator(fixture.Path.string() + ".data")) {
+      names.push_back(file.path().extension().string());
+    }
+    return names;
+  };
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  const std::string hash = Hash(memory, 16);
+  auto first = Execution(fixture, REGULAR);
+  fixture.Hooks->Pre(first);
+  g_Driver.Run(REGULAR);
+  fixture.Poll();
+  Check("an execution has no entry before it returned",
+        fixture.Lines().empty() && files() == std::vector<std::string>{".held"});
+  fixture.Hooks->Post(first);
+  Check("it has one once it did",
+        fixture.Lines().size() == 1 && files() == std::vector<std::string>{".bin"});
+
+  auto second = Execution(fixture, REGULAR);
+  fixture.Hooks->Pre(second);
+  g_Driver.Run(REGULAR);
+  fixture.Poll();
+  auto third = Execution(fixture, REGULAR);
+  fixture.Hooks->Post(second);
+  fixture.Hooks->Pre(third);
+  fixture.Dump->StopDumping();
+  g_Driver.Run(REGULAR);
+  fixture.Poll();
+  fixture.Hooks->Post(third);
+  fixture.Poll();
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("one that returns after the stop has none, those before keep theirs",
+        lines.size() == 2 && lines[0] == Executed(1, memory, hash) &&
+            lines[1] == Executed(2, memory, hash));
+  Check("nor does it leave files", files() == std::vector<std::string>{".bin", ".bin"});
+}
+
+// The same where the reads of the execution complete only after it returned.
+void TestStopDumpingBeforeExecutionCompletes() {
+  Fixture fixture("closingLate.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  zeCommandQueueExecuteCommandListsCommand command(1, H<ze_command_queue_handle_t>(0x50), 1,
+                                                   nullptr, nullptr);
+  command.m_phCommandLists.Value = {REGULAR};
+  command.m_Return.Value = ZE_RESULT_SUCCESS;
+  fixture.Hooks->Pre(command);
+  fixture.Dump->StopDumping();
+  fixture.Hooks->Post(command);
+  g_Driver.Run(REGULAR);
+  fixture.Poll();
+  Check("reads that complete after that return have no entry either", fixture.Lines().empty());
+}
+
+void TestClonedList() {
+  Fixture fixture("clone.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  ze_command_list_handle_t cloned = nullptr;
+  zeCommandListCreateCloneExpCommand clone(1, REGULAR, &cloned);
+  clone.m_phClonedCommandList.Value = {CLONE};
+  fixture.Hooks->Post(clone);
+  g_Driver.Lists[CLONE] = g_Driver.Lists[REGULAR];
+  zeCommandListDestroyCommand destroy(1, REGULAR);
+  fixture.Hooks->Pre(destroy);
+  fixture.Hooks->Post(destroy);
+  Check("a clone keeps the memory", g_Driver.Staging.size() == 1);
+  fixture.Submit({CLONE});
+  zeMemFreeCommand free(1, CONTEXT, memory);
+  fixture.Hooks->Pre(free);
+  Check("a free waits for the reads of an execution", fixture.Lines().size() == 1);
+  zeContextDestroyCommand context(1, CONTEXT);
+  fixture.Hooks->Pre(context);
+  Check("the context frees the memory and the events of its lists",
+        g_Driver.Staging.empty() && g_Driver.LiveEvents == 0 && g_Driver.LivePools == 0);
+}
+
+void TestListNotDestroyed() {
+  Fixture fixture("inUse.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  fixture.Launch(REGULAR);
+  zeCommandListDestroyCommand destroy(1, REGULAR);
+  destroy.m_Key = ++fixture.Key;
+  destroy.m_Return.Value = ZE_RESULT_ERROR_HANDLE_OBJECT_IN_USE;
+  fixture.Hooks->Pre(destroy);
+  fixture.Hooks->Post(destroy);
+  const std::string hash = Hash(memory, 16);
+  fixture.Submit({REGULAR});
+  fixture.Poll();
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("a list that is not destroyed keeps its launches",
+        lines.size() == 1 && lines[0] == Executed(1, memory, hash));
+  destroy.m_Return.Value = ZE_RESULT_SUCCESS;
+  fixture.Hooks->Pre(destroy);
+  fixture.Hooks->Post(destroy);
+  Check("a destroyed list frees its memory", g_Driver.Staging.empty());
+}
+
+void TestExecutionNotComplete() {
+  Fixture fixture("stuck.yml");
+  auto* memory = fixture.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
+  fixture.SetArgument(0, reinterpret_cast<uintptr_t>(memory));
+  g_Driver.CompleteOnWait = false;
+  fixture.Launch(REGULAR);
+  fixture.Submit({REGULAR}, false);
+  Check("it is counted at the exit", fixture.Dump->Drain(std::chrono::milliseconds(20)) == 1);
+  fixture.Submit({REGULAR});
+  const std::vector<std::string> lines = fixture.Lines();
+  Check("memory still in use is not read again",
+        lines.size() == 2 && EndsWith(lines[0], "Skipped: NotCompleteAtExit}") &&
+            EndsWith(lines[1], "Skipped: NotComplete}"));
 }
 
 void TestStopDumping() {
@@ -584,6 +881,16 @@ int Run() {
   TestWaits();
   TestNotComplete();
   TestMemoryLimit();
+  TestRegularList();
+  TestStopDumpingRegularList();
+  TestListWithRunningReads();
+  TestStopDumpingDuringOverlappingExecutions();
+  TestStopDumpingDuringExecution();
+  TestStopDumpingBeforeExecutionCompletes();
+  TestClonedList();
+  TestListNotDestroyed();
+  TestExecutionNotComplete();
+  TestAbandonedMemory();
   TestStopDumping();
   TestStopDumpingDuringLaunch();
   TestPlayerAddresses();

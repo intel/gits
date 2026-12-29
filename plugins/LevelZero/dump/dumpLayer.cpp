@@ -25,7 +25,8 @@ namespace gits::levelzero {
 namespace {
 
 const char* const SKIPPED_IMAGE = "Image";
-const char* const SKIPPED_REGULAR_COMMAND_LIST = "RegularCommandList";
+const char* const SKIPPED_MUTABLE_COMMAND_LIST = "MutableCommandList";
+const char* const SKIPPED_REPEATED = "RepeatedInSubmission";
 const char* const SKIPPED_GRAPH_CAPTURE = "GraphCapture";
 const char* const SKIPPED_MEMORY_LIMIT = "MemoryLimit";
 const char* const SKIPPED_OUT_OF_HOST_MEMORY = "OutOfHostMemory";
@@ -105,7 +106,7 @@ size_t DumpLayer::Drain(std::chrono::milliseconds wait) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   size_t left = 0;
-  for (auto& [list, queue] : m_Pending) {
+  for (auto& [key, queue] : m_Pending) {
     for (const auto& reads : queue) {
       AbandonLocked(*reads, SKIPPED_NOT_COMPLETE_AT_EXIT, ZE_RESULT_SUCCESS);
       ++left;
@@ -153,8 +154,14 @@ void DumpLayer::Post(zeCommandListCreateCloneExpCommand& command) {
     const std::lock_guard lock(m_Mutex);
     const auto source = m_Lists.find(command.m_hCommandList.Value);
     if (source != m_Lists.end()) {
-      const CommandList clone{source->second.Context, false};
+      const CommandList clone{source->second.Context, false, source->second.Mutable};
       m_Lists[command.m_phClonedCommandList.Value[0]] = clone;
+    }
+    const auto recording = m_Recordings.find(command.m_hCommandList.Value);
+    if (recording != m_Recordings.end()) {
+      // A copy, as inserting may move what the iterator refers to.
+      const std::shared_ptr<Recording> shared = recording->second;
+      m_Recordings[command.m_phClonedCommandList.Value[0]] = shared;
     }
   }
   Post(static_cast<Command&>(command));
@@ -163,16 +170,43 @@ void DumpLayer::Post(zeCommandListCreateCloneExpCommand& command) {
 void DumpLayer::Pre(zeCommandListDestroyCommand& command) {
   const ze_command_list_handle_t list = command.m_hCommandList.Value;
   const std::lock_guard lock(m_Mutex);
-  WaitForReadsLocked([list](const Reads& reads) { return reads.List == list; }, command.GetName());
-  const auto queue = m_Pending.find(list);
-  if (queue != m_Pending.end()) {
-    for (const auto& reads : queue->second) {
-      AbandonLocked(*reads, SKIPPED_NOT_COMPLETE, ZE_RESULT_SUCCESS);
-    }
-    m_Pending.erase(queue);
-    m_HasPending.store(!m_Pending.empty(), std::memory_order_release);
+  FinishLocked(list, command.GetName());
+  // The driver may not destroy a list whose reads still run.
+  if (const auto found = m_Recordings.find(list); found != m_Recordings.end()) {
+    FinishLocked(found->second.get(), command.GetName());
   }
-  m_Lists.erase(list);
+  DestroyedList destroyed;
+  if (const auto known = m_Lists.find(list); known != m_Lists.end()) {
+    destroyed.List = known->second;
+    m_Lists.erase(known);
+  }
+  if (const auto found = m_Recordings.find(list); found != m_Recordings.end()) {
+    destroyed.Recorded = std::move(found->second);
+    m_Recordings.erase(found);
+  }
+  m_Destroying[command.m_Key] = std::move(destroyed);
+}
+
+void DumpLayer::Post(zeCommandListDestroyCommand& command) {
+  {
+    const std::lock_guard lock(m_Mutex);
+    if (const auto found = m_Destroying.find(command.m_Key); found != m_Destroying.end()) {
+      DestroyedList destroyed = std::move(found->second);
+      m_Destroying.erase(found);
+      const ze_command_list_handle_t list = command.m_hCommandList.Value;
+      if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+        ReleaseLocked(std::move(destroyed.Recorded), command.GetName());
+      } else {
+        if (destroyed.List) {
+          m_Lists[list] = *destroyed.List;
+        }
+        if (destroyed.Recorded) {
+          m_Recordings[list] = std::move(destroyed.Recorded);
+        }
+      }
+    }
+  }
+  Post(static_cast<Command&>(command));
 }
 
 void DumpLayer::Pre(zeContextDestroyCommand& command) {
@@ -180,24 +214,21 @@ void DumpLayer::Pre(zeContextDestroyCommand& command) {
   const std::lock_guard lock(m_Mutex);
   WaitForReadsLocked([context](const Reads& reads) { return reads.Context == context; },
                      command.GetName());
-  bool abandoned = false;
-  for (auto queue = m_Pending.begin(); queue != m_Pending.end();) {
-    if (queue->second.front()->Context != context) {
-      ++queue;
-      continue;
+  std::vector<ze_command_list_handle_t> lists;
+  for (const auto& [list, info] : m_Lists) {
+    if (info.Context == context) {
+      lists.push_back(list);
     }
-    for (const auto& reads : queue->second) {
-      AbandonLocked(*reads, SKIPPED_NOT_COMPLETE, ZE_RESULT_SUCCESS);
-    }
-    abandoned = true;
-    queue = m_Pending.erase(queue);
   }
-  m_HasPending.store(!m_Pending.empty(), std::memory_order_release);
-  std::erase_if(m_Lists, [context](const auto& list) { return list.second.Context == context; });
+  for (const ze_command_list_handle_t list : lists) {
+    FinishLocked(list, command.GetName());
+    ReleaseRecordingLocked(list, command.GetName());
+    m_Lists.erase(list);
+  }
   const auto events = m_Events.find(context);
   if (events != m_Events.end()) {
     // The events of reads that did not complete are still in use.
-    if (!abandoned) {
+    if (!events->second.Abandoned) {
       for (const ze_event_handle_t event : events->second.All) {
         m_Driver.zeEventDestroy(event);
       }
@@ -207,6 +238,198 @@ void DumpLayer::Pre(zeContextDestroyCommand& command) {
     }
     m_Events.erase(events);
   }
+}
+
+void DumpLayer::Pre(zeCommandListResetCommand& command) {
+  const std::lock_guard lock(m_Mutex);
+  // The driver may not reset a list whose reads still run.
+  if (const auto found = m_Recordings.find(command.m_hCommandList.Value);
+      found != m_Recordings.end()) {
+    FinishLocked(found->second.get(), command.GetName());
+  }
+}
+
+void DumpLayer::Post(zeCommandListResetCommand& command) {
+  if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+    const ze_command_list_handle_t list = command.m_hCommandList.Value;
+    const std::lock_guard lock(m_Mutex);
+    ReleaseRecordingLocked(list, command.GetName());
+    const auto known = m_Lists.find(list);
+    if (known != m_Lists.end()) {
+      known->second.Mutable = false;
+    }
+  }
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::MutableList(ze_result_t result, ze_command_list_handle_t list) {
+  if (result != ZE_RESULT_SUCCESS) {
+    return;
+  }
+  const std::lock_guard lock(m_Mutex);
+  const auto known = m_Lists.find(list);
+  if (known != m_Lists.end()) {
+    known->second.Mutable = true;
+  }
+}
+
+void DumpLayer::Post(zeCommandListGetNextCommandIdExpCommand& command) {
+  MutableList(command.m_Return.Value, command.m_hCommandList.Value);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Post(zeCommandListGetNextCommandIdWithKernelsExpCommand& command) {
+  MutableList(command.m_Return.Value, command.m_hCommandList.Value);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Post(zeCommandListGetNextCommandIdExtCommand& command) {
+  MutableList(command.m_Return.Value, command.m_hCommandList.Value);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Post(zeCommandListGetNextCommandIdWithKernelsExtCommand& command) {
+  MutableList(command.m_Return.Value, command.m_hCommandList.Value);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Pre(zeCommandQueueExecuteCommandListsCommand& command) {
+  Submitting(command, command.m_phCommandLists.Value);
+}
+
+void DumpLayer::Post(zeCommandQueueExecuteCommandListsCommand& command) {
+  Submitted(command, command.m_Return.Value);
+}
+
+void DumpLayer::Pre(zeCommandListImmediateAppendCommandListsExpCommand& command) {
+  if (!CapturesIntoGraph(command.m_hCommandListImmediate.Value)) {
+    Submitting(command, command.m_phCommandLists.Value);
+  }
+}
+
+void DumpLayer::Post(zeCommandListImmediateAppendCommandListsExpCommand& command) {
+  Submitted(command, command.m_Return.Value);
+}
+
+void DumpLayer::Pre(zeCommandListImmediateAppendCommandListsWithParametersCommand& command) {
+  if (!CapturesIntoGraph(command.m_hCommandListImmediate.Value)) {
+    Submitting(command, command.m_phCommandLists.Value);
+  }
+}
+
+void DumpLayer::Post(zeCommandListImmediateAppendCommandListsWithParametersCommand& command) {
+  Submitted(command, command.m_Return.Value);
+}
+
+void DumpLayer::Submitting(const Command& command,
+                           const std::vector<ze_command_list_handle_t>& lists) {
+  const std::lock_guard lock(m_Mutex);
+  // Each recording with the number of times the submission runs it.
+  std::vector<std::pair<std::shared_ptr<Recording>, size_t>> submitted;
+  for (const ze_command_list_handle_t list : lists) {
+    const auto found = m_Recordings.find(list);
+    if (found == m_Recordings.end()) {
+      continue;
+    }
+    const auto same = std::find_if(submitted.begin(), submitted.end(),
+                                   [&](const auto& entry) { return entry.first == found->second; });
+    if (same != submitted.end()) {
+      ++same->second;
+    } else {
+      submitted.emplace_back(found->second, 1);
+    }
+  }
+  Submission submission;
+  submission.Held = std::make_shared<Output>();
+  for (const auto& [recording, times] : submitted) {
+    // The execution before may have entries to write, and this one overwrites what it read.
+    FinishLocked(recording.get(), command.GetName());
+    if (m_Stopped.load(std::memory_order_relaxed)) {
+      continue;
+    }
+    for (size_t time = 0; time < times; ++time) {
+      ++recording->Executions;
+      for (const auto& reads : recording->Launches) {
+        reads->Execution = recording->Executions;
+        // One execution of the submission writes the memory while another may be read.
+        if (reads->Lost || times > 1) {
+          submission.Skipped.push_back(
+              {reads, reads->Execution, reads->Lost ? SKIPPED_NOT_COMPLETE : SKIPPED_REPEATED});
+        }
+      }
+    }
+    if (times > 1) {
+      continue;
+    }
+    for (const auto& reads : recording->Launches) {
+      if (reads->Lost) {
+        continue;
+      }
+      reads->Held = submission.Held;
+      // Signaled by the execution before.
+      const ze_result_t status = m_Driver.zeEventHostReset(reads->Done);
+      if (status == ZE_RESULT_SUCCESS) {
+        m_Pending[recording.get()].push_back(reads);
+      } else {
+        AbandonLocked(*reads, nullptr, status);
+      }
+    }
+    submission.Tracked.push_back(recording.get());
+  }
+  if (!submission.Tracked.empty() || !submission.Skipped.empty()) {
+    m_Submitting[command.m_Key] = std::move(submission);
+    m_HasPending.store(!m_Pending.empty(), std::memory_order_release);
+  }
+}
+
+void DumpLayer::Submitted(const Command& command, ze_result_t result) {
+  const std::lock_guard lock(m_Mutex);
+  const auto submitting = m_Submitting.find(command.m_Key);
+  if (submitting != m_Submitting.end()) {
+    Output& output = *submitting->second.Held;
+    // Lists that were not executed signal nothing.
+    if (result != ZE_RESULT_SUCCESS) {
+      for (const void* key : submitting->second.Tracked) {
+        if (const auto queue = m_Pending.find(key); queue != m_Pending.end()) {
+          std::erase_if(queue->second,
+                        [&](const auto& reads) { return reads->Held.get() == &output; });
+        }
+      }
+    }
+    const bool written = result == ZE_RESULT_SUCCESS && !m_Stopped.load(std::memory_order_relaxed);
+    output.Returned = true;
+    output.Written = written;
+    if (written) {
+      m_File << output.Lines;
+      m_File.flush();
+    }
+    output.Lines.clear();
+    for (const std::string& file : output.Files) {
+      std::error_code error;
+      if (written) {
+        std::filesystem::rename(file + ".held", file, error);
+      } else {
+        std::filesystem::remove(file + ".held", error);
+      }
+      if (error) {
+        LOG_WARNING << "Dump - cannot " << (written ? "write " : "remove ") << file << ": "
+                    << error.message();
+      }
+    }
+    output.Files.clear();
+    if (written) {
+      for (const auto& [reads, execution, reason] : submitting->second.Skipped) {
+        const uint64_t latest = std::exchange(reads->Execution, execution);
+        // Written at once, not held with what a later execution of the reads writes.
+        std::shared_ptr<Output> later = std::exchange(reads->Held, nullptr);
+        WriteSkippedLocked(*reads, reason);
+        reads->Execution = latest;
+        reads->Held = std::move(later);
+      }
+    }
+    m_Submitting.erase(submitting);
+  }
+  PollLocked();
 }
 
 void DumpLayer::Post(zeKernelCreateCommand& command) {
@@ -337,31 +560,35 @@ void DumpLayer::Appended(const Command& command,
       known == m_Lists.end()) {
     return;
   }
-  auto reads = std::make_unique<Reads>();
+  auto reads = std::make_shared<Reads>();
   reads->Context = known->second.Context;
   reads->List = list;
   reads->LaunchSignal = signal;
   Describe(command, launch, *reads);
 
+  const bool immediate = known->second.Immediate;
   const char* skipped = nullptr;
-  if (!known->second.Immediate) {
-    skipped = SKIPPED_REGULAR_COMMAND_LIST;
-  } else if (m_Driver.zeCommandListIsGraphCaptureEnabledExt != nullptr &&
-             m_Driver.zeCommandListIsGraphCaptureEnabledExt(list) == ZE_RESULT_QUERY_TRUE) {
+  if (known->second.Mutable) {
+    skipped = SKIPPED_MUTABLE_COMMAND_LIST;
+  } else if (immediate && CapturesIntoGraph(list)) {
     skipped = SKIPPED_GRAPH_CAPTURE;
   }
   if (skipped != nullptr) {
-    for (const Entry& entry : reads->Entries) {
-      WriteLocked(entry, std::string(", Skipped: ") +
-                             (entry.Skipped != nullptr ? entry.Skipped : skipped));
-    }
+    WriteSkippedLocked(*reads, skipped);
     return;
   }
-  if (Enqueue(*reads)) {
+  if (!Enqueue(*reads)) {
+    CompleteLocked(*reads);
+  } else if (immediate) {
     m_Pending[list].push_back(std::move(reads));
     m_HasPending.store(true, std::memory_order_release);
   } else {
-    CompleteLocked(*reads);
+    reads->Recorded = true;
+    std::shared_ptr<Recording>& recording = m_Recordings[list];
+    if (!recording) {
+      recording = std::make_shared<Recording>();
+    }
+    recording->Launches.push_back(std::move(reads));
   }
 }
 
@@ -372,13 +599,13 @@ void DumpLayer::Describe(const Command& command, const Launch& launch, Reads& re
       const std::string name =
           (launch.Kernels.size() > 1 ? std::to_string(k) + "." : "") + std::to_string(index);
       Entry entry;
-      entry.Start = "- {Kind: Kernel, Key: " + std::to_string(command.m_Key) +
-                    ", Launch: " + std::to_string(launch.Number) + ", Kernel: " + kernel.Name +
-                    ", Arg: " + name + ", Object: ";
+      entry.Head = "- {Kind: Kernel, Key: " + std::to_string(command.m_Key) +
+                   ", Launch: " + std::to_string(launch.Number);
+      entry.Tail = ", Kernel: " + kernel.Name + ", Arg: " + name + ", Object: ";
       entry.Copy = NO_COPY;
-      entry.RawName = "K" + std::to_string(command.m_Key) + "_A" + name + ".bin";
+      entry.RawName = "K" + std::to_string(command.m_Key) + "_A" + name;
       if (argument.IsImage) {
-        entry.Start += "O" + std::to_string(argument.Image);
+        entry.Tail += "O" + std::to_string(argument.Image);
         entry.Skipped = SKIPPED_IMAGE;
         reads.Entries.push_back(std::move(entry));
         continue;
@@ -402,12 +629,12 @@ void DumpLayer::Describe(const Command& command, const Launch& launch, Reads& re
       size_t size = 0;
       entry.Error = m_Driver.zeMemGetAddressRange(reads.Context, address, &base, &size);
       if (entry.Error != ZE_RESULT_SUCCESS || base == nullptr || size == 0) {
-        entry.Start += Hex(argument.Value);
+        entry.Tail += Hex(argument.Value);
         reads.Entries.push_back(std::move(entry));
         continue;
       }
       const uint64_t offset = replayed - reinterpret_cast<uintptr_t>(base);
-      entry.Start += Hex(argument.Value - offset) + ", Offset: " + std::to_string(offset);
+      entry.Tail += Hex(argument.Value - offset) + ", Offset: " + std::to_string(offset);
       const auto copy = std::find_if(reads.Copies.begin(), reads.Copies.end(),
                                      [base](const Copy& c) { return c.Base == base; });
       entry.Copy = static_cast<size_t>(copy - reads.Copies.begin());
@@ -434,10 +661,11 @@ bool DumpLayer::Enqueue(Reads& reads) {
     if (m_PendingBytes != 0 && m_PendingBytes + copy.Size > m_Config.MaxPendingBytes) {
       copy.Skipped = SKIPPED_MEMORY_LIMIT;
       if (!std::exchange(m_WarnedMemory, true)) {
-        LOG_WARNING << "Dump - the reads that did not complete hold " << m_PendingBytes
-                    << " bytes, so allocations that do not fit in " << m_Config.MaxPendingBytes
-                    << " bytes are not dumped until they complete; their entries say Skipped: "
-                    << SKIPPED_MEMORY_LIMIT;
+        LOG_WARNING << "Dump - reads that did not complete, or that regular command lists keep, "
+                       "hold "
+                    << m_PendingBytes << " bytes, so allocations that do not fit in "
+                    << m_Config.MaxPendingBytes << " bytes are not dumped; their entries say "
+                    << "Skipped: " << SKIPPED_MEMORY_LIMIT;
       }
       continue;
     }
@@ -502,6 +730,11 @@ std::string DumpLayer::KernelName(ze_kernel_handle_t kernel) {
   return name;
 }
 
+bool DumpLayer::CapturesIntoGraph(ze_command_list_handle_t list) const {
+  return m_Driver.zeCommandListIsGraphCaptureEnabledExt != nullptr &&
+         m_Driver.zeCommandListIsGraphCaptureEnabledExt(list) == ZE_RESULT_QUERY_TRUE;
+}
+
 uint64_t DumpLayer::ReplayAddress(uint64_t recorded) const {
   return m_Driver.ReplayAddress != nullptr ? m_Driver.ReplayAddress(recorded) : recorded;
 }
@@ -552,7 +785,7 @@ void DumpLayer::PollLocked() {
   m_HasPending.store(!m_Pending.empty(), std::memory_order_release);
 }
 
-void DumpLayer::PollListLocked(std::deque<std::unique_ptr<Reads>>& queue) {
+void DumpLayer::PollListLocked(std::deque<std::shared_ptr<Reads>>& queue) {
   while (!queue.empty()) {
     const ze_result_t status = m_Driver.zeEventQueryStatus(queue.front()->Done);
     if (status == ZE_RESULT_NOT_READY) {
@@ -570,7 +803,7 @@ void DumpLayer::PollListLocked(std::deque<std::unique_ptr<Reads>>& queue) {
 template <typename Matches>
 void DumpLayer::WaitForReadsLocked(const Matches& matches, const char* what) {
   const auto deadline = std::chrono::steady_clock::now() + m_ReadWait;
-  for (auto& [list, queue] : m_Pending) {
+  for (auto& [key, queue] : m_Pending) {
     // The reads before the last that matches complete before it.
     const auto last = std::find_if(queue.rbegin(), queue.rend(),
                                    [&](const auto& reads) { return matches(*reads); });
@@ -587,6 +820,53 @@ void DumpLayer::WaitForReadsLocked(const Matches& matches, const char* what) {
     }
   }
   PollLocked();
+}
+
+void DumpLayer::FinishLocked(const void* key, const char* what) {
+  auto queue = m_Pending.find(key);
+  if (queue == m_Pending.end()) {
+    return;
+  }
+  if (m_Driver.zeEventHostSynchronize(
+          queue->second.back()->Done,
+          static_cast<uint64_t>(std::chrono::nanoseconds(m_ReadWait).count())) ==
+      ZE_RESULT_NOT_READY) {
+    LOG_WARNING << "Dump - reads did not complete within " << m_ReadWait.count() << " ms before "
+                << what << "; their entries say Skipped: " << SKIPPED_NOT_COMPLETE;
+  }
+  PollLocked();
+  queue = m_Pending.find(key);
+  if (queue != m_Pending.end()) {
+    for (const auto& reads : queue->second) {
+      AbandonLocked(*reads, SKIPPED_NOT_COMPLETE, ZE_RESULT_SUCCESS);
+    }
+    m_Pending.erase(queue);
+    m_HasPending.store(!m_Pending.empty(), std::memory_order_release);
+  }
+}
+
+void DumpLayer::ReleaseRecordingLocked(ze_command_list_handle_t list, const char* what) {
+  const auto found = m_Recordings.find(list);
+  if (found == m_Recordings.end()) {
+    return;
+  }
+  std::shared_ptr<Recording> recording = std::move(found->second);
+  m_Recordings.erase(found);
+  ReleaseLocked(std::move(recording), what);
+}
+
+void DumpLayer::ReleaseLocked(std::shared_ptr<Recording> recording, const char* what) {
+  // A clone still runs them.
+  if (!recording || recording.use_count() != 1) {
+    return;
+  }
+  FinishLocked(recording.get(), what);
+  for (const auto& reads : recording->Launches) {
+    if (!reads->Lost) {
+      FreeStaging(*reads);
+      ReleaseEvent(reads->Context, std::exchange(reads->Done, nullptr));
+    }
+  }
 }
 
 void DumpLayer::CompleteLocked(Reads& reads) {
@@ -611,16 +891,17 @@ void DumpLayer::CompleteLocked(Reads& reads) {
   }
   for (const Entry& entry : reads.Entries) {
     if (entry.Skipped != nullptr) {
-      WriteLocked(entry, std::string(", Skipped: ") + entry.Skipped);
+      WriteLocked(reads, entry, std::string(", Skipped: ") + entry.Skipped);
       continue;
     }
     const Copy* copy = entry.Copy == NO_COPY ? nullptr : &reads.Copies[entry.Copy];
     const ze_result_t error = copy != nullptr ? copy->Error : entry.Error;
     if (copy != nullptr && copy->Skipped != nullptr) {
-      WriteLocked(entry, std::string(", Skipped: ") + copy->Skipped);
+      WriteLocked(reads, entry, std::string(", Skipped: ") + copy->Skipped);
     } else if (error != ZE_RESULT_SUCCESS || copy == nullptr) {
-      WriteLocked(entry, std::string(", Type: ") + entry.Type +
-                             ", Error: " + Hex(static_cast<uint32_t>(error)));
+      WriteLocked(reads, entry,
+                  std::string(", Type: ") + entry.Type +
+                      ", Error: " + Hex(static_cast<uint32_t>(error)));
     } else if (results[entry.Copy].Ambiguous) {
       if (!std::exchange(m_WarnedAmbiguous, true)) {
         LOG_WARNING << "Dump - memory holds an address that is the end of one allocation and the "
@@ -628,35 +909,67 @@ void DumpLayer::CompleteLocked(Reads& reads) {
                        "of such memory say Skipped: "
                     << SKIPPED_AMBIGUOUS_ADDRESS;
       }
-      WriteLocked(entry, std::string(", Skipped: ") + SKIPPED_AMBIGUOUS_ADDRESS);
+      WriteLocked(reads, entry, std::string(", Skipped: ") + SKIPPED_AMBIGUOUS_ADDRESS);
     } else {
-      if (m_Config.RawData) {
-        std::ofstream file(m_Config.Output + ".data/" + entry.RawName,
-                           std::ios::binary | std::ios::trunc);
+      const bool returned = reads.Held == nullptr || reads.Held->Returned;
+      if (m_Config.RawData && !(reads.Held != nullptr && returned && !reads.Held->Written)) {
+        const std::string execution =
+            reads.Execution != 0 ? "_E" + std::to_string(reads.Execution) : "";
+        std::string path = m_Config.Output + ".data/" + entry.RawName + execution + ".bin";
+        if (!returned) {
+          reads.Held->Files.push_back(path);
+          path += ".held";
+        }
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
         file.write(static_cast<const char*>(copy->Staging),
                    static_cast<std::streamsize>(copy->Size));
       }
-      WriteLocked(entry, std::string(", Type: ") + entry.Type +
-                             ", Size: " + std::to_string(copy->Size) +
-                             ", Hash: " + Hex(results[entry.Copy].Hash));
+      WriteLocked(reads, entry,
+                  std::string(", Type: ") + entry.Type + ", Size: " + std::to_string(copy->Size) +
+                      ", Hash: " + Hex(results[entry.Copy].Hash));
     }
   }
-  FreeStaging(reads);
-  ReleaseEvent(reads.Context, std::exchange(reads.Done, nullptr));
+  if (!reads.Recorded) {
+    FreeStaging(reads);
+    ReleaseEvent(reads.Context, std::exchange(reads.Done, nullptr));
+  }
 }
 
 void DumpLayer::AbandonLocked(Reads& reads, const char* skipped, ze_result_t error) {
   for (const Entry& entry : reads.Entries) {
     const char* reason = entry.Skipped != nullptr ? entry.Skipped : skipped;
-    WriteLocked(entry, reason != nullptr ? std::string(", Skipped: ") + reason
-                                         : ", Error: " + Hex(static_cast<uint32_t>(error)));
+    WriteLocked(reads, entry,
+                reason != nullptr ? std::string(", Skipped: ") + reason
+                                  : ", Error: " + Hex(static_cast<uint32_t>(error)));
   }
   // Their memory is never freed, so it stays counted.
+  reads.Lost = true;
+  m_Events[reads.Context].Abandoned = true;
 }
 
-void DumpLayer::WriteLocked(const Entry& entry, const std::string& rest) {
+void DumpLayer::WriteSkippedLocked(Reads& reads, const char* reason) {
+  for (const Entry& entry : reads.Entries) {
+    WriteLocked(reads, entry,
+                std::string(", Skipped: ") + (entry.Skipped != nullptr ? entry.Skipped : reason));
+  }
+}
+
+void DumpLayer::WriteLocked(Reads& reads, const Entry& entry, const std::string& rest) {
+  Output* held = reads.Held.get();
+  if (held != nullptr && held->Returned && !held->Written) {
+    return;
+  }
+  std::string line = entry.Head;
+  if (reads.Execution != 0) {
+    line += ", Execution: " + std::to_string(reads.Execution);
+  }
+  line += entry.Tail + rest + "}\n";
+  if (held != nullptr && !held->Returned) {
+    held->Lines += line;
+    return;
+  }
   // One line at a time, flushed: a process that is killed leaves what it dumped.
-  m_File << entry.Start << rest << "}\n";
+  m_File << line;
   m_File.flush();
 }
 

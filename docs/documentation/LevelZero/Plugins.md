@@ -42,29 +42,38 @@ The **Dump** plugin writes a hash of the contents of the memory of the kernel ar
 
 `Key` is the key of the launch in the stream, `Object` the address of the allocation in the stream, `Offset` that of the argument in it, `Type` `DeviceUSM`, `HostUSM` or `SharedUSM`, and `Hash` the XXH3 of its bytes. Launch N is the N-th launch, failed ones included, as the [`Benchmark`](#benchmark) plugin numbers them; only those that succeeded are read. The recorder numbers launches as the application appends them, so launches that several threads append at the same time may have other numbers there than in the player. A launch of several kernels names each argument as `<kernel>.<argument>`. The player gives the words of the bytes that are addresses of its memory the addresses of the stream, unless `LevelZero.Player.TranslateStoredAddresses` is off.
 
-The reads are appended to the immediate command list of the launch, between two barriers, and the entries are written once they completed. So that they see the memory the launch left, a free of the memory, the destruction of the list or of the context, a host wait for the event of the launch and, in the player, the write of what the host wrote wait for them, for up to 5 seconds. A command of another command list that waits for the event of a launch on the device may run before the reads do.
+The reads are appended to the command list of the launch, between two barriers, and the entries are written once they completed. A regular command list reads again each time it is executed, with `zeCommandQueueExecuteCommandLists` or by an immediate command list, into the same host memory. Its entries have `Execution: <n>` after `Launch`, where n counts the executions of the list and of its clones since its first launch or its last reset:
+
+```
+- {Kind: Kernel, Key: 21, Launch: 5, Execution: 2, Kernel: "fill", Arg: 0, Object: 0x000001f2a4c00000, Offset: 0, Type: DeviceUSM, Size: 16384, Hash: 0x0f3a1c9b7d24e615}
+```
+
+The entries of an execution are written at the next command that finds its reads completed, at the latest before the next execution of the list. What is not read at all, such as a launch whose only arguments are images, has one entry without `Execution`. So that the reads see the memory the launch left, a free of the memory, the reset or destruction of the list, the destruction of the context, a host wait for the event of the launch and, in the player, the write of what the host wrote wait for them, for up to 5 seconds. A command of another command list that waits for the event of a launch on the device may run before the reads do.
 
 An argument that is not read has an entry that says why:
 
 | Entry | Meaning |
 |-------|---------|
-| `Skipped: RegularCommandList` | The launch was appended to a regular command list, which is not read yet. |
+| `Skipped: MutableCommandList` | The launch was appended to a command list after the application got the identifier of one of its commands, which it may change later. |
+| `Skipped: RepeatedInSubmission` | One call executes the command list, or a clone of it, more than once. |
 | `Skipped: GraphCapture` | The command list was capturing into a graph. |
 | `Skipped: Image` | The argument is an image, which is not read yet. |
-| `Skipped: MemoryLimit` | The reads that did not complete hold `MaxPendingBytes`. |
+| `Skipped: MemoryLimit` | The reads that did not complete and those of regular command lists hold `MaxPendingBytes`. |
 | `Skipped: OutOfHostMemory` | The host memory to read into could not be allocated. |
 | `Skipped: AmbiguousAddress` | The player found an address that is the end of one allocation and the start of another. |
 | `Skipped: NotComplete`, `Skipped: NotCompleteAtExit` | The reads did not complete before their command list or context was destroyed, or before the exit. |
 | `Error: <code>` | A call of the plugin failed with this result. |
 
-Memory a kernel reaches only through pointers in other memory (indirect access), memory not allocated through Level Zero and global variables of modules are not read.
+Memory a kernel reaches only through pointers in other memory (indirect access), memory not allocated through Level Zero and global variables of modules are not read, and neither are the launches of graphs.
+
+A regular command list keeps the reads of the addresses its launches had. An application that frees such memory and executes the list again, which is allowed only if the kernels no longer use the memory, makes the plugin read memory that was freed, and the device may fault.
 
 | Option | Default | Meaning |
 |--------|---------|---------|
 | `Output` | `levelzero_dump.yml` | File of the entries. A relative path is in `Common.Recorder.DumpDirectoryPath` in the recorder and in the working directory in the player. |
 | `Kernels` | `-` | Launches after which the memory of their arguments is read: `-` none, `+` all, or a range such as `1-7,14`. |
-| `RawData` | `false` | Write the bytes to `<Output>.data/K<key>_A<argument>.bin` as well. |
-| `MaxPendingBytes` | `1073741824` | Most bytes the reads that did not complete may hold; an allocation that does not fit is skipped while others are pending. |
+| `RawData` | `false` | Write the bytes to `<Output>.data/K<key>_A<argument>.bin` as well, with `_E<execution>` before `.bin` on a regular command list. |
+| `MaxPendingBytes` | `1073741824` | Most bytes the reads may hold: those that did not complete, and those of regular command lists until the list is reset or destroyed. An allocation that does not fit is skipped while others are held. |
 
 Record with the plugin, then replay with it and compare the two files with `UtilityScripts/gits_opencl_dump_compare/compare_dumps.py`, which reads the entries of both backends:
 

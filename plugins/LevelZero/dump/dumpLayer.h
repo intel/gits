@@ -35,8 +35,9 @@ struct DumpConfig {
   std::string Kernels;
   // Whether the bytes are written to files too, not only their hash.
   bool RawData{false};
-  // The most bytes the reads that did not complete may hold. An allocation that does not fit
-  // is not read, unless no read is pending.
+  // The most bytes the reads may hold: those that did not complete, and those of regular
+  // command lists until the list is reset or destroyed. An allocation that does not fit is
+  // not read, unless none is held.
   uint64_t MaxPendingBytes{uint64_t{1} << 30};
 };
 
@@ -48,17 +49,22 @@ struct DumpConfig {
 // the bytes that are addresses of its memory the addresses of the stream, unless
 // LevelZero.Player.TranslateStoredAddresses is off.
 //
-// The reads are appended to the immediate command list of the launch, between two barriers,
-// into host memory of the layer, and signal an event of the layer when done. Events of the
-// layer signal with host scope, so the copied bytes are visible to the host once a query
-// says the event completed. The layer checks after each command and writes the entries of
-// the reads that completed. Launches appended to regular command lists, or to a list that
-// captures into a graph, are not read; their entries say why.
+// The reads are appended to the command list of the launch, between two barriers, into host
+// memory of the layer, and signal an event of the layer when done. Events of the layer signal
+// with host scope, so the copied bytes are visible to the host once a query says the event
+// completed. The layer checks after each command and writes the entries of the reads that
+// completed. Launches appended to mutable command lists, or to a list that captures into a
+// graph, are not read; their entries say why.
 //
-// A command that frees or writes memory the reads use waits for them, and so does a
-// successful host wait for the event of a launch, after which the host may write the memory.
-// A command of another command list that waits for the event of a launch may run before the
-// reads do.
+// A regular command list runs its reads each time it is executed, into the same memory, and
+// the entries of each execution say its number. The device may not use a list that is being
+// submitted again, so the reads of the execution before completed, and the layer writes
+// their entries and resets their events before the submission.
+//
+// A command that frees or writes memory the reads use waits for them, and so does one that
+// resets or destroys their command list, and a successful host wait for the event of a
+// launch, after which the host may write the memory. A command of another command list that
+// waits for the event of a launch may run before the reads do.
 //
 // Launch N is the N-th zeCommandListAppendLaunchKernel,
 // zeCommandListAppendLaunchKernelWithParameters, zeCommandListAppendLaunchCooperativeKernel,
@@ -91,7 +97,22 @@ public:
   void Post(zeCommandListCreateImmediateCommand& command) override;
   void Post(zeCommandListCreateCloneExpCommand& command) override;
   void Pre(zeCommandListDestroyCommand& command) override;
+  void Post(zeCommandListDestroyCommand& command) override;
   void Pre(zeContextDestroyCommand& command) override;
+  void Pre(zeCommandListResetCommand& command) override;
+  void Post(zeCommandListResetCommand& command) override;
+  // A command that the application got an identifier for may change what it does later.
+  void Post(zeCommandListGetNextCommandIdExpCommand& command) override;
+  void Post(zeCommandListGetNextCommandIdWithKernelsExpCommand& command) override;
+  void Post(zeCommandListGetNextCommandIdExtCommand& command) override;
+  void Post(zeCommandListGetNextCommandIdWithKernelsExtCommand& command) override;
+
+  void Pre(zeCommandQueueExecuteCommandListsCommand& command) override;
+  void Post(zeCommandQueueExecuteCommandListsCommand& command) override;
+  void Pre(zeCommandListImmediateAppendCommandListsExpCommand& command) override;
+  void Post(zeCommandListImmediateAppendCommandListsExpCommand& command) override;
+  void Pre(zeCommandListImmediateAppendCommandListsWithParametersCommand& command) override;
+  void Post(zeCommandListImmediateAppendCommandListsWithParametersCommand& command) override;
 
   void Post(zeKernelCreateCommand& command) override;
   void Post(zeKernelDestroyCommand& command) override;
@@ -132,6 +153,8 @@ private:
   struct CommandList {
     ze_context_handle_t Context{};
     bool Immediate{false};
+    // Whether the application got the identifier of a command of the list.
+    bool Mutable{false};
   };
 
   // A launch as it was appended.
@@ -155,8 +178,10 @@ private:
   };
 
   struct Entry {
-    // The line up to the object and the offset in it.
-    std::string Start;
+    // The line before the number of the execution, and after it up to the object and the
+    // offset in it.
+    std::string Head;
+    std::string Tail;
     // What the line says after them when nothing was read.
     const char* Type{};
     const char* Skipped{};
@@ -167,7 +192,18 @@ private:
   };
   static constexpr size_t NO_COPY = static_cast<size_t>(-1);
 
-  // The reads after a launch that did not complete.
+  // What an execution reads is held back until it returned: the recorder does not write one
+  // that returns while it closes. Reads run again keep what each execution wrote apart.
+  struct Output {
+    bool Returned{false};
+    // Whether it returned while dumping, so it has lines and files.
+    bool Written{false};
+    std::string Lines;
+    // The files of the bytes, written with ".held" after their names until then.
+    std::vector<std::string> Files;
+  };
+
+  // The reads after a launch.
   struct Reads {
     ze_context_handle_t Context{};
     ze_command_list_handle_t List{};
@@ -177,12 +213,50 @@ private:
     ze_event_handle_t Done{};
     std::vector<Copy> Copies;
     std::vector<Entry> Entries;
+    // Whether the list keeps them for its executions.
+    bool Recorded{false};
+    // The number of the execution that runs them, or 0 on an immediate command list.
+    uint64_t Execution{};
+    // Whether they did not complete, so their memory and event may still be in use.
+    bool Lost{false};
+    // Of the execution that runs them, or null on an immediate command list.
+    std::shared_ptr<Output> Held;
+  };
+
+  // The reads of the launches of a regular command list, which its clones run too.
+  struct Recording {
+    std::vector<std::shared_ptr<Reads>> Launches;
+    uint64_t Executions{};
+  };
+
+  // An execution that does not read, whose entries say why.
+  struct SkippedExecution {
+    std::shared_ptr<Reads> Command;
+    uint64_t Execution{};
+    const char* Reason{};
+  };
+
+  // What Pre of a submission leaves for its Post.
+  struct Submission {
+    // The recordings whose reads are pending, by their keys in m_Pending.
+    std::vector<const void*> Tracked;
+    // What its reads write, which is kept only if it succeeded.
+    std::shared_ptr<Output> Held;
+    std::vector<SkippedExecution> Skipped;
+  };
+
+  // What Pre took of a list that is being destroyed, put back if it is not.
+  struct DestroyedList {
+    std::optional<CommandList> List;
+    std::shared_ptr<Recording> Recorded;
   };
 
   struct Events {
     std::vector<ze_event_pool_handle_t> Pools;
     std::vector<ze_event_handle_t> All;
     std::vector<ze_event_handle_t> Free;
+    // Whether reads that did not complete may still use one.
+    bool Abandoned{false};
   };
 
   void Appending(const Command& command, const std::vector<ze_kernel_handle_t>& kernels);
@@ -193,9 +267,15 @@ private:
   // The entries of the arguments of `launch` appended to a list of `context`, and the copies of
   // the allocations they are in.
   void Describe(const Command& command, const Launch& launch, Reads& reads);
-  // Appends the reads of the copies of `reads` to its list. Returns whether any is pending.
+  // Appends the reads of the copies of `reads` to its list. Returns whether any were.
   bool Enqueue(Reads& reads);
+  void MutableList(ze_result_t result, ze_command_list_handle_t list);
+  // Gets the reads of the lists ready for an execution of them.
+  void Submitting(const Command& command, const std::vector<ze_command_list_handle_t>& lists);
+  void Submitted(const Command& command, ze_result_t result);
   std::string KernelName(ze_kernel_handle_t kernel);
+  // Whether `list` captures into a graph, so runs nothing.
+  bool CapturesIntoGraph(ze_command_list_handle_t list) const;
   // The address in the replay of the address `recorded` of the stream.
   uint64_t ReplayAddress(uint64_t recorded) const;
   ze_event_handle_t AcquireEvent(ze_context_handle_t context, ze_result_t& error);
@@ -203,17 +283,26 @@ private:
 
   // Writes the entries of the reads that completed. The callers hold m_Mutex.
   void PollLocked();
-  void PollListLocked(std::deque<std::unique_ptr<Reads>>& queue);
+  void PollListLocked(std::deque<std::shared_ptr<Reads>>& queue);
   // Waits for the reads that `matches`, and writes their entries. `what` names what waits in
   // the warning for reads that did not complete.
   template <typename Matches>
   void WaitForReadsLocked(const Matches& matches, const char* what);
-  // Writes the entries of `reads`, which completed, and frees their memory.
+  // Waits for the reads pending under `key` and writes their entries, without the bytes of
+  // those that do not complete.
+  void FinishLocked(const void* key, const char* what);
+  // The list no longer runs the reads it recorded.
+  void ReleaseRecordingLocked(ze_command_list_handle_t list, const char* what);
+  // Frees what `recording` holds, unless another list still runs it.
+  void ReleaseLocked(std::shared_ptr<Recording> recording, const char* what);
+  // Writes the entries of `reads`, which completed, and frees their memory unless their list
+  // keeps them.
   void CompleteLocked(Reads& reads);
   // Writes the entries of `reads` without their bytes. Their memory is left to the copies,
   // which may still write it.
   void AbandonLocked(Reads& reads, const char* skipped, ze_result_t error);
-  void WriteLocked(const Entry& entry, const std::string& rest);
+  void WriteSkippedLocked(Reads& reads, const char* reason);
+  void WriteLocked(Reads& reads, const Entry& entry, const std::string& rest);
   void FreeStaging(Reads& reads);
   void WaitForAllocation(uint64_t recorded, const char* what);
 
@@ -232,8 +321,14 @@ private:
   std::map<ze_command_list_handle_t, CommandList> m_Lists;
   // The launches appended and not yet returned, by the keys of their commands.
   std::map<uint64_t, Launch> m_Appending;
-  // The reads of each list complete in order, as each set of them ends with a barrier.
-  std::map<ze_command_list_handle_t, std::deque<std::unique_ptr<Reads>>> m_Pending;
+  std::map<ze_command_list_handle_t, std::shared_ptr<Recording>> m_Recordings;
+  // The lists being destroyed, by the keys of their commands.
+  std::map<uint64_t, DestroyedList> m_Destroying;
+  // The reads that did not complete, by their immediate command list or their Recording. They
+  // complete in order, as each set of them ends with a barrier.
+  std::map<const void*, std::deque<std::shared_ptr<Reads>>> m_Pending;
+  // What the executions being submitted added to m_Pending, by the keys of their commands.
+  std::map<uint64_t, Submission> m_Submitting;
   std::map<ze_context_handle_t, Events> m_Events;
   uint64_t m_PendingBytes{};
   bool m_WarnedMemory{false};
