@@ -17,6 +17,7 @@ import argparse
 from pathlib import Path
 
 from annotation_overrides import MEMBER_OVERRIDES, PARAM_OVERRIDES
+from command_ids import allocate_command_ids
 from command_support import (
     CommandCapture,
     StructCapture,
@@ -27,6 +28,7 @@ from ddi_tables import DdiTable, ddi_tables
 from generator_dispatch import generate_dispatch_files
 from generator_helpers import enabled_commands
 from generator_interceptor import generate_interceptor_files
+from generator_layer_interface import generate_layer_interface_files
 from generator_recorder import generate_recorder_files
 from intermediates import Command, Registry
 from intermediates_creator import load_registry
@@ -85,6 +87,9 @@ def main() -> None:
                              'layers/ headers declare the functions of the loader itself.')
     parser.add_argument('--output', type=Path, required=True,
                         help='Directory to output generated files (the LevelZero API folder).')
+    parser.add_argument('--assign-command-ids', action='store_true',
+                        help='Append the identifiers of the enabled commands that command_ids.json '
+                             'does not list yet. Without it such a command is an error.')
     args = parser.parse_args()
     output_dir = args.output.absolute()
 
@@ -93,8 +98,12 @@ def main() -> None:
     loader_functions = load_loader_functions(args.include_dir.absolute(),
                                              {command.name for command in registry.commands})
     tables = ddi_tables(registry.commands)
+    command_ids = allocate_command_ids(registry.commands,
+                                       Path(__file__).resolve().parent / 'command_ids.json',
+                                       args.assign_command_ids)
 
     generate_dispatch_files(registry.commands, output_dir)
+    generate_layer_interface_files(registry, capture, structs, command_ids, output_dir)
     generate_recorder_files(registry.commands, output_dir)
     generate_interceptor_files(registry.commands, loader_functions, tables, output_dir)
     print('\n'.join(summary_lines(registry, capture, structs) +

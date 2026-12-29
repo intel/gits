@@ -13,12 +13,14 @@ set_target_properties(LevelZero_codegen PROPERTIES FOLDER LevelZero)
 
 set(SCRIPTS_SRC
   annotation_overrides.py
+  command_ids.py
   command_support.py
   ddi_tables.py
   generator.py
   generator_dispatch.py
   generator_helpers.py
   generator_interceptor.py
+  generator_layer_interface.py
   generator_recorder.py
   intermediates.py
   intermediates_creator.py
@@ -48,6 +50,16 @@ set(LEVEL_ZERO_SCRIPT_OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/dispatch/zeDispatchAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/dispatch/zeDispatchAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandIdsAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/structuresAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/structuresAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandsAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandCodersAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/commandSerializersAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/layerAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/common/layer_interface/tests/commandCodersTestAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/recorder/recorderWrappersAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def
@@ -63,4 +75,5 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E touch ${STAMP_FILE}
   WORKING_DIRECTORY ${LEVEL_ZERO_SCRIPTS_DIR}
   DEPENDS ${SCRIPTS_SRC} ${MAKO_TEMPLATES} ${LEVEL_ZERO_INPUT_JSON} ${LEVEL_ZERO_LOADER_HEADERS}
+          ${LEVEL_ZERO_SCRIPTS_DIR}/command_ids.json
 )

@@ -1,0 +1,317 @@
+// ===================== begin_copyright_notice ============================
+//
+// Copyright (C) 2023-2026 Intel Corporation
+//
+// SPDX-License-Identifier: MIT
+//
+// ===================== end_copyright_notice ==============================
+
+#pragma once
+
+#include "zeTypes.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+// The argument classes: how a command object holds each argument of a call, in the form a
+// stream keeps it. codegen/command_support.py says which class each parameter and each
+// member of a structure gets.
+
+namespace gits::levelzero {
+
+// Identifies a Level Zero object in a stream. The handle of an object differs from run to
+// run, its key does not. Zero is the key of a null handle.
+typedef uint64_t GITSKey;
+
+// What of an argument is copied. Before the driver is called, a member or an element that
+// the command only writes may hold anything, even a pointer that points nowhere, so only
+// what the command reads is copied (Read). After the call, everything is (All).
+enum class CaptureScope {
+  Read,
+  All,
+};
+
+// A number: an integer, a floating point value, an enumerant, a set of flags. T is the type
+// a stream holds it in, which for a size_t is a type of 64 bits (see argumentCoders.h).
+template <typename T>
+struct Argument {
+  T Value{};
+  Argument() {}
+  Argument(T v) : Value(v) {}
+};
+
+// An object. Value is its handle in this process; the stream holds Key.
+template <typename T>
+struct HandleArgument {
+  T Value{};
+  GITSKey Key{};
+  HandleArgument() {}
+  HandleArgument(T v) : Value(v) {}
+};
+
+// Selects the constructor for text that ends with a null character.
+struct NullTerminatedTag {};
+inline constexpr NullTerminatedTag NullTerminated{};
+
+// Selects the constructor that records only whether a pointer was null, for a pointer the
+// command writes through, before the driver is called.
+struct PresenceTag {};
+inline constexpr PresenceTag Presence{};
+
+// The numbers or bytes a pointer or a member array holds, as a copy. HasValue tells a null
+// pointer from a pointer to no elements.
+template <typename T>
+struct ArrayArgument {
+  std::vector<T> Data{};
+  bool HasValue{false};
+
+  ArrayArgument() {}
+
+  ArrayArgument(const T* v, size_t count) {
+    Capture(v, count);
+  }
+
+  // Numbers the stream holds in another type, such as size_t in uint64_t.
+  template <typename U, typename = std::enable_if_t<!std::is_same_v<U, T>>>
+  ArrayArgument(const U* v, size_t count) {
+    Capture(v, count);
+  }
+
+  // The terminator is part of the copy.
+  ArrayArgument(const T* v, NullTerminatedTag) {
+    if (v) {
+      const T* end = v;
+      while (!(*end == T{})) {
+        ++end;
+      }
+      Capture(v, static_cast<size_t>(end - v) + 1);
+    }
+  }
+
+  ArrayArgument(PresenceTag, const void* v) : HasValue(v != nullptr) {}
+
+  template <typename U>
+  void Capture(const U* v, size_t count) {
+    Data.clear();
+    HasValue = v != nullptr;
+    if (v) {
+      Data.assign(v, v + count);
+    }
+  }
+};
+
+// The objects a pointer points to. Value holds their handles in this process; the stream
+// holds Key, which has an element for each handle.
+template <typename T>
+struct HandleArrayArgument {
+  std::vector<T> Value{};
+  std::vector<GITSKey> Key{};
+  bool HasValue{false};
+
+  HandleArrayArgument() {}
+
+  HandleArrayArgument(const T* v, size_t count) {
+    if (v) {
+      HasValue = true;
+      Value.assign(v, v + count);
+      Key.assign(count, GITSKey{0});
+    }
+  }
+
+  HandleArrayArgument(PresenceTag, const void* v) : HasValue(v != nullptr) {}
+};
+
+// A structure, member by member. The generator specializes it for every structure it
+// captures (structuresAuto.h): a structure of numbers only holds a copy of itself in
+// m_Value, any other one an argument object for each member, named after the member.
+template <typename T>
+struct Structure;
+
+// The structures a pointer or a member array holds.
+template <typename T>
+struct StructArrayArgument {
+  std::vector<Structure<T>> Value{};
+  bool HasValue{false};
+
+  StructArrayArgument() {}
+
+  StructArrayArgument(const T* v, size_t count, CaptureScope scope) {
+    if (v) {
+      HasValue = true;
+      Value.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        Value.emplace_back(v[i], scope);
+      }
+    }
+  }
+
+  StructArrayArgument(PresenceTag, const void* v) : HasValue(v != nullptr) {}
+};
+
+// Texts the driver owns, which the command returns through an array of pointers. Each one
+// is held with its terminator; a null pointer in the array is held as an ArrayArgument
+// without a value.
+struct StringArrayArgument {
+  std::vector<ArrayArgument<char>> Value{};
+  bool HasValue{false};
+
+  StringArrayArgument() {}
+
+  StringArrayArgument(const char* const* v, size_t count) {
+    if (v) {
+      HasValue = true;
+      Value.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        Value.emplace_back(v[i], NullTerminated);
+      }
+    }
+  }
+
+  StringArrayArgument(PresenceTag, const void* v) : HasValue(v != nullptr) {}
+};
+
+// An address in memory that the application allocated through Level Zero or on the host.
+// The stream holds the address; what the memory holds is followed apart from the command.
+struct MemoryArgument {
+  uint64_t Value{};
+  MemoryArgument() {}
+  explicit MemoryArgument(const void* v) : Value(reinterpret_cast<uintptr_t>(v)) {}
+};
+
+// An address or function returned through a pointer. HasValue describes the output slot,
+// even when the call failed or the driver returned a null pointer.
+struct OutputPointerArgument : MemoryArgument {
+  bool HasValue{};
+  OutputPointerArgument() = default;
+  OutputPointerArgument(PresenceTag, const void* slot) : HasValue(slot != nullptr) {}
+  explicit OutputPointerArgument(const void* const* slot)
+      : MemoryArgument(slot ? *slot : nullptr), HasValue(slot != nullptr) {}
+};
+
+// The addresses a pointer points to, each as a MemoryArgument holds it.
+struct MemoryArrayArgument {
+  std::vector<uint64_t> Value{};
+  bool HasValue{false};
+
+  MemoryArrayArgument() {}
+
+  MemoryArrayArgument(const void* const* v, size_t count) {
+    if (v) {
+      HasValue = true;
+      Value.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        Value.push_back(reinterpret_cast<uintptr_t>(v[i]));
+      }
+    }
+  }
+};
+
+// The value of a pointer that is not read through: a callback, the data the application
+// gets back in one, or a function the driver returns. It identifies the function or the
+// memory in the process that recorded the stream and has no meaning in another.
+typedef Argument<uint64_t> PointerArgument;
+
+class DecodeCursor;
+
+// A structure of a chain, with the structures chained to it through its pNext. StypeT is
+// the enumeration of the structure types of the namespace of the chain. The generated
+// ChainNodeOf (structuresAuto.h) holds a structure of each type.
+template <typename StypeT>
+class ChainNode {
+public:
+  virtual ~ChainNode() = default;
+
+  // The value of stype of the structure.
+  virtual StypeT GetType() const = 0;
+  virtual std::unique_ptr<ChainNode> Clone() const = 0;
+
+  // The layout of the structure in a stream (see argumentCoders.h).
+  virtual uint64_t GetSize() const = 0;
+  virtual void Encode(char* dest, uint64_t& offset) const = 0;
+  virtual void Decode(DecodeCursor& src) = 0;
+};
+
+// A copy of the structure `structure` points to, chosen by its stype. Refuses a structure
+// GITS does not capture and a type it does not know. Specialized for each enumeration of
+// structure types (structuresAuto.cpp).
+template <typename StypeT>
+std::unique_ptr<ChainNode<StypeT>> CaptureChainNode(const void* structure, CaptureScope scope);
+
+// An empty structure of the type `type`, for a decoder to fill; null for a type GITS does
+// not capture.
+template <typename StypeT>
+std::unique_ptr<ChainNode<StypeT>> CreateChainNode(StypeT type);
+
+// The structures chained through a pNext; or such a structure and its chain, where a
+// pointer to void points to one. Next is null for a null pointer.
+template <typename StypeT>
+struct ChainArgument {
+  std::unique_ptr<ChainNode<StypeT>> Next;
+
+  ChainArgument() {}
+
+  ChainArgument(const void* v, CaptureScope scope) {
+    if (v) {
+      Next = CaptureChainNode<StypeT>(v, scope);
+    }
+  }
+
+  ChainArgument(const ChainArgument& other) : Next(other.Next ? other.Next->Clone() : nullptr) {}
+  ChainArgument(ChainArgument&&) = default;
+
+  ChainArgument& operator=(const ChainArgument& other) {
+    if (this != &other) {
+      Next = other.Next ? other.Next->Clone() : nullptr;
+    }
+    return *this;
+  }
+  ChainArgument& operator=(ChainArgument&&) = default;
+};
+
+// The specialization constants a module is created with (ze_module_constants_t): the
+// identifier and the bytes of the value of each. The size of a value is that of the
+// constant in the module, which GITS does not read from the module yet, so a module with
+// constants is refused.
+struct ModuleConstantsArgument {
+  std::vector<uint32_t> Ids{};
+  std::vector<ArrayArgument<uint8_t>> Values{};
+  bool HasValue{false};
+
+  ModuleConstantsArgument() {}
+
+  ModuleConstantsArgument(const ze_module_constants_t* v, CaptureScope /*scope*/) {
+    if (!v) {
+      return;
+    }
+    if (v->numConstants != 0) {
+      throw std::runtime_error(
+          "Level Zero: a module is created with specialization constants, which GITS does not "
+          "capture yet.");
+    }
+    HasValue = true;
+  }
+};
+
+// Refuses a chain that holds a structure GITS does not capture, named `structure`.
+[[noreturn]] inline void RefuseChainedStructure(const char* structure) {
+  throw std::runtime_error(std::string("Level Zero: the application chains a ") + structure +
+                           ", which GITS does not capture yet.");
+}
+
+// Refuses a chain that holds a structure of the type `type` of the enumeration
+// `enumeration`, which this version of GITS does not know.
+[[noreturn]] inline void RefuseUnknownStructureType(const char* enumeration, uint32_t type) {
+  char hex[16]{};
+  std::snprintf(hex, sizeof(hex), "0x%X", type);
+  throw std::runtime_error("Level Zero: the application chains a structure of the type " +
+                           std::string(hex) + " of " + enumeration +
+                           ", which this version of GITS does not know.");
+}
+
+} // namespace gits::levelzero
