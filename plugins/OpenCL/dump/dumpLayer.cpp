@@ -407,9 +407,9 @@ bool DumpLayer::Reserve(uint64_t bytes, ObjectContents& contents) {
       contents.Skipped = SKIPPED_MEMORY_LIMIT;
       ++m_SkippedObjects;
       if (!m_WarnedMemory.exchange(true)) {
-        LOG_WARNING << "Dump - the reads that did not complete hold " << pending
+        LOG_WARNING << "Dump - the reads that did not complete or failed hold " << pending
                     << " bytes, so objects that do not fit in " << m_Config.MaxPendingBytes
-                    << " bytes are not dumped until they complete; their entries say Skipped: "
+                    << " bytes beside them are not dumped; their entries say Skipped: "
                     << SKIPPED_MEMORY_LIMIT;
       }
       return false;
@@ -931,7 +931,30 @@ void DumpLayer::Schedule(std::unique_ptr<PendingLaunch> pending,
   m_HasPending.store(true, std::memory_order_release);
 }
 
+// Querying the status of an event is not a host synchronization point, so what a completed read or
+// map wrote may not be in the host memory yet. The wait does not block for a completed command.
+cl_int DumpLayer::SynchronizeWithHost(cl_event completed) {
+  // In a callback of the application the recorder does not pass the wait to the driver.
+  if (InApplicationCallback() && !m_WarnedCallbackWait.exchange(true)) {
+    LOG_WARNING << "Dump - cannot wait for a completed command in a callback of the application, "
+                   "so a hash taken there relies on the event status and may be wrong.";
+  }
+  return m_Driver.clWaitForEvents(1, &completed);
+}
+
 bool DumpLayer::HasCompleted(PendingLaunch& launch) {
+  // A callback of the application cannot wait, so it takes the reads only once all of them ended:
+  // one it took while another is left would be hashed later with no wait.
+  const auto isRunning = [&](const ArgumentRead& read) {
+    cl_int status = CL_COMPLETE;
+    return read.Contents.Event != nullptr &&
+           m_Driver.clGetEventInfo(read.Contents.Event, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                   sizeof(status), &status, nullptr) == CL_SUCCESS &&
+           status > CL_COMPLETE;
+  };
+  if (InApplicationCallback() && std::ranges::any_of(launch.Reads, isRunning)) {
+    return false;
+  }
   for (; launch.Completed < launch.Reads.size(); ++launch.Completed) {
     ObjectContents& contents = launch.Reads[launch.Completed].Contents;
     if (contents.Event == nullptr) {
@@ -943,12 +966,21 @@ bool DumpLayer::HasCompleted(PendingLaunch& launch) {
     if (error == CL_SUCCESS && status > CL_COMPLETE) {
       return false;
     }
+    bool queryOrWaitFailed = false;
     if (error != CL_SUCCESS) {
       contents.Error = error;
-      // Whether the read still writes into the bytes is not known, so they are left to it.
-      static_cast<void>(new std::vector<uint8_t>(std::move(contents.Bytes)));
+      queryOrWaitFailed = true;
     } else if (status < 0) {
       contents.Error = status;
+    } else {
+      contents.Error = SynchronizeWithHost(contents.Event);
+      queryOrWaitFailed = contents.Error != CL_SUCCESS;
+    }
+    if (queryOrWaitFailed) {
+      // The query or the wait failed: whether the read still writes into the bytes is not known,
+      // so they are left to it, and keep counting against MaxPendingBytes.
+      launch.Bytes -= contents.Bytes.size();
+      static_cast<void>(new std::vector<uint8_t>(std::move(contents.Bytes)));
     }
     m_Driver.clReleaseEvent(contents.Event);
     contents.Event = nullptr;
@@ -1070,8 +1102,14 @@ std::unique_ptr<DumpLayer::PendingLaunch> DumpLayer::Remove(GITSKey key,
   return removed;
 }
 
+bool DumpLayer::InApplicationCallback() const {
+  return m_Driver.InApplicationCallback != nullptr && m_Driver.InApplicationCallback();
+}
+
 void DumpLayer::Poll() {
-  if (g_Polling) {
+  // A callback of the application cannot wait for what the completed reads and maps wrote, so a
+  // command outside of callbacks records them.
+  if (g_Polling || InApplicationCallback()) {
     return;
   }
   if (m_HasPendingMaps.load(std::memory_order_acquire)) {
@@ -1895,10 +1933,20 @@ size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped) {
   // Held while the regions are read, so that no region is unmapped meanwhile.
   const std::lock_guard lock(m_MapMutex);
   std::vector<PendingMap> left;
+  // In a callback of the application, an unmap checks only its region, which cannot wait for a
+  // command outside of callbacks.
+  const bool unmapOnly = unmapped != 0 && InApplicationCallback();
   for (PendingMap& map : m_PendingMaps) {
+    if (unmapOnly && map.Mapped != unmapped) {
+      left.push_back(std::move(map));
+      continue;
+    }
     cl_int status = CL_QUEUED;
-    const cl_int error = m_Driver.clGetEventInfo(map.Event, CL_EVENT_COMMAND_EXECUTION_STATUS,
-                                                 sizeof(status), &status, nullptr);
+    cl_int error = m_Driver.clGetEventInfo(map.Event, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                                           sizeof(status), &status, nullptr);
+    if (error == CL_SUCCESS && status == CL_COMPLETE) {
+      error = SynchronizeWithHost(map.Event);
+    }
     if (error != CL_SUCCESS || status < 0) {
       WriteUnread(map.Entry, nullptr, error != CL_SUCCESS ? error : status);
     } else if (status == CL_COMPLETE) {

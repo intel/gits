@@ -45,6 +45,15 @@ struct PluginDriverFunctions {
   // `ambiguous` the words that are the start of one allocation and the end of another, which
   // give different addresses of the stream: what they are in the stream is not known.
   size_t (*StreamAddresses)(uint8_t* data, size_t size, const void* source, size_t* ambiguous){};
+  // New members go at the end, so that those before keep their places.
+  // Waits for events that clGetEventInfo reported CL_COMPLETE, so that the host sees what their
+  // commands wrote; no other events are waited for with it. In the recorder, in a callback of the
+  // application, where OpenCL leaves a wait undefined, it returns CL_SUCCESS at once and
+  // synchronizes nothing (see InApplicationCallback).
+  decltype(&::clWaitForEvents) clWaitForEvents{};
+  // Not of the driver, and only from the recorder: whether the calling thread runs a callback of
+  // the application.
+  bool (*InApplicationCallback)(){};
 };
 
 } // namespace gits::opencl

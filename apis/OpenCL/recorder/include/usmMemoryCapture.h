@@ -123,6 +123,12 @@ void CheckSvmAllocation(cl_svm_mem_flags flags);
 // memory UsmMemoryService::Placed learns the addresses.
 void KeepSvmAllocation(cl_context context, void* allocated, size_t size, cl_svm_mem_flags flags);
 
+// Waits for the commands of `events`, which clGetEventInfo reported complete: a query of a status
+// is not a host synchronization point, so what the commands wrote may not be in the host memory
+// yet. In a callback of the application, which the recorder follows (FollowsApplicationCallbacks)
+// and where OpenCL leaves a wait undefined, it returns CL_SUCCESS at once.
+cl_int CL_API_CALL WaitForCompletedCommands(cl_uint count, const cl_event* events);
+
 // Whether the byte at `address` is in memory whose host writes the capture points record, which
 // a command that copies the memory the host wrote need not hold.
 bool KeepsHostWritesAt(const void* address);

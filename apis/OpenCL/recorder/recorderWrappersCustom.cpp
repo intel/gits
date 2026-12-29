@@ -749,7 +749,7 @@ cl_int CL_API_CALL Wrapper_clEnqueueSVMFree(
     cl_event completion = nullptr;
     cl_event* completionEvent = event != nullptr || pfn_free_func != nullptr ? event : &completion;
     ApplicationCallback applicationCallback(pfn_free_func, user_data, CallbackCalls::Once,
-                                            RecordingEnabled());
+                                            FollowsApplicationCallbacks());
     command.m_Return.Value = realFunction(
         command_queue, num_svm_pointers, svm_pointers, applicationCallback.Callback(),
         applicationCallback.UserData(), num_events_in_wait_list, event_wait_list, completionEvent);
@@ -1224,9 +1224,9 @@ void CL_CALLBACK RecorderEventCallback(cl_event event, cl_int status, void* user
   callback->Notify(event, status, callback->UserData);
 }
 
-// The command records the application's callback; while a stream is recorded, the driver calls
-// the recorder's, which calls it in a UsmMemoryService::CallbackScope, after UsmEventEnded with
-// FollowsUsmEventCallbacks.
+// The command records the application's callback; with FollowsApplicationCallbacks, the driver
+// calls the recorder's, which calls it in a UsmMemoryService::CallbackScope, after UsmEventEnded
+// with FollowsUsmEventCallbacks.
 cl_int CL_API_CALL Wrapper_clSetEventCallback(cl_event event,
                                               cl_int command_exec_callback_type,
                                               void(CL_CALLBACK* pfn_notify)(cl_event,
@@ -1248,7 +1248,7 @@ cl_int CL_API_CALL Wrapper_clSetEventCallback(cl_event event,
     for (Layer* layer : manager.GetPreLayers()) {
       layer->Pre(command);
     }
-    if (pfn_notify != nullptr && RecordingEnabled()) {
+    if (pfn_notify != nullptr && FollowsApplicationCallbacks()) {
       auto callback = std::make_unique<EventCallback>(EventCallback{pfn_notify, user_data});
       command.m_Return.Value =
           realFunction(event, command_exec_callback_type, &RecorderEventCallback, callback.get());

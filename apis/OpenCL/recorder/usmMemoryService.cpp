@@ -275,6 +275,10 @@ UsmMemoryService::CallbackScope::~CallbackScope() {
   t_InService = m_InService;
 }
 
+bool UsmMemoryService::CallbackScope::Active() {
+  return t_Callbacks != 0;
+}
+
 bool UsmMemoryService::HasAllocations() const {
   return m_Count.load(std::memory_order_relaxed) != 0;
 }

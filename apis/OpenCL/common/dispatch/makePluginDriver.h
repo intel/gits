@@ -80,6 +80,7 @@ inline PluginDriverFunctions MakePluginDriverFunctions() {
   functions.clGetEventInfo = g_DispatchTable.clGetEventInfo.load(std::memory_order_acquire);
   functions.clGetEventProfilingInfo =
       g_DispatchTable.clGetEventProfilingInfo.load(std::memory_order_acquire);
+  functions.clWaitForEvents = g_DispatchTable.clWaitForEvents.load(std::memory_order_acquire);
   functions.clRetainEvent = g_DispatchTable.clRetainEvent.load(std::memory_order_acquire);
   functions.clReleaseEvent = g_DispatchTable.clReleaseEvent.load(std::memory_order_acquire);
   functions.clFlush = g_DispatchTable.clFlush.load(std::memory_order_acquire);

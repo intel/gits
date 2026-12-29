@@ -88,6 +88,9 @@ again. The layout of the commands in a stream may still change.
   derives from keys, such as the content of a kernel argument value; the key of a command is
   always set. Code outside the layers that runs without recording reads keys only through
   `AlwaysMappedKey`, which compiles only for the types `ALWAYS_HAS_KEYS` names.
+- A layer of a plugin that calls `clWaitForEvents` returns true from `WaitsForCommands()`.
+  Without recording, only then the recorder follows the callbacks of the application, where
+  the plugin must not wait.
 - The mapping of a handle is removed when the application released the last reference to its
   object (`RetainHandle`, `ReleaseHandle`), after the command was given to the layers. Only
   objects whose creation the recorder observed are counted. Remove a mapping only for the key

@@ -239,9 +239,9 @@ HANDLE_EXPORTS: dict[str, str] = {
 # Commands that give the driver a callback of the application, with how often the driver calls
 # it and what tells, once the call returned `{result}`, for how long (see applicationCallback.h):
 # Taken for one it calls once, if the condition holds, the others for one it calls until an
-# object is destroyed. While a stream is recorded, the driver gets a callback of the recorder,
-# which calls the application's in a callback scope. The wrappers written by hand do the same,
-# that of clSetEventCallback with a callback of its own.
+# object is destroyed. While a stream is recorded or a plugin waits for commands, the driver gets
+# a callback of the recorder, which calls the application's in a callback scope. The wrappers
+# written by hand do the same, that of clSetEventCallback with a callback of its own.
 APPLICATION_CALLBACKS: dict[str, tuple[str, str]] = {
     'clCreateContext': ('Repeatedly', 'KeptWithContext({result})'),
     'clCreateContextFromType': ('Repeatedly', 'KeptWithContext({result})'),
@@ -391,7 +391,7 @@ def callback_statements(
                              f'{calls}')
         callback = command.params[index].name
         before.append(f'ApplicationCallback applicationCallback({callback}, {user_data.name}, '
-                      f'CallbackCalls::{calls}, RecordingEnabled());')
+                      f'CallbackCalls::{calls}, FollowsApplicationCallbacks());')
         arguments = {callback: 'applicationCallback.Callback()',
                      user_data.name: 'applicationCallback.UserData()'}
         after.append(f'applicationCallback.{statement.replace("{result}", result)};')

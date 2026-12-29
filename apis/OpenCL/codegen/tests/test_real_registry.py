@@ -939,7 +939,7 @@ class RealRegistryTest(unittest.TestCase):
         for name, (calls, statement) in APPLICATION_CALLBACKS.items():
             wrapper = body(wrappers, name)
             result = 'command.m_Return.Value' if self.capture[name].enabled else 'result'
-            self.assertIn(f'CallbackCalls::{calls}, RecordingEnabled());', wrapper)
+            self.assertIn(f'CallbackCalls::{calls}, FollowsApplicationCallbacks());', wrapper)
             self.assertEqual(wrapper.count('applicationCallback.Callback(), '
                                            'applicationCallback.UserData()'), 1, name)
             self.assertIn(f'applicationCallback.{statement.replace("{result}", result)};',

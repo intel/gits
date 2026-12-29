@@ -39,6 +39,13 @@ public:
     return true;
   }
 
+  // Whether the layer waits for commands (clWaitForEvents of PluginDriverFunctions). Only then,
+  // or while a stream is recorded, the recorder follows the callbacks of the application, where
+  // OpenCL leaves a wait undefined (see FollowsApplicationCallbacks and InApplicationCallback).
+  virtual bool WaitsForCommands() const {
+    return false;
+  }
+
 private:
   std::string m_Name;
 };

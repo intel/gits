@@ -691,6 +691,13 @@ void WatchUsmAccesses() {
 
 } // namespace
 
+cl_int CL_API_CALL WaitForCompletedCommands(cl_uint count, const cl_event* events) {
+  if (UsmMemoryService::CallbackScope::Active()) {
+    return CL_SUCCESS;
+  }
+  return g_DispatchTable.clWaitForEvents.load(std::memory_order_acquire)(count, events);
+}
+
 bool QueueOfContext(cl_command_queue queue, cl_context context) {
   cl_context queueContext = nullptr;
   return queue != nullptr && context != nullptr &&

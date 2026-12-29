@@ -140,3 +140,27 @@ add_custom_command(TARGET OpenCL_recorder_keys_test POST_BUILD
   COMMAND_EXPAND_LISTS
 )
 set_target_properties(OpenCL_recorder_keys_test PROPERTIES FOLDER OpenCL/OpenCL_tests)
+
+# Checks that a plugin does not wait in a callback of the application when no stream is
+# recorded. It needs no OpenCL driver and loads no plugin. Run the executable; it prints
+# failures and exits non-zero.
+add_executable(OpenCL_recorder_callbacks_test
+  tests/recorderCallbacksTest.cpp
+)
+target_link_libraries(OpenCL_recorder_callbacks_test PRIVATE
+  OpenCL_recorder
+  OpenCL_layer_interface
+  OpenCL_dispatch
+  OpenCL_services
+  OpenCL_types
+  common
+  configuration
+  tbb
+)
+add_custom_command(TARGET OpenCL_recorder_callbacks_test POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_RUNTIME_DLLS:OpenCL_recorder_callbacks_test>
+    $<TARGET_FILE_DIR:OpenCL_recorder_callbacks_test>
+  COMMAND_EXPAND_LISTS
+)
+set_target_properties(OpenCL_recorder_callbacks_test PROPERTIES FOLDER OpenCL/OpenCL_tests)

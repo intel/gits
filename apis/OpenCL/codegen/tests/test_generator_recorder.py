@@ -351,7 +351,7 @@ applicationCallback.UserData(), errcode_ret);
     for (Layer* layer : manager.GetPostLayers()) {
 """, self.files['recorderWrappersAuto.cpp'])
 
-    def test_driver_gets_the_recorders_callback_while_a_stream_is_recorded(self):
+    def test_driver_gets_the_recorders_callback_while_callbacks_are_followed(self):
         wrappers = self.files['recorderWrappersAuto.cpp']
         start = wrappers.index('Wrapper_clCreateContext(')
         wrapper = wrappers[start:wrappers.index('\n}\n', start)]
@@ -360,7 +360,7 @@ applicationCallback.UserData(), errcode_ret);
                       wrapper)
         self.assertIn("""\
     ApplicationCallback applicationCallback(pfn_notify, user_data, CallbackCalls::Repeatedly, \
-RecordingEnabled());
+FollowsApplicationCallbacks());
     for (Layer* layer : manager.GetPreLayers()) {
 """, wrapper)
 
@@ -372,7 +372,7 @@ RecordingEnabled());
                                   'if ({result} != CL_SUCCESS) { Kept(ended); }')})
         self.assertEqual(statements.before_call, (
             'ApplicationCallback applicationCallback(pfn_free_func, user_data, '
-            'CallbackCalls::Once, RecordingEnabled());',
+            'CallbackCalls::Once, FollowsApplicationCallbacks());',
             'auto ended = Ending();'))
         self.assertEqual(statements.call_arguments(command),
                          'command_queue, num_svm_pointers, svm_pointers, '

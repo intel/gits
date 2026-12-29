@@ -227,6 +227,9 @@ public:
     CallbackScope(const CallbackScope&) = delete;
     CallbackScope& operator=(const CallbackScope&) = delete;
 
+    // Whether the calling thread is in such a callback.
+    static bool Active();
+
   private:
     bool m_InService{};
   };

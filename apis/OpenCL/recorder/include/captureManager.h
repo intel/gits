@@ -12,6 +12,7 @@
 #include "command.h"
 #include "commandSerializer.h"
 #include "layerAuto.h"
+#include "pluginDriver.h"
 #include "recordingSession.h"
 
 #include <atomic>
@@ -33,6 +34,20 @@ bool RecordingEnabled();
 // (Common.Shared.Trace) or a plugin (Common.Recorder.Plugins). Otherwise a wrapper only
 // forwards the call. Without a stream the encoder, the layer that writes one, is not there.
 bool CaptureActive();
+
+// Whether the driver gets callbacks of the recorder in place of the application's (see
+// applicationCallback.h): when a stream is recorded, and when a layer waits for commands
+// (FollowCallbacksForLayers), which it must not in a callback. Otherwise the driver gets the
+// application's.
+bool FollowsApplicationCallbacks();
+
+// Makes FollowsApplicationCallbacks true if a layer of `layers` waits for commands
+// (Layer::WaitsForCommands). The capture manager calls it with its layers before a command gives
+// the driver a callback.
+void FollowCallbacksForLayers(const std::vector<Layer*>& layers);
+
+// The functions of the driver that the recorder gives its plugins (see PluginDriverFunctions).
+PluginDriverFunctions RecorderPluginDriverFunctions();
 
 // Whether the objects of the application get keys with the layers `preLayers` and `postLayers`
 // (CaptureManager::MapsHandles): when a stream is recorded, or a layer reads them

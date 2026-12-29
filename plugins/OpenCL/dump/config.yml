@@ -32,6 +32,8 @@ Config:
   # to image files next to the output as well, named command_<key>_image_O<object>.
   Images: false
   ImageFormat: 'PNG' # PNG or JPEG.
-  # The most bytes the reads after launches that did not complete yet may hold. An object that
-  # does not fit is not read while others are pending; its entry says Skipped: MemoryLimit.
+  # The most bytes the reads after launches that did not complete yet may hold, including those
+  # whose status query or wait failed. An object that does not fit is not read while any are held;
+  # its entry says Skipped: MemoryLimit. With none held, an object is read whatever its size, so a
+  # single read can exceed this.
   MaxPendingBytes: 1073741824

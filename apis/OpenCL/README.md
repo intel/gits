@@ -824,7 +824,11 @@ commands to the layers that are enabled: the trace, and the plugins named in
 `Common.Recorder.Plugins` or `Common.Player.Plugins`. Otherwise it only forwards the calls. A
 plugin is `plugin.dll` in `Plugins/OpenCL/<name>/` of the installation (sources in
 `plugins/OpenCL/`), as in the OpenGL backend; the library of a plugin that is not named is
-not opened. The `Statistics` plugin counts the commands and writes them to `statistics.yml`:
+not opened. A plugin may run in a callback of the application, where OpenCL leaves a wait
+undefined, so with a plugin that waits for commands (`Layer::WaitsForCommands`, as Dump with
+`Kernels` or `Reads` set) the driver gets callbacks of the recorder in place of the application's
+(`recorder/include/applicationCallback.h`), also when no stream is recorded.
+The `Statistics` plugin counts the commands and writes them to `statistics.yml`:
 the player when it exits, the recorder into the dump directory when the application exits.
 The `Benchmark` plugin, which `Common.Recorder.Plugins` names by default, writes the CPU time
 between kernel launches to `benchmark.csv` in the same way (see Checking a stream). The plugins are
@@ -1136,12 +1140,21 @@ gitsPlayer.exe --Common.Player.Execute.Value=0 --Common.Shared.Trace.Enabled <st
   memory too: the recorder stops with an error when the application releases such an object before a
   launch ended while an event callback may still run, sets a callback before the reads complete, or
   releases the object in a callback that the driver runs while the plugin checks its reads. Leave
-  such launches out of `Kernels`. The reads that did not complete hold at most 1 GiB: an object that
-  does not fit is not read, and its entry says `Skipped: MemoryLimit`. The recorder signals the exit
-  only on Windows, so elsewhere the entries of the last launches may be missing. `OmitReadOnly`
-  leaves out objects created with `CL_MEM_READ_ONLY`; `RawData` writes the bytes next to the file.
+  such launches out of `Kernels`. An object that does not fit in `MaxPendingBytes` (1 GiB by
+  default) beside the reads that did not complete yet, or whose status query or wait failed, is
+  not read, and its entry says `Skipped: MemoryLimit`; while no bytes are held, an object is read
+  whatever its size. The recorder signals the exit only on Windows, so elsewhere the entries of the
+  last launches may be missing.
+  `OmitReadOnly` leaves out objects created with `CL_MEM_READ_ONLY`; `RawData` writes the bytes next
+  to the file.
   Arguments in shared virtual memory and unified shared memory are read as
   [SVM and USM](#shared-virtual-memory-and-unified-shared-memory) describes.
+  The plugin waits for a read it finds complete before it uses the data, as a status is not a
+  host synchronization point. It cannot wait in a callback of the application, so it leaves the
+  completed reads to a later command outside of callbacks; until then they count against
+  `MaxPendingBytes`. Where it cannot leave them, as the application unmaps the region, frees the
+  memory or releases the object with host memory that they read, the data relies on the status
+  alone.
   Entries are matched by the keys of the commands and objects, which a recording and its replay
   share. The plugin needs no stream, and works with `Common.Recorder.Enabled` off.
 

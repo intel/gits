@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +23,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -87,6 +89,22 @@ cl_command_queue_properties g_QueueProperties = 0;
 cl_int g_NewReadStatus = CL_COMPLETE;
 std::map<cl_event, cl_int> g_Events;
 std::vector<std::unique_ptr<char>> g_EventHandles;
+// A host synchronizes with a command by waiting for its event, not by querying its status. When
+// set, what a read of a buffer reads is in the host memory only after such a wait.
+bool g_DataArrivesOnWait = false;
+std::map<cl_event, std::function<void()>> g_DataNotArrived;
+// What else arrives in the host memory when an event is waited for.
+std::function<void()> g_ArrivesOnWait;
+cl_int g_WaitResult = CL_SUCCESS;
+unsigned g_Waits = 0;
+// Waits for a command that had not completed, which block.
+unsigned g_BlockingWaits = 0;
+// Whether the commands are made in a callback of the application.
+bool g_InApplicationCallback = false;
+// Where the last read of a buffer reads to, and whether the memory a check follows was freed.
+void* g_LastDestination = nullptr;
+const void* g_Followed = nullptr;
+bool g_FollowedFreed = false;
 
 void NewRead(cl_bool blocking, cl_uint waitCount, const cl_event* waitList, cl_event* event) {
   if (blocking) {
@@ -316,8 +334,16 @@ cl_int CL_API_CALL FakeReadBuffer(cl_command_queue,
   if (found == g_Objects.end() || offset + size > found->second.Bytes.size()) {
     return CL_INVALID_VALUE;
   }
-  std::memcpy(ptr, found->second.Bytes.data() + offset, size);
   NewRead(blocking, waitCount, waitList, event);
+  g_LastDestination = ptr;
+  const uint8_t* from = found->second.Bytes.data() + offset;
+  if (g_DataArrivesOnWait && !blocking && event != nullptr) {
+    g_DataNotArrived[*event] = [ptr, bytes = std::vector<uint8_t>(from, from + size)] {
+      std::memcpy(ptr, bytes.data(), bytes.size());
+    };
+  } else {
+    std::memcpy(ptr, from, size);
+  }
   return CL_SUCCESS;
 }
 
@@ -457,6 +483,39 @@ FakeGetEventInfo(cl_event event, cl_event_info name, size_t size, void* value, s
   return Answer(found->second, size, value, sizeRet);
 }
 
+cl_int CL_API_CALL FakeWaitForEvents(cl_uint count, const cl_event* events) {
+  // As the recorder, which does not call the driver in a callback of the application.
+  if (g_InApplicationCallback) {
+    return CL_SUCCESS;
+  }
+  ++g_Waits;
+  for (cl_uint i = 0; i < count; ++i) {
+    cl_int status = CL_QUEUED;
+    if (FakeGetEventInfo(events[i], CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status,
+                         nullptr) != CL_SUCCESS) {
+      return CL_INVALID_EVENT;
+    }
+    if (status > CL_COMPLETE) {
+      ++g_BlockingWaits;
+    }
+    Check("only a completed event is waited for", status == CL_COMPLETE);
+  }
+  if (g_WaitResult != CL_SUCCESS) {
+    return g_WaitResult;
+  }
+  for (cl_uint i = 0; i < count; ++i) {
+    const auto found = g_DataNotArrived.find(events[i]);
+    if (found != g_DataNotArrived.end()) {
+      found->second();
+      g_DataNotArrived.erase(found);
+    }
+  }
+  if (g_ArrivesOnWait) {
+    g_ArrivesOnWait();
+  }
+  return CL_SUCCESS;
+}
+
 cl_int CL_API_CALL FakeRetainEvent(cl_event event) {
   if (g_ApplicationEvents.count(event) == 1) {
     ++g_EventReferences[event];
@@ -492,6 +551,8 @@ PluginDriverFunctions FakeDriver(bool isPlayer) {
   driver.clEnqueueMarkerWithWaitList = &FakeMarker;
   driver.clEnqueueBarrierWithWaitList = &FakeBarrier;
   driver.clGetEventInfo = &FakeGetEventInfo;
+  driver.clWaitForEvents = &FakeWaitForEvents;
+  driver.InApplicationCallback = [] { return g_InApplicationCallback; };
   driver.clRetainEvent = &FakeRetainEvent;
   driver.clReleaseEvent = &FakeReleaseEvent;
   driver.clFlush = &FakeFlush;
@@ -569,6 +630,16 @@ struct Fixture {
     g_QueueProperties = 0;
     g_NewReadStatus = CL_COMPLETE;
     g_Events.clear();
+    g_DataArrivesOnWait = false;
+    g_DataNotArrived.clear();
+    g_ArrivesOnWait = nullptr;
+    g_WaitResult = CL_SUCCESS;
+    g_Waits = 0;
+    g_BlockingWaits = 0;
+    g_InApplicationCallback = false;
+    g_LastDestination = nullptr;
+    g_Followed = nullptr;
+    g_FollowedFreed = false;
     g_SvmCopies = 0;
     path =
         (std::filesystem::temp_directory_path() / (std::string("gits_dump_test_") + name)).string();
@@ -623,6 +694,24 @@ struct Fixture {
   std::string path;
   std::unique_ptr<DumpLayer> layer;
 };
+
+// The recorder follows the callbacks of the application only for a layer that waits for commands.
+void TestWaitsForCommands() {
+  const auto waits = [](const std::string& kernels, bool reads) {
+    DumpConfig config;
+    config.Kernels = kernels;
+    config.Reads = reads;
+    // These change how the layer dumps, and alone dump nothing.
+    config.OmitReadOnly = true;
+    config.RawData = true;
+    config.Images = true;
+    const Fixture fixture("waits.yml", config);
+    return fixture.layer->WaitsForCommands();
+  };
+  Check("a layer that dumps no launch and no read does not wait for commands", !waits("-", false));
+  Check("one that dumps launches does", waits("+", false) && waits("2", false));
+  Check("and so does one that dumps reads", waits("-", true));
+}
 
 void TestKernelSelection() {
   DumpConfig config;
@@ -763,6 +852,99 @@ void TestReadsThatDoNotComplete() {
   Check("and its entry says it is not dumped",
         lines.size() == 3 && Has(lines[2], "Key: 300,") &&
             Has(lines[2], "Object: O10, Skipped: NotCompleteAtExit}"));
+}
+
+void TestReadsWaitedFor() {
+  DumpConfig config;
+  config.Kernels = "+";
+  config.Reads = true;
+  const std::vector<uint8_t> bytes = {1, 2, 3, 4};
+  {
+    Fixture fixture("waited_for.yml", config);
+    g_Objects[Mem(0)].Bytes = bytes;
+    fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+    g_DataArrivesOnWait = true;
+    g_NewReadStatus = CL_QUEUED;
+    fixture.Launch(Kernel(0), 100);
+    OtherCommand(*fixture.layer);
+    Check("a read that did not complete is not waited for",
+          g_Waits == 0 && Lines(fixture.path).empty());
+    CompleteReads();
+    OtherCommand(*fixture.layer);
+    auto lines = Lines(fixture.path);
+    Check("a read that completed is waited for before its bytes are hashed",
+          lines.size() == 1 && Has(lines[0], "Hash: " + Hex(bytes)) && g_BlockingWaits == 0);
+
+    g_NewReadStatus = CL_QUEUED;
+    fixture.Launch(Kernel(0), 200);
+    g_Followed = g_LastDestination;
+    CompleteReads();
+    Check("so is one that completed by the exit",
+          fixture.layer->Drain(std::chrono::milliseconds(0)) == 0);
+    lines = Lines(fixture.path);
+    Check("and its bytes are hashed",
+          lines.size() == 2 && Has(lines[1], "Hash: " + Hex(bytes)) && g_BlockingWaits == 0);
+    Check("after which the layer frees them", g_FollowedFreed);
+    g_Followed = nullptr;
+  }
+  {
+    Fixture fixture("wait_fails.yml", config);
+    g_Objects[Mem(0)].Bytes = bytes;
+    fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+    g_DataArrivesOnWait = true;
+    g_WaitResult = CL_OUT_OF_HOST_MEMORY;
+    g_NewReadStatus = CL_QUEUED;
+    fixture.Launch(Kernel(0), 100);
+    g_Followed = g_LastDestination;
+    CompleteReads();
+    OtherCommand(*fixture.layer);
+    const auto lines = Lines(fixture.path);
+    Check("a read that cannot be waited for is an entry with the error and no hash",
+          lines.size() == 1 && Has(lines[0], "Error: " + std::to_string(CL_OUT_OF_HOST_MEMORY)) &&
+              !Has(lines[0], "Hash: ") && g_Events.empty());
+    Check("and the bytes it may still write are left to it", !g_FollowedFreed);
+    g_Followed = nullptr;
+  }
+  {
+    DumpConfig limited = config;
+    limited.MaxPendingBytes = bytes.size();
+    Fixture fixture("wait_fails_limit.yml", limited);
+    g_Objects[Mem(0)].Bytes = bytes;
+    fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+    g_WaitResult = CL_OUT_OF_HOST_MEMORY;
+    fixture.Launch(Kernel(0), 100);
+    OtherCommand(*fixture.layer);
+    g_WaitResult = CL_SUCCESS;
+    fixture.Launch(Kernel(0), 200);
+    OtherCommand(*fixture.layer);
+    const auto lines = Lines(fixture.path);
+    Check("bytes left to a read count against the limit",
+          lines.size() == 2 && Has(lines[1], "Skipped: MemoryLimit"));
+  }
+  {
+    Fixture fixture("map_waited_for.yml", config);
+    std::vector<uint8_t> mapped(bytes.size());
+    g_ArrivesOnWait = [&] { std::copy(bytes.begin(), bytes.end(), mapped.begin()); };
+    clEnqueueMapBufferCommand map(1, Queue(), Mem(0), CL_FALSE, CL_MAP_READ, 0, mapped.size(), 0,
+                                  nullptr);
+    map.m_Key = 50;
+    map.m_buffer.Key = 12;
+    map.m_Return.Value = reinterpret_cast<uintptr_t>(mapped.data());
+    fixture.layer->Post(map);
+    OtherCommand(*fixture.layer);
+    auto lines = Lines(fixture.path);
+    Check("a map that completed is waited for before its region is hashed",
+          lines.size() == 1 && Has(lines[0], "Hash: " + Hex(bytes)) && g_BlockingWaits == 0);
+
+    g_WaitResult = CL_OUT_OF_HOST_MEMORY;
+    map.m_Key = 51;
+    fixture.layer->Post(map);
+    OtherCommand(*fixture.layer);
+    lines = Lines(fixture.path);
+    Check("a map that cannot be waited for is an entry with the error and no hash",
+          lines.size() == 2 && Has(lines[1], "Error: " + std::to_string(CL_OUT_OF_HOST_MEMORY)) &&
+              !Has(lines[1], "Hash: ") && g_Events.empty());
+  }
 }
 
 void TestOutOfOrderQueue() {
@@ -1043,6 +1225,67 @@ std::string SetCallback(Fixture& fixture, cl_event event) {
     return error.what();
   }
   return {};
+}
+
+void TestEntriesLeftByCallbacks() {
+  DumpConfig config;
+  config.Kernels = "+";
+  config.Reads = true;
+  Fixture fixture("callbacks.yml", config);
+  Check("the recorder follows the callbacks of the application for the plugin",
+        fixture.layer->WaitsForCommands());
+  g_Objects[Mem(0)].Bytes = {1, 2};
+  g_Objects[Mem(1)].Bytes = {3};
+  g_Objects[Mem(1)].Flags = CL_MEM_READ_WRITE | CL_MEM_USE_HOST_PTR;
+  fixture.SetObject(Kernel(0), 0, Mem(0), 10);
+  fixture.SetObject(Kernel(1), 0, Mem(1), 11);
+  g_NewReadStatus = CL_QUEUED;
+  fixture.Launch(Kernel(0), 100);
+  g_NewReadStatus = CL_COMPLETE;
+  CompleteReads();
+  g_InApplicationCallback = true;
+  OtherCommand(*fixture.layer);
+  Check("a callback of the application, which cannot wait, leaves the entries",
+        Lines(fixture.path).empty() && g_Waits == 0);
+  g_InApplicationCallback = false;
+  OtherCommand(*fixture.layer);
+  Check("which a later command writes", Lines(fixture.path).size() == 1 && g_Waits == 1);
+
+  std::vector<uint8_t> first = {4}, second = {5};
+  const auto map = [&](uint64_t key, std::vector<uint8_t>& region) {
+    clEnqueueMapBufferCommand command(1, Queue(), Mem(0), CL_FALSE, CL_MAP_READ, 0, region.size(),
+                                      0, nullptr);
+    command.m_Key = key;
+    command.m_buffer.Key = 10;
+    command.m_Return.Value = reinterpret_cast<uintptr_t>(region.data());
+    fixture.layer->Post(command);
+  };
+  g_LaunchStatus = CL_QUEUED;
+  map(200, first);
+  map(201, second);
+  CompleteReads();
+  g_InApplicationCallback = true;
+  clEnqueueUnmapMemObjectCommand unmap(1, Queue(), Mem(0), first.data(), 0, nullptr);
+  fixture.layer->Pre(unmap);
+  auto lines = Lines(fixture.path);
+  Check("an unmap in a callback records its region alone",
+        lines.size() == 2 && Has(lines[1], "Key: 200,") && Has(lines[1], "Hash: " + Hex(first)));
+  g_InApplicationCallback = false;
+  OtherCommand(*fixture.layer);
+  lines = Lines(fixture.path);
+  Check("and a later command the others", lines.size() == 3 && Has(lines[2], "Key: 201,"));
+
+  g_NewReadStatus = CL_QUEUED;
+  fixture.Launch(Kernel(1), 300);
+  ReleaseObject(fixture, 1, 11);
+  CompleteReads();
+  g_InApplicationCallback = true;
+  clGetEventInfoCommand query(1, g_LastMarker, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(cl_int));
+  query.m_Return.Value = CL_SUCCESS;
+  Layer& layer = *fixture.layer;
+  layer.Post(query);
+  Check("but a callback that learns of the end of commands writes those of released objects",
+        Lines(fixture.path).size() == 4);
 }
 
 void TestHostMemoryRelease() {
@@ -1532,6 +1775,43 @@ void TestEnqueuedSvmFree() {
   fixture.layer->Pre(otherQueue);
   Check("a free whose barrier the driver refuses waits for the reads",
         Lines(fixture.path).size() == 1 && Has(Lines(fixture.path)[0], "Key: 5,"));
+}
+
+void TestFreeInCallback() {
+  DumpConfig config;
+  config.Kernels = "+";
+  Fixture fixture("free_in_callback.yml", config);
+  clSVMAllocCommand fine(1, FAKE_CONTEXT, CL_MEM_SVM_FINE_GRAIN_BUFFER, sizeof(g_FineSvm), 0);
+  fine.m_Return.Value = reinterpret_cast<uintptr_t>(g_FineSvm);
+  fixture.layer->Post(fine);
+  clSetKernelArgSVMPointerCommand argument(1, Kernel(0), 0, g_FineSvm);
+  argument.m_Return.Value = CL_SUCCESS;
+  fixture.layer->Post(argument);
+  g_Objects[Mem(0)].Bytes = {1};
+  fixture.SetObject(Kernel(0), 1, Mem(0), 10);
+  g_NewReadStatus = CL_QUEUED;
+  fixture.Launch(Kernel(0), 5);
+  void* pointers[] = {g_FineSvm};
+  clEnqueueSVMFreeCommand freeCommand(1, Queue(1), 1, pointers, nullptr, nullptr, 0, nullptr);
+  freeCommand.m_command_queue.Key = 1001;
+  fixture.layer->Pre(freeCommand);
+  // The first read ended, the second did not.
+  const std::vector<cl_event> reads = g_BarrierWaitList;
+  const bool twoReads = reads.size() == 2;
+  if (twoReads) {
+    g_Events[reads[0]] = CL_COMPLETE;
+  }
+  g_BarrierWaitList.clear();
+  g_InApplicationCallback = true;
+  fixture.layer->Pre(freeCommand);
+  g_InApplicationCallback = false;
+  Check("a free in a callback leaves all reads of a launch while one did not end, and waits for "
+        "them through a barrier",
+        twoReads && g_BarrierWaitList == reads && Lines(fixture.path).empty());
+  CompleteReads();
+  OtherCommand(*fixture.layer);
+  Check("so that each of them is waited for before it is hashed",
+        Lines(fixture.path).size() == 2 && g_Waits == 2);
 }
 
 void TestFineGrainedSvmInPlayer() {
@@ -2174,12 +2454,31 @@ void TestImageConversion() {
 } // namespace
 } // namespace gits::opencl
 
+// Follows the free of the memory that g_Followed names. operator new is replaced with it, so that
+// what std::free gets came from std::malloc.
+void* operator new(std::size_t size) {
+  if (void* memory = std::malloc(size != 0 ? size : 1)) {
+    return memory;
+  }
+  throw std::bad_alloc();
+}
+
+void operator delete(void* memory) noexcept {
+  if (memory != nullptr && memory == gits::opencl::g_Followed) {
+    gits::opencl::g_FollowedFreed = true;
+  }
+  std::free(memory);
+}
+
 int main() {
+  gits::opencl::TestWaitsForCommands();
   gits::opencl::TestKernelSelection();
   gits::opencl::TestLaunchNumbers();
   gits::opencl::TestRecorderClose();
   gits::opencl::TestLaunchWaitingForApplication();
   gits::opencl::TestReadsThatDoNotComplete();
+  gits::opencl::TestReadsWaitedFor();
+  gits::opencl::TestEntriesLeftByCallbacks();
   gits::opencl::TestOutOfOrderQueue();
   gits::opencl::TestInOrderQueueWithEvent();
   gits::opencl::TestMarkerThatFails();
@@ -2203,6 +2502,7 @@ int main() {
   gits::opencl::TestUsmExecInfo();
   gits::opencl::TestFineGrainedSvm();
   gits::opencl::TestEnqueuedSvmFree();
+  gits::opencl::TestFreeInCallback();
   gits::opencl::TestFineGrainedSvmInPlayer();
   gits::opencl::TestStreamAddressesInPlayer();
   gits::opencl::TestReads();

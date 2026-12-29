@@ -102,6 +102,11 @@ public:
   // when the recorder closes, as the commands after that are not in the stream.
   void StopDumping();
 
+  // Without Kernels and Reads, the layer reads nothing and so waits for nothing.
+  bool WaitsForCommands() const override {
+    return !m_Kernels.empty() || m_Config.Reads;
+  }
+
   void Pre(clReleaseCommandQueueCommand& command) override;
   // The application may free the memory of an object created with CL_MEM_USE_HOST_PTR once it
   // released the object and the launches that use it ended, while a read of the layer may still
@@ -314,7 +319,8 @@ private:
                  uint64_t mapped);
   // Records the regions of the maps that completed. With `skipped`, writes the entries of those
   // that did not, which say Skipped: `skipped`, of the address `unmapped` of the stream, or of
-  // any if it is zero. Returns the number of maps left, of which other threads check some.
+  // any if it is zero. In a callback of the application, only those are checked for an unmap.
+  // Returns the number of maps left, of which other threads check some.
   size_t PollMaps(const char* skipped = nullptr, uint64_t unmapped = 0);
   // The argument at `index` is no object, such as an address in shared virtual memory or in
   // unified shared memory.
@@ -362,9 +368,16 @@ private:
   // Counts `bytes` against MaxPendingBytes and allocates them in `contents`, or marks the object
   // as not read. Returns whether it is read.
   bool Reserve(uint64_t bytes, ObjectContents& contents);
-  // Whether all reads of the launch completed or failed; releases the events of those that did.
+  // Waits for the event of a read or map that completed, before what it wrote is used. Does not
+  // wait in a callback of the application (see InApplicationCallback).
+  cl_int SynchronizeWithHost(cl_event completed);
+  // Whether all reads of the launch completed or failed; releases the events of those that did. In
+  // a callback of the application it takes none while one runs.
   bool HasCompleted(PendingLaunch& launch);
-  // Writes the entries of the launches whose reads completed, the oldest of each queue first.
+  // Whether the calling thread runs a callback of the application, in the recorder.
+  bool InApplicationCallback() const;
+  // Writes the entries of the launches whose reads completed, the oldest of each queue first, and
+  // of the maps that completed. Not in a callback of the application.
   void Poll();
   // Claims the queues no other thread has claimed, and returns them.
   std::vector<GITSKey> ClaimQueues();
@@ -487,6 +500,7 @@ private:
   std::atomic<uint64_t> m_SkippedObjects{0};
   std::atomic<bool> m_WarnedOutOfOrder{false};
   std::atomic<bool> m_WarnedMemory{false};
+  std::atomic<bool> m_WarnedCallbackWait{false};
   std::atomic<uint64_t> m_AmbiguousEntries{0};
 };
 

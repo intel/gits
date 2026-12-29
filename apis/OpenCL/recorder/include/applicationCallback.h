@@ -14,9 +14,11 @@
 #include <memory>
 #include <tuple>
 
-// The callbacks of the application that commands give the driver. While a stream is recorded,
-// the driver gets a callback of the recorder in place of each, which calls the application's in a
-// UsmMemoryService::CallbackScope, where the recorder reads no shared memory through a device.
+// The callbacks of the application that commands give the driver. While a stream is recorded or
+// a layer waits for commands (FollowsApplicationCallbacks), the driver gets a callback of the
+// recorder in place of each, which calls the application's in a UsmMemoryService::CallbackScope,
+// where the recorder reads no shared memory through a device and passes no wait of a plugin to
+// the driver.
 // The recorder's callback finds the application's callback and user data through its own user
 // data, which is freed once the driver calls the callback no more (APPLICATION_CALLBACKS in
 // codegen/generator_recorder.py). The command records the application's callback.
@@ -44,14 +46,14 @@ enum class CallbackCalls {
 };
 
 // The callback the driver gets for `function`, the application's, which the driver calls with
-// `userData`, during the call that gives it or later: the recorder's while a stream is
-// `recording`. After the call, the wrapper tells how long the driver calls it.
+// `userData`, during the call that gives it or later: the recorder's if it `follows` the
+// callback. After the call, the wrapper tells how long the driver calls it.
 template <typename Function>
 class ApplicationCallback {
 public:
-  ApplicationCallback(Function function, void* userData, CallbackCalls calls, bool recording)
+  ApplicationCallback(Function function, void* userData, CallbackCalls calls, bool follows)
       : m_Callback(function), m_UserData(userData) {
-    if (function == nullptr || !recording) {
+    if (function == nullptr || !follows) {
       return;
     }
     m_Data = std::make_unique<ApplicationCallbackData>(

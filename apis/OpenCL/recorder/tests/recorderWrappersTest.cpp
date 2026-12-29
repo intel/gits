@@ -739,6 +739,29 @@ void TestDeviceReadsFreeTheirHostMemoryAtOnce() {
   g_DispatchTable.clGetExtensionFunctionAddressForPlatform.store(lookUp);
 }
 
+std::vector<cl_event> g_WaitedEvents;
+
+cl_int CL_API_CALL FakeWaitForEvents(cl_uint count, const cl_event* events) {
+  g_WaitedEvents.insert(g_WaitedEvents.end(), events, events + count);
+  return CL_SUCCESS;
+}
+
+void TestNoWaitForCompletedCommandsInACallback() {
+  const auto wait = g_DispatchTable.clWaitForEvents.exchange(&FakeWaitForEvents);
+  const auto event = reinterpret_cast<cl_event>(uintptr_t{0x1700});
+  g_WaitedEvents.clear();
+  cl_int inside = CL_INVALID_OPERATION;
+  {
+    const UsmMemoryService::CallbackScope scope;
+    inside = WaitForCompletedCommands(1, &event);
+  }
+  Check("a wait in a callback of the application does not reach the driver",
+        inside == CL_SUCCESS && g_WaitedEvents.empty());
+  Check("which it does outside of one", WaitForCompletedCommands(1, &event) == CL_SUCCESS &&
+                                            g_WaitedEvents == std::vector<cl_event>{event});
+  g_DispatchTable.clWaitForEvents.store(wait);
+}
+
 // Whether a capture point in the free callback found what the host wrote to the memory.
 bool g_FreeCallbackCaptured = false;
 
@@ -779,6 +802,28 @@ void TestSvmFreeCallbackKeepsTheMemory() {
   usm.Freed(address, usm.Freeing(address));
 }
 
+bool g_GotApplicationCallback = false;
+
+void CL_CALLBACK IgnoreEvent(cl_event, cl_int, void*) {}
+
+cl_int CL_API_CALL FakeSetEventCallback(cl_event,
+                                        cl_int,
+                                        void(CL_CALLBACK* notify)(cl_event, cl_int, void*),
+                                        void* userData) {
+  g_GotApplicationCallback = notify == &IgnoreEvent && userData == &g_GotApplicationCallback;
+  return CL_SUCCESS;
+}
+
+// Without a stream and plugins, here with the trace only, nothing needs to know the callbacks.
+void TestCallbackReachesTheDriverWithoutPlugins() {
+  const auto setEventCallback = g_DispatchTable.clSetEventCallback.exchange(&FakeSetEventCallback);
+  Wrapper<decltype(&::clSetEventCallback)>("clSetEventCallback")(
+      reinterpret_cast<cl_event>(uintptr_t{0x1900}), CL_COMPLETE, &IgnoreEvent,
+      &g_GotApplicationCallback);
+  g_DispatchTable.clSetEventCallback.store(setEventCallback);
+  Check("the driver gets the application's callback and user data", g_GotApplicationCallback);
+}
+
 // Once the driver destroyed a tracing handle, another thread may create one at its address
 // before the destroying call returned.
 void TestTracingHandleAtTheAddressOfADestroyedOne() {
@@ -807,6 +852,7 @@ int main() {
   auto& config = gits::Configurator::GetMutable().common;
   config.recorder.enabled = false;
   config.shared.trace.enabled = true;
+  config.recorder.plugins.clear();
   config.player.outputTracePath =
       std::filesystem::temp_directory_path() / "OpenCL_recorder_wrappers_test";
   InstallFakes();
@@ -824,6 +870,8 @@ int main() {
   TestDeviceReadsNeedPriorityHints();
   TestDeviceReadsFreeTheirHostMemoryAtOnce();
   TestSvmFreeCallbackKeepsTheMemory();
+  TestCallbackReachesTheDriverWithoutPlugins();
+  TestNoWaitForCompletedCommandsInACallback();
   if (g_Failures != 0) {
     std::cout << g_Failures << " checks failed" << std::endl;
     return 1;

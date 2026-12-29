@@ -20,6 +20,7 @@
 #include "traceLayerAuto.h"
 #include "traceLayerGroup.h"
 #include "usmMemoryCapture.h"
+#include "usmMemoryService.h"
 
 #include <algorithm>
 
@@ -37,6 +38,22 @@ bool CaptureActive() {
   return active;
 }
 
+namespace {
+
+// Set by FollowCallbacksForLayers while the capture manager is constructed, before the wrappers
+// read it.
+bool g_LayerWaits = false;
+
+} // namespace
+
+bool FollowsApplicationCallbacks() {
+  return RecordingEnabled() || g_LayerWaits;
+}
+
+void FollowCallbacksForLayers(const std::vector<Layer*>& layers) {
+  g_LayerWaits = g_LayerWaits || std::ranges::any_of(layers, &Layer::WaitsForCommands);
+}
+
 bool ObjectsGetKeys(bool recordingEnabled,
                     const std::vector<Layer*>& preLayers,
                     const std::vector<Layer*>& postLayers) {
@@ -47,6 +64,14 @@ bool ObjectsGetKeys(bool recordingEnabled,
 CaptureManager& CaptureManager::Get() {
   static CaptureManager* instance = new CaptureManager();
   return *instance;
+}
+
+PluginDriverFunctions RecorderPluginDriverFunctions() {
+  PluginDriverFunctions functions = MakePluginDriverFunctions();
+  // The plugins wait only for commands that completed.
+  functions.clWaitForEvents = &WaitForCompletedCommands;
+  functions.InApplicationCallback = &UsmMemoryService::CallbackScope::Active;
+  return functions;
 }
 
 CaptureManager::CaptureManager() {
@@ -89,13 +114,14 @@ CaptureManager::CaptureManager() {
   }
   // The plugin layers follow the encoder, as in the other backends.
   m_PluginService = std::make_unique<PluginService>();
-  m_PluginService->LoadPlugins(MakePluginDriverFunctions());
+  m_PluginService->LoadPlugins(RecorderPluginDriverFunctions());
   for (const auto& plugin : m_PluginService->GetPlugins()) {
     if (Layer* layer = static_cast<Layer*>(plugin.Impl->getImpl())) {
       m_PreLayers.push_back(layer);
       m_PostLayers.push_back(layer);
     }
   }
+  FollowCallbacksForLayers(m_PreLayers);
   m_MapsHandles = ObjectsGetKeys(RecordingEnabled(), m_PreLayers, m_PostLayers);
   if (!m_MapsHandles) {
     LOG_INFO << "The enabled layers read no keys of OpenCL objects, so the recorder gives keys "
