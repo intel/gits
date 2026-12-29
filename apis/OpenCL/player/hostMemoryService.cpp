@@ -123,14 +123,21 @@ void HostMemoryService::FreeCompleted() {
         status > CL_COMPLETE) {
       return false;
     }
-    if (status != CL_COMPLETE) {
+    // A query of the status is not a host synchronization point, so a wait comes before the free.
+    cl_int error = status;
+    if (status == CL_COMPLETE) {
+      error = g_DispatchTable.clWaitForEvents.load(std::memory_order_acquire)(1, &marked.Marker);
+    }
+    if (error != CL_SUCCESS) {
       // A marker that failed, as one does after a command it waits for failed, tells nothing of
       // the other commands before it: on an out-of-order queue they may still use the memory.
       if (!m_WarnedOfFailedMarker) {
         m_WarnedOfFailedMarker = true;
-        LOG_WARNING << "A command of the replay failed before the player learnt that the "
-                       "commands of its queue completed (error "
-                    << status
+        LOG_WARNING << "The player cannot tell that the commands of a queue of the replay "
+                       "completed, as "
+                    << (status == CL_COMPLETE ? "the wait for the marker after them"
+                                              : "the marker after them")
+                    << " failed (error " << error
                     << "), so the memory of their reads and writes is kept until the player "
                        "exits.";
       }

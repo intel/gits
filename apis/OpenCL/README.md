@@ -995,7 +995,8 @@ backends. The factory creates a runner for each command of the stream from its i
   marker, the player holds a reference to a queue it keeps memory for until then, and asks
   whether the marker completed at the points at which the application waited for commands: a
   `clFinish`, a `clWaitForEvents` or a blocking command that succeeded, or a query that found
-  an event complete.
+  an event complete. As asking is not a host synchronization point, the player waits for a
+  completed marker before it frees the memory.
   The memory a read fills is the player's own; the stream does not hold what the
   application read.
 - **Mapped buffers.** The driver of the replay maps a region at an address of its own. The
