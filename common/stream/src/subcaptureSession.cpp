@@ -63,12 +63,12 @@ bool SubcaptureSession::IsShared() {
 }
 
 bool SubcaptureSession::IsLaunchRange() {
-  return IsShared() && !Configurator::Get().common.player.subcapture.opencl.launches.empty();
+  return IsShared() && !Configurator::Get().common.player.subcapture.launches.empty();
 }
 
 std::string SubcaptureSession::Frames() {
   const auto& subcapture = Configurator::Get().common.player.subcapture;
-  return IsLaunchRange() ? FramesOfLaunches(subcapture.opencl.launches) : subcapture.frames;
+  return IsLaunchRange() ? FramesOfLaunches(subcapture.launches) : subcapture.frames;
 }
 
 std::string SubcaptureSession::FramesOfLaunches(const std::string& launches) {
@@ -83,7 +83,7 @@ std::string SubcaptureSession::AnalysisFileName(const std::filesystem::path& str
                                                 StreamHeader::Api api) {
   std::string name = streamDir.filename().string();
   if (IsLaunchRange()) {
-    name += "_launches-" + Configurator::Get().common.player.subcapture.opencl.launches;
+    name += "_launches-" + Configurator::Get().common.player.subcapture.launches;
   } else {
     name += "_frames-" + frames;
   }

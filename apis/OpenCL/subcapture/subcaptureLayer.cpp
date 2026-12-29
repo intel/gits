@@ -467,7 +467,7 @@ void SubcaptureLayer::Finish() {
     return;
   }
   LOG_ERROR << "OpenCL subcapture: the stream has " << m_LaunchCounter.Launches()
-            << " kernel launches, but Common.Player.Subcapture.OpenCL.Launches ends at launch "
+            << " kernel launches, but Common.Player.Subcapture.Launches ends at launch "
             << m_Range.Last << (m_AnalysisPass ? ". No analysis" : ". No subcapture")
             << " was written.";
 }

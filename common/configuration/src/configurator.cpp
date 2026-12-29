@@ -41,7 +41,7 @@ void Configurator::PrepareSubcapturePath() {
 
   //handle special names in subcapture path:
   //  %f% - original filename
-  //  %r% - frames range, or the OpenCL launch range of a stream without frames
+  //  %r% - frames range, or the kernel launch range of a stream without frames
   const std::string filenamePlaceholder = "%f%";
   std::string::size_type filenamePos = preparedPath.find(filenamePlaceholder);
   if (filenamePos != std::string::npos) {
@@ -59,10 +59,8 @@ void Configurator::PrepareSubcapturePath() {
     // common frames range.
     std::stringstream str;
     const auto& subcapture = cfg.common.player.subcapture;
-    if (subcapture.frames.empty() && !subcapture.opencl.launches.empty()) {
-      str << "launches-" << subcapture.opencl.launches;
-    } else if (subcapture.frames.empty() && !subcapture.levelZero.launches.empty()) {
-      str << "launches-" << subcapture.levelZero.launches;
+    if (subcapture.frames.empty() && !subcapture.launches.empty()) {
+      str << "launches-" << subcapture.launches;
     } else {
       str << "frames-" << subcapture.frames;
     }

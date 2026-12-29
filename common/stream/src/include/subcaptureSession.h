@@ -57,7 +57,7 @@ public:
   // session drives together.
   static bool IsShared();
   // Whether the subcapture of a stream with several APIs is a range of OpenCL kernel launches,
-  // Common.Player.Subcapture.OpenCL.Launches, rather than of frames. OpenCL then ends the
+  // Common.Player.Subcapture.Launches, rather than of frames. OpenCL then ends the
   // frames of the session: the first at the first command of the range, unless the range
   // starts at the first launch, which holds the commands from the start of the stream, and the
   // next after its last launch. The frame ends of the other APIs do not end frames of the

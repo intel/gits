@@ -63,7 +63,7 @@ void CheckExecute(const SubcaptureSettings& settings) {
 } // namespace
 
 LaunchRange LaunchRange::Parse(const std::string& text) {
-  const auto [first, last] = ParseRange(text, "Common.Player.Subcapture.OpenCL.Launches", "launch",
+  const auto [first, last] = ParseRange(text, "Common.Player.Subcapture.Launches", "launch",
                                         "launches", std::numeric_limits<uint64_t>::max());
   return {first, last};
 }
@@ -83,19 +83,19 @@ std::optional<LaunchRange> LaunchRangeToSubcapture(const SubcaptureSettings& set
   }
   if (settings.OtherApis && !settings.Frames.empty()) {
     throw std::invalid_argument(
-        "Common.Player.Subcapture.Frames and Common.Player.Subcapture.OpenCL.Launches are both "
+        "Common.Player.Subcapture.Frames and Common.Player.Subcapture.Launches are both "
         "set. A stream shared with another API is cut either by the frames of that API or by a "
         "range of kernel launches; set only one of them.");
   }
   if (!settings.Frames.empty()) {
     throw std::invalid_argument(
         "Common.Player.Subcapture.Frames is set, but the stream holds OpenCL commands only, "
-        "which have no frames. Set Common.Player.Subcapture.OpenCL.Launches to a range of "
+        "which have no frames. Set Common.Player.Subcapture.Launches to a range of "
         "kernel launches instead, and leave Frames empty.");
   }
   if (settings.Launches.empty()) {
     throw std::invalid_argument(
-        "Common.Player.Subcapture is enabled, but Common.Player.Subcapture.OpenCL.Launches, "
+        "Common.Player.Subcapture is enabled, but Common.Player.Subcapture.Launches, "
         "the range of kernel launches to subcapture, is empty.");
   }
   const LaunchRange range = LaunchRange::Parse(settings.Launches);
@@ -110,7 +110,7 @@ std::optional<FrameRange> FrameRangeToSubcapture(const SubcaptureSettings& setti
   if (settings.Frames.empty()) {
     throw std::invalid_argument(
         "Common.Player.Subcapture is enabled, but neither Common.Player.Subcapture.Frames, the "
-        "range of frames to subcapture, nor Common.Player.Subcapture.OpenCL.Launches, the range "
+        "range of frames to subcapture, nor Common.Player.Subcapture.Launches, the range "
         "of kernel launches, is set. A stream shared with another API is cut by the frames of "
         "that API or by a range of kernel launches.");
   }

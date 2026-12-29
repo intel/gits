@@ -14,7 +14,7 @@
 
 namespace gits::opencl {
 
-// The launches a subcapture keeps (Common.Player.Subcapture.OpenCL.Launches): "N" or "N-M",
+// The launches a subcapture keeps (Common.Player.Subcapture.Launches): "N" or "N-M",
 // numbered from 1 as launchNumbering.h numbers them, both ends included.
 struct LaunchRange {
   uint64_t First{};
@@ -41,7 +41,7 @@ struct FrameRange {
 
 // What the subcapture of the OpenCL commands of a stream depends on.
 struct SubcaptureSettings {
-  // Common.Player.Subcapture.Enabled, .Frames and .OpenCL.Launches.
+  // Common.Player.Subcapture.Enabled, .Frames and .Launches.
   bool Enabled{};
   std::string Frames;
   std::string Launches;

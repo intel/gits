@@ -352,6 +352,16 @@ void PlayStream(const std::filesystem::path& streamPath) {
                              "those of another API.");
   }
 
+  // Only OpenCL and Level Zero cut a stream by kernel launches; the other APIs would ignore
+  // the range.
+  if (Configurator::Get().common.player.subcapture.enabled &&
+      !Configurator::Get().common.player.subcapture.launches.empty() &&
+      !header.HasApi(stream::StreamHeader::Api::API_OPENCL) &&
+      !header.HasApi(stream::StreamHeader::Api::API_LEVELZERO)) {
+    throw std::runtime_error("Common.Player.Subcapture.Launches is set, but the stream holds no "
+                             "OpenCL or Level Zero commands; set Common.Player.Subcapture.Frames.");
+  }
+
   std::vector<stream::CommandFactory*> commandFactories;
 
 #if defined GITS_PLATFORM_WINDOWS_X64 && defined WITH_DIRECTX

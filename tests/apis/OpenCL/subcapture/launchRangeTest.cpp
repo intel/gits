@@ -24,8 +24,7 @@ bool Refused(const std::string& text) {
   try {
     LaunchRange::Parse(text);
   } catch (const std::invalid_argument& error) {
-    return std::string(error.what()).find("Common.Player.Subcapture.OpenCL.Launches") !=
-           std::string::npos;
+    return std::string(error.what()).find("Common.Player.Subcapture.Launches") != std::string::npos;
   }
   return false;
 }
@@ -76,7 +75,7 @@ TEST_CASE("OpenCL launch range: settings", "[OpenCL][launchRange]") {
   UNSCOPED_INFO("nothing is subcaptured when subcapture is off");
   CHECK(!LaunchRangeToSubcapture({false, "1", "x", false, true}));
   UNSCOPED_INFO("frames of a stream with OpenCL only are refused naming Launches");
-  CHECK(SettingsRefused({true, "1", "", true, false}, "OpenCL.Launches"));
+  CHECK(SettingsRefused({true, "1", "", true, false}, "Subcapture.Launches"));
   UNSCOPED_INFO("frames and launches together are refused");
   CHECK(SettingsRefused({true, "1", "1", true, false}, "leave Frames empty"));
   UNSCOPED_INFO("no range is refused");

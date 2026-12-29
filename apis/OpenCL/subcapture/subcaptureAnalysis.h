@@ -37,7 +37,7 @@ struct SubcaptureAnalysis {
   std::unordered_set<GITSKey> Used;
   std::set<stream::ObjectId> Imported;
 
-  // The analysis file of the subcapture of `launches` (Common.Player.Subcapture.OpenCL.Launches)
+  // The analysis file of the subcapture of `launches` (Common.Player.Subcapture.Launches)
   // of the stream in `streamDir`, in the current directory.
   static std::string FileName(const std::filesystem::path& streamDir, const std::string& launches);
 

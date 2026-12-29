@@ -16,7 +16,7 @@ instead; see [What cannot be subcaptured yet](#what-cannot-be-subcaptured-yet).
 ## Options
 
 - `Common.Player.Subcapture.Enabled` switches subcapture on.
-- `Common.Player.Subcapture.LevelZero.Launches` is a range of launches: a launch (`5`) or an
+- `Common.Player.Subcapture.Launches` is a range of launches: a launch (`5`) or an
   inclusive range (`3-6`). Launch *N* is the *N*-th appended kernel launch of the stream, across
   all command lists and threads, as the `Dump` and `Benchmark` plugins number them.
   `Common.Player.Subcapture.Frames` stays empty.
@@ -25,7 +25,7 @@ instead; see [What cannot be subcaptured yet](#what-cannot-be-subcaptured-yet).
 - `Common.Player.Subcapture.CompressionType` is the compression of the new stream.
 
 ``` bat
-gitsPlayer.exe --Common.Player.Subcapture.Enabled --Common.Player.Subcapture.LevelZero.Launches 3-6 <stream directory>
+gitsPlayer.exe --Common.Player.Subcapture.Enabled --Common.Player.Subcapture.Launches 3-6 <stream directory>
 ```
 
 `Common.Player.Execute` must stay on, since the state is read back from the replay.

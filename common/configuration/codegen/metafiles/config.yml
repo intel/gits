@@ -261,6 +261,10 @@ Configuration:
                 Default: ""
                 Description: Frame range for subcapture, e.g. '3' or '3-6'
                 LegacyPaths: ["DirectX.Features.Subcapture.Frames"]
+              - Name: launches
+                Type: std::string
+                Default: ""
+                Description: Kernel launch range for subcapture of a stream with OpenCL or Level Zero, e.g. '3' or '3-6', used instead of Frames. Launch N is the N-th kernel launch of the stream, across all queues, command lists and threads, as the Dump plugins number them, in OpenCL the N-th clEnqueueNDRangeKernel (clEnqueueTask is not a launch). With OpenCL, a range from launch 1, or any range with Optimize off, takes a single run, and a later range with Optimize on takes two; the first analyzes the stream, the second records it and restores the contents of only the memory objects the range uses. With Level Zero a subcapture takes a single run.
               - Name: optimize
                 Type: bool
                 Default: true
@@ -326,24 +330,6 @@ Configuration:
                     Type: bool
                     Default: true
                     Description: When true (default), captures acceleration structure build inputs and rebuilds the AS on replay - portable across GPUs and drivers. When false, restores them via serialize/deserialize (not portable).
-              - Name: OpenCL
-                Type: Group
-                Description:
-                  OpenCL-specific subcapture settings. Only used by the OpenCL backend.
-                Options:
-                  - Name: launches
-                    Type: std::string
-                    Default: ""
-                    Description: Kernel launch range for subcapture of a stream with OpenCL only, e.g. '3' or '3-6'. Launch N is the N-th clEnqueueNDRangeKernel of the stream, across all queues and threads, as the OpenCL Dump plugin numbers them; clEnqueueTask is not a launch. A stream with OpenCL only has no frames, so Frames is not used for it. A range from launch 1, or any range with Optimize off, takes a single run. A later range with Optimize on takes two; the first analyzes the stream, the second records it and restores the contents of only the memory objects the range uses.
-              - Name: LevelZero
-                Type: Group
-                Description:
-                  Level Zero-specific subcapture settings. Only used by the Level Zero backend.
-                Options:
-                  - Name: launches
-                    Type: std::string
-                    Default: ""
-                    Description: Kernel launch range for subcapture of a stream with Level Zero only, e.g. '3' or '3-6'. Launch N is the N-th append of a kernel launch in the stream, across all command lists and threads, as the Level Zero Benchmark and Dump plugins number them. A subcapture takes a single run.
           - Name: logToConsole
             Type: bool
             Default: true

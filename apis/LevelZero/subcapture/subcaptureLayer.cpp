@@ -106,7 +106,7 @@ LaunchRange LaunchRange::Parse(const std::string& text) {
   const std::optional<uint64_t> last =
       dash == std::string_view::npos ? first : LaunchNumber(range.substr(dash + 1));
   if (!first || !last || *last < *first) {
-    throw std::invalid_argument("Common.Player.Subcapture.LevelZero.Launches is '" + text +
+    throw std::invalid_argument("Common.Player.Subcapture.Launches is '" + text +
                                 "'; it takes a launch 'N' or a range of launches 'N-M', "
                                 "numbered from 1, with M not below N.");
   }
@@ -344,7 +344,7 @@ void SubcaptureLayer::Finish() {
   Discard();
   throw std::runtime_error(
       "Subcapture: the stream has " + std::to_string(m_Launches) +
-      " kernel launches, but Common.Player.Subcapture.LevelZero.Launches ends at launch " +
+      " kernel launches, but Common.Player.Subcapture.Launches ends at launch " +
       std::to_string(m_Range.Last) + ". No subcapture was written.");
 }
 

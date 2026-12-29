@@ -60,18 +60,18 @@ std::unique_ptr<SubcaptureLayer> MakeSubcaptureLayer() {
   }
   if (!player.subcapture.frames.empty()) {
     throw std::runtime_error("Common.Player.Subcapture.Frames is set, but Level Zero streams "
-                             "have no frames; set Common.Player.Subcapture.LevelZero.Launches.");
+                             "have no frames; set Common.Player.Subcapture.Launches.");
   }
-  if (player.subcapture.levelZero.launches.empty()) {
+  if (player.subcapture.launches.empty()) {
     throw std::runtime_error("Common.Player.Subcapture is enabled, but "
-                             "Common.Player.Subcapture.LevelZero.Launches, the range of kernel "
+                             "Common.Player.Subcapture.Launches, the range of kernel "
                              "launches to subcapture, is empty.");
   }
   if (!player.execute) {
     throw std::runtime_error("Common.Player.Subcapture needs the Level Zero commands executed; "
                              "set Common.Player.Execute to true.");
   }
-  const LaunchRange range = LaunchRange::Parse(player.subcapture.levelZero.launches);
+  const LaunchRange range = LaunchRange::Parse(player.subcapture.launches);
 
   RestoreDriver driver;
 #define GITS_RESTORE_FUNCTION(name) driver.name = GITS_CALL_THROUGH_TABLE(name)

@@ -15,7 +15,7 @@ does. The trimming happens while `gitsPlayer.exe` replays the full stream, drive
 ## Options
 
 - `Common.Player.Subcapture.Enabled` switches subcapture on.
-- `Common.Player.Subcapture.OpenCL.Launches` is a range of launches: a launch (`5`) or an
+- `Common.Player.Subcapture.Launches` is a range of launches: a launch (`5`) or an
   inclusive range (`3-6`). Launch *N* is the *N*-th `clEnqueueNDRangeKernel` of the
   stream, across all queues and threads, as the `Dump` plugin numbers them; `clEnqueueTask` is
   not a launch, and a range holds it with the other commands. A stream with OpenCL only has no
@@ -29,7 +29,7 @@ does. The trimming happens while `gitsPlayer.exe` replays the full stream, drive
 - `Common.Player.Subcapture.Optimize`, on by default, decides how many runs a range takes (below).
 
 ``` bat
-gitsPlayer.exe --Common.Player.Subcapture.Enabled --Common.Player.Subcapture.OpenCL.Launches 3-6 <stream directory>
+gitsPlayer.exe --Common.Player.Subcapture.Enabled --Common.Player.Subcapture.Launches 3-6 <stream directory>
 ```
 
 ## Runs
@@ -115,7 +115,7 @@ Compare as for a stream with OpenCL only, with the launches of the frames of the
 
 ### Ranges of launches
 
-`Common.Player.Subcapture.OpenCL.Launches` cuts a shared stream as a stream with OpenCL only, so
+`Common.Player.Subcapture.Launches` cuts a shared stream as a stream with OpenCL only, so
 that work of OpenGL or Vulkan that never ends a frame, such as a unit that never swaps buffers,
 can be cut too. The state restore of all APIs comes before the first command of the first
 launch of the range, in the middle of a frame of the other API, and the new stream ends after
