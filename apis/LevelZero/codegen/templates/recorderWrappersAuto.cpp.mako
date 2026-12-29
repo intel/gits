@@ -96,7 +96,7 @@ ${cmd.return_type} ZE_APICALL Wrapper_${cmd.name}(${param_declarations(cmd)}) no
     }
     // Whether this call goes to the stream, decided once so that its work before and after the
     // driver matches. A recorder a plugin closed early takes no more commands.
-    const bool recording = manager.RecorderAcceptsCommands();
+    [[maybe_unused]] const bool recording = manager.RecorderAcceptsCommands();
 % if capture.blocking_target:
     const auto submissionMode = recording ? UsmSubmissionMode(${capture.blocking_target}) : std::nullopt;
 % endif

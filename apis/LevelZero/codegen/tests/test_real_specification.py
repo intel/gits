@@ -576,7 +576,7 @@ class RealSpecificationTest(unittest.TestCase):
                       'before and after the\n'
                       '    // driver matches. A recorder a plugin closed early takes no more '
                       'commands.\n'
-                      '    const bool recording = manager.RecorderAcceptsCommands();\n'
+                      '    [[maybe_unused]] const bool recording = manager.RecorderAcceptsCommands();\n'
                       '    const auto submissionMode = recording ? '
                       'UsmSubmissionMode(hCommandList) : std::nullopt;\n'
                       '    UsmUse usmUse{};\n', source)
