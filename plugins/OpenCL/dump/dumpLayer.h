@@ -270,8 +270,10 @@ private:
     const uint8_t* Memory{};
     size_t RowPitch{};
     size_t SlicePitch{};
-    // The address of the stream that the unmap is given.
+    // The address of the stream that the unmap is given, and the key of the buffer or image of
+    // the map, zero for a map of shared virtual memory.
     uint64_t Mapped{};
+    GITSKey MemObject{};
     // A reference to the event of the map, or to a marker after it.
     std::shared_ptr<_cl_event> Event;
     // Whether the entry is written, after which the region is not read.
@@ -318,12 +320,13 @@ private:
                  const void* memory,
                  size_t rowPitch,
                  size_t slicePitch,
-                 uint64_t mapped);
+                 uint64_t mapped,
+                 GITSKey memObject);
   // Records the regions of the maps that completed. With `skipped`, writes the entries of those
-  // that did not, which say Skipped: `skipped`, of the address `unmapped` of the stream, or of
-  // any if it is zero. In a callback of the application, only those are checked for an unmap.
-  // Returns the number of maps left.
-  size_t PollMaps(const char* skipped = nullptr, uint64_t unmapped = 0);
+  // that did not, which say Skipped: `skipped`, of the address `unmapped` of the stream and of
+  // `memObject` (see PendingMap), or of any if the address is zero. In a callback of the
+  // application, only those are checked for an unmap. Returns the number of maps left.
+  size_t PollMaps(const char* skipped = nullptr, uint64_t unmapped = 0, GITSKey memObject = 0);
   // The argument at `index` is no object, such as an address in shared virtual memory or in
   // unified shared memory.
   void ForgetArgument(cl_kernel kernel, cl_uint index);

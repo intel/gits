@@ -1910,7 +1910,8 @@ void DumpLayer::RecordMap(const MapCommand& command,
                           const void* memory,
                           size_t rowPitch,
                           size_t slicePitch,
-                          uint64_t mapped) {
+                          uint64_t mapped,
+                          GITSKey memObject) {
   const auto* bytes = static_cast<const uint8_t*>(memory);
   if (command.m_blocking_map.Value != CL_FALSE) {
     RecordRead(entry, bytes, rowPitch, slicePitch);
@@ -1935,15 +1936,20 @@ void DumpLayer::RecordMap(const MapCommand& command,
   });
   // Declared before the lock, so that a failure to add it releases the event, a call of the
   // driver, after the unlock.
-  const auto pending = std::make_shared<PendingMap>(
-      PendingMap{std::move(entry), bytes, rowPitch, slicePitch, mapped, std::move(held)});
+  const auto pending = std::make_shared<PendingMap>(PendingMap{
+      std::move(entry), bytes, rowPitch, slicePitch, mapped, memObject, std::move(held)});
   const std::lock_guard lock(m_MapMutex);
   m_PendingMaps.push_back(pending);
   m_HasPendingMaps.store(true, std::memory_order_release);
 }
 
-size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped) {
+size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped, GITSKey memObject) {
   const PollingScope polling;
+  // A buffer with CL_MEM_USE_HOST_PTR in shared virtual memory maps to addresses of that memory,
+  // so the address alone does not tell which map an unmap is of.
+  const auto isUnmapped = [&](const PendingMap& map) {
+    return map.Mapped == unmapped && map.MemObject == memObject;
+  };
   // In a callback of the application, an unmap checks only its region, which cannot wait for a
   // command outside of callbacks.
   const bool unmapOnly = unmapped != 0 && InApplicationCallback();
@@ -1951,7 +1957,7 @@ size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped) {
   {
     const std::lock_guard lock(m_MapMutex);
     std::copy_if(m_PendingMaps.begin(), m_PendingMaps.end(), std::back_inserter(checked),
-                 [&](const auto& map) { return !unmapOnly || map->Mapped == unmapped; });
+                 [&](const auto& map) { return !unmapOnly || isUnmapped(*map); });
   }
   for (const std::shared_ptr<PendingMap>& map : checked) {
     cl_int status = CL_QUEUED;
@@ -1960,7 +1966,7 @@ size_t DumpLayer::PollMaps(const char* skipped, uint64_t unmapped) {
     if (error == CL_SUCCESS && status == CL_COMPLETE) {
       error = SynchronizeWithHost(map->Event.get());
     }
-    const bool skip = skipped != nullptr && (unmapped == 0 || map->Mapped == unmapped);
+    const bool skip = skipped != nullptr && (unmapped == 0 || isUnmapped(*map));
     if (error == CL_SUCCESS && status > CL_COMPLETE && !skip) {
       continue;
     }
@@ -2000,7 +2006,7 @@ void DumpLayer::Post(clEnqueueMapBufferCommand& command) {
   entry.Rows = 1;
   entry.Slices = 1;
   entry.Buffer = BufferRows{command.m_offset.Value};
-  RecordMap(command, std::move(entry), memory, 0, 0, command.m_Return.Value);
+  RecordMap(command, std::move(entry), memory, 0, 0, command.m_Return.Value, command.m_buffer.Key);
 }
 
 void DumpLayer::Post(clEnqueueMapImageCommand& command) {
@@ -2018,7 +2024,7 @@ void DumpLayer::Post(clEnqueueMapImageCommand& command) {
     return arg.HasValue && !arg.Data.empty() ? static_cast<size_t>(arg.Data[0]) : 0;
   };
   RecordMap(command, std::move(*entry), memory, pitch(command.m_image_row_pitch),
-            pitch(command.m_image_slice_pitch), command.m_Return.Value);
+            pitch(command.m_image_slice_pitch), command.m_Return.Value, command.m_image.Key);
 }
 
 void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
@@ -2041,13 +2047,13 @@ void DumpLayer::Post(clEnqueueSVMMapCommand& command) {
   entry.Rows = 1;
   entry.Slices = 1;
   entry.Buffer = BufferRows{reinterpret_cast<uintptr_t>(memory)};
-  RecordMap(command, std::move(entry), memory, 0, 0, address);
+  RecordMap(command, std::move(entry), memory, 0, 0, address, 0);
 }
 
 void DumpLayer::Pre(clEnqueueUnmapMemObjectCommand& command) {
   // The driver rejects a null pointer, which PollMaps takes for every region.
   if (command.m_mapped_ptr.Value != 0 && m_HasPendingMaps.load(std::memory_order_acquire)) {
-    PollMaps(SKIPPED_NOT_COMPLETE_AT_UNMAP, command.m_mapped_ptr.Value);
+    PollMaps(SKIPPED_NOT_COMPLETE_AT_UNMAP, command.m_mapped_ptr.Value, command.m_memobj.Key);
   }
 }
 

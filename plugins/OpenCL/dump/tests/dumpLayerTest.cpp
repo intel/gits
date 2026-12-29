@@ -1187,18 +1187,19 @@ void TestMapsAndUnmapsDuringQueries() {
   Fixture fixture("map_reentry.yml", config);
   g_Objects[Mem(0)].Bytes = {1};
   fixture.SetObject(Kernel(0), 0, Mem(0), 10);
-  const auto map = [&](uint64_t key, std::vector<uint8_t>& region) {
+  const auto map = [&](uint64_t key, std::vector<uint8_t>& region, GITSKey buffer = 10) {
     region = {static_cast<uint8_t>(key)};
     clEnqueueMapBufferCommand command(1, Queue(), Mem(0), CL_FALSE, CL_MAP_READ, 0, region.size(),
                                       0, nullptr);
     command.m_Key = key;
-    command.m_buffer.Key = 10;
+    command.m_buffer.Key = buffer;
     command.m_Return.Value = reinterpret_cast<uintptr_t>(region.data());
     fixture.layer->Post(command);
   };
   // What the region holds once the driver unmapped it is not its contents.
   const auto unmap = [&](std::vector<uint8_t>& region) {
     clEnqueueUnmapMemObjectCommand command(1, Queue(), Mem(0), region.data(), 0, nullptr);
+    command.m_memobj.Key = 10;
     fixture.layer->Pre(command);
     region[0] = 0;
   };
@@ -1278,6 +1279,47 @@ void TestMapsAndUnmapsDuringQueries() {
   Check("a region unmapped in a callback before its map completed is skipped, and not hashed later",
         unmapped.size() == 1 && Has(unmapped[0], "Skipped: NotCompleteAtUnmap}") &&
             !Has(unmapped[0], "Hash"));
+
+  // A map of shared virtual memory and one of a buffer in that memory return the same address.
+  const auto mapShared = [&](uint64_t key, std::vector<uint8_t>& region) {
+    clEnqueueSVMMapCommand command(1, Queue(), CL_FALSE, CL_MAP_READ, region.data(), region.size(),
+                                   0, nullptr);
+    command.m_Key = key;
+    command.m_Return.Value = CL_SUCCESS;
+    fixture.layer->Post(command);
+  };
+  const auto entryHas = [&](uint64_t key, const std::string& part) {
+    for (const std::string& line : Lines(fixture.path)) {
+      if (Has(line, "Key: " + std::to_string(key) + ",")) {
+        return Has(line, part);
+      }
+    }
+    return false;
+  };
+  g_LaunchStatus = CL_QUEUED;
+  map(110, first);
+  mapShared(111, first);
+  map(112, second);
+  mapShared(113, second);
+  // Two buffers over the same memory map to the same address too.
+  map(114, third);
+  map(115, third, 11);
+  inCallback([&] {
+    unmap(first);
+    unmap(third);
+  });
+  OtherCommand(*fixture.layer);
+  clEnqueueSVMUnmapCommand unmapShared(1, Queue(), second.data(), 0, nullptr);
+  fixture.layer->Pre(unmapShared);
+  CompleteReads();
+  g_LaunchStatus = CL_COMPLETE;
+  OtherCommand(*fixture.layer);
+  Check("an unmap of a buffer skips no map of shared virtual memory at the same address",
+        entryHas(110, "Skipped: NotCompleteAtUnmap}") && entryHas(111, "Hash: "));
+  Check("nor does an unmap of shared virtual memory skip the map of a buffer",
+        entryHas(113, "Skipped: NotCompleteAtUnmap}") && entryHas(112, "Hash: "));
+  Check("nor does an unmap of one buffer skip the map of another at the same address",
+        entryHas(114, "Skipped: NotCompleteAtUnmap}") && entryHas(115, "Hash: "));
 
   // While the layer waits for a map, the region is unmapped in a callback that the driver runs on
   // that thread, or by another thread. The event stays until the wait returned.
@@ -1417,6 +1459,7 @@ void TestEntriesLeftByCallbacks() {
   CompleteReads();
   g_InApplicationCallback = true;
   clEnqueueUnmapMemObjectCommand unmap(1, Queue(), Mem(0), first.data(), 0, nullptr);
+  unmap.m_memobj.Key = 10;
   fixture.layer->Pre(unmap);
   auto lines = Lines(fixture.path);
   Check("an unmap in a callback records its region alone",
@@ -2377,6 +2420,7 @@ void TestMapReads() {
     fourth.m_Return.Value = reinterpret_cast<uintptr_t>(other.data());
     fixture.layer->Post(fourth);
     clEnqueueUnmapMemObjectCommand unmap(1, Queue(), Mem(0), bytes.data(), 0, nullptr);
+    unmap.m_memobj.Key = 12;
     fixture.layer->Pre(unmap);
     lines = Lines(fixture.path);
     Check("a region unmapped before the map completed is skipped",
