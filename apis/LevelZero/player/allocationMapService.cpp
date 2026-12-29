@@ -10,6 +10,9 @@
 
 #include "zeDispatchAuto.h"
 
+#include <windows.h>
+
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <iterator>
@@ -23,13 +26,24 @@ namespace gits::levelzero {
 
 namespace {
 
-constexpr size_t PAGE_SIZE = 4096;
 constexpr size_t WORD_SIZE = sizeof(uint64_t);
 
 std::string Hex(uint64_t value) {
   std::ostringstream stream;
   stream << "0x" << std::hex << value;
   return stream.str();
+}
+
+// The `size` bytes at `recorded` come from the stream, which no earlier check bounds. The end
+// of bytes that wrap around the address space would sort before their start. Bytes of no size
+// are placed as one byte.
+void CheckEnd(uint64_t recorded, size_t size) {
+  if (std::max<size_t>(size, 1) > UINT64_MAX - recorded) {
+    throw std::runtime_error("The stream uses " + std::to_string(size) + " bytes of memory at " +
+                             Hex(recorded) +
+                             ", which run past the end of the address space; the stream is "
+                             "damaged.");
+  }
 }
 
 } // namespace
@@ -41,16 +55,11 @@ AllocationMapService& AllocationMapService::Get() {
 
 void AllocationMapService::Add(
     uint64_t recorded, void* replay, size_t size, AllocationKind kind, ze_module_handle_t module) {
+  CheckEnd(recorded, size);
   const uint64_t end = recorded + size;
   // Plain memory keeps the bytes the new memory does not cover, where they are.
   std::vector<std::pair<uint64_t, Allocation>> uncovered;
-  auto it = m_Allocations.lower_bound(recorded);
-  if (it != m_Allocations.begin()) {
-    const auto previous = std::prev(it);
-    if (previous->first + previous->second.Size > recorded) {
-      it = previous;
-    }
-  }
+  auto it = FirstOverlapping(recorded);
   while (it != m_Allocations.end() && (it->first < end || it->first == recorded)) {
     const auto& [start, old] = *it;
     if (old.Kind == AllocationKind::Plain) {
@@ -82,35 +91,30 @@ void* AllocationMapService::Use(uint64_t recorded, size_t size) {
   if (recorded == 0) {
     return nullptr;
   }
+  if (size != UNKNOWN_BYTES) {
+    CheckEnd(recorded, size);
+  }
   const auto it = Containing(recorded, size == 0);
-  if (it != m_Allocations.end()) {
-    const auto& [start, allocation] = *it;
-    if (allocation.Kind == AllocationKind::Plain && recorded + size > start + allocation.Size) {
-      throw std::runtime_error(
-          "A Level Zero command of the stream uses the " + std::to_string(size) +
-          " bytes of host memory at " + Hex(recorded) +
-          ", which the application did not allocate through Level Zero, and only some of "
-          "them were used by an earlier command. GITS can't replay such commands yet: it keeps "
-          "the bytes each command used first apart.");
-    }
-    return allocation.Replay + (recorded - start);
+  if (it != m_Allocations.end() && (it->second.Kind != AllocationKind::Plain ||
+                                    recorded + size <= it->first + it->second.Size)) {
+    return it->second.Replay + (recorded - it->first);
   }
   if (size == 0) {
     throw std::runtime_error("A Level Zero command of the stream uses memory at " + Hex(recorded) +
                              ", which the stream did not allocate or freed before, and which "
                              "no earlier command or memory update used.");
   }
-  if (Overlaps(recorded, size)) {
+  if (AllocatedIn(recorded, size) != m_Allocations.end()) {
     throw std::runtime_error("A Level Zero command of the stream uses the " + std::to_string(size) +
                              " bytes of memory at " + Hex(recorded) +
-                             ", which run into memory the stream allocated or used before.");
+                             ", which run into memory the stream allocated before.");
   }
-  return AddPlain(recorded, size);
+  return PlacePlain(recorded, size);
 }
 
 uint8_t* AllocationMapService::UpdateTarget(uint64_t recorded, size_t size) {
-  const auto it = Containing(recorded, size == 0);
-  if (it != m_Allocations.end()) {
+  CheckEnd(recorded, size);
+  if (const auto it = Containing(recorded, size == 0); it != m_Allocations.end()) {
     const auto& [start, allocation] = *it;
     if (allocation.Kind == AllocationKind::Device) {
       throw std::runtime_error("The stream updates the device memory at " + Hex(recorded) +
@@ -129,25 +133,13 @@ uint8_t* AllocationMapService::UpdateTarget(uint64_t recorded, size_t size) {
                                " beyond the end of its allocation; the stream is damaged.");
     }
   }
-  // The recorder replaces the plain memory that was freed by that of a later command.
-  auto first = m_Allocations.lower_bound(recorded);
-  if (first != m_Allocations.begin()) {
-    const auto previous = std::prev(first);
-    if (previous->first + previous->second.Size > recorded) {
-      first = previous;
-    }
+  if (const auto allocated = AllocatedIn(recorded, size); allocated != m_Allocations.end()) {
+    throw std::runtime_error("The stream updates the " + std::to_string(size) +
+                             " bytes of host memory at " + Hex(recorded) +
+                             ", which run into memory allocated through Level Zero at " +
+                             Hex(allocated->first) + "; the stream is damaged.");
   }
-  auto last = first;
-  for (; last != m_Allocations.end() && last->first < recorded + size; ++last) {
-    if (last->second.Kind != AllocationKind::Plain) {
-      throw std::runtime_error("The stream updates the " + std::to_string(size) +
-                               " bytes of host memory at " + Hex(recorded) +
-                               ", which run into memory allocated through Level Zero at " +
-                               Hex(last->first) + "; the stream is damaged.");
-    }
-  }
-  m_Allocations.erase(first, last);
-  return AddPlain(recorded, size);
+  return PlacePlain(recorded, size);
 }
 
 void AllocationMapService::SetTranslateStoredAddresses(bool translate) {
@@ -210,26 +202,77 @@ AllocationMapService::Allocations::const_iterator AllocationMapService::Containi
   return m_Allocations.end();
 }
 
-bool AllocationMapService::Overlaps(uint64_t recorded, size_t size) const {
-  const auto next = m_Allocations.lower_bound(recorded);
-  if (next != m_Allocations.end() && next->first < recorded + size) {
-    return true;
+AllocationMapService::Allocations::const_iterator AllocationMapService::FirstOverlapping(
+    uint64_t recorded) const {
+  auto it = m_Allocations.lower_bound(recorded);
+  if (it != m_Allocations.begin()) {
+    const auto previous = std::prev(it);
+    if (previous->first + previous->second.Size > recorded) {
+      return previous;
+    }
   }
-  if (next == m_Allocations.begin()) {
-    return false;
-  }
-  const auto previous = std::prev(next);
-  return previous->first + previous->second.Size > recorded;
+  return it;
 }
 
-uint8_t* AllocationMapService::AddPlain(uint64_t recorded, size_t size) {
-  // The buffer keeps the offset of the memory in its page, which copies may depend on.
-  const size_t pageOffset = static_cast<size_t>(recorded % PAGE_SIZE);
-  auto buffer = std::make_unique<uint8_t[]>(size + pageOffset + PAGE_SIZE);
-  const uintptr_t base = reinterpret_cast<uintptr_t>(buffer.get());
-  uint8_t* replay = buffer.get() + ((PAGE_SIZE - base % PAGE_SIZE) % PAGE_SIZE) + pageOffset;
-  m_PlainBuffers.push_back(std::move(buffer));
-  m_Allocations[recorded] = {replay, size, AllocationKind::Plain};
+AllocationMapService::Allocations::const_iterator AllocationMapService::AllocatedIn(
+    uint64_t recorded, size_t size) const {
+  for (auto it = FirstOverlapping(recorded);
+       it != m_Allocations.end() && it->first < recorded + size; ++it) {
+    if (it->second.Kind != AllocationKind::Plain) {
+      return it;
+    }
+  }
+  return m_Allocations.end();
+}
+
+uint8_t* AllocationMapService::PlacePlain(uint64_t recorded, size_t size) {
+  const uint64_t window = recorded / PLAIN_WINDOW_SIZE;
+  if ((recorded + size - 1) / PLAIN_WINDOW_SIZE != window) {
+    throw std::runtime_error("A Level Zero command of the stream uses the " + std::to_string(size) +
+                             " bytes of host memory at " + Hex(recorded) +
+                             ", which the application did not allocate through Level Zero and "
+                             "which cross a boundary of " +
+                             std::to_string(PLAIN_WINDOW_SIZE) +
+                             " bytes of the address space. GITS can't replay such commands yet.");
+  }
+  uint8_t*& base = m_PlainWindows[window];
+  if (base == nullptr) {
+    base =
+        static_cast<uint8_t*>(VirtualAlloc(nullptr, PLAIN_WINDOW_SIZE, MEM_RESERVE, PAGE_NOACCESS));
+    if (base == nullptr) {
+      m_PlainWindows.erase(window);
+      throw std::runtime_error("Could not reserve address space for the host memory of the "
+                               "stream at " +
+                               Hex(recorded) + ": error " + std::to_string(GetLastError()));
+    }
+  }
+  uint8_t* replay = base + recorded % PLAIN_WINDOW_SIZE;
+  if (VirtualAlloc(replay, size, MEM_COMMIT, PAGE_READWRITE) == nullptr) {
+    throw std::runtime_error("Could not commit the " + std::to_string(size) +
+                             " bytes of host memory of the stream at " + Hex(recorded) +
+                             ": error " + std::to_string(GetLastError()));
+  }
+
+  // The plain memory that touches the bytes in the same window becomes one with them.
+  uint64_t begin = recorded;
+  uint64_t end = recorded + size;
+  auto it = m_Allocations.lower_bound(begin);
+  if (it != m_Allocations.begin()) {
+    const auto previous = std::prev(it);
+    if (previous->second.Kind == AllocationKind::Plain &&
+        previous->first / PLAIN_WINDOW_SIZE == window &&
+        previous->first + previous->second.Size >= begin) {
+      it = previous;
+    }
+  }
+  while (it != m_Allocations.end() && it->first <= end &&
+         it->second.Kind == AllocationKind::Plain && it->first / PLAIN_WINDOW_SIZE == window) {
+    begin = std::min(begin, it->first);
+    end = std::max<uint64_t>(end, it->first + it->second.Size);
+    it = m_Allocations.erase(it);
+  }
+  m_Allocations[begin] = {base + begin % PLAIN_WINDOW_SIZE, static_cast<size_t>(end - begin),
+                          AllocationKind::Plain};
   return replay;
 }
 

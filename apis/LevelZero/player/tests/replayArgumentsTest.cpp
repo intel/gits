@@ -520,24 +520,40 @@ void TestPlainMemory() {
   auto& service = AllocationMapService::Get();
   constexpr uint64_t PLAIN = 0x200010;
   auto* first = static_cast<uint8_t*>(service.Use(PLAIN, 32));
-  Check("plain: a buffer", first != nullptr);
+  Check("plain: placed", first != nullptr);
   Check("plain: in the same place in its page",
         reinterpret_cast<uintptr_t>(first) % 4096 == PLAIN % 4096);
+  first[31] = 7;
   Check("plain: inside", service.Use(PLAIN + 8, 8) == first + 8);
-  auto* next = static_cast<uint8_t*>(service.Use(PLAIN + 32, 8));
-  Check("plain: the end starts other memory", next != nullptr && next != first + 32);
-  Check("plain: no buffer over two", Throws([&] { service.Use(PLAIN + 24, 16); }));
-  Check("plain: the update of a buffer", service.UpdateTarget(PLAIN + 4, 8) == first + 4);
-  Check("plain: no buffer into allocated memory", Throws([&] { service.Use(0x100000 - 8, 16); }));
-
-  auto* replaced = service.UpdateTarget(PLAIN + 16, 64);
-  Check("plain: a buffer replaced", replaced != nullptr && replaced != first + 16);
-  Check("plain: the replacement is used", service.Use(PLAIN + 16, 64) == replaced);
-  Check("plain: the memory before is gone",
-        service.Use(PLAIN, 8) != first && service.Use(PLAIN, 8) != nullptr);
+  Check("plain: the bytes after", service.Use(PLAIN + 32, 8) == first + 32);
+  Check("plain: over bytes used apart", service.Use(PLAIN + 24, 16) == first + 24);
+  Check("plain: in another page", service.Use(PLAIN + 8192, 8) == first + 8192);
+  Check("plain: an update", service.UpdateTarget(PLAIN + 16, 8192) == first + 16);
+  Check("plain: kept", first[31] == 7);
+  Check("plain: the end of no size", service.Use(PLAIN + 40, 0) == first + 40);
+  Check("plain: no placing into allocated memory", Throws([&] { service.Use(0x100000 - 8, 16); }));
+  constexpr uint64_t WINDOW = AllocationMapService::PLAIN_WINDOW_SIZE;
+  Check("plain: no placing across windows", Throws([&] { service.Use(WINDOW - 8, 16); }));
 
   auto* updated = service.UpdateTarget(0x300000, 16);
-  Check("plain: a buffer for an update first", service.Use(0x300000, 16) == updated);
+  Check("plain: placed by an update first", service.Use(0x300000, 16) == updated);
+
+  // A size from a damaged stream must not wrap the end of the bytes around the address space,
+  // where it would sort before their start.
+  Check("plain: a size that wraps the end of a placed buffer",
+        Throws([&] { service.Use(PLAIN, UINT64_MAX - PLAIN + 2); }));
+  Check("plain: a size that wraps the end of unplaced bytes",
+        Throws([&] { service.Use(0x500010, UINT64_MAX - 0x500010 + 2); }));
+  Check("plain: bytes up to the end of the address space",
+        Throws([&] { service.Use(UINT64_MAX - 3, 8); }));
+  Check("plain: the last byte of the address space", Throws([&] { service.Use(UINT64_MAX, 1); }));
+  Check("plain: a size that wraps in an update",
+        Throws([&] { service.UpdateTarget(0x600000, UINT64_MAX - 0x600000 + 2); }));
+  Check("plain: nothing was placed by the refused sizes",
+        Throws([&] { service.Use(0x500010, UNKNOWN_BYTES); }));
+  int allocation = 0;
+  Check("allocations: a size that wraps the address space",
+        Throws([&] { service.Add(UINT64_MAX - 7, &allocation, 16, AllocationKind::Device); }));
 }
 
 void TestStoredAddresses() {
