@@ -750,6 +750,15 @@ wrote to the kinds it writes without a command (`UsmMemoryService`,
     after the kernel, so the kernel of the replay reads older data. Kernels on a device with
     fine-grained system SVM that reach memory of the host only through stored addresses are not
     detected.
+  - Writes through stored addresses: a kernel may write host or shared USM, or fine-grained
+    buffer SVM, that neither its arguments nor the lists of `clSetKernelExecInfo` name, through
+    an address stored in memory, with or without the indirect access flags. The recorder does
+    not know that the kernel may write there, so a later comparison of the allocation can record
+    what the kernel wrote as written by the application, or a part of it if the kernel still
+    runs. The player then writes those bytes over the results of its own kernel, which can hide
+    a wrong one. `OpenCL.Recorder.UsmHostWritesOnly` does not change this; an application that
+    lists the allocation with `CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL` or
+    `CL_KERNEL_EXEC_INFO_SVM_PTRS` avoids it.
   - Concurrent access: on a device with concurrent access to host or shared USM, and for
     fine-grained SVM with atomics, the recording stops with the default option, and with the
     option set to `false` what the host writes while kernels run is not in the stream.
