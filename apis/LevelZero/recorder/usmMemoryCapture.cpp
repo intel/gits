@@ -11,6 +11,7 @@
 #include "captureManager.h"
 #include "commandsCustom.h"
 #include "handleKeyService.h"
+#include "imageService.h"
 #include "zeDispatchAuto.h"
 
 #include <windows.h>
@@ -474,12 +475,17 @@ UsmRange UsmRegionRange(const void* address,
   if (address == nullptr || region == nullptr) {
     return {address, USM_UNKNOWN_SIZE};
   }
-  const uint64_t offset =
-      region->originX + uint64_t{region->originY} * pitch + uint64_t{region->originZ} * slicePitch;
-  const uint64_t rows = std::max(region->height, 1u) - 1;
-  const uint64_t slices = std::max(region->depth, 1u) - 1;
-  const uint64_t size = region->width == 0 ? 0 : region->width + rows * pitch + slices * slicePitch;
+  const auto [offset, size] = CopyRegionHostBytes(*region, pitch, slicePitch);
   return {static_cast<const uint8_t*>(address) + offset, static_cast<size_t>(size)};
+}
+
+UsmRange UsmImageRange(const void* address,
+                       ze_image_handle_t image,
+                       const ze_image_region_t* region,
+                       uint32_t rowPitch,
+                       uint32_t slicePitch) {
+  const size_t size = ImageService::Get().HostBytes(image, region, rowPitch, slicePitch);
+  return {address, size == UNKNOWN_IMAGE_BYTES ? USM_UNKNOWN_SIZE : size};
 }
 
 namespace {
@@ -666,6 +672,16 @@ void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t f
 
 void UsmKernelDestroyed(GITSKey kernel) {
   Service().RemoveKernel(kernel);
+}
+
+void UsmImageCreated(ze_image_handle_t image, const ze_image_desc_t* desc, GITSKey key) {
+  if (desc != nullptr) {
+    ImageService::Get().Created(image, *desc, key);
+  }
+}
+
+void UsmImageDestroyed(ze_image_handle_t image, GITSKey key) {
+  ImageService::Get().Destroyed(image, key);
 }
 
 void CheckUsmDevice(ze_device_handle_t device) {

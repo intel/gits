@@ -11,6 +11,7 @@
 #include "commandIdMapService.h"
 #include "commandRunnerBase.h"
 #include "handleMapService.h"
+#include "imageService.h"
 #include "memoryUpdateRunner.h"
 #include "replayArgumentResolver.h"
 #include "replayArguments.h"
@@ -743,6 +744,80 @@ void TestCopyRegions() {
         pointer == reinterpret_cast<void*>(uintptr_t{0x4000 + ADDRESS_OFFSET}));
 }
 
+ze_image_desc_t ImageDesc(ze_image_type_t type,
+                          ze_image_format_layout_t layout,
+                          uint32_t width,
+                          uint32_t height,
+                          uint32_t depth,
+                          uint32_t arraylevels) {
+  ze_image_desc_t desc{ZE_STRUCTURE_TYPE_IMAGE_DESC};
+  desc.type = type;
+  desc.format.layout = layout;
+  desc.width = width;
+  desc.height = height;
+  desc.depth = depth;
+  desc.arraylevels = arraylevels;
+  return desc;
+}
+
+void TestImageHostBytes() {
+  const auto rgba = ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_8_8_8_8, 640, 480, 1, 0);
+  Check("image bytes: a whole 2D image", ImageHostBytes(rgba, nullptr, 0, 0) == 640 * 480 * 4);
+  const ze_image_region_t region{4, 1, 0, 8, 2, 1};
+  Check("image bytes: a region, packed", ImageHostBytes(rgba, &region, 0, 0) == 8 * 4 * 2);
+  Check("image bytes: a region, rows apart", ImageHostBytes(rgba, &region, 64, 0) == 64 + 32);
+
+  const auto volume = ImageDesc(ZE_IMAGE_TYPE_3D, ZE_IMAGE_FORMAT_LAYOUT_32, 4, 4, 3, 0);
+  Check("image bytes: a whole 3D image", ImageHostBytes(volume, nullptr, 0, 0) == 4 * 4 * 3 * 4);
+  Check("image bytes: slices apart",
+        ImageHostBytes(volume, nullptr, 0, 100) == 2 * 100 + 3 * 16 + 16);
+
+  const auto layers1D = ImageDesc(ZE_IMAGE_TYPE_1DARRAY, ZE_IMAGE_FORMAT_LAYOUT_16, 10, 3, 1, 3);
+  Check("image bytes: a whole 1D array", ImageHostBytes(layers1D, nullptr, 0, 0) == 10 * 2 * 3);
+  Check("image bytes: layers of a 1D array apart",
+        ImageHostBytes(layers1D, nullptr, 0, 32) == 2 * 32 + 10 * 2);
+  const ze_image_region_t twoLayers{0, 1, 0, 10, 2, 1};
+  Check("image bytes: layers of a 1D array in a region",
+        ImageHostBytes(layers1D, &twoLayers, 0, 32) == 32 + 10 * 2);
+
+  const auto layers2D = ImageDesc(ZE_IMAGE_TYPE_2DARRAY, ZE_IMAGE_FORMAT_LAYOUT_8, 4, 2, 3, 3);
+  Check("image bytes: a whole 2D array", ImageHostBytes(layers2D, nullptr, 0, 0) == 4 * 2 * 3);
+
+  const auto line = ImageDesc(ZE_IMAGE_TYPE_1D, ZE_IMAGE_FORMAT_LAYOUT_32_32_32_32, 5, 0, 0, 0);
+  Check("image bytes: a whole 1D image", ImageHostBytes(line, nullptr, 0, 0) == 5 * 16);
+
+  const auto media = ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_NV12, 64, 64, 1, 0);
+  Check("image bytes: a media format", ImageHostBytes(media, nullptr, 0, 0) == UNKNOWN_IMAGE_BYTES);
+}
+
+void TestImageCopies() {
+  auto* image = reinterpret_cast<ze_image_handle_t>(uintptr_t{0x9000});
+  auto& images = ImageService::Get();
+  images.Created(image, ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_8_8, 16, 8, 1, 0));
+  TestResolver resolver;
+  MemoryArgument memory;
+  memory.Value = 0x4000;
+  void* pointer = ResolveImageCopy(resolver, memory, image, nullptr, 0, 0);
+  Check("image copies: the bytes of the image", resolver.Addresses.size() == 1 &&
+                                                    resolver.Addresses[0].first == 0x4000 &&
+                                                    resolver.Addresses[0].second == 16 * 8 * 2);
+  Check("image copies: the memory of the argument",
+        pointer == reinterpret_cast<void*>(uintptr_t{0x4000 + ADDRESS_OFFSET}));
+  images.Destroyed(image);
+  ResolveImageCopy(resolver, memory, image, nullptr, 0, 0);
+  Check("image copies: an unknown image",
+        resolver.Addresses.size() == 2 && resolver.Addresses[1].second == 0);
+
+  images.Created(image, ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_8_8, 16, 8, 1, 0), 1);
+  images.Created(image, ImageDesc(ZE_IMAGE_TYPE_2D, ZE_IMAGE_FORMAT_LAYOUT_8_8, 32, 8, 1, 0), 2);
+  images.Destroyed(image, 1);
+  Check("image copies: a late destroy preserves the reused handle",
+        images.HostBytes(image, nullptr, 0, 0) == 32 * 8 * 2);
+  images.Destroyed(image, 2);
+  Check("image copies: the matching destroy removes the image",
+        images.HostBytes(image, nullptr, 0, 0) == UNKNOWN_IMAGE_BYTES);
+}
+
 } // namespace
 
 } // namespace gits::levelzero
@@ -767,6 +842,8 @@ int main() {
   TestStoredAddresses();
   TestFillPatterns();
   TestCopyRegions();
+  TestImageHostBytes();
+  TestImageCopies();
   TestKernelArgumentObjects();
   TestCommandIds();
   if (g_Failures != 0) {

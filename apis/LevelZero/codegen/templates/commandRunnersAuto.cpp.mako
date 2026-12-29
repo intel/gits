@@ -24,6 +24,7 @@ ${AUTO_GENERATED_HEADER}
 #include "allocationMapService.h"
 #include "commandIdMapService.h"
 #include "handleMapService.h"
+#include "imageService.h"
 #include "layerAuto.h"
 #include "playerManager.h"
 #include "replayArgumentResolver.h"

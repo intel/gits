@@ -69,6 +69,14 @@ UsmRange UsmRegionRange(const void* address,
                         uint32_t pitch,
                         uint32_t slicePitch);
 
+// The bytes of the host memory at `address` that a copy between it and `region` of `image` uses,
+// with rows `rowPitch` bytes apart and slices `slicePitch` bytes apart (see ImageHostBytes).
+UsmRange UsmImageRange(const void* address,
+                       ze_image_handle_t image,
+                       const ze_image_region_t* region,
+                       uint32_t rowPitch,
+                       uint32_t slicePitch);
+
 // What an append reads and writes: Writes holds what its kernels reach.
 struct UsmUse {
   Reach Reads;
@@ -146,6 +154,10 @@ void UsmFreed(const void* address, uint64_t id);
 void UsmKernelArgSet(GITSKey kernel, uint32_t index, size_t size, const void* value);
 void UsmKernelIndirectAccess(GITSKey kernel, ze_kernel_indirect_access_flags_t flags);
 void UsmKernelDestroyed(GITSKey kernel);
+
+// The image or image view `image` was created with `desc`, or destroyed.
+void UsmImageCreated(ze_image_handle_t image, const ze_image_desc_t* desc, GITSKey key);
+void UsmImageDestroyed(ze_image_handle_t image, GITSKey key);
 
 // Before a command list or queue for `device` is created: refuses a device whose kernels may
 // access host memory the application did not allocate through Level Zero, which the recorder

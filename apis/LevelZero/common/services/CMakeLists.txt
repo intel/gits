@@ -6,8 +6,11 @@
 #
 # ===================== end_copyright_notice ==============================
 
-# The services the recorder and the player share: the loading of the plugins.
+# The services the recorder and the player share: the loading of the plugins and the images
+# created.
 add_library(LevelZero_services STATIC
+  imageService.h
+  imageService.cpp
   pluginService.h
   pluginService.cpp
 )
@@ -17,6 +20,7 @@ target_include_directories(LevelZero_services
 )
 
 target_link_libraries(LevelZero_services
+  PUBLIC LevelZero_types
   PRIVATE common configuration log
 )
 

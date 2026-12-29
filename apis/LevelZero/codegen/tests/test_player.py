@@ -235,6 +235,16 @@ class RunnerReplaysTest(unittest.TestCase):
         self.assertIn('const void* ptr = AsParameter<const void*>(Resolve(resolver, '
                       'command.m_ptr));',
                       self.replays['zeCommandListAppendMemoryPrefetch'].before_call)
+        image_copy = self.replays['zeCommandListAppendImageCopyToMemoryExt'].before_call
+        self.assertEqual(image_copy[-1], 'void* dstptr = AsParameter<void*>(ResolveImageCopy('
+                                         'resolver, command.m_dstptr, hSrcImage, pSrcRegion, '
+                                         'destRowPitch, destSlicePitch));')
+
+    def test_images_are_known(self):
+        self.assertEqual(self.replays['zeImageCreate'].after_success[-1],
+                         'ImageService::Get().Created(*phImage, *desc);')
+        self.assertIn('ImageService::Get().Destroyed(hImage);',
+                      self.replays['zeImageDestroy'].after_success)
 
     def test_kernel_arguments_are_resolved(self):
         before = self.replays['zeKernelSetArgumentValue'].before_call

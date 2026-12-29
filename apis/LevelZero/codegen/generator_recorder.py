@@ -58,13 +58,16 @@ UNKNOWN_SIZE = 'USM_UNKNOWN_SIZE'
 class MemoryRange:
     """The bytes of memory an append uses from the parameter `pointer`: `size` bytes, a C
     expression of the parameters, of which 0 is that of memory that may only be allocated
-    through Level Zero and UNKNOWN_SIZE an unknown count; or, with a `region` prefix, the
+    through Level Zero and UNKNOWN_SIZE an unknown count; with a `region` prefix, the
     bytes of the copy region the parameters `<region>Region`, `<region>Pitch` and
-    `<region>SlicePitch` describe."""
+    `<region>SlicePitch` describe; or with an `image`, the bytes of a copy between the
+    memory and an image, by the C expressions of the image, of its region and of the pitches
+    of the rows and the slices of the memory."""
 
     pointer: str
     size: str = '0'
     region: str | None = None
+    image: tuple[str, str, str, str] | None = None
 
     @property
     def expression(self) -> str:
@@ -73,6 +76,8 @@ class MemoryRange:
             prefix = self.region
             return (f'UsmRegionRange({self.pointer}, {prefix}Region, {prefix}Pitch, '
                     f'{prefix}SlicePitch)')
+        if self.image is not None:
+            return f'UsmImageRange({self.pointer}, {", ".join(self.image)})'
         return f'UsmRange{{{self.pointer}, {self.size}}}'
 
 
@@ -91,10 +96,9 @@ class MemoryUse:
     command_list: str = 'hCommandList'
 
 
-def _image_memory(pointer: str) -> MemoryRange:
-    # The bytes an image copy uses depend on the format of the image, which the recorder does
-    # not follow.
-    return MemoryRange(pointer, UNKNOWN_SIZE)
+def _image_memory(pointer: str, image: str, region: str,
+                  pitches: tuple[str, str] = ('0', '0')) -> MemoryRange:
+    return MemoryRange(pointer, image=(image, region, *pitches))
 
 
 _ONE_KERNEL = ('&hKernel', '1')
@@ -113,10 +117,16 @@ MEMORY_USES: dict[str, MemoryUse] = {
     'zeCommandListAppendMemoryFill': MemoryUse(writes=(MemoryRange('ptr', 'size'),)),
     'zeCommandListAppendMemoryFillWithParameters': MemoryUse(
         writes=(MemoryRange('ptr', 'size'),)),
-    'zeCommandListAppendImageCopyToMemory': MemoryUse(writes=(_image_memory('dstptr'),)),
-    'zeCommandListAppendImageCopyToMemoryExt': MemoryUse(writes=(_image_memory('dstptr'),)),
-    'zeCommandListAppendImageCopyFromMemory': MemoryUse(reads=(_image_memory('srcptr'),)),
-    'zeCommandListAppendImageCopyFromMemoryExt': MemoryUse(reads=(_image_memory('srcptr'),)),
+    'zeCommandListAppendImageCopyToMemory': MemoryUse(
+        writes=(_image_memory('dstptr', 'hSrcImage', 'pSrcRegion'),)),
+    'zeCommandListAppendImageCopyToMemoryExt': MemoryUse(
+        writes=(_image_memory('dstptr', 'hSrcImage', 'pSrcRegion',
+                              ('destRowPitch', 'destSlicePitch')),)),
+    'zeCommandListAppendImageCopyFromMemory': MemoryUse(
+        reads=(_image_memory('srcptr', 'hDstImage', 'pDstRegion'),)),
+    'zeCommandListAppendImageCopyFromMemoryExt': MemoryUse(
+        reads=(_image_memory('srcptr', 'hDstImage', 'pDstRegion',
+                             ('srcRowPitch', 'srcSlicePitch')),)),
     'zeCommandListAppendWriteGlobalTimestamp': MemoryUse(
         writes=(MemoryRange('dstptr', 'sizeof(uint64_t)'),)),
     # The memory of both must be accessible by the device.
@@ -145,7 +155,8 @@ def _returned_pointer(output: str, statement: str) -> tuple[tuple[str, ...], tup
 
 
 # Statements of the wrappers through which the recorder follows that memory: where it is
-# allocated and freed, what kernels reach, the command lists and queues the appends go to, and
+# allocated and freed, what kernels reach, the images that copies between an image and memory
+# use, the command lists and queues the appends go to, and
 # the points at which the application learns that commands ended. The first ones run before
 # the wrapper takes the key of its command, the second ones after the call succeeded.
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -162,6 +173,12 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
     'zeKernelSetIndirectAccess': ((), ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',)),
     'zeKernelDestroy': ((), ('UsmKernelDestroyed(command.m_hKernel.Key);',)),
+    'zeImageCreate': ((), ('UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',)),
+    'zeImageViewCreateExt': ((), (
+        'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',)),
+    'zeImageViewCreateExp': ((), (
+        'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',)),
+    'zeImageDestroy': ((), ('UsmImageDestroyed(hImage, command.m_hImage.Key);',)),
     'zeCommandListCreate': (('CheckUsmDevice(hDevice);',), (
         'UsmCommandListCreated(*phCommandList, hContext);',)),
     'zeCommandListCreateImmediate': (('CheckUsmDevice(hDevice);',), (

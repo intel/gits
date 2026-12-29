@@ -166,7 +166,7 @@ class RealSpecificationTest(unittest.TestCase):
                                waits, memory)
 
     def test_memory_uses_name_parameters_of_their_commands(self):
-        not_parameters = {'UsmRange', 'UsmRegionRange', 'USM_UNKNOWN_SIZE', 'sizeof', 'uint64_t'}
+        not_parameters = {'UsmRange', 'UsmRegionRange', 'UsmImageRange', 'sizeof', 'uint64_t'}
         for name, use in MEMORY_USES.items():
             with self.subTest(name):
                 params = {param.name for param in self.registry.command(name).params}
@@ -187,6 +187,19 @@ class RealSpecificationTest(unittest.TestCase):
                           '{UsmRange{dstptr, size}}, {}, false);',
                           'CaptureUsmBeforeAppend(hCommandList, usmUse);'))
         self.assertEqual(copy.memory_after_success, ('UsmAppended(hCommandList, usmUse);',))
+        image_copy = self.wrapper('zeCommandListAppendImageCopyFromMemory',
+                                  memory=hooks['zeCommandListAppendImageCopyFromMemory'])
+        self.assertEqual(image_copy.before_key[0],
+                         'usmUse = UsmUseOf({UsmImageRange(srcptr, hDstImage, pDstRegion, 0, 0)}, '
+                         '{}, {}, false);')
+        image = self.wrapper('zeImageCreate', memory=hooks['zeImageCreate'])
+        self.assertEqual(image.memory_after_success, ('UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',))
+        for name in ('zeImageViewCreateExt', 'zeImageViewCreateExp'):
+            with self.subTest(name):
+                view = self.wrapper(name, memory=hooks[name])
+                self.assertEqual(
+                    view.memory_after_success[0],
+                    'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);')
         allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
         self.assertEqual(allocation.after_success, ('command.CaptureWritten(pptr);',))
         self.assertEqual(allocation.memory_after_success,
@@ -221,7 +234,9 @@ class RealSpecificationTest(unittest.TestCase):
                  ('usmLastId = UsmBeforeContextDestroy(hContext);',),
                  ('UsmContextDestroyed(hContext, usmLastId);',)),
                 ('zeKernelDestroy', 'hKernel', (),
-                 ('UsmKernelDestroyed(command.m_hKernel.Key);',))):
+                 ('UsmKernelDestroyed(command.m_hKernel.Key);',)),
+                ('zeImageDestroy', 'hImage', (),
+                 ('UsmImageDestroyed(hImage, command.m_hImage.Key);',))):
             with self.subTest(name):
                 destroy = self.wrapper(name, memory=hooks[name])
                 self.assertEqual(destroy.before_key, before)

@@ -52,8 +52,8 @@ NOT_REPLAYED_COMMANDS: dict[str, str] = {
                                        'the player does not provide yet',
 }
 
-# Statements of the runners of the commands that allocate or free memory, before the call and
-# after it succeeded (see player/include/allocationMapService.h).
+# Statements of the runners of the commands that allocate or free memory or create or destroy
+# images, before the call and after it succeeded (see player/include/allocationMapService.h).
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     **{name: ((), (f'MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
                    f'AllocationKind::{kind}{imports});',))
@@ -65,6 +65,11 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     'zeModuleGetGlobalPointer': ((), ('MapGlobalPointer(command.m_pptr, hModule, pGlobalName);',)),
     'zeMemFree': ((), ('UnmapAllocation(command.m_ptr);',)),
     'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
+    # The images that copies between an image and memory use (see ResolveImageCopy).
+    'zeImageCreate': ((), ('ImageService::Get().Created(*phImage, *desc);',)),
+    'zeImageViewCreateExt': ((), ('ImageService::Get().Created(*phImageView, *desc);',)),
+    'zeImageViewCreateExp': ((), ('ImageService::Get().Created(*phImageView, *desc);',)),
+    'zeImageDestroy': ((), ('ImageService::Get().Destroyed(hImage);',)),
 }
 
 # The parameters and members that hold the identifiers the driver gives the mutable commands
@@ -206,7 +211,7 @@ def _plain_memory(use: MemoryUse | None) -> dict[str, MemoryRange]:
         return {}
     return {memory_range.pointer: memory_range
             for memory_range in (*use.reads, *use.writes)
-            if memory_range.region is not None or
+            if memory_range.region is not None or memory_range.image is not None or
             memory_range.size not in ('0', UNKNOWN_SIZE)}
 
 
@@ -217,6 +222,8 @@ def _plain_memory_argument(memory_range: MemoryRange, target: str, param: Parame
         prefix = memory_range.region
         pointer = (f'ResolveRegion(resolver, {target}, {prefix}Region, {prefix}Pitch, '
                    f'{prefix}SlicePitch)')
+    elif memory_range.image is not None:
+        pointer = f'ResolveImageCopy(resolver, {target}, {", ".join(memory_range.image)})'
     else:
         pointer = f'Resolve(resolver, {target}, {memory_range.size})'
     return f'AsParameter<{param.type}>({pointer})'

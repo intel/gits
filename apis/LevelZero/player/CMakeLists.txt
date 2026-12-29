@@ -48,8 +48,8 @@ add_dependencies(LevelZero_player LevelZero_codegen)
 target_include_directories(LevelZero_player PUBLIC include ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(LevelZero_player
-  PUBLIC LevelZero_layer_interface
-  PRIVATE LevelZero_dispatch LevelZero_services LevelZero_trace common configuration log
+  PUBLIC LevelZero_layer_interface LevelZero_services
+  PRIVATE LevelZero_dispatch LevelZero_trace common configuration log
 )
 
 set_target_properties(LevelZero_player PROPERTIES FOLDER LevelZero)

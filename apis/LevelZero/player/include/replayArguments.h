@@ -9,6 +9,7 @@
 #pragma once
 
 #include "argumentResolver.h"
+#include "imageService.h"
 #include "replayStructuresAuto.h"
 
 #include <algorithm>
@@ -185,14 +186,23 @@ inline void* ResolveRegion(ArgumentResolver& resolver,
   if (arg.Value == 0 || region == nullptr) {
     return resolver.ResolveAddress(arg.Value, 0);
   }
-  const uint64_t offset =
-      region->originX + uint64_t{region->originY} * pitch + uint64_t{region->originZ} * slicePitch;
-  const uint64_t rows = std::max(region->height, 1u) - 1;
-  const uint64_t slices = std::max(region->depth, 1u) - 1;
-  const uint64_t size = region->width == 0 ? 0 : region->width + rows * pitch + slices * slicePitch;
+  const auto [offset, size] = CopyRegionHostBytes(*region, pitch, slicePitch);
   auto* first =
       static_cast<uint8_t*>(resolver.ResolveAddress(arg.Value + offset, static_cast<size_t>(size)));
   return first - offset;
+}
+
+// Memory of which a copy between it and `region` of `image` uses the bytes ImageHostBytes tells,
+// with rows `rowPitch` bytes apart and slices `slicePitch` bytes apart, which the recorder knows
+// by these bytes (UsmImageRange).
+inline void* ResolveImageCopy(ArgumentResolver& resolver,
+                              const MemoryArgument& arg,
+                              ze_image_handle_t image,
+                              const ze_image_region_t* region,
+                              uint32_t rowPitch,
+                              uint32_t slicePitch) {
+  const size_t size = ImageService::Get().HostBytes(image, region, rowPitch, slicePitch);
+  return resolver.ResolveAddress(arg.Value, size == UNKNOWN_IMAGE_BYTES ? 0 : size);
 }
 
 inline const void** Resolve(ArgumentResolver& resolver, const MemoryArrayArgument& arg) {
