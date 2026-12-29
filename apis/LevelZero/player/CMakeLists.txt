@@ -19,6 +19,7 @@ source_group("Generated Files" FILES ${GENERATED_SRC})
 # Linked into the GITS player library, which gives it the Level Zero commands of a stream.
 add_library(LevelZero_player STATIC
   ${GENERATED_SRC}
+  include/allocationMapService.h
   include/argumentResolver.h
   include/commandRunnerBase.h
   include/handleMapService.h
@@ -29,12 +30,14 @@ add_library(LevelZero_player STATIC
   include/replayArgumentResolver.h
   include/replayArguments.h
   include/unsupportedCommandRunner.h
+  allocationMapService.cpp
   commandRunnerBase.cpp
   handleMapService.cpp
   logZeErrorLayer.cpp
   memoryUpdateRunner.cpp
   playerManager.cpp
   replayArgumentResolver.cpp
+  replayArguments.cpp
   unsupportedCommandRunner.cpp
 )
 
@@ -49,8 +52,9 @@ target_link_libraries(LevelZero_player
 
 set_target_properties(LevelZero_player PROPERTIES FOLDER LevelZero)
 
-# Checks that the structures a stream holds come back as the driver takes them. It needs no
-# Level Zero driver. Run the executable; it prints failures and exits non-zero.
+# Checks that the structures a stream holds come back as the driver takes them, and that the
+# memory of a stream maps to the replay. It needs no Level Zero driver. Run the executable; it
+# prints failures and exits non-zero.
 add_executable(LevelZero_player_test
   tests/replayArgumentsTest.cpp
 )

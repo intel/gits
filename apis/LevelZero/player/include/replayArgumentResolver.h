@@ -12,13 +12,12 @@
 
 namespace gits::levelzero {
 
-// The resolver of the runners: the handles of the objects come from HandleMapService. The
-// player does not map the memory of a stream to the replay yet, so an address other than
-// null is refused.
+// The resolver of the runners: the handles of the objects come from HandleMapService, and
+// the addresses of memory from AllocationMapService.
 class ReplayArgumentResolver : public ArgumentResolver {
 public:
   void* ResolveHandle(std::type_index type, GITSKey key) override;
-  void* ResolveAddress(uint64_t address) override;
+  void* ResolveAddress(uint64_t address, size_t size) override;
 };
 
 } // namespace gits::levelzero

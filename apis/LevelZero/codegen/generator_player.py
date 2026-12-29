@@ -30,21 +30,52 @@ from generator_layer_interface import (
     structure_classes,
     structure_types,
 )
-from generator_recorder import failure_with_outputs, success_condition
+from generator_recorder import (
+    MEMORY_USES,
+    UNKNOWN_SIZE,
+    MemoryRange,
+    MemoryUse,
+    failure_with_outputs,
+    success_condition,
+)
 from intermediates import Command, Direction, Parameter, Registry
 
 # Commands the player cannot give to a driver yet, with why. When the player executes
 # commands, their runners throw.
 NOT_REPLAYED_COMMANDS: dict[str, str] = {
-    **{name: 'returns an address, which the player does not map to the replay yet'
-       for name in ('zeMemAllocHost', 'zeMemAllocShared', 'zeMemAllocDevice',
-                    'zeMemOpenIpcHandle', 'zeVirtualMemReserve', 'zeMemGetAddressRange',
-                    'zeModuleGetGlobalPointer')},
+    'zeMemOpenIpcHandle': 'opens memory of another process, which the player does not replay',
+    'zeVirtualMemReserve': 'reserves virtual memory at an address, which the player does not '
+                           'map to the replay yet',
     'zeKernelGetSourceAttributes': 'writes through a pointer the application passes by '
                                    'reference, which the player does not provide yet',
     'zeEventQueryKernelTimestampsExt': 'writes results through pointers in a structure, which '
                                        'the player does not provide yet',
 }
+
+# Statements of the runners of the commands that allocate or free memory, or pass a value
+# that may be an address, before the call and after it succeeded (see
+# player/include/allocationMapService.h).
+MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    **{name: ((), (f'MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
+                   f'AllocationKind::{kind}{imports});',))
+       for name, kind, imports in (
+           ('zeMemAllocHost', 'Host', ', ChainImportsMemory(host_desc)'),
+           ('zeMemAllocShared', 'Shared',
+            ', ChainImportsMemory(device_desc) || ChainImportsMemory(host_desc)'),
+           ('zeMemAllocDevice', 'Device', ''))},
+    'zeModuleGetGlobalPointer': ((), ('MapGlobalPointer(command.m_pptr, hModule, pGlobalName);',)),
+    'zeMemFree': ((), ('UnmapAllocation(command.m_ptr);',)),
+    'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
+    'zeKernelSetArgumentValue': (
+        ('pArgValue = TranslateKernelArgument(resolver, argSize, pArgValue);',), ()),
+}
+
+# The commands that repeat the bytes of `pattern` at `ptr` (see ResolveFillPattern).
+MEMORY_FILLS = frozenset({'zeCommandListAppendMemoryFill',
+                          'zeCommandListAppendMemoryFillWithParameters'})
+
+# The commands that return addresses in memory the player maps already, which need no hooks.
+ADDRESS_QUERIES = frozenset({'zeMemGetAddressRange'})
 
 # The commands that wait for work to complete, with their timeout parameter. A wait that
 # succeeded when the stream was recorded waits without a timeout in the replay, since the
@@ -136,20 +167,45 @@ def _argument(registry: Registry, command: Command, member: CommandMember,
         return f'Resolve(resolver, {target})'
     if argument.indirect or kind == ArgumentKind.CUSTOM:
         raise ValueError(f'{command.name}.{argument.name}: no replay for the kind {kind}')
-    if kind == ArgumentKind.MEMORY and param.pointer_depth == 2:
-        raise ValueError(f'{command.name}.{argument.name}: no replay for an address the '
-                         f'command returns')
-    if kind in (ArgumentKind.HANDLE_ARRAY, ArgumentKind.ARRAY, ArgumentKind.BYTES,
-                ArgumentKind.STRING_ARRAY) and not reads:
+    if kind in (ArgumentKind.MEMORY, ArgumentKind.OPAQUE) and param.pointer_depth == 2:
+        if reads:
+            raise ValueError(f'{command.name}.{argument.name}: no replay for an address the '
+                             f'command reads through a pointer')
+        pointer = f'ResolveOutput(resolver, {target})'
+    elif kind in (ArgumentKind.HANDLE_ARRAY, ArgumentKind.ARRAY, ArgumentKind.BYTES,
+                  ArgumentKind.STRING_ARRAY) and not reads:
         pointer = f'ResolveOutput(resolver, {target}, {_capacity(argument)})'
     elif kind == ArgumentKind.STRUCT_ARRAY and not reads:
         struct = registry.struct(argument.type)
         stype = f', {struct.stype}' if struct is not None and struct.stype else ''
         pointer = f'ResolveOutput(resolver, {target}, {_capacity(argument)}{stype})'
-    elif kind == ArgumentKind.OPAQUE:
-        pointer = f'ResolveOutput(resolver, {target})'
+    elif command.name in MEMORY_FILLS and argument.name == 'pattern':
+        pointer = f'ResolveFillPattern(resolver, command.m_ptr, {target})'
     else:
         pointer = f'Resolve(resolver, {target})'
+    return f'AsParameter<{param.type}>({pointer})'
+
+
+def _plain_memory(use: MemoryUse | None) -> dict[str, MemoryRange]:
+    """The ranges of `use` that may be host memory the application did not allocate through
+    Level Zero, which the player knows only by the bytes the command uses, by pointer."""
+    if use is None:
+        return {}
+    return {memory_range.pointer: memory_range
+            for memory_range in (*use.reads, *use.writes)
+            if memory_range.region is not None or
+            memory_range.size not in ('0', UNKNOWN_SIZE)}
+
+
+def _plain_memory_argument(memory_range: MemoryRange, target: str, param: Parameter) -> str:
+    """The C expression of the argument for the memory of `memory_range`, of the type of
+    `param`. It names the parameters of the command, so it follows their declarations."""
+    if memory_range.region is not None:
+        prefix = memory_range.region
+        pointer = (f'ResolveRegion(resolver, {target}, {prefix}Region, {prefix}Pitch, '
+                   f'{prefix}SlicePitch)')
+    else:
+        pointer = f'Resolve(resolver, {target}, {memory_range.size})'
     return f'AsParameter<{param.type}>({pointer})'
 
 
@@ -172,14 +228,20 @@ def _query_counts(capture: CommandCapture) -> list[str]:
     return statements
 
 
-def runner_replay(registry: Registry, command: Command,
-                  capture: CommandCapture) -> RunnerReplay:
-    """What the runner of the enabled `command` does to give it to the driver."""
+def runner_replay(registry: Registry, command: Command, capture: CommandCapture,
+                  memory_use: MemoryUse | None = None,
+                  memory_hooks: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+                  ) -> RunnerReplay:
+    """What the runner of the enabled `command` does to give it to the driver, with the
+    memory it uses as the recorder follows it (MEMORY_USES) and the statements of
+    `memory_hooks` (MEMORY_HOOKS) before the call and after it succeeded."""
     members = command_members(registry, command, capture)
     handle_updates, before, after, after_success = [], [], [], []
     if command.name in WAIT_TIMEOUTS or command.name in QUERY_WAITS:
         before.append(f'const ze_result_t {_RECORDED} = command.m_Return.Value;')
     before.extend(_input_checks(command.name, capture.arguments, 'command'))
+    plain_memory = _plain_memory(memory_use)
+    plain_memory_arguments = []
     arguments = []
     for member in members:
         argument = member.argument
@@ -198,12 +260,22 @@ def runner_replay(registry: Registry, command: Command,
                 after_success.append(f'ReleaseHandle({target});')
         elif member.written is not None and argument.kind != ArgumentKind.MEMORY:
             after_success.append(f'{target} = {member.type}({member.written});')
+        arguments.append(param.name)
+        if param.name in plain_memory:
+            value = _plain_memory_argument(plain_memory.pop(param.name), target, param)
+            plain_memory_arguments.append(f'{param.type} {param.name} = {value};')
+            continue
         value = _argument(registry, command, member, param)
         if WAIT_TIMEOUTS.get(command.name) == param.name:
             value = f'WaitTimeout({_RECORDED}, {target}.Value)'
         before.append(f'{param.type} {param.name} = {value};')
-        arguments.append(param.name)
+    if plain_memory:
+        raise ValueError(f'{command.name}: memory uses of no captured parameter: '
+                         f'{", ".join(sorted(plain_memory))}')
+    before.extend(plain_memory_arguments)
     before.extend(_query_counts(capture))
+    before.extend(memory_hooks[0])
+    after_success.extend(memory_hooks[1])
     call = f'{_real_function(command.name)}({", ".join(arguments)})'
     if command.name in QUERY_WAITS:
         wait = f'{_real_function(QUERY_WAITS[command.name])}({arguments[0]}, UINT64_MAX)'
@@ -217,20 +289,43 @@ def runner_replay(registry: Registry, command: Command,
                         failed_with_outputs=failed_with_outputs, after_failure=after_failure)
 
 
+def _returns_addresses(command: Command, capture: CommandCapture) -> bool:
+    return any(argument.kind == ArgumentKind.MEMORY and argument.name != RETURN and
+               argument.direction != Direction.IN and
+               command.param(argument.name).pointer_depth == 2
+               for argument in capture.arguments)
+
+
 def runner_replays(registry: Registry, capture: dict[str, CommandCapture],
-                   not_replayed: dict[str, str] | None = None) -> dict[str, RunnerReplay]:
+                   not_replayed: dict[str, str] | None = None,
+                   memory_uses: dict[str, MemoryUse] | None = None,
+                   memory_hooks: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] | None = None
+                   ) -> dict[str, RunnerReplay]:
     """The replay of each command enabled for capture, but those in `not_replayed`
-    (NOT_REPLAYED_COMMANDS)."""
+    (NOT_REPLAYED_COMMANDS), with `memory_uses` (MEMORY_USES) and `memory_hooks`
+    (MEMORY_HOOKS). The addresses a command returns must be mapped by its hooks, or be
+    addresses the player maps already (ADDRESS_QUERIES)."""
     not_replayed = NOT_REPLAYED_COMMANDS if not_replayed is None else not_replayed
+    memory_uses = MEMORY_USES if memory_uses is None else memory_uses
+    memory_hooks = MEMORY_HOOKS if memory_hooks is None else memory_hooks
     enabled = {command.name for command in enabled_commands(registry.commands)}
     for what, names in (('Not replayed commands', not_replayed.keys()),
-                        ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys())):
+                        ('Waiting commands', WAIT_TIMEOUTS.keys() | QUERY_WAITS.keys()),
+                        ('Commands with memory hooks', memory_hooks.keys())):
         missing = sorted(set(names) - enabled)
         if missing:
             raise ValueError(f'{what} are not enabled for capture: {", ".join(missing)}')
-    return {command.name: runner_replay(registry, command, capture[command.name])
-            for command in enabled_commands(registry.commands)
-            if command.name not in not_replayed}
+    replays = {}
+    for command in enabled_commands(registry.commands):
+        if command.name in not_replayed:
+            continue
+        if (_returns_addresses(command, capture[command.name]) and
+                command.name not in memory_hooks and command.name not in ADDRESS_QUERIES):
+            raise ValueError(f'{command.name} returns an address that no memory hook maps')
+        replays[command.name] = runner_replay(registry, command, capture[command.name],
+                                              memory_uses.get(command.name),
+                                              memory_hooks.get(command.name, ((), ())))
+    return replays
 
 
 @dataclass(frozen=True, kw_only=True)

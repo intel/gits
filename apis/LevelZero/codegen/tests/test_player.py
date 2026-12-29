@@ -21,6 +21,7 @@ sys.path.insert(0, str(CODEGEN_DIR))
 from command_support import resolve_command_support  # noqa: E402
 from generator_layer_interface import structure_types  # noqa: E402
 from generator_player import (  # noqa: E402
+    MEMORY_HOOKS,
     NOT_REPLAYED_COMMANDS,
     generate_player_files,
     replay_structures,
@@ -106,6 +107,13 @@ class RunnerReplaysTest(unittest.TestCase):
                                        '  *pCount = 0;', '}'))
         self.assertNotIn('  *pCount = 0;', self.replays['zeDeviceGetProperties'].before_call)
 
+    def test_only_input_strings_require_terminators(self):
+        before = self.replays['zeModuleGetGlobalPointer'].before_call
+        self.assertIn('CheckInputString("zeModuleGetGlobalPointer.pGlobalName", '
+                      'command.m_pGlobalName);', before)
+        self.assertNotIn('CheckInputString', ''.join(
+            self.replays['zeModuleGetKernelNames'].before_call))
+
     def test_input_arrays_are_checked_against_their_counts(self):
         for command, parameter, count in (
                 ('zeModuleDynamicLink', 'phModules', 'numModules'),
@@ -122,6 +130,20 @@ class RunnerReplaysTest(unittest.TestCase):
         self.assertNotIn('CheckInputRange', ''.join(self.replays['zeDeviceGet'].before_call))
         self.assertNotIn('CheckInputRange', ''.join(
             self.replays['zeCommandListAppendMemoryPrefetch'].before_call))
+
+    def test_fills_resolve_the_checked_pattern_at_the_recorded_destination(self):
+        fills = {'zeCommandListAppendMemoryFill', 'zeCommandListAppendMemoryFillWithParameters'}
+        self.assertEqual({name for name, replay in self.replays.items()
+                          if 'ResolveFillPattern(' in ''.join(replay.before_call)}, fills)
+        for name in fills:
+            with self.subTest(command=name):
+                replay = self.replays[name]
+                check = (f'CheckInputRange("{name}.pattern", command.m_pattern, '
+                         'static_cast<size_t>(command.m_pattern_size.Value));')
+                resolve = ('const void* pattern = AsParameter<const void*>(ResolveFillPattern('
+                           'resolver, command.m_ptr, command.m_pattern));')
+                self.assertLess(replay.before_call.index(check), replay.before_call.index(resolve))
+                self.assertIn('(hCommandList, ptr, pattern, pattern_size, size, ', replay.call)
 
     def test_outputs_have_room_for_the_count_the_replay_passes(self):
         self.assertIn('ze_device_memory_properties_t* pMemProperties = AsParameter<'
@@ -165,11 +187,45 @@ class RunnerReplaysTest(unittest.TestCase):
                                        'zeFenceQueryStatus.load(std::memory_order_acquire)'
                                        '(hFence)'), query)
 
-    def test_unreplayable_arguments_are_refused(self):
-        with self.assertRaisesRegex(ValueError, 'zeMemAllocHost.pptr: no replay for an address'):
-            runner_replays(self.registry, self.capture, not_replayed={
-                name: reason for name, reason in NOT_REPLAYED_COMMANDS.items()
-                if name != 'zeMemAllocHost'})
+    def test_allocations_are_mapped(self):
+        replay = self.replays['zeMemAllocHost']
+        self.assertIn('void** pptr = AsParameter<void**>(ResolveOutput(resolver, command.m_pptr));',
+                      replay.before_call)
+        self.assertEqual(replay.after_success,
+                         ('MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
+                          'AllocationKind::Host, ChainImportsMemory(host_desc));',))
+        self.assertEqual(self.replays['zeMemAllocShared'].after_success,
+                         ('MapAllocation(command.m_pptr, pptr ? *pptr : nullptr, size, '
+                          'AllocationKind::Shared, ChainImportsMemory(device_desc) || '
+                          'ChainImportsMemory(host_desc));',))
+        self.assertEqual(self.replays['zeMemFree'].after_success,
+                         ('UnmapAllocation(command.m_ptr);',))
+
+    def test_returned_addresses_need_hooks(self):
+        with self.assertRaisesRegex(ValueError, 'zeMemAllocHost returns an address'):
+            runner_replays(self.registry, self.capture, memory_hooks={
+                name: hooks for name, hooks in MEMORY_HOOKS.items() if name != 'zeMemAllocHost'})
+        with self.assertRaisesRegex(ValueError, 'zeMemOpenIpcHandle returns an address'):
+            runner_replays(self.registry, self.capture, not_replayed={})
+
+    def test_plain_memory_is_known_by_the_bytes_the_command_uses(self):
+        copy = self.replays['zeCommandListAppendMemoryCopy'].before_call
+        self.assertIn('void* dstptr = AsParameter<void*>(Resolve(resolver, command.m_dstptr, '
+                      'size));', copy)
+        self.assertLess(copy.index('size_t size = static_cast<size_t>(command.m_size.Value);'),
+                        copy.index('void* dstptr = AsParameter<void*>(Resolve(resolver, '
+                                   'command.m_dstptr, size));'))
+        self.assertIn('void* dstptr = AsParameter<void*>(ResolveRegion(resolver, '
+                      'command.m_dstptr, dstRegion, dstPitch, dstSlicePitch));',
+                      self.replays['zeCommandListAppendMemoryCopyRegion'].before_call)
+        self.assertIn('const void* ptr = AsParameter<const void*>(Resolve(resolver, '
+                      'command.m_ptr));',
+                      self.replays['zeCommandListAppendMemoryPrefetch'].before_call)
+
+    def test_kernel_arguments_are_translated(self):
+        before = self.replays['zeKernelSetArgumentValue'].before_call
+        self.assertEqual(before[-1],
+                         'pArgValue = TranslateKernelArgument(resolver, argSize, pArgValue);')
 
 
 if __name__ == '__main__':

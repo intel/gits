@@ -13,9 +13,13 @@
 
 namespace gits::levelzero {
 
-// Runs what the host wrote to an allocation of host or shared memory (MemoryUpdateCommand).
-// The player does not map the memory of a stream to the replay yet, so when it executes
-// commands, the runner throws.
+// Writes the bytes of `command` to the memory of the replay, with the addresses they hold
+// translated. Throws for an update the replay cannot write.
+void UpdateMemory(const MemoryUpdateCommand& command);
+
+// Writes what the host wrote to host or shared memory, or to host memory the application did
+// not allocate through Level Zero, to that memory in the replay (MemoryUpdateCommand), with
+// the addresses it holds translated (AllocationMapService::TranslateStoredAddresses).
 class MemoryUpdateRunner : public CommandRunnerBase {
 public:
   MemoryUpdateRunner() : CommandRunnerBase("MemoryUpdateCommand") {}

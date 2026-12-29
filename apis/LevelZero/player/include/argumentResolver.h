@@ -34,8 +34,9 @@ public:
   // The handle of the object of the handle type `type` whose key is `key`; null for key 0.
   virtual void* ResolveHandle(std::type_index type, GITSKey key) = 0;
 
-  // The address in this process of the memory at `address` in the stream; null for 0.
-  virtual void* ResolveAddress(uint64_t address) = 0;
+  // The address in this process of the memory at `address` in the stream, of which the
+  // command uses `size` bytes, or 0 if it does not tell; null for 0.
+  virtual void* ResolveAddress(uint64_t address, size_t size) = 0;
 
   // `count` value-initialized elements. Never null, even for no elements: a pointer to no
   // elements is not a null pointer.

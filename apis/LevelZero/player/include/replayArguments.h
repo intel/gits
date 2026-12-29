@@ -102,8 +102,35 @@ T Resolve(ArgumentResolver& resolver, const Structure<T>& arg) {
   return structure;
 }
 
-inline void* Resolve(ArgumentResolver& resolver, const MemoryArgument& arg) {
-  return resolver.ResolveAddress(arg.Value);
+// Memory of which the command uses `size` bytes, or an unknown count for 0.
+inline void* Resolve(ArgumentResolver& resolver, const MemoryArgument& arg, size_t size = 0) {
+  return resolver.ResolveAddress(arg.Value, size);
+}
+
+// The pattern a fill repeats, with addresses translated in words aligned at its recorded
+// destination. A pattern large enough to hold an address repeats at a multiple of 8 bytes.
+const void* ResolveFillPattern(ArgumentResolver& resolver,
+                               const MemoryArgument& destination,
+                               const ArrayArgument<uint8_t>& pattern);
+
+// Memory of which a copy uses the bytes of `region`, in rows of `pitch` bytes and slices of
+// `slicePitch` bytes, which the recorder knows by these bytes (UsmRegionRange).
+inline void* ResolveRegion(ArgumentResolver& resolver,
+                           const MemoryArgument& arg,
+                           const ze_copy_region_t* region,
+                           uint32_t pitch,
+                           uint32_t slicePitch) {
+  if (arg.Value == 0 || region == nullptr) {
+    return resolver.ResolveAddress(arg.Value, 0);
+  }
+  const uint64_t offset =
+      region->originX + uint64_t{region->originY} * pitch + uint64_t{region->originZ} * slicePitch;
+  const uint64_t rows = std::max(region->height, 1u) - 1;
+  const uint64_t slices = std::max(region->depth, 1u) - 1;
+  const uint64_t size = region->width == 0 ? 0 : region->width + rows * pitch + slices * slicePitch;
+  auto* first =
+      static_cast<uint8_t*>(resolver.ResolveAddress(arg.Value + offset, static_cast<size_t>(size)));
+  return first - offset;
 }
 
 inline const void** Resolve(ArgumentResolver& resolver, const MemoryArrayArgument& arg) {
@@ -112,7 +139,7 @@ inline const void** Resolve(ArgumentResolver& resolver, const MemoryArrayArgumen
   }
   auto* addresses = resolver.Allocate<const void*>(arg.Value.size());
   for (size_t i = 0; i < arg.Value.size(); ++i) {
-    addresses[i] = resolver.ResolveAddress(arg.Value[i]);
+    addresses[i] = resolver.ResolveAddress(arg.Value[i], 0);
   }
   return addresses;
 }
@@ -279,7 +306,7 @@ void ResolveMember(ArgumentResolver& resolver,
 
 template <typename T>
 void ResolveMember(ArgumentResolver& resolver, T*& member, const MemoryArgument& arg) {
-  member = static_cast<T*>(resolver.ResolveAddress(arg.Value));
+  member = static_cast<T*>(resolver.ResolveAddress(arg.Value, 0));
 }
 
 template <typename T, typename StypeT>

@@ -21,6 +21,7 @@ ${AUTO_GENERATED_HEADER}
 
 #include "commandRunnersAuto.h"
 
+#include "allocationMapService.h"
 #include "handleMapService.h"
 #include "layerAuto.h"
 #include "playerManager.h"

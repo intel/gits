@@ -6,8 +6,12 @@
 //
 // ===================== end_copyright_notice ==============================
 
+#include "allocationMapService.h"
+#include "commandCodersAuto.h"
 #include "commandRunnerBase.h"
 #include "handleMapService.h"
+#include "memoryUpdateRunner.h"
+#include "replayArgumentResolver.h"
 #include "replayArguments.h"
 
 #include <cstdint>
@@ -16,12 +20,13 @@
 #include <limits>
 #include <stdexcept>
 #include <typeindex>
+#include <utility>
 #include <vector>
 
 // Tests that the arguments of commands captured as the recorder captures them come back as
-// the driver takes them, and that the objects a command returns take the keys of the
-// stream, without a Level Zero driver. Handles and addresses are made-up numbers; nothing
-// reads through them.
+// the driver takes them, that the objects a command returns take the keys of the stream, and
+// that the memory of a stream maps to that of the replay, without a Level Zero driver.
+// Handles and recorded addresses are made-up numbers; nothing reads through them.
 
 namespace gits::levelzero {
 
@@ -48,12 +53,14 @@ public:
     return key == 0 ? nullptr : reinterpret_cast<void*>(HANDLE_BASE + key);
   }
 
-  void* ResolveAddress(uint64_t address) override {
+  void* ResolveAddress(uint64_t address, size_t size) override {
+    Addresses.push_back({address, size});
     return address == 0 ? nullptr
                         : reinterpret_cast<void*>(static_cast<uintptr_t>(address + ADDRESS_OFFSET));
   }
 
   std::vector<std::type_index> Types;
+  std::vector<std::pair<uint64_t, size_t>> Addresses;
 };
 
 template <typename F>
@@ -203,6 +210,37 @@ void TestArraysWithoutElements() {
   Check("arrays: no elements, not null", Resolve(resolver, empty) != nullptr);
 }
 
+void TestInputRanges() {
+  // The payload is complete, but the array has only one of the two handles the call reads.
+  zeModuleDynamicLinkCommand recorded;
+  recorded.m_numModules.Value = 2;
+  recorded.m_phModules.HasValue = true;
+  recorded.m_phModules.Key = {7};
+  std::vector<char> bytes(GetSize(recorded));
+  Encode(recorded, bytes.data());
+  DecodeCursor cursor(bytes.data(), bytes.size());
+  zeModuleDynamicLinkCommand decoded;
+  Decode(cursor, decoded);
+  auto checkModules = [&] {
+    CheckInputRange("zeModuleDynamicLink.phModules", decoded.m_phModules,
+                    decoded.m_numModules.Value);
+  };
+  Check("inputs: too few module keys", Throws(checkModules));
+  decoded.m_phModules.Key.push_back(8);
+  Check("inputs: one key per module", !Throws(checkModules));
+
+  ArrayArgument<uint64_t> offsets;
+  Check("inputs: optional offsets", !Throws([&] { CheckInputRange("pOffsets", offsets, 2); }));
+  offsets.HasValue = true;
+  Check("inputs: empty offsets", !Throws([&] { CheckInputRange("pOffsets", offsets, 0); }));
+  Check("inputs: missing offsets", Throws([&] { CheckInputRange("pOffsets", offsets, 2); }));
+
+  MemoryArrayArgument ranges;
+  ranges.HasValue = true;
+  ranges.Value = {0x1000};
+  Check("inputs: too few addresses", Throws([&] { CheckInputRange("pRanges", ranges, 2); }));
+}
+
 void TestOutputs() {
   TestResolver resolver;
   void* slot = nullptr;
@@ -313,12 +351,36 @@ void TestRegisterHandles() {
 class TestRunner : public CommandRunnerBase {
 public:
   TestRunner() : CommandRunnerBase("Test") {}
-  void Run() override {}
+  void Run() override {
+    CheckDecoded();
+  }
   using CommandRunnerBase::WaitTimeout;
 
 protected:
-  void DecodeFrom(DecodeCursor& /*data*/) override {}
+  void DecodeFrom(DecodeCursor& data) override {
+    Decode(data, m_Command);
+  }
+
+private:
+  UnsupportedCommand m_Command;
 };
+
+void TestCommandBounds() {
+  const UnsupportedCommand command(7, "zeTest");
+  std::vector<char> bytes(GetSize(command));
+  Encode(command, bytes.data());
+  TestRunner complete;
+  complete.DecodeData(bytes.data(), bytes.size());
+  Check("decode: a complete payload runs", !Throws([&] { complete.Run(); }));
+
+  // The next byte is readable in the block, but does not belong to this command.
+  TestRunner truncated;
+  truncated.DecodeData(bytes.data(), bytes.size() - 1);
+  Check("decode: a truncated payload is reported by Run", Throws([&] { truncated.Run(); }));
+  TestRunner empty;
+  empty.DecodeData(bytes.data(), 0);
+  Check("decode: zero size does not permit unbounded reads", Throws([&] { empty.Run(); }));
+}
 
 void TestWaitTimeouts() {
   Check("waits: without a timeout after success",
@@ -327,6 +389,206 @@ void TestWaitTimeouts() {
         TestRunner::WaitTimeout(ZE_RESULT_NOT_READY, 5) == 0);
   Check("waits: as recorded after a failure",
         TestRunner::WaitTimeout(ZE_RESULT_ERROR_DEVICE_LOST, 5) == 5);
+}
+
+void TestAllocations() {
+  auto& service = AllocationMapService::Get();
+  uint8_t host[64]{};
+  uint8_t device[32]{};
+  constexpr uint64_t HOST = 0x100000;
+  constexpr uint64_t DEVICE = 0x180000;
+  service.Add(HOST, host, sizeof(host), AllocationKind::Host);
+  service.Add(DEVICE, device, sizeof(device), AllocationKind::Device);
+  Check("allocations: an address inside", service.Use(HOST + 16, 8) == host + 16);
+  Check("allocations: the end stands for the allocation", service.Use(HOST + 64, 0) == host + 64);
+  Check("allocations: null", service.Use(0, 0) == nullptr);
+  Check("allocations: unknown memory of no size", Throws([&] { service.Use(0x150000, 0); }));
+  Check("allocations: updates of host memory", service.UpdateTarget(HOST + 8, 8) == host + 8);
+  Check("allocations: no updates beyond the end",
+        Throws([&] { service.UpdateTarget(HOST + 60, 8); }));
+  Check("allocations: no updates of device memory",
+        Throws([&] { service.UpdateTarget(DEVICE, 8); }));
+
+  service.Remove(DEVICE);
+  Check("allocations: freed", Throws([&] { service.Use(DEVICE + 4, 0); }));
+  service.Add(DEVICE, device, sizeof(device), AllocationKind::Device);
+}
+
+void TestMappedAllocationContents() {
+  auto& service = AllocationMapService::Get();
+  uint8_t fresh[16];
+  uint8_t imported[16];
+  std::memset(fresh, 0xAA, sizeof(fresh));
+  std::memset(imported, 0xBB, sizeof(imported));
+  MemoryArgument recorded;
+  recorded.Value = 0xb00000;
+  MapAllocation(recorded, fresh, sizeof(fresh), AllocationKind::Host);
+  recorded.Value = 0xb10000;
+  MapAllocation(recorded, imported, sizeof(imported), AllocationKind::Shared, true);
+  Check("mapped: a new host allocation is cleared", fresh[0] == 0 && fresh[15] == 0);
+  Check("mapped: an imported allocation keeps what the other API wrote",
+        imported[0] == 0xBB && imported[15] == 0xBB);
+  service.Remove(0xb00000);
+  service.Remove(0xb10000);
+}
+
+void TestAdjacentPlainMemory() {
+  auto& service = AllocationMapService::Get();
+  uint8_t host[32]{};
+  uint8_t device[32]{};
+  constexpr uint64_t HOST = 0x900000;
+  constexpr uint64_t DEVICE = 0xa00000;
+  constexpr uint64_t AFTER_HOST = HOST + sizeof(host);
+  constexpr uint64_t AFTER_DEVICE = DEVICE + sizeof(device);
+  service.Add(HOST, host, sizeof(host), AllocationKind::Host);
+  service.Add(DEVICE, device, sizeof(device), AllocationKind::Device);
+  auto* plain = service.Use(AFTER_HOST, 16);
+  Check("adjacent: a nonempty use places a separate buffer",
+        plain != host + sizeof(host) && service.UpdateTarget(AFTER_HOST, 16) == plain);
+  Check("adjacent: the end pointer still denotes the allocation for address lookups",
+        service.Use(AFTER_HOST, 0) == host + sizeof(host) &&
+            service.TranslateStoredAddress(AFTER_HOST) ==
+                reinterpret_cast<uintptr_t>(host + sizeof(host)));
+  auto* updated = service.UpdateTarget(AFTER_DEVICE, 16);
+  Check("adjacent: an update can place the buffer first, even after device memory",
+        updated != device + sizeof(device) && service.Use(AFTER_DEVICE, 16) == updated);
+  service.Remove(AFTER_HOST);
+  service.Remove(AFTER_DEVICE);
+  service.Remove(HOST);
+  service.Remove(DEVICE);
+}
+
+void TestPlainMemory() {
+  auto& service = AllocationMapService::Get();
+  constexpr uint64_t PLAIN = 0x200010;
+  auto* first = static_cast<uint8_t*>(service.Use(PLAIN, 32));
+  Check("plain: a buffer", first != nullptr);
+  Check("plain: in the same place in its page",
+        reinterpret_cast<uintptr_t>(first) % 4096 == PLAIN % 4096);
+  Check("plain: inside", service.Use(PLAIN + 8, 8) == first + 8);
+  auto* next = static_cast<uint8_t*>(service.Use(PLAIN + 32, 8));
+  Check("plain: the end starts other memory", next != nullptr && next != first + 32);
+  Check("plain: no buffer over two", Throws([&] { service.Use(PLAIN + 24, 16); }));
+  Check("plain: the update of a buffer", service.UpdateTarget(PLAIN + 4, 8) == first + 4);
+  Check("plain: no buffer into allocated memory", Throws([&] { service.Use(0x100000 - 8, 16); }));
+
+  auto* replaced = service.UpdateTarget(PLAIN + 16, 64);
+  Check("plain: a buffer replaced", replaced != nullptr && replaced != first + 16);
+  Check("plain: the replacement is used", service.Use(PLAIN + 16, 64) == replaced);
+  Check("plain: the memory before is gone",
+        service.Use(PLAIN, 8) != first && service.Use(PLAIN, 8) != nullptr);
+
+  auto* updated = service.UpdateTarget(0x300000, 16);
+  Check("plain: a buffer for an update first", service.Use(0x300000, 16) == updated);
+}
+
+void TestStoredAddresses() {
+  auto& service = AllocationMapService::Get();
+  const uint64_t host = service.TranslateStoredAddress(0x100000);
+  Check("stored: an allocation", host != 0x100000);
+  Check("stored: the end of an allocation", service.TranslateStoredAddress(0x100040) == host + 64);
+  Check("stored: device memory", service.TranslateStoredAddress(0x180008) != 0x180008);
+  Check("stored: plain memory is not translated",
+        service.TranslateStoredAddress(0x300000) == 0x300000);
+  Check("stored: other numbers", service.TranslateStoredAddress(42) == 42);
+
+  uint64_t words[3] = {0x100008, 0x300000, 42};
+  service.TranslateStoredAddresses(0, reinterpret_cast<uint8_t*>(words), sizeof(words));
+  Check("stored: words", words[0] == host + 8 && words[1] == 0x300000 && words[2] == 42);
+  uint8_t unaligned[15]{};
+  const uint64_t address = 0x100010;
+  std::memcpy(unaligned + 7, &address, sizeof(address));
+  service.TranslateStoredAddresses(0x200001, unaligned, sizeof(unaligned));
+  uint64_t translated = 0;
+  std::memcpy(&translated, unaligned + 7, sizeof(translated));
+  Check("stored: words aligned in the address space", translated == host + 16);
+
+  MemoryUpdateCommand update;
+  update.m_Address = 0x500001;
+  update.m_Regions = {{0, std::vector<uint8_t>(15)}};
+  std::memcpy(update.m_Regions[0].Data.data() + 7, &address, sizeof(address));
+  UpdateMemory(update);
+  std::memcpy(&translated, service.Use(0x500008, 8), sizeof(translated));
+  Check("stored: words of an update aligned in the address space", translated == host + 16);
+  update.m_Address = std::numeric_limits<uint64_t>::max() - 4;
+  update.m_Regions = {{8, std::vector<uint8_t>(1)}};
+  Check("stored: no update past the end of the address space",
+        Throws([&] { UpdateMemory(update); }));
+
+  TestResolver resolver;
+  const uint64_t argument = 0x100008;
+  const auto* value = static_cast<const uint64_t*>(TranslateKernelArgument(resolver, 8, &argument));
+  Check("stored: kernel arguments", value != &argument && *value == host + 8);
+  Check("stored: kernel arguments of other sizes",
+        TranslateKernelArgument(resolver, 4, &argument) == &argument);
+
+  service.SetTranslateStoredAddresses(false);
+  Check("stored: not translated when turned off",
+        TranslateKernelArgument(resolver, 8, &argument) == &argument);
+  service.SetTranslateStoredAddresses(true);
+}
+
+void TestFillPatterns() {
+  auto& service = AllocationMapService::Get();
+  constexpr uint64_t DEVICE = 0x800000;
+  uint8_t device[64]{};
+  service.Add(DEVICE, device, sizeof(device), AllocationKind::Device);
+  const auto replay = reinterpret_cast<uintptr_t>(device);
+  ReplayArgumentResolver resolver;
+  MemoryArgument destination;
+  destination.Value = DEVICE;
+  const uint64_t words[] = {DEVICE + 8, 42, 0, DEVICE + 32};
+  const ArrayArgument<uint8_t> pattern(reinterpret_cast<const uint8_t*>(words), sizeof(words));
+  const uint64_t expected[] = {replay + 8, 42, 0, replay + 32};
+  const void* resolved = ResolveFillPattern(resolver, destination, pattern);
+  Check("fill: addresses among other words",
+        resolved != nullptr && std::memcmp(resolved, expected, sizeof(expected)) == 0);
+  Check("fill: the recorded pattern is unchanged",
+        std::memcmp(pattern.Data.data(), words, sizeof(words)) == 0);
+
+  service.SetTranslateStoredAddresses(false);
+  Check("fill: disabled",
+        ResolveFillPattern(resolver, destination, pattern) == pattern.Data.data());
+  service.SetTranslateStoredAddresses(true);
+  Check("fill: null", ResolveFillPattern(resolver, destination, {}) == nullptr);
+  Check("fill: null destination", ResolveFillPattern(resolver, {}, pattern) == pattern.Data.data());
+  const ArrayArgument<uint8_t> empty(PresenceTag{}, words);
+  Check("fill: present but empty", ResolveFillPattern(resolver, destination, empty) != nullptr);
+  const ArrayArgument<uint8_t> small(pattern.Data.data(), 4);
+  Check("fill: short pattern",
+        ResolveFillPattern(resolver, destination, small) == small.Data.data());
+
+  const ArrayArgument<uint8_t> word(pattern.Data.data(), sizeof(uint64_t));
+  const void* single = ResolveFillPattern(resolver, destination, word);
+  Check("fill: a single address",
+        single != nullptr && std::memcmp(single, expected, sizeof(uint64_t)) == 0);
+  destination.Value = DEVICE + 1;
+  const void* partial = ResolveFillPattern(resolver, destination, word);
+  Check("fill: no complete aligned word",
+        partial != nullptr && std::memcmp(partial, words, sizeof(uint64_t)) == 0);
+  uint8_t bytes[16]{};
+  std::memcpy(bytes + 7, words, sizeof(uint64_t));
+  const ArrayArgument<uint8_t> unaligned(bytes, sizeof(bytes));
+  const void* aligned = ResolveFillPattern(resolver, destination, unaligned);
+  std::memcpy(bytes + 7, expected, sizeof(uint64_t));
+  Check("fill: words aligned at the recorded destination",
+        aligned != nullptr && std::memcmp(aligned, bytes, sizeof(bytes)) == 0);
+  service.Remove(DEVICE);
+  Check("fill: earlier arguments live with the resolver",
+        resolved != nullptr && std::memcmp(resolved, expected, sizeof(expected)) == 0);
+}
+
+void TestCopyRegions() {
+  TestResolver resolver;
+  MemoryArgument memory;
+  memory.Value = 0x4000;
+  ze_copy_region_t region{4, 1, 0, 8, 2, 1};
+  void* pointer = ResolveRegion(resolver, memory, &region, 16, 0);
+  Check("regions: the bytes the region uses", resolver.Addresses.size() == 1 &&
+                                                  resolver.Addresses[0].first == 0x4000 + 20 &&
+                                                  resolver.Addresses[0].second == 24);
+  Check("regions: the memory of the argument",
+        pointer == reinterpret_cast<void*>(uintptr_t{0x4000 + ADDRESS_OFFSET}));
 }
 
 } // namespace
@@ -340,10 +602,19 @@ int main() {
   TestHandlesAndAddresses();
   TestWrittenStructure();
   TestArraysWithoutElements();
+  TestInputRanges();
   TestOutputs();
   TestNativeBinaryRecapture();
   TestRegisterHandles();
+  TestCommandBounds();
   TestWaitTimeouts();
+  TestAllocations();
+  TestAdjacentPlainMemory();
+  TestMappedAllocationContents();
+  TestPlainMemory();
+  TestStoredAddresses();
+  TestFillPatterns();
+  TestCopyRegions();
   if (g_Failures != 0) {
     std::cout << g_Failures << " check(s) failed" << std::endl;
     return 1;

@@ -340,6 +340,18 @@ struct ModuleConstantsArgument {
   }
 };
 
+// Whether the chain of the description `desc`, which may be null, imports memory from a Windows
+// handle, so that the memory holds what another API wrote to it before.
+inline bool ChainImportsMemory(const void* desc) {
+  for (auto* node = static_cast<const ze_base_desc_t*>(desc); node != nullptr;
+       node = static_cast<const ze_base_desc_t*>(node->pNext)) {
+    if (node->stype == ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Refuses a chain that holds a structure GITS does not capture, named `structure`.
 [[noreturn]] inline void RefuseChainedStructure(const char* structure) {
   throw std::runtime_error(std::string("Level Zero: the application chains a ") + structure +

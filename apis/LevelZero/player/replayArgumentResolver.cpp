@@ -8,9 +8,8 @@
 
 #include "replayArgumentResolver.h"
 
+#include "allocationMapService.h"
 #include "handleMapService.h"
-
-#include <stdexcept>
 
 namespace gits::levelzero {
 
@@ -18,13 +17,8 @@ void* ReplayArgumentResolver::ResolveHandle(std::type_index /*type*/, GITSKey ke
   return HandleMapService::Get().GetHandle(key);
 }
 
-void* ReplayArgumentResolver::ResolveAddress(uint64_t address) {
-  if (address == 0) {
-    return nullptr;
-  }
-  throw std::runtime_error("GITS can't replay the Level Zero commands that use memory yet. To "
-                           "decode the stream without a Level Zero driver, set "
-                           "Common.Player.Execute to false.");
+void* ReplayArgumentResolver::ResolveAddress(uint64_t address, size_t size) {
+  return AllocationMapService::Get().Use(address, size);
 }
 
 } // namespace gits::levelzero

@@ -50,40 +50,54 @@ WAITING_COMMANDS: frozenset[str] = frozenset({
 })
 
 
+UNKNOWN_SIZE = 'USM_UNKNOWN_SIZE'
+
+
+@dataclass(frozen=True)
+class MemoryRange:
+    """The bytes of memory an append uses from the parameter `pointer`: `size` bytes, a C
+    expression of the parameters, of which 0 is that of memory that may only be allocated
+    through Level Zero and UNKNOWN_SIZE an unknown count; or, with a `region` prefix, the
+    bytes of the copy region the parameters `<region>Region`, `<region>Pitch` and
+    `<region>SlicePitch` describe."""
+
+    pointer: str
+    size: str = '0'
+    region: str | None = None
+
+    @property
+    def expression(self) -> str:
+        """The C expression of the UsmRange."""
+        if self.region is not None:
+            prefix = self.region
+            return (f'UsmRegionRange({self.pointer}, {prefix}Region, {prefix}Pitch, '
+                    f'{prefix}SlicePitch)')
+        return f'UsmRange{{{self.pointer}, {self.size}}}'
+
+
 @dataclass(frozen=True, kw_only=True)
 class MemoryUse:
     """What an append to a command list does with the host and shared memory the recorder
-    follows (see recorder/include/usmMemoryCapture.h): the memory it reads and writes, as C
-    expressions of UsmRange, the kernels it launches, which may read and write all they reach,
-    and whether it may use any memory."""
+    follows (see recorder/include/usmMemoryCapture.h): the memory it reads and writes, the
+    kernels it launches, which may read and write all they reach, and whether it may use any
+    memory."""
 
-    reads: tuple[str, ...] = ()
-    writes: tuple[str, ...] = ()
+    reads: tuple[MemoryRange, ...] = ()
+    writes: tuple[MemoryRange, ...] = ()
     # C expressions of a pointer to the kernels and of their number.
     kernels: tuple[str, str] | None = None
     everything: bool = False
     command_list: str = 'hCommandList'
 
 
-def usm_range(pointer: str, size: str = '0') -> str:
-    """The C expression of the UsmRange of the `size` bytes at `pointer`; a size of 0 is that
-    of memory that may only be allocated through Level Zero."""
-    return f'UsmRange{{{pointer}, {size}}}'
-
-
-def _region(pointer: str, prefix: str) -> str:
-    return (f'UsmRegionRange({pointer}, {prefix}Region, {prefix}Pitch, '
-            f'{prefix}SlicePitch)')
-
-
-def _image_memory(pointer: str) -> str:
+def _image_memory(pointer: str) -> MemoryRange:
     # The bytes an image copy uses depend on the format of the image, which the recorder does
     # not follow.
-    return usm_range(pointer, 'USM_UNKNOWN_SIZE')
+    return MemoryRange(pointer, UNKNOWN_SIZE)
 
 
 _ONE_KERNEL = ('&hKernel', '1')
-_COPY = {'reads': (usm_range('srcptr', 'size'),), 'writes': (usm_range('dstptr', 'size'),)}
+_COPY = {'reads': (MemoryRange('srcptr', 'size'),), 'writes': (MemoryRange('dstptr', 'size'),)}
 
 # The appends through which a device may read or write memory the host writes without a
 # command. Before each one, what the host wrote to the memory goes into the stream; on an
@@ -91,32 +105,34 @@ _COPY = {'reads': (usm_range('srcptr', 'size'),), 'writes': (usm_range('dstptr',
 MEMORY_USES: dict[str, MemoryUse] = {
     'zeCommandListAppendMemoryCopy': MemoryUse(**_COPY),
     'zeCommandListAppendMemoryCopyWithParameters': MemoryUse(**_COPY),
-    'zeCommandListAppendMemoryCopyRegion': MemoryUse(reads=(_region('srcptr', 'src'),),
-                                                     writes=(_region('dstptr', 'dst'),)),
+    'zeCommandListAppendMemoryCopyRegion': MemoryUse(
+        reads=(MemoryRange('srcptr', region='src'),),
+        writes=(MemoryRange('dstptr', region='dst'),)),
     'zeCommandListAppendMemoryCopyFromContext': MemoryUse(**_COPY),
-    'zeCommandListAppendMemoryFill': MemoryUse(writes=(usm_range('ptr', 'size'),)),
-    'zeCommandListAppendMemoryFillWithParameters': MemoryUse(writes=(usm_range('ptr', 'size'),)),
+    'zeCommandListAppendMemoryFill': MemoryUse(writes=(MemoryRange('ptr', 'size'),)),
+    'zeCommandListAppendMemoryFillWithParameters': MemoryUse(
+        writes=(MemoryRange('ptr', 'size'),)),
     'zeCommandListAppendImageCopyToMemory': MemoryUse(writes=(_image_memory('dstptr'),)),
     'zeCommandListAppendImageCopyToMemoryExt': MemoryUse(writes=(_image_memory('dstptr'),)),
     'zeCommandListAppendImageCopyFromMemory': MemoryUse(reads=(_image_memory('srcptr'),)),
     'zeCommandListAppendImageCopyFromMemoryExt': MemoryUse(reads=(_image_memory('srcptr'),)),
     'zeCommandListAppendWriteGlobalTimestamp': MemoryUse(
-        writes=(usm_range('dstptr', 'sizeof(uint64_t)'),)),
+        writes=(MemoryRange('dstptr', 'sizeof(uint64_t)'),)),
     # The memory of both must be accessible by the device.
-    'zeCommandListAppendQueryKernelTimestamps': MemoryUse(reads=(usm_range('pOffsets'),),
-                                                          writes=(usm_range('dstptr'),)),
+    'zeCommandListAppendQueryKernelTimestamps': MemoryUse(reads=(MemoryRange('pOffsets'),),
+                                                          writes=(MemoryRange('dstptr'),)),
     'zeRTASBuilderCommandListAppendCopyExt': MemoryUse(**_COPY),
     # A shared allocation the driver moves to a device is hashed again when it comes back,
     # which would take what the host wrote before for what the device wrote.
-    'zeCommandListAppendMemoryPrefetch': MemoryUse(reads=(usm_range('ptr'),)),
-    'zeCommandListAppendMemAdvise': MemoryUse(reads=(usm_range('ptr'),)),
+    'zeCommandListAppendMemoryPrefetch': MemoryUse(reads=(MemoryRange('ptr'),)),
+    'zeCommandListAppendMemAdvise': MemoryUse(reads=(MemoryRange('ptr'),)),
     'zeCommandListAppendLaunchKernel': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchKernelWithParameters': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchCooperativeKernel': MemoryUse(kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchKernelIndirect': MemoryUse(
-        reads=(usm_range('pLaunchArgumentsBuffer'),), kernels=_ONE_KERNEL),
+        reads=(MemoryRange('pLaunchArgumentsBuffer'),), kernels=_ONE_KERNEL),
     'zeCommandListAppendLaunchMultipleKernelsIndirect': MemoryUse(
-        reads=(usm_range('pCountBuffer'), usm_range('pLaunchArgumentsBuffer')),
+        reads=(MemoryRange('pCountBuffer'), MemoryRange('pLaunchArgumentsBuffer')),
         kernels=('phKernels', 'numKernels')),
     # GITS does not follow the commands of a graph.
     'zeCommandListAppendGraphExt': MemoryUse(everything=True),
@@ -182,8 +198,8 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 }
 
 
-def _addresses(names: tuple[str, ...]) -> str:
-    return '{' + ', '.join(names) + '}'
+def _addresses(ranges: tuple[MemoryRange, ...]) -> str:
+    return '{' + ', '.join(memory_range.expression for memory_range in ranges) + '}'
 
 
 def memory_hooks(waiting_commands: frozenset[str] = frozenset(),

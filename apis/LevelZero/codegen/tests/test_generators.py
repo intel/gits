@@ -23,7 +23,7 @@ from generator_interceptor import (
     WINDOWS_LIBRARY_NAME,
     generate_interceptor_files,
 )
-from generator_recorder import MemoryUse, generated_wrapper_commands, memory_hooks
+from generator_recorder import MemoryRange, MemoryUse, generated_wrapper_commands, memory_hooks
 from loader_functions import parse_loader_header
 
 LOADER_HEADER = """
@@ -203,12 +203,14 @@ class SummaryTest(unittest.TestCase):
 class MemoryHooksTest(unittest.TestCase):
     def test_appends_capture_before_their_key_and_follow_after_success(self):
         hooks = memory_hooks(uses={
-            'copy': MemoryUse(reads=('src',), writes=('dst',)),
+            'copy': MemoryUse(reads=(MemoryRange('src', 'size'),),
+                              writes=(MemoryRange('dst', region='dst'),)),
             'launch': MemoryUse(kernels=('&hKernel', '1'), command_list='hList'),
             'graph': MemoryUse(everything=True),
         }, hooks={})
         self.assertEqual(hooks['copy'], (
-            ('const UsmUse usmUse = UsmUseOf({src}, {dst}, {}, false);',
+            ('const UsmUse usmUse = UsmUseOf({UsmRange{src, size}}, '
+             '{UsmRegionRange(dst, dstRegion, dstPitch, dstSlicePitch)}, {}, false);',
              'CaptureUsmBeforeAppend(hCommandList, usmUse);'),
             ('UsmAppended(hCommandList, usmUse);',)))
         self.assertEqual(hooks['launch'][0], (
@@ -226,7 +228,7 @@ class MemoryHooksTest(unittest.TestCase):
 
     def test_a_command_has_either_a_use_or_hooks(self):
         with self.assertRaisesRegex(ValueError, 'copy: both'):
-            memory_hooks(uses={'copy': MemoryUse(reads=('src',))},
+            memory_hooks(uses={'copy': MemoryUse(reads=(MemoryRange('src'),))},
                          hooks={'copy': ((), ('after();',))})
 
 

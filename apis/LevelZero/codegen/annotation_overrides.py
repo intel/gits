@@ -157,6 +157,7 @@ PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
     # Declared as numbers and structures, but in device memory, which the command list
     # reads or writes when it runs.
     ('zeCommandListAppendWriteGlobalTimestamp', 'dstptr'): _memory(),
+    ('zeCommandListAppendQueryKernelTimestamps', 'pOffsets'): _memory(),
     ('zeCommandListAppendLaunchKernelIndirect', 'pLaunchArgumentsBuffer'): _memory(),
     ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pCountBuffer'): _memory(),
     ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pLaunchArgumentsBuffer'): _memory(),

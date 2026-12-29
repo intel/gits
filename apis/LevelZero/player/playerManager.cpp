@@ -8,6 +8,7 @@
 
 #include "playerManager.h"
 
+#include "allocationMapService.h"
 #include "configurator.h"
 #include "dynamic_linker.h"
 #include "levelZeroCommandFactory.h"
@@ -75,6 +76,8 @@ void LevelZeroCommandFactory::CreatePlayer() {
 }
 
 PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.player.execute) {
+  AllocationMapService::Get().SetTranslateStoredAddresses(
+      Configurator::Get().levelZero.player.translateStoredAddresses);
   // Without the driver the commands keep the results of the recording.
   if (m_ExecuteCommands) {
     g_RealLibrary = OpenRealLibrary();

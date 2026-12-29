@@ -103,6 +103,15 @@ class RealSpecificationTest(unittest.TestCase):
             self.assertEqual((argument.kind, argument.length),
                              (ArgumentKind.MEMORY, Length(kind=LengthKind.RANGE, count='size')))
 
+    def test_buffers_the_device_reads_are_not_read_by_the_host(self):
+        # They may be device memory, which the host cannot dereference.
+        for command, name in (
+                ('zeCommandListAppendQueryKernelTimestamps', 'pOffsets'),
+                ('zeCommandListAppendLaunchKernelIndirect', 'pLaunchArgumentsBuffer'),
+                ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pCountBuffer')):
+            with self.subTest(command=command, name=name):
+                self.assertEqual(self.argument(command, name).kind, ArgumentKind.MEMORY)
+
     def test_memory_ranges_and_source_attributes(self):
         ranges = self.argument('zeCommandListAppendMemoryRangesBarrier', 'pRanges')
         self.assertEqual((ranges.kind, ranges.length.count, ranges.element_lengths),
@@ -149,7 +158,9 @@ class RealSpecificationTest(unittest.TestCase):
         for name, use in MEMORY_USES.items():
             with self.subTest(name):
                 params = {param.name for param in self.registry.command(name).params}
-                expressions = [*use.reads, *use.writes, use.command_list, *(use.kernels or ())]
+                expressions = [*(memory_range.expression
+                                 for memory_range in (*use.reads, *use.writes)),
+                               use.command_list, *(use.kernels or ())]
                 named = {word for expression in expressions
                          for word in re.findall(r'[A-Za-z_]\w*', expression)}
                 self.assertLessEqual(named - not_parameters, params)
