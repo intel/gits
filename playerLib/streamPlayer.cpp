@@ -471,6 +471,10 @@ bool IsSupportedStream(const std::filesystem::path& streamPath) {
     return false;
   }
 #endif
+  if (stream::StreamHeader::Get().HasApi(stream::StreamHeader::Api::API_LEVELZERO)) {
+    LOG_ERROR << "The stream was recorded with Level Zero, which GITS can't replay yet.";
+    return false;
+  }
   return true;
 }
 

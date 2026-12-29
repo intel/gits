@@ -66,7 +66,8 @@ bool IsRemovedApiStream(const std::filesystem::path& streamPath) {
   return header.GetApi() != StreamHeader::Api::API_DIRECTX &&
          header.GetApi() != StreamHeader::Api::API_VULKAN &&
          header.GetApi() != StreamHeader::Api::API_OPENGL &&
-         header.GetApi() != StreamHeader::Api::API_OPENCL;
+         header.GetApi() != StreamHeader::Api::API_OPENCL &&
+         header.GetApi() != StreamHeader::Api::API_LEVELZERO;
 }
 
 const char* RemovedApiName(StreamHeader::Api api) {
@@ -77,8 +78,8 @@ const char* RemovedApiName(StreamHeader::Api api) {
     return "VulkanLegacy";
   case StreamHeader::Api::API_OPENCL_LEGACY:
     return "OpenCLLegacy";
-  case StreamHeader::Api::API_LEVELZERO:
-    return "Level Zero";
+  case StreamHeader::Api::API_LEVELZERO_LEGACY:
+    return "LevelZeroLegacy";
   default:
     return nullptr;
   }
@@ -96,8 +97,8 @@ const char* RemovedApiName(ApiId apiId) {
     return "OpenCLLegacy";
   case ApiId::ID_VULKAN_LEGACY:
     return "VulkanLegacy";
-  case ApiId::ID_LEVELZERO:
-    return "Level Zero";
+  case ApiId::ID_LEVELZERO_LEGACY:
+    return "LevelZeroLegacy";
   case ApiId::ID_OCLOC:
     return "ocloc";
   default:
@@ -279,8 +280,8 @@ std::optional<std::string> FindRemovedApiError(const std::filesystem::path& stre
   const char* removedApi = FindRemovedApi(streamPath);
   if (!removedApi) {
     return "The stream format is no longer supported by GITS. Streams recorded with "
-           "OpenGLLegacy, VulkanLegacy, OpenCLLegacy, Level Zero or ocloc can only be replayed "
-           "with an older GITS release.";
+           "OpenGLLegacy, VulkanLegacy, OpenCLLegacy, LevelZeroLegacy or ocloc can only be "
+           "replayed with an older GITS release.";
   }
   return std::string("The stream was recorded with ") + removedApi +
          ", which is no longer supported by GITS. Replay it with an older GITS release that "

@@ -233,8 +233,10 @@ StreamHeader::Api StreamHeader::TranslateApi(ApiId id) {
   case ApiId::ID_VULKAN_LEGACY:
     return Api::API_VULKAN_LEGACY;
   case ApiId::ID_LEVELZERO:
-  case ApiId::ID_OCLOC:
     return Api::API_LEVELZERO;
+  case ApiId::ID_LEVELZERO_LEGACY:
+  case ApiId::ID_OCLOC:
+    return Api::API_LEVELZERO_LEGACY;
   case ApiId::ID_DIRECTX:
     return Api::API_DIRECTX;
   case ApiId::ID_VULKAN:
