@@ -53,13 +53,14 @@ public:
   // that waits for other commands reserves it when the driver returned, after the commands
   // other threads made while it waited (see WAITING_COMMANDS in
   // codegen/generator_recorder.py).
-  // Every key must reach RecordCommand or RecordUnsupportedCommand, because the stream is
-  // written in the order of the keys. Without a stream the keys only number the commands
-  // for the layers, from 1.
-  [[nodiscard]] uint64_t CreateCommandKey() {
-    return m_Recorder != nullptr ? stream::RecordingSession::Get().CreateCommandKey()
-                                 : m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
-  }
+  // Every key must reach RecordCommand or RecordUnsupportedCommand, or SkipUnrecordedKeys on
+  // the thread that reserved it, because the stream is written in the order of the keys.
+  // Without a stream the keys only number the commands for the layers, from 1.
+  [[nodiscard]] uint64_t CreateCommandKey();
+
+  // Skips in the stream the keys the calling thread reserved and did not record, and returns
+  // how many there were.
+  size_t SkipUnrecordedKeys();
 
   // The layers a wrapper gives its command to before it calls the driver and after the
   // driver returned. The last one after the driver writes the command to the stream.

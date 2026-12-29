@@ -18,6 +18,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <iterator>
+
 namespace gits::levelzero {
 
 bool RecordingEnabled() {
@@ -82,7 +85,35 @@ CaptureManager::CaptureManager() {
 
 CaptureManager::~CaptureManager() = default;
 
+namespace {
+// The keys the thread reserved in the stream and did not record yet.
+thread_local std::vector<uint64_t> t_UnrecordedKeys;
+} // namespace
+
+uint64_t CaptureManager::CreateCommandKey() {
+  if (m_Recorder == nullptr) {
+    return m_CommandKey.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
+  const uint64_t key = stream::RecordingSession::Get().CreateCommandKey();
+  t_UnrecordedKeys.push_back(key);
+  return key;
+}
+
+size_t CaptureManager::SkipUnrecordedKeys() {
+  const size_t count = t_UnrecordedKeys.size();
+  for (const uint64_t key : t_UnrecordedKeys) {
+    m_Recorder->Skip(key);
+  }
+  t_UnrecordedKeys.clear();
+  return count;
+}
+
 void CaptureManager::RecordCommand(const Command& command, stream::CommandSerializer* serializer) {
+  const auto unrecorded =
+      std::find(t_UnrecordedKeys.rbegin(), t_UnrecordedKeys.rend(), command.m_Key);
+  if (unrecorded != t_UnrecordedKeys.rend()) {
+    t_UnrecordedKeys.erase(std::next(unrecorded).base());
+  }
   m_Recorder->Record(command.m_Key, serializer);
 }
 

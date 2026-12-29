@@ -12,8 +12,10 @@
 
 #pragma once
 
+#include <excpt.h>
+
 #include <exception>
-#include <utility>
+#include <type_traits>
 
 namespace gits::levelzero {
 
@@ -38,12 +40,47 @@ void* CheckedWrapper(Command wrapper) noexcept {
 // Logs that the wrapper of `command` failed because of `details` and ends the process.
 [[noreturn]] void FatalRecorderError(const char* command, const char* details) noexcept;
 
+// Skips in the stream the command keys the calling thread reserved and did not record, as an
+// exception left the wrapper of `command`. The stream is written in the order of the keys, so
+// it would end at the first of them.
+void SkipUnrecordedCommandKeys(const char* command) noexcept;
+
+// Runs `callable`, the body of the wrapper of `command`. A structured exception, which the
+// driver or a read of the application's memory raises, passes through the wrapper to the
+// handler of the application, and the program may go on. The recorder is built with /EHsc,
+// which runs no destructors for such exceptions, so only __finally sees them, and only in a
+// function without objects to destroy: the results of the wrappers are trivial types.
+template <typename Callable>
+auto InvokeSkippingKeysOnException(const char* command, Callable& callable) {
+  using Result = decltype(callable());
+  if constexpr (std::is_void_v<Result>) {
+    __try {
+      callable();
+    } __finally {
+      if (AbnormalTermination()) {
+        SkipUnrecordedCommandKeys(command);
+      }
+    }
+  } else {
+    static_assert(std::is_trivial_v<Result>);
+    Result result{};
+    __try {
+      result = callable();
+    } __finally {
+      if (AbnormalTermination()) {
+        SkipUnrecordedCommandKeys(command);
+      }
+    }
+    return result;
+  }
+}
+
 // Runs `callable`, the body of the wrapper of `command`, and returns its result. A wrapper
 // is called through a C function pointer, which no C++ exception may leave.
 template <typename Callable>
 decltype(auto) InvokeRecorderOrDie(const char* command, Callable&& callable) noexcept {
   try {
-    return std::forward<Callable>(callable)();
+    return InvokeSkippingKeysOnException(command, callable);
   } catch (const std::exception& exception) {
     FatalRecorderError(command, exception.what());
   } catch (...) {
