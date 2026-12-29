@@ -155,8 +155,8 @@ def _returned_pointer(output: str, statement: str) -> tuple[tuple[str, ...], tup
 
 
 # Statements of the wrappers through which the recorder follows that memory: where it is
-# allocated and freed, what kernels reach, the images that copies between an image and memory
-# use, the command lists and queues the appends go to, and
+# allocated and freed, the global variables of modules, what kernels reach, the images that
+# copies between an image and memory use, the command lists and queues the appends go to, and
 # the points at which the application learns that commands ended. The first ones run before
 # the wrapper takes the key of its command, the second ones after the call succeeded.
 MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -173,6 +173,11 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',)),
     'zeKernelSetIndirectAccess': ((), ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',)),
     'zeKernelDestroy': ((), ('UsmKernelDestroyed(command.m_hKernel.Key);',)),
+    'zeModuleGetGlobalPointer': ((), (
+        'UsmGlobalPlaced(hModule, command.m_hModule.Key, pGlobalName);',)),
+    'zeModuleGetFunctionPointer': _returned_pointer(
+        'pfnFunction', 'UsmFunctionPlaced(command.m_hModule.Key, *pfnFunction);'),
+    'zeModuleDestroy': ((), ('UsmModuleDestroyed(command.m_hModule.Key);',)),
     'zeImageCreate': ((), ('UsmImageCreated(*phImage, desc, command.m_phImage.Key[0]);',)),
     'zeImageViewCreateExt': ((), (
         'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);',)),

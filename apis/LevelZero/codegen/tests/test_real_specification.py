@@ -200,6 +200,23 @@ class RealSpecificationTest(unittest.TestCase):
                 self.assertEqual(
                     view.memory_after_success[0],
                     'UsmImageCreated(*phImageView, desc, command.m_phImageView.Key[0]);')
+        global_pointer = self.wrapper('zeModuleGetGlobalPointer',
+                                      memory=hooks['zeModuleGetGlobalPointer'])
+        self.assertEqual(global_pointer.memory_after_success,
+                         ('UsmGlobalPlaced(hModule, command.m_hModule.Key, pGlobalName);',))
+        function = self.wrapper('zeModuleGetFunctionPointer',
+                                memory=hooks['zeModuleGetFunctionPointer'])
+        self.assertEqual(function.memory_after_success, (
+            'if (pfnFunction != nullptr) {',
+            '  UsmFunctionPlaced(command.m_hModule.Key, *pfnFunction);', '}'))
+        argument = self.wrapper('zeKernelSetArgumentValue',
+                                memory=hooks['zeKernelSetArgumentValue'])
+        self.assertEqual(argument.memory_after_success, (
+            'UsmKernelArgSet(command.m_hKernel.Key, argIndex, argSize, pArgValue);',))
+        indirect = self.wrapper('zeKernelSetIndirectAccess',
+                                memory=hooks['zeKernelSetIndirectAccess'])
+        self.assertEqual(indirect.memory_after_success,
+                         ('UsmKernelIndirectAccess(command.m_hKernel.Key, flags);',))
         allocation = self.wrapper('zeMemAllocHost', memory=hooks['zeMemAllocHost'])
         self.assertEqual(allocation.after_success, ('command.CaptureWritten(pptr);',))
         self.assertEqual(allocation.memory_after_success,
@@ -235,6 +252,8 @@ class RealSpecificationTest(unittest.TestCase):
                  ('UsmContextDestroyed(hContext, usmLastId);',)),
                 ('zeKernelDestroy', 'hKernel', (),
                  ('UsmKernelDestroyed(command.m_hKernel.Key);',)),
+                ('zeModuleDestroy', 'hModule', (),
+                 ('UsmModuleDestroyed(command.m_hModule.Key);',)),
                 ('zeImageDestroy', 'hImage', (),
                  ('UsmImageDestroyed(hImage, command.m_hImage.Key);',))):
             with self.subTest(name):

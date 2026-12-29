@@ -114,18 +114,33 @@ std::unordered_map<ze_command_list_handle_t, CommandListInfo> g_CommandLists;
 // A common sequence lets a context destroy remember which queues and lists it covers.
 uint64_t g_LastQueueOrListId{};
 
-// Host, shared and device memory the stream allocated, the size of each allocation by its start.
+// Host, shared and device memory the stream allocated, and the global variables of modules, the
+// their start.
+struct Range {
+  size_t Size{};
+  uint64_t Id{};
+};
 std::mutex g_RangesMutex;
-std::map<uint64_t, size_t> g_Ranges;
+std::map<uint64_t, Range> g_Ranges;
+uint64_t g_LastRangeId{};
 
-void KeepRange(const void* allocated, size_t size) {
+// Each module's globals and functions, with their range identities at placement. Another
+// module or allocation may get the same address before the module's destroy returns.
+std::mutex g_GlobalsMutex;
+std::unordered_map<GITSKey, std::unordered_map<const void*, uint64_t>> g_Globals;
+
+uint64_t KeepRange(const void* allocated, size_t size) {
   const std::lock_guard lock(g_RangesMutex);
-  g_Ranges[AddressOf(allocated)] = size;
+  g_Ranges[AddressOf(allocated)] = {size, ++g_LastRangeId};
+  return g_LastRangeId;
 }
 
-void ForgetRange(const void* address) {
+void ForgetRange(const void* address, uint64_t id = 0) {
   const std::lock_guard lock(g_RangesMutex);
-  g_Ranges.erase(AddressOf(address));
+  const auto it = g_Ranges.find(AddressOf(address));
+  if (it != g_Ranges.end() && (id == 0 || it->second.Id == id)) {
+    g_Ranges.erase(it);
+  }
 }
 
 // Whether `value` is the address of a byte of memory the stream allocated, or of its end if
@@ -137,7 +152,7 @@ bool IsAddressInRange(uint64_t value, bool orEnd = true) {
     return false;
   }
   --it;
-  return orEnd ? value - it->first <= it->second : value - it->first < it->second;
+  return orEnd ? value - it->first <= it->second.Size : value - it->first < it->second.Size;
 }
 
 [[noreturn]] void RefuseMarker(const char* command) {
@@ -643,6 +658,58 @@ void UsmAllocated(void* allocated, size_t size, bool shared, ze_device_handle_t 
 void UsmPlaced(const void* allocated, size_t size) {
   KeepRange(allocated, size);
   Service().Placed(AddressOf(allocated), size);
+}
+
+namespace {
+
+// The `size` bytes at `pointer`, which `module` holds until it is destroyed, once.
+void PlacedInModule(GITSKey module, const void* pointer, size_t size) {
+  {
+    const std::lock_guard lock(g_GlobalsMutex);
+    auto& globals = g_Globals[module];
+    if (globals.contains(pointer)) {
+      return;
+    }
+    globals.emplace(pointer, KeepRange(pointer, size));
+  }
+  Service().Placed(AddressOf(pointer), size);
+}
+
+} // namespace
+
+void UsmGlobalPlaced(ze_module_handle_t module, GITSKey key, const char* name) {
+  size_t size = 0;
+  void* pointer = nullptr;
+  const ze_result_t result = g_DispatchTable.zeModuleGetGlobalPointer.load(
+      std::memory_order_acquire)(module, name, &size, &pointer);
+  if (result != ZE_RESULT_SUCCESS || pointer == nullptr) {
+    throw std::runtime_error(std::string("Could not get the address and size of the global "
+                                         "variable ") +
+                             name + " of a Level Zero module.");
+  }
+  PlacedInModule(key, pointer, size);
+}
+
+void UsmFunctionPlaced(GITSKey module, const void* function) {
+  if (function != nullptr) {
+    PlacedInModule(module, function, 0);
+  }
+}
+
+void UsmModuleDestroyed(GITSKey module) {
+  std::unordered_map<const void*, uint64_t> globals;
+  {
+    const std::lock_guard lock(g_GlobalsMutex);
+    const auto it = g_Globals.find(module);
+    if (it == g_Globals.end()) {
+      return;
+    }
+    globals = std::move(it->second);
+    g_Globals.erase(it);
+  }
+  for (const auto& [global, id] : globals) {
+    ForgetRange(global, id);
+  }
 }
 
 uint64_t UsmAllocationAt(const void* address) {

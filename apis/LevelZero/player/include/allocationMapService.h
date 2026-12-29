@@ -26,6 +26,8 @@ enum class AllocationKind {
   Device,
   // A global variable of a module.
   Global,
+  // A function of a module, of no bytes the host writes, which only its address stands for.
+  Function,
   // Host memory the application did not allocate through Level Zero, such as that of malloc.
   Plain,
 };
@@ -51,12 +53,19 @@ public:
   AllocationMapService(const AllocationMapService&) = delete;
   AllocationMapService& operator=(const AllocationMapService&) = delete;
 
-  // The `size` bytes at `recorded` in the stream are at `replay` in the player. Memory the
-  // service holds that overlaps them was freed in a way the stream does not show.
-  void Add(uint64_t recorded, void* replay, size_t size, AllocationKind kind);
+  // The `size` bytes at `recorded` in the stream are at `replay` in the player, of `module` for
+  // a global variable or a function. Memory the service holds that overlaps them was freed in a
+  // way the stream does not show; plain memory only loses the bytes they cover.
+  void Add(uint64_t recorded,
+           void* replay,
+           size_t size,
+           AllocationKind kind,
+           ze_module_handle_t module = nullptr);
 
   // The memory that starts at `recorded` was freed. No-op for memory the service does not hold.
   void Remove(uint64_t recorded);
+  // `module` was destroyed, with its global variables and functions.
+  void RemoveModule(ze_module_handle_t module);
 
   // The address in the player of the byte at `recorded`, of which a command uses `size`
   // bytes; null for 0. Plain memory no command or update used before gets a buffer, which
@@ -72,7 +81,7 @@ public:
   bool TranslatesStoredAddresses() const;
 
   // `value` as an address in the player if it is an address in memory allocated through Level
-  // Zero or in a global variable, else `value`.
+  // Zero, in a global variable or of a function, else `value`.
   uint64_t TranslateStoredAddress(uint64_t value) const;
 
   // TranslateStoredAddress of each 8-byte aligned word of the `size` bytes of `data`, which
@@ -84,6 +93,7 @@ private:
     uint8_t* Replay{};
     size_t Size{};
     AllocationKind Kind{};
+    ze_module_handle_t Module{};
   };
   using Allocations = std::map<uint64_t, Allocation>;
 
@@ -111,6 +121,11 @@ void MapAllocation(const MemoryArgument& recorded,
 
 // The global variable `name` of `module` that was at `recorded`.
 void MapGlobalPointer(const MemoryArgument& recorded, ze_module_handle_t module, const char* name);
+
+// The function of `module` that was at `recorded` is at `replay`.
+void MapFunctionPointer(uint64_t recorded, void* replay, ze_module_handle_t module);
+// The global variables and the functions of `module`, which was destroyed.
+void UnmapModule(ze_module_handle_t module);
 
 void UnmapAllocation(const MemoryArgument& recorded);
 

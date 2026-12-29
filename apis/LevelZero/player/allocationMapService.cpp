@@ -16,6 +16,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace gits::levelzero {
 
@@ -37,7 +39,11 @@ AllocationMapService& AllocationMapService::Get() {
   return instance;
 }
 
-void AllocationMapService::Add(uint64_t recorded, void* replay, size_t size, AllocationKind kind) {
+void AllocationMapService::Add(
+    uint64_t recorded, void* replay, size_t size, AllocationKind kind, ze_module_handle_t module) {
+  const uint64_t end = recorded + size;
+  // Plain memory keeps the bytes the new memory does not cover, where they are.
+  std::vector<std::pair<uint64_t, Allocation>> uncovered;
   auto it = m_Allocations.lower_bound(recorded);
   if (it != m_Allocations.begin()) {
     const auto previous = std::prev(it);
@@ -45,14 +51,31 @@ void AllocationMapService::Add(uint64_t recorded, void* replay, size_t size, All
       it = previous;
     }
   }
-  while (it != m_Allocations.end() && (it->first < recorded + size || it->first == recorded)) {
+  while (it != m_Allocations.end() && (it->first < end || it->first == recorded)) {
+    const auto& [start, old] = *it;
+    if (old.Kind == AllocationKind::Plain) {
+      if (start < recorded) {
+        uncovered.push_back({start, {old.Replay, static_cast<size_t>(recorded - start), old.Kind}});
+      }
+      const uint64_t oldEnd = start + old.Size;
+      if (end > recorded && oldEnd > end) {
+        uncovered.push_back(
+            {end, {old.Replay + (end - start), static_cast<size_t>(oldEnd - end), old.Kind}});
+      }
+    }
     it = m_Allocations.erase(it);
   }
-  m_Allocations[recorded] = {static_cast<uint8_t*>(replay), size, kind};
+  m_Allocations.insert(uncovered.begin(), uncovered.end());
+  m_Allocations[recorded] = {static_cast<uint8_t*>(replay), size, kind, module};
 }
 
 void AllocationMapService::Remove(uint64_t recorded) {
   m_Allocations.erase(recorded);
+}
+
+void AllocationMapService::RemoveModule(ze_module_handle_t module) {
+  std::erase_if(m_Allocations,
+                [&](const auto& allocation) { return allocation.second.Module == module; });
 }
 
 void* AllocationMapService::Use(uint64_t recorded, size_t size) {
@@ -93,6 +116,10 @@ uint8_t* AllocationMapService::UpdateTarget(uint64_t recorded, size_t size) {
       throw std::runtime_error("The stream updates the device memory at " + Hex(recorded) +
                                " from the host, which the recorder does not record; the "
                                "stream is damaged.");
+    }
+    if (allocation.Kind == AllocationKind::Function) {
+      throw std::runtime_error("The stream updates the code of a device function at " +
+                               Hex(recorded) + " from the host; the stream is damaged.");
     }
     if (recorded + size <= start + allocation.Size) {
       return allocation.Replay + (recorded - start);
@@ -230,7 +257,20 @@ void MapGlobalPointer(const MemoryArgument& recorded, ze_module_handle_t module,
                                          "variable ") +
                              name + " of a Level Zero module: " + Hex(result));
   }
-  AllocationMapService::Get().Add(recorded.Value, pointer, size, AllocationKind::Global);
+  AllocationMapService::Get().Add(recorded.Value, pointer, size, AllocationKind::Global, module);
+}
+
+void MapFunctionPointer(uint64_t recorded, void* replay, ze_module_handle_t module) {
+  if (recorded == 0 || replay == nullptr) {
+    return;
+  }
+  AllocationMapService::Get().Add(recorded, replay, 0, AllocationKind::Function, module);
+}
+
+void UnmapModule(ze_module_handle_t module) {
+  if (module != nullptr) {
+    AllocationMapService::Get().RemoveModule(module);
+  }
 }
 
 void UnmapAllocation(const MemoryArgument& recorded) {

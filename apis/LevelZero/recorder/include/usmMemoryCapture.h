@@ -145,6 +145,15 @@ inline void CheckUsmSharedAccess(ze_device_handle_t device,
 void UsmAllocated(void* allocated, size_t size, bool shared, ze_device_handle_t device);
 // Device memory was allocated at the `size` bytes at `allocated`.
 void UsmPlaced(const void* allocated, size_t size);
+// Modules, kernels and images are identified by their keys, taken before the driver call.
+// Only a successful destroy forgets the object, whose handle may already be in use again.
+// The application got the address of the global variable `name` of `module`, device memory
+// the module holds until it is destroyed.
+void UsmGlobalPlaced(ze_module_handle_t module, GITSKey key, const char* name);
+// The application got the address `function` of a function of `module`, which the player
+// translates where the stream holds it whole, as it does addresses of memory.
+void UsmFunctionPlaced(GITSKey module, const void* function);
+void UsmModuleDestroyed(GITSKey module);
 // The identity of the allocation at `address`, taken before a free (see
 // UsmMemoryService::AllocationAt), and its free.
 uint64_t UsmAllocationAt(const void* address);

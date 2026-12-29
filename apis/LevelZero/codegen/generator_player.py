@@ -63,6 +63,10 @@ MEMORY_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             ', ChainImportsMemory(device_desc) || ChainImportsMemory(host_desc)'),
            ('zeMemAllocDevice', 'Device', ''))},
     'zeModuleGetGlobalPointer': ((), ('MapGlobalPointer(command.m_pptr, hModule, pGlobalName);',)),
+    'zeModuleGetFunctionPointer': (
+        ('const uint64_t recordedFunction = command.m_pfnFunction.Value;',),
+        ('MapFunctionPointer(recordedFunction, pfnFunction ? *pfnFunction : nullptr, hModule);',)),
+    'zeModuleDestroy': ((), ('UnmapModule(hModule);',)),
     'zeMemFree': ((), ('UnmapAllocation(command.m_ptr);',)),
     'zeMemFreeExt': ((), ('UnmapAllocation(command.m_ptr);',)),
     # The images that copies between an image and memory use (see ResolveImageCopy).

@@ -486,6 +486,36 @@ void TestAdjacentPlainMemory() {
   service.Remove(DEVICE);
 }
 
+void TestPlainMemoryPartlyAllocated() {
+  auto& service = AllocationMapService::Get();
+  uint8_t middle[32]{};
+  uint8_t start[32]{};
+  constexpr uint64_t PLAIN = 0xc00000;
+  auto* plain = static_cast<uint8_t*>(service.Use(PLAIN, 96));
+  service.Add(PLAIN + 32, middle, sizeof(middle), AllocationKind::Device);
+  Check("partly allocated: the bytes before keep their place",
+        service.Use(PLAIN, 32) == plain && service.UpdateTarget(PLAIN + 8, 8) == plain + 8);
+  Check("partly allocated: the bytes after keep their place",
+        service.Use(PLAIN + 64, 32) == plain + 64);
+  Check("partly allocated: the allocation holds its bytes",
+        service.Use(PLAIN + 40, 8) == middle + 8);
+  service.Add(PLAIN - 16, start, sizeof(start), AllocationKind::Host);
+  Check("partly allocated: the bytes after an allocation at the start keep their place",
+        service.Use(PLAIN + 16, 16) == plain + 16);
+  Check("partly allocated: the allocation at the start", service.Use(PLAIN - 8, 8) == start + 8);
+  service.Remove(PLAIN - 16);
+  Check("partly allocated: bytes of the removed allocation are unknown",
+        Throws([&] { service.Use(PLAIN, UNKNOWN_BYTES); }));
+  service.Add(PLAIN + 70, middle, 4, AllocationKind::Device);
+  Check("partly allocated: bytes around one in the middle keep their place",
+        service.Use(PLAIN + 64, 6) == plain + 64 && service.Use(PLAIN + 74, 22) == plain + 74);
+  service.Remove(PLAIN + 70);
+  service.Remove(PLAIN + 32);
+  service.Remove(PLAIN + 16);
+  service.Remove(PLAIN + 64);
+  service.Remove(PLAIN + 74);
+}
+
 void TestPlainMemory() {
   auto& service = AllocationMapService::Get();
   constexpr uint64_t PLAIN = 0x200010;
@@ -543,11 +573,25 @@ void TestStoredAddresses() {
   Check("stored: no update past the end of the address space",
         Throws([&] { UpdateMemory(update); }));
 
+  uint8_t function[2]{};
+  constexpr uint64_t FUNCTION = 0x600000;
+  const auto module = reinterpret_cast<ze_module_handle_t>(uintptr_t{0x7100});
+  MapFunctionPointer(FUNCTION, function, module);
+  const auto functionReplay = reinterpret_cast<uintptr_t>(function);
+  Check("stored: a function", service.TranslateStoredAddress(FUNCTION) == functionReplay);
+  Check("stored: only the address of a function",
+        service.TranslateStoredAddress(FUNCTION + 8) == FUNCTION + 8);
+  Check("stored: no updates of a function", Throws([&] { service.UpdateTarget(FUNCTION, 8); }));
+
   ReplayArgumentResolver resolver;
   const uint64_t argument = 0x100008;
   const KernelArgumentValue arg(&argument, sizeof(argument), CaptureScope::Read);
   const auto* value = static_cast<const uint64_t*>(Resolve(resolver, arg));
   Check("stored: kernel arguments", value != nullptr && *value == host + 8);
+  const KernelArgumentValue functionArg(&FUNCTION, sizeof(FUNCTION), CaptureScope::Read);
+  const auto* functionValue = static_cast<const uint64_t*>(Resolve(resolver, functionArg));
+  Check("stored: kernel arguments of functions",
+        functionValue != nullptr && *functionValue == functionReplay);
   const KernelArgumentValue plain(&words[1], sizeof(words[1]), CaptureScope::Read);
   Check("stored: kernel arguments of plain memory",
         Resolve(resolver, plain) == plain.Bytes.Data.data());
@@ -555,6 +599,17 @@ void TestStoredAddresses() {
   service.SetTranslateStoredAddresses(false);
   Check("stored: not translated when turned off", Resolve(resolver, arg) == arg.Bytes.Data.data());
   service.SetTranslateStoredAddresses(true);
+
+  constexpr uint64_t OTHER_FUNCTION = 0x610000;
+  MapFunctionPointer(OTHER_FUNCTION, function + 1,
+                     reinterpret_cast<ze_module_handle_t>(uintptr_t{0x7200}));
+  UnmapModule(module);
+  Check("stored: no function of a destroyed module",
+        service.TranslateStoredAddress(FUNCTION) == FUNCTION);
+  Check("stored: functions of other modules and memory kept",
+        service.TranslateStoredAddress(OTHER_FUNCTION) ==
+                reinterpret_cast<uintptr_t>(function + 1) &&
+            *static_cast<const uint64_t*>(Resolve(resolver, arg)) == host + 8);
 }
 
 void TestFillPatterns() {
@@ -838,6 +893,7 @@ int main() {
   TestAllocations();
   TestAdjacentPlainMemory();
   TestMappedAllocationContents();
+  TestPlainMemoryPartlyAllocated();
   TestPlainMemory();
   TestStoredAddresses();
   TestFillPatterns();

@@ -180,6 +180,20 @@ class RunnerReplaysTest(unittest.TestCase):
                       replay.after_success)
         self.assertEqual(self.replays['zeModuleDestroy'].after_failure, ())
 
+    def test_functions_are_mapped(self):
+        replay = self.replays['zeModuleGetFunctionPointer']
+        self.assertIn('void** pfnFunction = AsParameter<void**>(ResolveOutput(resolver, '
+                      'command.m_pfnFunction));', replay.before_call)
+        self.assertEqual(replay.before_call[-1],
+                         'const uint64_t recordedFunction = command.m_pfnFunction.Value;')
+        self.assertEqual(replay.after_success[-1],
+                         'MapFunctionPointer(recordedFunction, pfnFunction ? *pfnFunction : '
+                         'nullptr, hModule);')
+        # Addresses of the functions and the global variables of a module destroyed later may
+        # be those of memory allocated since.
+        self.assertEqual(self.replays['zeModuleDestroy'].after_success,
+                         ('ReleaseHandle(command.m_hModule);', 'UnmapModule(hModule);'))
+
     def test_destroyed_objects_are_released(self):
         replay = self.replays['zeContextDestroy']
         self.assertEqual(replay.handle_updates, ('ResolveHandle(resolver, command.m_hContext);',))
