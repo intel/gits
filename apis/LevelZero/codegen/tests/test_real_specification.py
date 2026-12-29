@@ -43,14 +43,12 @@ INCLUDE_DIR = LEVEL_ZERO_ROOT / 'include'
 NOT_ENABLED_COMMANDS = frozenset({
     'zeCommandListAppendHostFunction',
     'zeCommandListAppendLaunchKernelWithArguments',
-    'zeCommandListAppendMemoryRangesBarrier',
     'zeCommandListVisitExt',
     'zeDeviceGetCompilerInfoSupported',
     'zeDeviceGetRuntimeRequirements',
     'zeEventQueryKernelTimestampsExt',
     'zeGraphSetDestructionCallbackExt',
     'zeGraphVisitExt',
-    'zeKernelGetSourceAttributes',
     'zeRTASBuilderBuildExp',
     'zeRTASBuilderBuildExt',
     'zeRTASBuilderGetBuildPropertiesExp',
@@ -100,6 +98,14 @@ class RealSpecificationTest(unittest.TestCase):
             argument = self.argument('zeCommandListAppendMemoryCopy', name)
             self.assertEqual((argument.kind, argument.length),
                              (ArgumentKind.MEMORY, Length(kind=LengthKind.RANGE, count='size')))
+
+    def test_memory_ranges_and_source_attributes(self):
+        ranges = self.argument('zeCommandListAppendMemoryRangesBarrier', 'pRanges')
+        self.assertEqual((ranges.kind, ranges.length.count, ranges.element_lengths),
+                         (ArgumentKind.MEMORY_ARRAY, 'numRanges', 'pRangeSizes'))
+        source = self.argument('zeKernelGetSourceAttributes', 'pString')
+        self.assertEqual((source.kind, source.indirect, source.length.count),
+                         (ArgumentKind.ARRAY, True, 'pSize'))
 
     def test_kernel_arguments(self):
         argument = self.argument('zeKernelSetArgumentValue', 'pArgValue')

@@ -6,9 +6,10 @@
 #
 # ===================== end_copyright_notice ==============================
 
+import copy
 import unittest
 
-from spec_fixture import build_test_registry
+from spec_fixture import CORE_OBJECTS, build_test_registry
 
 from annotation_overrides import Override, OverrideError, OverrideKind
 from command_support import (
@@ -219,6 +220,83 @@ class OverrideCheckTest(unittest.TestCase):
                              Override(kind=OverrideKind.MEMORY, argument='X')}, 'argument class')
         self.assert_refused({('zeMemFill', 'pattern'): Override(kind=OverrideKind.BYTES)},
                             'needs a length')
+        self.assert_refused({('zeMemFill', 'ptr'):
+                             Override(kind=OverrideKind.MEMORY, length='size', indirect=True)},
+                            'only a bytes or text override is indirect')
+
+
+# Commands with an array of addresses, each with its own length, and with text written to a
+# buffer the application passes a pointer to.
+ARRAY_OBJECTS = [
+    {'type': 'function', 'class': '$xMem', 'name': 'RangesBarrier', 'return_type': 'ze_result_t',
+     'version': '1.0', 'params': [
+         {'type': 'uint32_t', 'name': 'numRanges', 'desc': '[in] count'},
+         {'type': 'const size_t*', 'name': 'pRangeSizes',
+          'desc': '[in][range(0, numRanges)] sizes'},
+         {'type': 'const void**', 'name': 'pRanges', 'desc': '[in][range(0, numRanges)] ranges'},
+     ]},
+    {'type': 'function', 'class': '$xMem', 'name': 'GetText', 'return_type': 'ze_result_t',
+     'version': '1.0', 'params': [
+         {'type': 'uint32_t*', 'name': 'pSize', 'desc': '[in,out] size'},
+         {'type': 'char**', 'name': 'pString', 'desc': '[in,out][optional] text'},
+     ]},
+]
+
+ARRAY_OVERRIDES = {
+    ('zeMemRangesBarrier', 'pRanges'):
+        Override(kind=OverrideKind.MEMORY_ARRAY, length='pRangeSizes'),
+    ('zeMemGetText', 'pString'):
+        Override(kind=OverrideKind.TEXT, length='pSize', length_is_pointer=True, indirect=True),
+}
+
+
+class ArrayOverridesTest(unittest.TestCase):
+    def resolve(self, param_overrides):
+        registry = build_test_registry(copy.deepcopy(CORE_OBJECTS) + ARRAY_OBJECTS)
+        commands, _ = resolve_command_support(registry, param_overrides=param_overrides,
+                                              member_overrides={})
+        return commands
+
+    def argument(self, commands, command: str, name: str):
+        return next(a for a in commands[command].arguments if a.name == name)
+
+    def test_not_captured_without_overrides(self):
+        commands = self.resolve({})
+        self.assertEqual(commands['zeMemRangesBarrier'].unsupported,
+                         ((Unsupported.TYPE, 'pRanges'),))
+        self.assertEqual(commands['zeMemGetText'].unsupported,
+                         ((Unsupported.POINTER, 'pString'),))
+
+    def test_memory_array(self):
+        commands = self.resolve(ARRAY_OVERRIDES)
+        self.assertTrue(commands['zeMemRangesBarrier'].enabled)
+        argument = self.argument(commands, 'zeMemRangesBarrier', 'pRanges')
+        self.assertEqual((argument.kind, argument.length, argument.element_lengths),
+                         (ArgumentKind.MEMORY_ARRAY,
+                          Length(kind=LengthKind.RANGE, count='numRanges'), 'pRangeSizes'))
+
+    def test_indirect_text(self):
+        commands = self.resolve(ARRAY_OVERRIDES)
+        self.assertTrue(commands['zeMemGetText'].enabled)
+        argument = self.argument(commands, 'zeMemGetText', 'pString')
+        self.assertEqual((argument.kind, argument.type, argument.indirect, argument.length),
+                         (ArgumentKind.ARRAY, 'char', True,
+                          Length(kind=LengthKind.RANGE, count='pSize', count_is_pointer=True)))
+        self.assertTrue(argument.optional)
+
+    def test_lengths_must_be_an_array_with_the_same_range(self):
+        with self.assertRaisesRegex(ValueError, '"numRanges" is not an array of numbers'):
+            self.resolve({('zeMemRangesBarrier', 'pRanges'):
+                          Override(kind=OverrideKind.MEMORY_ARRAY, length='numRanges')})
+
+    def test_pointer_depth_must_fit(self):
+        with self.assertRaisesRegex(ValueError, 'needs a pointer depth of 1'):
+            self.resolve({('zeMemGetText', 'pString'):
+                          Override(kind=OverrideKind.TEXT, length='pSize',
+                                   length_is_pointer=True)})
+        with self.assertRaisesRegex(ValueError, 'not of an array of addresses'):
+            self.resolve({('zeMemRangesBarrier', 'pRangeSizes'):
+                          Override(kind=OverrideKind.MEMORY_ARRAY, length='pRangeSizes')})
 
 
 if __name__ == '__main__':

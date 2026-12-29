@@ -28,6 +28,9 @@ class OverrideKind(StrEnum):
     # the command (see ArgumentKind.MEMORY). `length` is the sibling holding the number of
     # bytes the command reads or writes there, where it has one.
     MEMORY = 'memory'
+    # Addresses as MEMORY, as many as the range of the parameter states. `length` is the
+    # sibling array holding the number of bytes at each address.
+    MEMORY_ARRAY = 'memory_array'
     # Bytes, as many as the sibling `length` states.
     BYTES = 'bytes'
     # Characters the command writes, at most as many as the sibling `length` states, and
@@ -44,8 +47,12 @@ class OverrideKind(StrEnum):
 class Override:
     kind: OverrideKind | None = None
     argument: str | None = None  # CUSTOM: the argument class.
-    length: str | None = None  # Sibling holding the length (MEMORY, BYTES, TEXT).
+    # Sibling holding the length (MEMORY, BYTES, TEXT), or the lengths (MEMORY_ARRAY).
+    length: str | None = None
     length_is_pointer: bool = False  # The sibling points to the length.
+    # BYTES, TEXT: the parameter points to the pointer to the bytes, which the application
+    # owns: char** pString.
+    indirect: bool = False
     range: Range | None = None  # The range the specification omits or misspells.
     release: bool = False  # The command destroys the object, or frees the memory.
 
@@ -62,8 +69,13 @@ def _bytes(length: str, *, length_is_pointer: bool = False) -> Override:
     return Override(kind=OverrideKind.BYTES, length=length, length_is_pointer=length_is_pointer)
 
 
-def _text(length: str) -> Override:
-    return Override(kind=OverrideKind.TEXT, length=length, length_is_pointer=True)
+def _memory_array(lengths: str) -> Override:
+    return Override(kind=OverrideKind.MEMORY_ARRAY, length=lengths)
+
+
+def _text(length: str, *, indirect: bool = False) -> Override:
+    return Override(kind=OverrideKind.TEXT, length=length, length_is_pointer=True,
+                    indirect=indirect)
 
 
 def _range(end: str, *, end_is_pointer: bool = False) -> Override:
@@ -126,6 +138,7 @@ PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
     ('zeCommandListAppendMemoryPrefetch', 'ptr'): _memory('size'),
     ('zeCommandListAppendMemAdvise', 'ptr'): _memory('size'),
     ('zeCommandListAppendQueryKernelTimestamps', 'dstptr'): _memory(),
+    ('zeCommandListAppendMemoryRangesBarrier', 'pRanges'): _memory_array('pRangeSizes'),
     ('zeRTASBuilderCommandListAppendCopyExt', 'dstptr'): _memory('size'),
     ('zeRTASBuilderCommandListAppendCopyExt', 'srcptr'): _memory('size'),
     # Declared as numbers and structures, but in device memory, which the command list
@@ -141,6 +154,8 @@ PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
     ('zeKernelGetBinaryExp', 'pKernelBinary'): _bytes('pSize', length_is_pointer=True),
     ('zeModuleBuildLogGetString', 'pBuildLog'): _text('pSize'),
     ('zeKernelGetName', 'pName'): _text('pSize'),
+    # The command writes the text to the buffer *pString points to.
+    ('zeKernelGetSourceAttributes', 'pString'): _text('pSize', indirect=True),
     ('zeDeviceGetRuntimeRequirements', 'pRequirements'): _text('pSize'),
     ('zetModuleGetDebugInfo', 'pDebugInfo'): _bytes('pSize', length_is_pointer=True),
     ('zetDebugReadMemory', 'buffer'): _bytes('size'),
@@ -212,8 +227,15 @@ def _check(owner: str, name: str, override: Override, declarations: dict, kind: 
     if (override.kind == OverrideKind.CUSTOM) != (override.argument is not None):
         raise OverrideError(f'{where}: an argument class is given for, and only for, a '
                             f'{OverrideKind.CUSTOM} override')
-    if override.kind in (OverrideKind.BYTES, OverrideKind.TEXT) and override.length is None:
+    if override.kind in (OverrideKind.BYTES, OverrideKind.TEXT, OverrideKind.MEMORY_ARRAY) \
+            and override.length is None:
         raise OverrideError(f'{where}: a {override.kind} override needs a length')
+    if override.indirect and override.kind not in (OverrideKind.BYTES, OverrideKind.TEXT):
+        raise OverrideError(f'{where}: only a {OverrideKind.BYTES} or {OverrideKind.TEXT} '
+                            f'override is indirect')
+    if override.kind == OverrideKind.MEMORY_ARRAY and annotations.range is None \
+            and override.range is None:
+        raise OverrideError(f'{where}: a {override.kind} override needs a range')
 
 
 def check_overrides(registry: Registry, param_overrides: dict[tuple[str, str], Override],

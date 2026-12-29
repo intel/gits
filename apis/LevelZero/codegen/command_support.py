@@ -91,6 +91,9 @@ class ArgumentKind(StrEnum):
     # stream holds the address; what the memory holds is followed apart from the command,
     # as for the unified shared memory of OpenCL.
     MEMORY = 'memory'
+    # The addresses a pointer points to, each as MEMORY, with the number of bytes at each
+    # in a sibling array (`element_lengths`).
+    MEMORY_ARRAY = 'memory_array'
     BYTES = 'bytes'  # Bytes a pointer points to, as many as a sibling states.
     OPAQUE = 'opaque'  # The value of a pointer that the command does not read through.
     CUSTOM = 'custom'  # By a hand-written argument class.
@@ -149,6 +152,11 @@ class CapturedArgument:
     optional: bool = False  # A pointer that may be null, or an object that may be absent.
     role: HandleRole | None = None  # HANDLE, HANDLE_ARRAY.
     release: bool = False  # MEMORY: the command frees the allocation.
+    # MEMORY_ARRAY: the sibling array holding the number of bytes at each address.
+    element_lengths: str | None = None
+    # BYTES, ARRAY: the elements are behind the pointer the argument points to, which the
+    # application owns: char** pString.
+    indirect: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -265,9 +273,29 @@ class _Resolver:
         local_name = command.name[len(command.class_name):]
         return HandleRole.GET if _LOOKUP_COMMAND.match(local_name) else HandleRole.CREATE
 
+    def _memory_array(self, declaration: Declaration, override: Override,
+                      siblings: dict[str, Declaration], owner: str) -> CapturedArgument:
+        where = f'{owner}.{declaration.name}'
+        if declaration.pointer_depth != 2 or declaration.base_type != 'void':
+            raise ValueError(f'{where}: a {override.kind} override of a "{declaration.type}", '
+                             f'not of an array of addresses')
+        value_range = override.range or declaration.annotations.range
+        length = self._length(declaration, value_range, siblings, owner)
+        lengths = siblings[override.length]
+        if lengths.pointer_depth != 1 or self.registry.resolve(lengths.base_type) \
+                not in NUMBER_TYPES or lengths.annotations.range != value_range:
+            raise ValueError(f'{where}: "{override.length}" is not an array of numbers with '
+                             f'the range of the addresses')
+        return CapturedArgument(name=declaration.name, kind=ArgumentKind.MEMORY_ARRAY,
+                                direction=declaration.annotations.direction, length=length,
+                                optional=declaration.annotations.optional,
+                                element_lengths=override.length)
+
     def _overridden(self, declaration: Declaration, override: Override,
                     siblings: dict[str, Declaration], owner: str) -> CapturedArgument:
         annotations = declaration.annotations
+        if override.kind == OverrideKind.MEMORY_ARRAY:
+            return self._memory_array(declaration, override, siblings, owner)
         length = None
         if override.length is not None:
             length = self._length(declaration, Range(begin='0', end=override.length,
@@ -289,10 +317,15 @@ class _Resolver:
         if length is None:
             raise ValueError(f'{owner}.{declaration.name}: {override.kind} override without '
                              f'a length')
+        depth = 2 if override.indirect else 1
+        if declaration.pointer_depth != depth:
+            raise ValueError(f'{owner}.{declaration.name}: a {override.kind} override of a '
+                             f'"{declaration.type}" needs a pointer depth of {depth}')
         if override.kind == OverrideKind.BYTES:
             return CapturedArgument(kind=ArgumentKind.BYTES, type='uint8_t', length=length,
-                                    **common)
-        return CapturedArgument(kind=ArgumentKind.ARRAY, type='char', length=length, **common)
+                                    indirect=override.indirect, **common)
+        return CapturedArgument(kind=ArgumentKind.ARRAY, type='char', length=length,
+                                indirect=override.indirect, **common)
 
     def argument(self, declaration: Declaration, siblings: dict[str, Declaration],
                  owner: str, override: Override | None, is_param: bool) -> CapturedArgument:
