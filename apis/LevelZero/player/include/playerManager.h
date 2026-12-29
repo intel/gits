@@ -18,6 +18,8 @@ namespace gits::levelzero {
 
 class Layer;
 class LogZeErrorLayer;
+class TraceLayer;
+class TraceLayerGroup;
 
 // What the runners of the Level Zero commands share. The commands of a stream are decoded
 // and go through the layers. When the player executes commands, the runners give them to
@@ -52,6 +54,8 @@ private:
 
   bool m_ExecuteCommands{false};
   std::unique_ptr<LogZeErrorLayer> m_LogZeErrorLayer;
+  std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
+  std::unique_ptr<TraceLayer> m_TraceLayer;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;
   bool m_Shutdown{false};

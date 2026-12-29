@@ -11,6 +11,9 @@
 #include "commandsCustom.h"
 #include "configurator.h"
 #include "encoderLayerAuto.h"
+#include "messageBus.h"
+#include "traceLayerAuto.h"
+#include "traceLayerGroup.h"
 
 #include <windows.h>
 
@@ -33,7 +36,23 @@ CaptureManager& CaptureManager::Get() {
 CaptureManager::CaptureManager()
     : m_Recorder(stream::RecordingSession::Get().GetOrderingRecorder()),
       m_EncoderLayer(std::make_unique<EncoderLayer>(*this)) {
+  m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
+  const bool tracesPreCalls = m_TraceLayerGroup->TracesPreCalls();
+  const bool tracesPostCalls = m_TraceLayerGroup->TracesPostCalls();
+  if (tracesPreCalls || tracesPostCalls) {
+    m_TraceLayer = m_TraceLayerGroup->CreateLayer();
+  }
+  if (tracesPreCalls) {
+    m_PreLayers.push_back(m_TraceLayer.get());
+  }
+  if (tracesPostCalls) {
+    m_PostLayers.push_back(m_TraceLayer.get());
+  }
   m_PostLayers.push_back(m_EncoderLayer.get());
+  // The manager is never destroyed, so the trace files are flushed when the process exits.
+  // Subscribed last, as a constructor that throws leaves the handler on destroyed members.
+  MessageBus::get().subscribe({PUBLISHER_RECORDER, TOPIC_PROGRAM_EXIT},
+                              [this](Topic, const MessagePtr&) { m_TraceLayerGroup->Flush(); });
 }
 
 CaptureManager::~CaptureManager() = default;

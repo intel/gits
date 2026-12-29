@@ -23,6 +23,7 @@ set(SCRIPTS_SRC
   generator_layer_interface.py
   generator_player.py
   generator_recorder.py
+  generator_trace.py
   intermediates.py
   intermediates_creator.py
   loader_functions.py
@@ -69,6 +70,11 @@ set(LEVEL_ZERO_GENERATED_FILES
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/levelZeroCommandFactoryAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/replayStructuresAuto.h
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/player/replayStructuresAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/layers/trace/printEnumsAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/layers/trace/printStructuresAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/layers/trace/printStructuresAuto.cpp
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/layers/trace/traceLayerAuto.h
+  ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/layers/trace/traceLayerAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.cpp
   ${LEVEL_ZERO_SCRIPT_OUTPUT_DIR}/interceptor/interceptorAuto.def
 )

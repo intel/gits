@@ -21,6 +21,9 @@
 
 namespace gits::levelzero {
 
+class TraceLayer;
+class TraceLayerGroup;
+
 // Whether the configuration asks for a stream (Common.Recorder.Enabled). Without one the
 // recorder forwards the calls of the application and records nothing.
 bool RecordingEnabled();
@@ -79,6 +82,8 @@ private:
   ~CaptureManager();
 
   stream::OrderingRecorder& m_Recorder;
+  std::unique_ptr<TraceLayerGroup> m_TraceLayerGroup;
+  std::unique_ptr<TraceLayer> m_TraceLayer;
   std::unique_ptr<Layer> m_EncoderLayer;
   std::vector<Layer*> m_PreLayers;
   std::vector<Layer*> m_PostLayers;

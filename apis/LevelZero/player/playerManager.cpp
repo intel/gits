@@ -15,6 +15,8 @@
 #include "log.h"
 #include "logZeErrorLayer.h"
 #include "realFunctions.h"
+#include "traceLayerAuto.h"
+#include "traceLayerGroup.h"
 
 #include <windows.h>
 
@@ -85,6 +87,16 @@ PlayerManager::PlayerManager() : m_ExecuteCommands(Configurator::Get().common.pl
     m_PreLayers.push_back(m_LogZeErrorLayer.get());
     m_PostLayers.push_back(m_LogZeErrorLayer.get());
   }
+  m_TraceLayerGroup = std::make_unique<TraceLayerGroup>();
+  if (m_TraceLayerGroup->TracesPreCalls() || m_TraceLayerGroup->TracesPostCalls()) {
+    m_TraceLayer = m_TraceLayerGroup->CreateLayer();
+    if (m_TraceLayerGroup->TracesPreCalls()) {
+      m_PreLayers.push_back(m_TraceLayer.get());
+    }
+    if (m_TraceLayerGroup->TracesPostCalls()) {
+      m_PostLayers.push_back(m_TraceLayer.get());
+    }
+  }
   m_Subscriptions.Add({PUBLISHER_PLAYER, TOPIC_END},
                       [this](Topic, const MessagePtr&) { m_StreamEnded = true; });
   // The player publishes the exit after the end of the stream, where it catches what a
@@ -114,10 +126,15 @@ void PlayerManager::Shutdown() {
     m_LogZeErrorLayer->LogSummary();
     m_ReplayFailures = m_LogZeErrorLayer->FailureCount();
   }
-  // The lists point to m_LogZeErrorLayer.
+  // The lists point to the layers.
   m_PreLayers.clear();
   m_PostLayers.clear();
   m_LogZeErrorLayer.reset();
+  m_TraceLayer.reset();
+  if (m_TraceLayerGroup != nullptr) {
+    m_TraceLayerGroup->Flush();
+    m_TraceLayerGroup.reset();
+  }
 }
 
 PlayerManager::Subscriptions::~Subscriptions() {
