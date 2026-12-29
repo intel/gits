@@ -1,0 +1,235 @@
+# ===================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# ===================== end_copyright_notice ==============================
+
+# What the annotations of the Level Zero specification leave out or get wrong, for the
+# parameters and members whose capture command_support.py would otherwise not know or
+# get wrong. Everything else is derived from the specification.
+#
+# An entry either completes an annotation (a range, a [release]) or states the kind of a
+# pointer the annotations cannot express (an address of memory, bytes with a length). An
+# entry that completes what the specification states by now is an error, so that entries
+# do not outlive the gap they fill.
+
+from dataclasses import dataclass
+
+from intermediates import Range, Registry, StrEnum
+
+
+class OverrideKind(StrEnum):
+    """What a pointer points to, where the annotations cannot say it."""
+
+    # An address in memory allocated through the API (zeMemAlloc*, zeVirtualMemReserve)
+    # or on the host. The stream holds the address, and the memory is followed apart from
+    # the command (see ArgumentKind.MEMORY). `length` is the sibling holding the number of
+    # bytes the command reads or writes there, where it has one.
+    MEMORY = 'memory'
+    # Bytes, as many as the sibling `length` states.
+    BYTES = 'bytes'
+    # Characters the command writes, at most as many as the sibling `length` states, and
+    # ending with a terminator.
+    TEXT = 'text'
+    # A value the command passes on without reading through it: user data of a callback,
+    # an address the driver returns.
+    OPAQUE = 'opaque'
+    # A hand-written argument class captures it (`argument`).
+    CUSTOM = 'custom'
+
+
+@dataclass(frozen=True, kw_only=True)
+class Override:
+    kind: OverrideKind | None = None
+    argument: str | None = None  # CUSTOM: the argument class.
+    length: str | None = None  # Sibling holding the length (MEMORY, BYTES, TEXT).
+    length_is_pointer: bool = False  # The sibling points to the length.
+    range: Range | None = None  # The range the specification omits or misspells.
+    release: bool = False  # The command destroys the object, or frees the memory.
+
+
+class OverrideError(Exception):
+    """An override does not fit the specification."""
+
+
+def _memory(length: str | None = None, *, release: bool = False) -> Override:
+    return Override(kind=OverrideKind.MEMORY, length=length, release=release)
+
+
+def _bytes(length: str, *, length_is_pointer: bool = False) -> Override:
+    return Override(kind=OverrideKind.BYTES, length=length, length_is_pointer=length_is_pointer)
+
+
+def _text(length: str) -> Override:
+    return Override(kind=OverrideKind.TEXT, length=length, length_is_pointer=True)
+
+
+def _range(end: str, *, end_is_pointer: bool = False) -> Override:
+    return Override(range=Range(begin='0', end=end, end_is_pointer=end_is_pointer))
+
+
+def _custom(argument: str) -> Override:
+    return Override(kind=OverrideKind.CUSTOM, argument=argument)
+
+
+_OPAQUE = Override(kind=OverrideKind.OPAQUE)
+_RELEASE = Override(release=True)
+
+# Parameters by (command, parameter).
+PARAM_OVERRIDES: dict[tuple[str, str], Override] = {
+    # Allocations and the addresses the driver returns for them.
+    ('zeMemAllocShared', 'pptr'): _memory(),
+    ('zeMemAllocDevice', 'pptr'): _memory(),
+    ('zeMemAllocHost', 'pptr'): _memory(),
+    ('zeMemFree', 'ptr'): _memory(),
+    ('zeMemFreeExt', 'ptr'): _memory(),
+    ('zeMemGetAllocProperties', 'ptr'): _memory(),
+    ('zeMemGetAddressRange', 'ptr'): _memory(),
+    ('zeMemGetAddressRange', 'pBase'): _memory(),
+    ('zeMemGetIpcHandle', 'ptr'): _memory(),
+    ('zeMemGetIpcHandleWithProperties', 'ptr'): _memory(),
+    ('zeMemOpenIpcHandle', 'pptr'): _memory(),
+    ('zeMemCloseIpcHandle', 'ptr'): _memory(),
+    ('zeMemSetAtomicAccessAttributeExp', 'ptr'): _memory('size'),
+    ('zeMemGetAtomicAccessAttributeExp', 'ptr'): _memory('size'),
+    ('zeModuleGetGlobalPointer', 'pptr'): _memory(),
+    ('zeContextMakeMemoryResident', 'ptr'): _memory('size'),
+    ('zeContextEvictMemory', 'ptr'): _memory('size'),
+    ('zeDeviceSetCacheAdviceExt', 'ptr'): _memory('regionSize'),
+    ('zeVirtualMemReserve', 'pStart'): _memory(),
+    ('zeVirtualMemReserve', 'pptr'): _memory(),
+    ('zeVirtualMemFree', 'ptr'): _memory('size', release=True),
+    ('zeVirtualMemMap', 'ptr'): _memory('size'),
+    ('zeVirtualMemUnmap', 'ptr'): _memory('size'),
+    ('zeVirtualMemSetAccessAttribute', 'ptr'): _memory('size'),
+    ('zeVirtualMemGetAccessAttribute', 'ptr'): _memory('size'),
+
+    # Memory that commands appended to a command list read or write.
+    ('zeCommandListAppendMemoryCopy', 'dstptr'): _memory('size'),
+    ('zeCommandListAppendMemoryCopy', 'srcptr'): _memory('size'),
+    ('zeCommandListAppendMemoryCopyWithParameters', 'dstptr'): _memory('size'),
+    ('zeCommandListAppendMemoryCopyWithParameters', 'srcptr'): _memory('size'),
+    ('zeCommandListAppendMemoryCopyFromContext', 'dstptr'): _memory('size'),
+    ('zeCommandListAppendMemoryCopyFromContext', 'srcptr'): _memory('size'),
+    ('zeCommandListAppendMemoryCopyRegion', 'dstptr'): _memory(),
+    ('zeCommandListAppendMemoryCopyRegion', 'srcptr'): _memory(),
+    ('zeCommandListAppendMemoryFill', 'ptr'): _memory('size'),
+    ('zeCommandListAppendMemoryFill', 'pattern'): _bytes('pattern_size'),
+    ('zeCommandListAppendMemoryFillWithParameters', 'ptr'): _memory('size'),
+    ('zeCommandListAppendMemoryFillWithParameters', 'pattern'): _bytes('pattern_size'),
+    ('zeCommandListAppendImageCopyToMemory', 'dstptr'): _memory(),
+    ('zeCommandListAppendImageCopyFromMemory', 'srcptr'): _memory(),
+    ('zeCommandListAppendImageCopyToMemoryExt', 'dstptr'): _memory(),
+    ('zeCommandListAppendImageCopyFromMemoryExt', 'srcptr'): _memory(),
+    ('zeCommandListAppendMemoryPrefetch', 'ptr'): _memory('size'),
+    ('zeCommandListAppendMemAdvise', 'ptr'): _memory('size'),
+    ('zeCommandListAppendQueryKernelTimestamps', 'dstptr'): _memory(),
+    ('zeRTASBuilderCommandListAppendCopyExt', 'dstptr'): _memory('size'),
+    ('zeRTASBuilderCommandListAppendCopyExt', 'srcptr'): _memory('size'),
+    # Declared as numbers and structures, but in device memory, which the command list
+    # reads or writes when it runs.
+    ('zeCommandListAppendWriteGlobalTimestamp', 'dstptr'): _memory(),
+    ('zeCommandListAppendLaunchKernelIndirect', 'pLaunchArgumentsBuffer'): _memory(),
+    ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pCountBuffer'): _memory(),
+    ('zeCommandListAppendLaunchMultipleKernelsIndirect', 'pLaunchArgumentsBuffer'): _memory(),
+
+    # Bytes and text with a length in a sibling.
+    ('zeKernelSetArgumentValue', 'pArgValue'): _bytes('argSize'),
+    ('zeModuleGetNativeBinary', 'pModuleNativeBinary'): _bytes('pSize', length_is_pointer=True),
+    ('zeKernelGetBinaryExp', 'pKernelBinary'): _bytes('pSize', length_is_pointer=True),
+    ('zeModuleBuildLogGetString', 'pBuildLog'): _text('pSize'),
+    ('zeKernelGetName', 'pName'): _text('pSize'),
+    ('zeDeviceGetRuntimeRequirements', 'pRequirements'): _text('pSize'),
+    ('zetModuleGetDebugInfo', 'pDebugInfo'): _bytes('pSize', length_is_pointer=True),
+    ('zetDebugReadMemory', 'buffer'): _bytes('size'),
+    ('zetDebugWriteMemory', 'buffer'): _bytes('size'),
+    ('zetMetricGroupGetExportDataExp', 'pRawData'): _bytes('rawDataSize'),
+    ('zesFirmwareFlash', 'pImage'): _bytes('size'),
+    ('zesFirmwareGetConsoleLogs', 'pFirmwareLog'): _text('pSize'),
+
+    # Functions the driver returns, which the player looks up itself.
+    ('zeDriverGetExtensionFunctionAddress', 'ppFunctionAddress'): _OPAQUE,
+    ('zesDriverGetExtensionFunctionAddress', 'ppFunctionAddress'): _OPAQUE,
+    ('zeModuleGetFunctionPointer', 'pfnFunction'): _OPAQUE,
+
+    # Ranges the specification omits or misspells.
+    ('zetDeviceGetConcurrentMetricGroupsExp', 'pMetricGroupsCountPerConcurrentGroup'):
+        _range('pConcurrentGroupCount', end_is_pointer=True),
+    ('zetMetricCreateFromProgrammableExp', 'pParameterValues'): _range('parameterCount'),
+    ('zetMetricCreateFromProgrammableExp2', 'pParameterValues'): _range('parameterCount'),
+    ('zetMetricProgrammableGetParamInfoExp', 'pParameterInfo'):
+        _range('pParameterCount', end_is_pointer=True),
+    ('zetMetricProgrammableGetParamValueInfoExp', 'pValueInfo'):
+        _range('pValueInfoCount', end_is_pointer=True),
+
+    # Destroys without [release].
+    ('zeDeviceReleaseExternalSemaphoreExt', 'hSemaphore'): _RELEASE,
+    ('zetMetricGroupDestroyExp', 'hMetricGroup'): _RELEASE,
+    ('zetMetricDestroyExp', 'hMetric'): _RELEASE,
+    ('zetMetricTracerDestroyExp', 'hMetricTracer'): _RELEASE,
+    ('zetMetricDecoderDestroyExp', 'phMetricDecoder'): _RELEASE,
+}
+
+# Members by (structure, member).
+MEMBER_OVERRIDES: dict[tuple[str, str], Override] = {
+    ('ze_module_desc_t', 'pInputModule'): _bytes('inputSize'),
+    # Each specialization constant has the size of its type in the module, which the API
+    # does not pass.
+    ('ze_module_desc_t', 'pConstants'): _custom('ModuleConstantsArgument'),
+    ('ze_mutable_kernel_argument_exp_desc_t', 'pArgValue'): _bytes('argSize'),
+    ('ze_mutable_kernel_argument_ext_desc_t', 'pArgValue'): _bytes('argSize'),
+    ('ze_image_pitched_exp_desc_t', 'ptr'): _memory(),
+    ('ze_external_memmap_sysmem_ext_desc_t', 'pSystemMemory'): _memory('size'),
+    ('ze_sub_allocation_t', 'base'): _memory('size'),
+    # Declared as numbers, but addresses the device updates.
+    ('ze_event_counter_based_external_sync_allocation_desc_t', 'deviceAddress'): _memory(),
+    # Counter storage in host memory that a kernel signaling the event writes, which the
+    # recorder does not follow.
+    ('ze_event_counter_based_external_sync_allocation_desc_t', 'hostAddress'): _PROCESS_LOCAL,
+    ('ze_event_counter_based_external_aggregate_storage_desc_t', 'deviceAddress'): _memory(),
+}
+
+
+def _check(owner: str, name: str, override: Override, declarations: dict, kind: str) -> None:
+    declaration = declarations.get(name)
+    where = f'{owner}.{name}'
+    if declaration is None:
+        raise OverrideError(f'{where}: the {kind} has no such member or parameter')
+    annotations = declaration.annotations
+    if override.range is not None and annotations.range is not None \
+            and annotations.range.begin == '0' and not annotations.unknown:
+        raise OverrideError(f'{where}: the specification states the range by now')
+    if override.release and annotations.release:
+        raise OverrideError(f'{where}: the specification states [release] by now')
+    for sibling in (override.length, override.range.end if override.range else None):
+        if sibling is not None and sibling not in declarations:
+            raise OverrideError(f'{where}: no sibling "{sibling}"')
+    if override.kind is not None and not declaration.is_pointer:
+        raise OverrideError(f'{where}: a {override.kind} override of a value that is not a '
+                            f'pointer')
+    if (override.kind == OverrideKind.CUSTOM) != (override.argument is not None):
+        raise OverrideError(f'{where}: an argument class is given for, and only for, a '
+                            f'{OverrideKind.CUSTOM} override')
+    if override.kind in (OverrideKind.BYTES, OverrideKind.TEXT) and override.length is None:
+        raise OverrideError(f'{where}: a {override.kind} override needs a length')
+
+
+def check_overrides(registry: Registry, param_overrides: dict[tuple[str, str], Override],
+                    member_overrides: dict[tuple[str, str], Override]) -> None:
+    """Raise OverrideError if an override names something the specification does not
+    define, or completes what it states by now."""
+    commands = {command.name: command for command in registry.commands}
+    for (command_name, param), override in param_overrides.items():
+        command = commands.get(command_name)
+        if command is None:
+            raise OverrideError(f'{command_name}: no such command')
+        _check(command_name, param, override, {p.name: p for p in command.params},
+               'command')
+    for (struct_name, member), override in member_overrides.items():
+        struct = registry.structs.get(struct_name)
+        if struct is None:
+            raise OverrideError(f'{struct_name}: no such structure')
+        _check(struct_name, member, override, {m.name: m for m in struct.members},
+               'structure')

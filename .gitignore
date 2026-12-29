@@ -89,6 +89,11 @@ apis/OpenCL/**/*Auto.cpp
 apis/OpenCL/**/*Auto.h
 apis/OpenCL/**/*Auto.def
 
+# Level Zero
+apis/LevelZero/**/*Auto.cpp
+apis/LevelZero/**/*Auto.h
+apis/LevelZero/**/*Auto.def
+
 #DirectX
 apis/DirectX/**/*Auto.cpp
 apis/DirectX/**/*Auto.h
