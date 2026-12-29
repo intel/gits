@@ -66,6 +66,24 @@ struct ObjectState {
   RecordedPtr Command;
   // The image or sampler a kernel argument names, or 0.
   GITSKey Refers{};
+  // What a kernel argument may hold addresses in, one for each of its 8-byte words.
+  std::vector<uint64_t> Addresses;
+};
+
+// A command of a regular command list, which the list runs each time it is executed.
+struct ListCommand {
+  RecordedPtr Command;
+  // What had set the state of the kernels it launches when it was appended.
+  std::vector<RecordedPtr> KernelState;
+  // The objects it uses.
+  std::vector<GITSKey> Uses;
+  // Of a copy from another context, that context, which may be the default one of a driver and
+  // so none of the objects. Otherwise 0.
+  GITSKey SourceContext{};
+  // The addresses it and the arguments of its kernels name.
+  std::vector<uint64_t> Addresses;
+  // The memory it uses where it tells how many bytes: their address and number.
+  std::vector<std::pair<uint64_t, uint64_t>> Ranges;
 };
 
 struct TrackedDevice {
@@ -82,11 +100,16 @@ struct TrackedObject {
   void* Handle{};
   RecordedPtr Creation;
   std::map<std::pair<StateSlot, uint64_t>, ObjectState> State;
-  // Of a command list, and the first device of an event pool that names its devices.
+  // Of a command queue or list, and the first device of an event pool that names its devices.
   TrackedDevice Device;
+  // Of a command queue.
+  uint32_t Ordinal{};
   // Of a command list.
   bool Immediate{};
-  bool HasCommands{};
+  // Of a regular command list, what was appended since it was created or reset.
+  std::vector<ListCommand> Contents;
+  // Whether the application may change appended commands of the list (mutable commands).
+  bool Mutable{};
 };
 
 struct TrackedAllocation {
@@ -118,10 +141,16 @@ public:
   const std::string& Unsupported() const {
     return m_Unsupported;
   }
+  // Whether appending the command of a regular list once more does what it did: the objects it
+  // uses live, and no address it names is of memory that was freed.
+  bool CanAppendAgain(const ListCommand& command) const;
   // How many kernel launches were appended to regular command lists, which run them when the
-  // list is executed.
+  // list is executed, and the list of the last one.
   uint64_t RegularLaunches() const {
     return m_RegularLaunches;
+  }
+  GITSKey LastRegularLaunchList() const {
+    return m_LastRegularLaunchList;
   }
   // The calls that find the drivers and devices, in the order of the stream.
   const std::vector<RecordedPtr>& Discovery() const {
@@ -157,23 +186,35 @@ private:
   TrackedObject& Add(GITSKey key, ObjectType type, void* handle, RecordedPtr creation);
   TrackedObject* Find(GITSKey key);
   void AddContext(GITSKey key, void* handle, RecordedPtr creation);
+  void MarkMutable(GITSKey list);
   // Removes the object, and all objects and allocations of a context.
   void Remove(GITSKey key);
-  void SetState(
-      GITSKey key, StateSlot slot, uint64_t index, RecordedPtr command, GITSKey refers = 0);
+  void SetState(GITSKey key, StateSlot slot, uint64_t index, ObjectState state);
+  void SetState(GITSKey key, StateSlot slot, uint64_t index, RecordedPtr command);
   void Allocated(uint64_t address, const TrackedAllocation& allocation);
   void MarkImported(uint64_t address);
   // Remembers the handle of a context a command names, and returns its key.
   GITSKey Context(const HandleArgument<ze_context_handle_t>& context);
-  void Appended(GITSKey list, std::string_view command);
+  void Appended(GITSKey list,
+                const Command& command,
+                const char* data,
+                uint64_t size,
+                const std::vector<GITSKey>& kernels,
+                ListCommand appended);
+  void Freed(uint64_t address);
   // The allocation that holds the address, or null.
   TrackedAllocation* AllocationAt(uint64_t address);
   void Evicted(TrackedAllocation& allocation, GITSKey device, uint64_t address, uint64_t size);
+  // Adds the range to m_Freed.
+  void MarkFreed(uint64_t address, size_t size);
   void SetUnsupported(const Command& command);
   void SetUnsupported(std::string_view what);
 
   uint64_t m_Order{};
+  // The size of each allocation that was freed, by its address.
+  std::map<uint64_t, size_t> m_Freed;
   uint64_t m_RegularLaunches{};
+  GITSKey m_LastRegularLaunchList{};
   std::string m_Unsupported;
   std::vector<RecordedPtr> m_Discovery;
   std::map<GITSKey, TrackedObject> m_Objects;

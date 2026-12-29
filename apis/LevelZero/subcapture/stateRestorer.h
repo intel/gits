@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -25,8 +26,10 @@ struct RestoreDriver {
   decltype(&::zeCommandListHostSynchronize) zeCommandListHostSynchronize{};
   decltype(&::zeCommandQueueSynchronize) zeCommandQueueSynchronize{};
   decltype(&::zeEventQueryStatus) zeEventQueryStatus{};
+  decltype(&::zeFenceQueryStatus) zeFenceQueryStatus{};
   decltype(&::zeCommandListIsGraphCaptureEnabledExt) zeCommandListIsGraphCaptureEnabledExt{};
   decltype(&::zeModuleGetNativeBinary) zeModuleGetNativeBinary{};
+  decltype(&::zeCommandListCreate) zeCommandListCreate{};
   decltype(&::zeCommandListCreateImmediate) zeCommandListCreateImmediate{};
   decltype(&::zeCommandListDestroy) zeCommandListDestroy{};
   decltype(&::zeCommandListAppendMemoryCopy) zeCommandListAppendMemoryCopy{};
@@ -73,13 +76,15 @@ void CheckRestorable(const StateTracker& tracker, const RestoreDriver& driver);
 void SynchronizeReplay(const StateTracker& tracker, const RestoreDriver& driver, uint64_t timeout);
 
 // Writes the commands that bring a player into the state of the replay: the objects and their
-// state, the contents of the memory and the signaled events. The work of the replay has to be
-// complete (SynchronizeReplay).
-void RestoreState(const StateTracker& tracker,
-                  const RestoreDriver& driver,
-                  const ReplayMemory& memory,
-                  uint32_t threadId,
-                  const RestoreOutput& output);
+// state, the contents of the memory, what the regular command lists hold and the signaled events
+// and fences. The work of the replay has to be complete (SynchronizeReplay). Returns the keys of
+// the regular lists it leaves empty, as appending what they hold again would use a destroyed
+// object or freed memory.
+std::set<GITSKey> RestoreState(const StateTracker& tracker,
+                               const RestoreDriver& driver,
+                               const ReplayMemory& memory,
+                               uint32_t threadId,
+                               const RestoreOutput& output);
 
 // Writes a synchronize of each immediate command list and queue, so the player does not end
 // with work on the device.

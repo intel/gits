@@ -21,7 +21,7 @@ target_include_directories(LevelZero_subcapture PUBLIC ${CMAKE_CURRENT_SOURCE_DI
 
 target_link_libraries(LevelZero_subcapture
   PUBLIC LevelZero_layer_interface stream
-  PRIVATE common log
+  PRIVATE LevelZero_services common log
 )
 
 set_target_properties(LevelZero_subcapture PROPERTIES FOLDER LevelZero)

@@ -78,7 +78,9 @@ std::unique_ptr<SubcaptureLayer> MakeSubcaptureLayer() {
   GITS_RESTORE_FUNCTION(zeCommandListHostSynchronize);
   GITS_RESTORE_FUNCTION(zeCommandQueueSynchronize);
   GITS_RESTORE_FUNCTION(zeEventQueryStatus);
+  GITS_RESTORE_FUNCTION(zeFenceQueryStatus);
   GITS_RESTORE_FUNCTION(zeCommandListIsGraphCaptureEnabledExt);
+  GITS_RESTORE_FUNCTION(zeCommandListCreate);
   GITS_RESTORE_FUNCTION(zeModuleGetNativeBinary);
   GITS_RESTORE_FUNCTION(zeCommandListCreateImmediate);
   GITS_RESTORE_FUNCTION(zeCommandListDestroy);

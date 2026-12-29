@@ -7,8 +7,12 @@
 // ===================== end_copyright_notice ==============================
 
 #include "stateTracker.h"
+#include "imageService.h"
 
+#include <algorithm>
+#include <cstring>
 #include <string_view>
+#include <type_traits>
 
 namespace gits::levelzero {
 
@@ -113,6 +117,119 @@ bool ExportsMemory(StructArrayArgument<ze_memory_allocation_properties_t> proper
   return finder.Exports;
 }
 
+// The 8-byte words of the bytes of a kernel argument, each of which may be an address.
+std::vector<uint64_t> Words(const std::vector<uint8_t>& bytes) {
+  std::vector<uint64_t> words(bytes.size() / sizeof(uint64_t));
+  if (!words.empty()) {
+    std::memcpy(words.data(), bytes.data(), words.size() * sizeof(uint64_t));
+  }
+  return words;
+}
+
+// The kernels an appended command launches, and the objects and addresses it uses.
+template <typename CommandT>
+void CollectUses(const CommandT& command, std::vector<GITSKey>& kernels, ListCommand& appended) {
+  const auto add = [&](GITSKey key) {
+    if (key != 0) {
+      appended.Uses.push_back(key);
+    }
+  };
+  // `bytes` is 0 where the command does not tell how many it uses.
+  const auto address = [&](const MemoryArgument& memory, uint64_t bytes) {
+    appended.Addresses.push_back(memory.Value);
+    if (bytes != 0) {
+      appended.Ranges.emplace_back(memory.Value, bytes);
+    }
+  };
+  // The address of a copy of a region, and the bytes of the region from it.
+  const auto region = [&](const MemoryArgument& memory, const auto& regions, uint32_t pitch,
+                          uint32_t slicePitch) {
+    appended.Addresses.push_back(memory.Value);
+    if (!regions.Value.empty()) {
+      const auto [offset, bytes] = CopyRegionHostBytes(regions.Value[0].m_Value, pitch, slicePitch);
+      // The region may start where memory was freed, past what was allocated there since.
+      appended.Addresses.push_back(memory.Value + offset);
+      appended.Ranges.emplace_back(memory.Value + offset, bytes);
+    }
+  };
+  // The size of a copy, a fill or an advice.
+  uint64_t size = 0;
+  if constexpr (requires { command.m_size; }) {
+    size = command.m_size.Value;
+  } else if constexpr (std::is_same_v<CommandT, zeCommandListAppendWriteGlobalTimestampCommand>) {
+    size = sizeof(uint64_t);
+  }
+  if constexpr (requires { command.m_dstRegion; }) {
+    region(command.m_dstptr, command.m_dstRegion, command.m_dstPitch.Value,
+           command.m_dstSlicePitch.Value);
+    region(command.m_srcptr, command.m_srcRegion, command.m_srcPitch.Value,
+           command.m_srcSlicePitch.Value);
+  } else if constexpr (requires { command.m_pOffsets; }) {
+    // The timestamps of events, written one after another or at the offsets.
+    const uint64_t events = command.m_numEvents.Value;
+    address(command.m_dstptr,
+            command.m_pOffsets.Value == 0 ? events * sizeof(ze_kernel_timestamp_result_t) : 0);
+    address(command.m_pOffsets, events * sizeof(size_t));
+  } else {
+    if constexpr (requires { command.m_dstptr; }) {
+      address(command.m_dstptr, size);
+    }
+    if constexpr (requires { command.m_srcptr; }) {
+      address(command.m_srcptr, size);
+    }
+  }
+  if constexpr (requires { command.m_ptr; }) {
+    address(command.m_ptr, size);
+  }
+  if constexpr (requires { command.m_pCountBuffer; }) {
+    address(command.m_pCountBuffer, sizeof(uint32_t));
+  }
+  if constexpr (requires { command.m_pLaunchArgumentsBuffer; }) {
+    uint64_t launches = 1;
+    if constexpr (requires { command.m_numKernels; }) {
+      launches = command.m_numKernels.Value;
+    }
+    address(command.m_pLaunchArgumentsBuffer, launches * sizeof(ze_group_count_t));
+  }
+  if constexpr (requires { command.m_pRanges; }) {
+    const std::vector<uint64_t>& sizes = command.m_pRangeSizes.Data;
+    for (size_t i = 0; i < command.m_pRanges.Value.size(); ++i) {
+      appended.Addresses.push_back(command.m_pRanges.Value[i]);
+      if (i < sizes.size()) {
+        appended.Ranges.emplace_back(command.m_pRanges.Value[i], sizes[i]);
+      }
+    }
+  }
+  if constexpr (requires { command.m_hKernel; }) {
+    kernels.push_back(command.m_hKernel.Key);
+  }
+  if constexpr (requires { command.m_phKernels; }) {
+    kernels.insert(kernels.end(), command.m_phKernels.Key.begin(), command.m_phKernels.Key.end());
+  }
+  if constexpr (requires { command.m_hEvent; }) {
+    add(command.m_hEvent.Key);
+  }
+  if constexpr (requires { command.m_hSignalEvent; }) {
+    add(command.m_hSignalEvent.Key);
+  }
+  if constexpr (requires { command.m_phEvents; }) {
+    std::ranges::for_each(command.m_phEvents.Key, add);
+  }
+  if constexpr (requires { command.m_phWaitEvents; }) {
+    std::ranges::for_each(command.m_phWaitEvents.Key, add);
+  }
+  if constexpr (requires { command.m_hDstImage; }) {
+    add(command.m_hDstImage.Key);
+  }
+  if constexpr (requires { command.m_hSrcImage; }) {
+    add(command.m_hSrcImage.Key);
+  }
+  if constexpr (requires { command.m_hContextSrc; }) {
+    appended.SourceContext = command.m_hContextSrc.Key;
+  }
+  std::ranges::for_each(kernels, add);
+}
+
 } // namespace
 
 #define GITS_APPEND_COMMANDS(X)                                                                    \
@@ -171,9 +288,18 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
   }
 
   if (name.starts_with("zeCommandListAppend")) {
+    // A copy from another context may be what first names the default context of a driver.
+    if (command.GetId() == CommandId::ID_ZECOMMANDLISTAPPENDMEMORYCOPYFROMCONTEXT) {
+      Context(static_cast<const zeCommandListAppendMemoryCopyFromContextCommand&>(command)
+                  .m_hContextSrc);
+    }
 #define GITS_APPEND_TRACK(NAME)                                                                    \
   if (name == #NAME) {                                                                             \
-    Appended(static_cast<const NAME##Command&>(command).m_hCommandList.Key, name);                 \
+    const auto& append = static_cast<const NAME##Command&>(command);                               \
+    std::vector<GITSKey> kernels;                                                                  \
+    ListCommand appended;                                                                          \
+    CollectUses(append, kernels, appended);                                                        \
+    Appended(append.m_hCommandList.Key, command, data, size, kernels, std::move(appended));        \
     return;                                                                                        \
   }
     GITS_APPEND_COMMANDS(GITS_APPEND_TRACK)
@@ -220,9 +346,13 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     return;
   case CommandId::ID_ZECOMMANDQUEUECREATE: {
     const auto& create = static_cast<const zeCommandQueueCreateCommand&>(command);
-    Add(KeyOf(create.m_phCommandQueue), ObjectType::Queue, HandleOf(create.m_phCommandQueue),
-        Keep(command, data, size))
-        .Context = Context(create.m_hContext);
+    TrackedObject& queue = Add(KeyOf(create.m_phCommandQueue), ObjectType::Queue,
+                               HandleOf(create.m_phCommandQueue), Keep(command, data, size));
+    queue.Context = Context(create.m_hContext);
+    queue.Device = {create.m_hDevice.Key, create.m_hDevice.Value};
+    if (!create.m_desc.Value.empty()) {
+      queue.Ordinal = create.m_desc.Value[0].m_ordinal.Value;
+    }
     return;
   }
   case CommandId::ID_ZECOMMANDQUEUEDESTROY:
@@ -245,6 +375,19 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     object.Immediate = true;
     return;
   }
+  case CommandId::ID_ZECOMMANDLISTCREATECLONEEXP: {
+    // The restore cannot clone. The clone is tracked for what is appended to it later.
+    SetUnsupported(command);
+    const auto& clone = static_cast<const zeCommandListCreateCloneExpCommand&>(command);
+    const auto source = m_Objects.find(clone.m_hCommandList.Key);
+    const GITSKey key = KeyOf(clone.m_phClonedCommandList);
+    if (source != m_Objects.end() && key != 0) {
+      TrackedObject copy = source->second;
+      copy.Handle = HandleOf(clone.m_phClonedCommandList);
+      m_Objects[key] = std::move(copy);
+    }
+    return;
+  }
   case CommandId::ID_ZECOMMANDLISTDESTROY:
     Remove(static_cast<const zeCommandListDestroyCommand&>(command).m_hCommandList.Key);
     return;
@@ -255,11 +398,28 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
   case CommandId::ID_ZECOMMANDLISTRESET: {
     const GITSKey key = static_cast<const zeCommandListResetCommand&>(command).m_hCommandList.Key;
     if (TrackedObject* list = Find(key)) {
-      list->HasCommands = false;
+      list->Contents.clear();
+      list->Mutable = false;
       list->State.erase({StateSlot::Closed, 0});
     }
     return;
   }
+  case CommandId::ID_ZECOMMANDLISTGETNEXTCOMMANDIDEXP:
+    MarkMutable(
+        static_cast<const zeCommandListGetNextCommandIdExpCommand&>(command).m_hCommandList.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTGETNEXTCOMMANDIDWITHKERNELSEXP:
+    MarkMutable(static_cast<const zeCommandListGetNextCommandIdWithKernelsExpCommand&>(command)
+                    .m_hCommandList.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTGETNEXTCOMMANDIDEXT:
+    MarkMutable(
+        static_cast<const zeCommandListGetNextCommandIdExtCommand&>(command).m_hCommandList.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTGETNEXTCOMMANDIDWITHKERNELSEXT:
+    MarkMutable(static_cast<const zeCommandListGetNextCommandIdWithKernelsExtCommand&>(command)
+                    .m_hCommandList.Key);
+    return;
   case CommandId::ID_ZEMODULECREATE: {
     const auto& create = static_cast<const zeModuleCreateCommand&>(command);
     const GITSKey module = KeyOf(create.m_phModule);
@@ -323,10 +483,13 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     return;
   case CommandId::ID_ZEKERNELSETARGUMENTVALUE: {
     const auto& set = static_cast<const zeKernelSetArgumentValueCommand&>(command);
-    const GITSKey refers =
-        set.m_pArgValue.Object != KernelArgumentObject::None ? set.m_pArgValue.Key : 0;
-    SetState(set.m_hKernel.Key, StateSlot::Argument, set.m_argIndex.Value,
-             Keep(command, data, size), refers);
+    ObjectState state{Keep(command, data, size)};
+    if (set.m_pArgValue.Object != KernelArgumentObject::None) {
+      state.Refers = set.m_pArgValue.Key;
+    } else {
+      state.Addresses = Words(set.m_pArgValue.Bytes.Data);
+    }
+    SetState(set.m_hKernel.Key, StateSlot::Argument, set.m_argIndex.Value, std::move(state));
     return;
   }
   case CommandId::ID_ZEKERNELSETGROUPSIZE:
@@ -398,9 +561,10 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     const auto& create = static_cast<const zeFenceCreateCommand&>(command);
     const TrackedObject* queue = Find(create.m_hCommandQueue.Key);
     const GITSKey context = queue != nullptr ? queue->Context : 0;
-    Add(KeyOf(create.m_phFence), ObjectType::Fence, HandleOf(create.m_phFence),
-        Keep(command, data, size))
-        .Context = context;
+    TrackedObject& fence = Add(KeyOf(create.m_phFence), ObjectType::Fence,
+                               HandleOf(create.m_phFence), Keep(command, data, size));
+    fence.Context = context;
+    fence.Parent = create.m_hCommandQueue.Key;
     return;
   }
   case CommandId::ID_ZEFENCEDESTROY:
@@ -473,10 +637,10 @@ void StateTracker::Track(const Command& command, const char* data, uint64_t size
     return;
   }
   case CommandId::ID_ZEMEMFREE:
-    m_Allocations.erase(static_cast<const zeMemFreeCommand&>(command).m_ptr.Value);
+    Freed(static_cast<const zeMemFreeCommand&>(command).m_ptr.Value);
     return;
   case CommandId::ID_ZEMEMFREEEXT:
-    m_Allocations.erase(static_cast<const zeMemFreeExtCommand&>(command).m_ptr.Value);
+    Freed(static_cast<const zeMemFreeExtCommand&>(command).m_ptr.Value);
     return;
   case CommandId::ID_ZECONTEXTMAKEMEMORYRESIDENT: {
     const auto& resident = static_cast<const zeContextMakeMemoryResidentCommand&>(command);
@@ -551,6 +715,12 @@ void StateTracker::AddContext(GITSKey key, void* handle, RecordedPtr creation) {
   m_Contexts[key] = static_cast<ze_context_handle_t>(handle);
 }
 
+void StateTracker::MarkMutable(GITSKey list) {
+  if (TrackedObject* object = Find(list)) {
+    object->Mutable = true;
+  }
+}
+
 void StateTracker::Remove(GITSKey key) {
   const auto found = m_Objects.find(key);
   if (found == m_Objects.end()) {
@@ -561,6 +731,11 @@ void StateTracker::Remove(GITSKey key) {
   if (type == ObjectType::Context) {
     m_Contexts.erase(key);
     std::erase_if(m_Objects, [key](const auto& entry) { return entry.second.Context == key; });
+    for (const auto& [address, allocation] : m_Allocations) {
+      if (allocation.Context == key) {
+        MarkFreed(address, allocation.Size);
+      }
+    }
     std::erase_if(m_Allocations, [key](const auto& entry) { return entry.second.Context == key; });
   }
   // Of a module that is gone, on its own or with its context, nothing is left to release.
@@ -570,11 +745,14 @@ void StateTracker::Remove(GITSKey key) {
   }
 }
 
-void StateTracker::SetState(
-    GITSKey key, StateSlot slot, uint64_t index, RecordedPtr command, GITSKey refers) {
+void StateTracker::SetState(GITSKey key, StateSlot slot, uint64_t index, ObjectState state) {
   if (TrackedObject* object = Find(key)) {
-    object->State[{slot, index}] = {std::move(command), refers};
+    object->State[{slot, index}] = std::move(state);
   }
+}
+
+void StateTracker::SetState(GITSKey key, StateSlot slot, uint64_t index, RecordedPtr command) {
+  SetState(key, slot, index, ObjectState{std::move(command)});
 }
 
 void StateTracker::Allocated(uint64_t address, const TrackedAllocation& allocation) {
@@ -594,13 +772,104 @@ GITSKey StateTracker::Context(const HandleArgument<ze_context_handle_t>& context
   return context.Key;
 }
 
-void StateTracker::Appended(GITSKey list, std::string_view command) {
-  if (TrackedObject* object = Find(list); object != nullptr && !object->Immediate) {
-    object->HasCommands = true;
-    if (command.starts_with("zeCommandListAppendLaunch")) {
-      ++m_RegularLaunches;
+void StateTracker::Appended(GITSKey list,
+                            const Command& command,
+                            const char* data,
+                            uint64_t size,
+                            const std::vector<GITSKey>& kernels,
+                            ListCommand appended) {
+  TrackedObject* object = Find(list);
+  if (object == nullptr || object->Immediate) {
+    return;
+  }
+  appended.Command = Keep(command, data, size);
+  for (const GITSKey key : kernels) {
+    const TrackedObject* kernel = Find(key);
+    if (kernel == nullptr) {
+      continue;
+    }
+    for (const auto& [slot, state] : kernel->State) {
+      // An argument that names an image or a sampler the application destroyed is not set.
+      if (state.Refers != 0 && !m_Objects.contains(state.Refers)) {
+        continue;
+      }
+      appended.KernelState.push_back(state.Command);
+      appended.Addresses.insert(appended.Addresses.end(), state.Addresses.begin(),
+                                state.Addresses.end());
+      if (state.Refers != 0) {
+        appended.Uses.push_back(state.Refers);
+      }
     }
   }
+  std::ranges::sort(appended.KernelState, {}, &RecordedCommand::Order);
+  object->Contents.push_back(std::move(appended));
+  if (std::string_view(command.GetName()).starts_with("zeCommandListAppendLaunch")) {
+    ++m_RegularLaunches;
+    m_LastRegularLaunchList = list;
+  }
+}
+
+void StateTracker::Freed(uint64_t address) {
+  if (const auto found = m_Allocations.find(address); found != m_Allocations.end()) {
+    MarkFreed(address, found->second.Size);
+    m_Allocations.erase(found);
+  }
+}
+
+void StateTracker::MarkFreed(uint64_t address, size_t size) {
+  if (size == 0) {
+    return;
+  }
+  uint64_t begin = address;
+  uint64_t end = address + size;
+  auto it = m_Freed.upper_bound(begin);
+  if (it != m_Freed.begin() && std::prev(it)->first + std::prev(it)->second > begin) {
+    --it;
+  }
+  while (it != m_Freed.end() && it->first < end) {
+    begin = std::min(begin, it->first);
+    end = std::max<uint64_t>(end, it->first + it->second);
+    it = m_Freed.erase(it);
+  }
+  m_Freed[begin] = end - begin;
+}
+
+bool StateTracker::CanAppendAgain(const ListCommand& command) const {
+  if (std::ranges::any_of(command.Uses, [&](GITSKey key) { return !m_Objects.contains(key); })) {
+    return false;
+  }
+  // A destroyed context is forgotten.
+  if (command.SourceContext != 0 && !m_Contexts.contains(command.SourceContext)) {
+    return false;
+  }
+  // Whether the address is within one of the ranges, which `size` gives the sizes of.
+  const auto within = [](const auto& ranges, uint64_t address, const auto& size) {
+    const auto next = ranges.upper_bound(address);
+    return next != ranges.begin() &&
+           address - std::prev(next)->first < size(std::prev(next)->second);
+  };
+  // Whether the bytes run past the allocation they start in, or into one they start before,
+  // as where smaller or other memory was allocated since.
+  const auto overruns = [&](const std::pair<uint64_t, uint64_t>& range) {
+    const auto [address, bytes] = range;
+    const auto next = m_Allocations.upper_bound(address);
+    if (next != m_Allocations.begin()) {
+      const auto& [start, allocation] = *std::prev(next);
+      if (address - start < allocation.Size) {
+        return bytes > allocation.Size - (address - start);
+      }
+    }
+    return next != m_Allocations.end() && next->first - address < bytes;
+  };
+  if (std::ranges::any_of(command.Ranges, overruns)) {
+    return false;
+  }
+  // Whether the address is of memory that was freed and not allocated again.
+  return std::ranges::none_of(command.Addresses, [&](uint64_t address) {
+    return within(m_Freed, address, [](size_t size) { return size; }) &&
+           !within(m_Allocations, address,
+                   [](const TrackedAllocation& allocation) { return allocation.Size; });
+  });
 }
 
 TrackedAllocation* StateTracker::AllocationAt(uint64_t address) {

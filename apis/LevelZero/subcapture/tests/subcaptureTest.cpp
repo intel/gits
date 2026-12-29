@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -55,6 +54,7 @@ struct Fake {
   std::map<uint64_t, std::vector<uint8_t>> Memory;
   std::vector<uint8_t> Staging;
   std::map<ze_event_handle_t, ze_result_t> Events;
+  ze_result_t Fence{ZE_RESULT_SUCCESS};
   std::vector<uint8_t> Binary;
   unsigned Lists{};
   std::vector<ze_device_handle_t> ListDevices;
@@ -87,6 +87,18 @@ ze_result_t ZE_APICALL ListCreateImmediate(ze_context_handle_t,
                                            const ze_command_queue_desc_t*,
                                            ze_command_list_handle_t* list) {
   g_Fake.ListDevices.push_back(device);
+  *list = H<ze_command_list_handle_t>(0x900 + ++g_Fake.Lists);
+  return ZE_RESULT_SUCCESS;
+}
+
+ze_result_t ZE_APICALL FenceQueryStatus(ze_fence_handle_t) {
+  return g_Fake.Fence;
+}
+
+ze_result_t ZE_APICALL ListCreate(ze_context_handle_t,
+                                  ze_device_handle_t,
+                                  const ze_command_list_desc_t*,
+                                  ze_command_list_handle_t* list) {
   *list = H<ze_command_list_handle_t>(0x900 + ++g_Fake.Lists);
   return ZE_RESULT_SUCCESS;
 }
@@ -124,6 +136,8 @@ RestoreDriver Driver() {
   driver.zeCommandListHostSynchronize = &ListSynchronize;
   driver.zeCommandQueueSynchronize = &QueueSynchronize;
   driver.zeEventQueryStatus = &EventQueryStatus;
+  driver.zeFenceQueryStatus = &FenceQueryStatus;
+  driver.zeCommandListCreate = &ListCreate;
   driver.zeModuleGetNativeBinary = &ModuleGetNativeBinary;
   driver.zeCommandListCreateImmediate = &ListCreateImmediate;
   driver.zeCommandListDestroy = &ListDestroy;
@@ -362,8 +376,8 @@ void TestRestore() {
   const std::vector<Written> written = Restore(stream.Tracker);
 
   const std::vector<std::string> recorded = {
-      "init",   "devices", "context", "immediate",  "regular", "module", "kernel", "host",
-      "device", "pool",    "event",   "logDestroy", "global",  "arg0",   "group"};
+      "init", "devices", "context", "immediate", "regular",    "module", "kernel",
+      "host", "device",  "pool",    "event",     "logDestroy", "global"};
   bool creations = written.size() > recorded.size();
   for (size_t i = 0; creations && i < recorded.size(); ++i) {
     creations = written[i].Data == recorded[i];
@@ -378,6 +392,8 @@ void TestRestore() {
                                           id(CommandId::ID_ZECOMMANDLISTAPPENDMEMORYCOPY),
                                           id(CommandId::ID_ZECOMMANDLISTHOSTSYNCHRONIZE),
                                           id(CommandId::ID_META_MEMORY_UPDATE),
+                                          id(CommandId::ID_ZEKERNELSETARGUMENTVALUE),
+                                          id(CommandId::ID_ZEKERNELSETGROUPSIZE),
                                           id(CommandId::ID_ZECOMMANDLISTAPPENDSIGNALEVENT),
                                           id(CommandId::ID_ZECOMMANDLISTHOSTSYNCHRONIZE),
                                           id(CommandId::ID_ZECOMMANDLISTDESTROY),
@@ -386,7 +402,7 @@ void TestRestore() {
   for (size_t i = recorded.size(); i < written.size(); ++i) {
     ids.push_back(written[i].Id);
   }
-  Check("then the memory and the signaled events", ids == expected);
+  Check("then the memory, the state of the kernels and the signaled events", ids == expected);
   if (ids == expected) {
     const MemoryUpdateCommand host = Update(written[recorded.size()]);
     const MemoryUpdateCommand device = Update(written[recorded.size() + 3]);
@@ -439,8 +455,7 @@ void TestRefusals() {
     barrier.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(barrier, "barrier");
     Check("an appended barrier is not a launch", stream.Tracker.RegularLaunches() == 0);
-    Check("a regular list with commands is refused",
-          Refusal(stream.Tracker).find("regular command list") != std::string::npos);
+    Check("a regular list with commands is restored", Refusal(stream.Tracker).empty());
     zeCommandListAppendLaunchKernelCommand regularLaunch;
     regularLaunch.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(regularLaunch, "regularLaunch");
@@ -448,7 +463,26 @@ void TestRefusals() {
     zeCommandListResetCommand reset;
     reset.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
     stream.Run(reset, "reset");
-    Check("a reset list is restored", Refusal(stream.Tracker).empty());
+    stream.Run(regularLaunch, "mutableLaunch");
+    zeCommandListGetNextCommandIdExpCommand mutableId;
+    mutableId.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(mutableId, "mutableId");
+    Check("a list with mutable commands is refused",
+          Refusal(stream.Tracker).find("mutable") != std::string::npos);
+    stream.Run(reset, "reset");
+    Check("a reset list is not", Refusal(stream.Tracker).empty());
+    stream.Run(mutableId, "mutableId");
+    Check("a list that gave an id before anything was appended to it is",
+          Refusal(stream.Tracker).find("mutable") != std::string::npos);
+    stream.Run(reset, "reset");
+    zeCommandListCreateCloneExpCommand clone;
+    clone.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    clone.m_phClonedCommandList = Created<ze_command_list_handle_t>(0x119, 19);
+    Stream cloning;
+    Setup(cloning);
+    cloning.Run(clone, "clone");
+    Check("a clone is refused",
+          Refusal(cloning.Tracker).find("zeCommandListCreateCloneExp") != std::string::npos);
     g_Fake.Binary = Elf({".text.fill", ".bss.global"});
     Check("a module with writable globals is refused",
           Refusal(stream.Tracker).find("global variables") != std::string::npos);
@@ -492,17 +526,6 @@ void TestRefusals() {
   }
   {
     Stream stream;
-    zeFenceCreateCommand fence;
-    fence.m_phFence = Created<ze_fence_handle_t>(0x120, 20);
-    stream.Run(fence, "fence");
-    Check("a live fence is refused", Refusal(stream.Tracker).find("fence") != std::string::npos);
-    zeFenceDestroyCommand destroy;
-    destroy.m_hFence = Used<ze_fence_handle_t>(0x120, 20);
-    stream.Run(destroy, "destroy");
-    Check("a destroyed fence is not", Refusal(stream.Tracker).empty());
-  }
-  {
-    Stream stream;
     Setup(stream);
     ze_external_memory_import_win32_handle_t import{ZE_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMPORT_WIN32};
     import.handle = H<void*>(0x500);
@@ -540,6 +563,12 @@ void TestReleased() {
   resident.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   resident.m_ptr.Value = DEVICE;
   stream.Run(resident, "resident");
+  zeModuleGetGlobalPointerCommand global;
+  global.m_hModule = Used<ze_module_handle_t>(0x113, MODULE);
+  stream.Run(global, "global");
+  const std::vector<Written> repeated = Restore(stream.Tracker);
+  Check("a pointer that was asked for twice is asked for once",
+        std::ranges::count(repeated, "global", &Written::Data) == 1);
   Check("memory made resident is made resident again", Writes(Restore(stream.Tracker), "resident"));
   zeContextEvictMemoryCommand evict;
   evict.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
@@ -574,6 +603,25 @@ void TestReleased() {
   Check("what is left is", Writes(written, "context") && Writes(written, "device"));
 }
 
+// What a tag stands for: bytes that name an address.
+std::string Naming(const std::string& tag, uint64_t address) {
+  return tag + std::string(reinterpret_cast<const char*>(&address), sizeof(address));
+}
+
+void Argument(Stream& stream, const std::string& tag) {
+  zeKernelSetArgumentValueCommand argument;
+  argument.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  argument.m_argIndex = 0;
+  stream.Run(argument, tag);
+}
+
+void Launch(Stream& stream, const std::string& tag) {
+  zeCommandListAppendLaunchKernelCommand launch;
+  launch.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  launch.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  stream.Run(launch, tag);
+}
+
 // The modules of a context go with it, and so does what was done with their build logs.
 void TestContextWithModules() {
   g_Fake = {};
@@ -584,8 +632,226 @@ void TestContextWithModules() {
   destroy.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
   stream.Run(destroy, "contextDestroy");
   Check("no build log of a module of a destroyed context is destroyed again",
-        std::ranges::none_of(Restore(stream.Tracker),
-                             [](const Written& command) { return command.Data == "logDestroy"; }));
+        !Writes(Restore(stream.Tracker), "logDestroy"));
+}
+
+// A pointer into freed memory, where a smaller block was allocated and freed since.
+void TestFreedRanges() {
+  Stream stream;
+  Setup(stream);
+  const auto allocate = [&](size_t size) {
+    zeMemAllocHostCommand alloc;
+    alloc.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    alloc.m_size = size;
+    alloc.m_pptr.Value = 0x8000;
+    stream.Run(alloc, "alloc");
+    zeMemFreeCommand free;
+    free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    free.m_ptr.Value = 0x8000;
+    stream.Run(free, "free");
+  };
+  allocate(64);
+  allocate(4);
+  const uint64_t address = 0x8000 + 32;
+  zeKernelSetArgumentValueCommand argument;
+  argument.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  argument.m_argIndex = 0;
+  argument.m_pArgValue = KernelArgumentValue(&address, sizeof(address), CaptureScope::All);
+  stream.Run(argument, "pointer");
+  Launch(stream, "launch");
+  Check("a smaller block does not hide the freed one around it",
+        !stream.Tracker.CanAppendAgain(stream.Tracker.Objects().at(REGULAR).Contents.back()));
+}
+
+// The tags written, in their order, of those in `tags`.
+std::vector<std::string> Order(const std::vector<Written>& written,
+                               const std::vector<std::string>& tags) {
+  std::vector<std::string> order;
+  for (const Written& command : written) {
+    if (std::find(tags.begin(), tags.end(), command.Data) != tags.end()) {
+      order.push_back(command.Data);
+    }
+  }
+  return order;
+}
+
+void TestRegularLists() {
+  g_Fake = {};
+  g_Fake.Memory[HOST] = {1, 2, 3, 4};
+  g_Fake.Memory[DEVICE] = {5, 6, 7, 8};
+  g_Fake.Memory[PLAIN] = {9, 9, 9, 9};
+  g_Fake.Binary = Elf({".text.fill"});
+  Stream stream;
+  Setup(stream);
+
+  Argument(stream, "first");
+  Launch(stream, "launch1");
+  Argument(stream, "second");
+  Launch(stream, "launch2");
+  Launch(stream, "launch3");
+  Argument(stream, "third");
+  zeCommandListCloseCommand close;
+  close.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  stream.Run(close, "close");
+
+  const std::vector<std::string> tags = {"first",   "launch1", "second", "launch2",
+                                         "launch3", "third",   "close"};
+  Check("each append of a list follows the state its kernel had",
+        Order(Restore(stream.Tracker), tags) == tags);
+
+  const auto left = [&] {
+    return RestoreState(stream.Tracker, Driver(), Memory(), 1,
+                        [](const stream::CommandSerializer&) {});
+  };
+  Check("no list is left empty", left().empty());
+
+  zeCommandListAppendMemoryCopyCommand bytes;
+  bytes.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  bytes.m_srcptr.Value = HOST;
+  stream.Run(bytes, Naming("bytes", DEVICE));
+  zeCommandListAppendMemoryCopyCommand copy;
+  copy.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  copy.m_dstptr.Value = DEVICE + 2;
+  stream.Run(copy, "copy");
+  zeMemFreeCommand free;
+  free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  free.m_ptr.Value = DEVICE;
+  stream.Run(free, "free");
+  Check("a list that names freed memory is left empty",
+        left() == std::set<GITSKey>{REGULAR} && !Writes(Restore(stream.Tracker), "launch1"));
+  zeMemAllocHostCommand again;
+  again.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  again.m_size = 4;
+  again.m_pptr.Value = DEVICE;
+  stream.Run(again, "again");
+  Check("unless it is allocated again", left().empty());
+
+  zeCommandListAppendSignalEventCommand signal;
+  signal.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  signal.m_hEvent = Used<ze_event_handle_t>(0x117, EVENT);
+  stream.Run(signal, "signal");
+  zeEventDestroyCommand destroy;
+  destroy.m_hEvent = Used<ze_event_handle_t>(0x117, EVENT);
+  stream.Run(destroy, "destroyEvent");
+  Check("a list that uses a destroyed object is left empty", left() == std::set<GITSKey>{REGULAR});
+}
+
+void TestFreedArgument() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  g_Fake.Memory[HOST] = {1, 2, 3, 4};
+  g_Fake.Memory[PLAIN] = {9, 9, 9, 9};
+  Stream stream;
+  Setup(stream);
+  const uint64_t address = DEVICE;
+  zeKernelSetArgumentValueCommand argument;
+  argument.m_hKernel = Used<ze_kernel_handle_t>(0x115, KERNEL);
+  argument.m_argIndex = 0;
+  argument.m_pArgValue = KernelArgumentValue(&address, sizeof(address), CaptureScope::All);
+  stream.Run(argument, "pointer");
+  Launch(stream, "launch");
+  const ListCommand& appended = stream.Tracker.Objects().at(REGULAR).Contents.back();
+  Check("a launch can be appended again", stream.Tracker.CanAppendAgain(appended));
+  zeMemFreeCommand free;
+  free.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  free.m_ptr.Value = DEVICE;
+  stream.Run(free, "free");
+  Check("not once the memory of an argument is freed",
+        !stream.Tracker.CanAppendAgain(stream.Tracker.Objects().at(REGULAR).Contents.back()));
+}
+
+// A copy from the memory of another context, which is not restored once that context is gone,
+// also where its memory is allocated again.
+void TestSourceContext() {
+  Stream stream;
+  Setup(stream);
+  zeContextCreateCommand context;
+  context.m_phContext = Created<ze_context_handle_t>(0x120, 30);
+  stream.Run(context, "source");
+  const auto allocate = [&](uintptr_t handle, GITSKey key) {
+    zeMemAllocHostCommand alloc;
+    alloc.m_hContext = Used<ze_context_handle_t>(handle, key);
+    alloc.m_size = 64;
+    alloc.m_pptr.Value = 0x8000;
+    stream.Run(alloc, "alloc");
+  };
+  const auto copy = [&](uintptr_t handle, GITSKey key, uint64_t source) {
+    zeCommandListAppendMemoryCopyFromContextCommand command;
+    command.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    command.m_hContextSrc = Used<ze_context_handle_t>(handle, key);
+    command.m_srcptr.Value = source;
+    command.m_size = 64;
+    stream.Run(command, "copyFromContext");
+    return stream.Tracker.Objects().at(REGULAR).Contents.back();
+  };
+  allocate(0x120, 30);
+  const ListCommand created = copy(0x120, 30, 0x8000);
+  // The default context of a driver, which no command of the stream creates.
+  const ListCommand byDefault = copy(0x121, 31, 0);
+  Check("a copy from another context is appended again",
+        stream.Tracker.CanAppendAgain(created) && stream.Tracker.CanAppendAgain(byDefault));
+  zeContextDestroyCommand destroy;
+  destroy.m_hContext = Used<ze_context_handle_t>(0x120, 30);
+  stream.Run(destroy, "destroySource");
+  allocate(0x110, CONTEXT);
+  Check("not once that context is destroyed", !stream.Tracker.CanAppendAgain(created));
+  Check("one from a living context still is", stream.Tracker.CanAppendAgain(byDefault));
+}
+
+// A command that uses more bytes than the memory allocated again where it was.
+void TestSmallerMemory() {
+  Stream stream;
+  Setup(stream);
+  const auto allocate = [&](uint64_t address, size_t size) {
+    zeMemAllocHostCommand alloc;
+    alloc.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    alloc.m_size = size;
+    alloc.m_pptr.Value = address;
+    stream.Run(alloc, "alloc");
+  };
+  const auto free = [&](uint64_t address) {
+    zeMemFreeCommand command;
+    command.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    command.m_ptr.Value = address;
+    stream.Run(command, "free");
+  };
+  const auto appended = [&]() -> const ListCommand& {
+    return stream.Tracker.Objects().at(REGULAR).Contents.back();
+  };
+  allocate(0x8000, 64);
+  zeCommandListAppendMemoryCopyCommand copy;
+  copy.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  copy.m_dstptr.Value = 0x8000;
+  copy.m_srcptr.Value = HOST;
+  copy.m_size = 4;
+  stream.Run(copy, "short");
+  const ListCommand little = appended();
+  copy.m_srcptr.Value = 0;
+  copy.m_size = 64;
+  stream.Run(copy, "long");
+  const ListCommand much = appended();
+  const ze_copy_region_t box{0, 0, 0, 4, 8, 1};
+  zeCommandListAppendMemoryCopyRegionCommand rows;
+  rows.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+  rows.m_dstptr.Value = 0x8000;
+  rows.m_dstRegion = StructArrayArgument<ze_copy_region_t>(&box, 1, CaptureScope::All);
+  rows.m_dstPitch = 8;
+  stream.Run(rows, "region");
+  const ListCommand region = appended();
+  const ze_copy_region_t past{32, 0, 0, 4, 1, 1};
+  rows.m_dstRegion = StructArrayArgument<ze_copy_region_t>(&past, 1, CaptureScope::All);
+  stream.Run(rows, "past");
+  const ListCommand beyond = appended();
+  free(0x8000);
+  allocate(0x8000, 8);
+  Check("a copy that fits the new memory is appended again", stream.Tracker.CanAppendAgain(little));
+  Check("one that does not is not", !stream.Tracker.CanAppendAgain(much));
+  Check("nor is a copy of a region that does not", !stream.Tracker.CanAppendAgain(region));
+  Check("nor one of a region that starts past it", !stream.Tracker.CanAppendAgain(beyond));
+  free(0x8000);
+  allocate(0x8000, 64);
+  Check("all fit memory of the old size",
+        stream.Tracker.CanAppendAgain(much) && stream.Tracker.CanAppendAgain(region));
 }
 
 void TestEventDevices() {
@@ -601,11 +867,11 @@ void TestEventDevices() {
     zeContextCreateCommand context;
     context.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
     stream.Run(context, "context");
-    zeCommandListCreateImmediateCommand list;
-    list.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
-    list.m_hDevice = Used<ze_device_handle_t>(0x104, 4);
-    list.m_phCommandList = Created<ze_command_list_handle_t>(0x111, IMMEDIATE);
-    stream.Run(list, "list");
+    zeCommandQueueCreateCommand queue;
+    queue.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+    queue.m_hDevice = Used<ze_device_handle_t>(0x104, 4);
+    queue.m_phCommandQueue = Created<ze_command_queue_handle_t>(0x118, 18);
+    stream.Run(queue, "queue");
     zeEventPoolCreateCommand pool;
     pool.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
     pool.m_phEventPool = Created<ze_event_pool_handle_t>(0x116, POOL);
@@ -750,6 +1016,24 @@ void TestOtherCalls() {
   Check("only the calls of Sysman that give handles are repeated",
         stream.Tracker.Discovery().size() == 1 && stream.Tracker.Unsupported().empty());
 
+  zeCommandListCreateCommand regular;
+  regular.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
+  stream.Run(regular, "regular");
+  const auto mutableAfter = [&](auto command) {
+    command.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(command, "id");
+    const bool marked = stream.Tracker.Objects().at(REGULAR).Mutable;
+    zeCommandListResetCommand reset;
+    reset.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    stream.Run(reset, "reset");
+    return marked;
+  };
+  Check("every call that gives the id of a command marks its list mutable",
+        mutableAfter(zeCommandListGetNextCommandIdExpCommand{}) &&
+            mutableAfter(zeCommandListGetNextCommandIdExtCommand{}) &&
+            mutableAfter(zeCommandListGetNextCommandIdWithKernelsExpCommand{}) &&
+            mutableAfter(zeCommandListGetNextCommandIdWithKernelsExtCommand{}));
+
   zeMemGetIpcHandleCommand handle;
   stream.Run(handle, "handle");
   Check("an export of an IPC handle is refused",
@@ -837,6 +1121,47 @@ void TestRangeNotReached() {
         failure.find("has 1 kernel launches") != std::string::npos);
 }
 
+void TestFences() {
+  g_Fake = {};
+  g_Fake.Binary = Elf({".text.fill"});
+  Stream stream;
+  zeContextCreateCommand context;
+  context.m_phContext = Created<ze_context_handle_t>(0x110, CONTEXT);
+  stream.Run(context, "context");
+  zeCommandQueueCreateCommand queue;
+  queue.m_hContext = Used<ze_context_handle_t>(0x110, CONTEXT);
+  queue.m_phCommandQueue = Created<ze_command_queue_handle_t>(0x118, 18);
+  stream.Run(queue, "queue");
+  zeFenceCreateCommand fence;
+  fence.m_hCommandQueue = Used<ze_command_queue_handle_t>(0x118, 18);
+  fence.m_phFence = Created<ze_fence_handle_t>(0x120, 20);
+  stream.Run(fence, "fence");
+  Check("a fence is restored", Refusal(stream.Tracker).empty());
+
+  const auto id = [](CommandId command) { return static_cast<unsigned>(command); };
+  const auto ids = [&] {
+    std::vector<unsigned> written;
+    for (const Written& command : Restore(stream.Tracker)) {
+      if (command.Data != "context" && command.Data != "queue" && command.Data != "fence") {
+        written.push_back(command.Id);
+      }
+    }
+    return written;
+  };
+  Check("a signaled fence is signaled by its queue",
+        ids() == std::vector<unsigned>{id(CommandId::ID_ZEFENCERESET),
+                                       id(CommandId::ID_ZECOMMANDLISTCREATE),
+                                       id(CommandId::ID_ZECOMMANDLISTCLOSE),
+                                       id(CommandId::ID_ZECOMMANDQUEUEEXECUTECOMMANDLISTS),
+                                       id(CommandId::ID_META_BLOCKING_CALL_RETURNED),
+                                       id(CommandId::ID_ZECOMMANDQUEUESYNCHRONIZE),
+                                       id(CommandId::ID_META_BLOCKING_CALL_RETURNED),
+                                       id(CommandId::ID_ZECOMMANDLISTDESTROY)});
+  g_Fake.Fence = ZE_RESULT_NOT_READY;
+  Check("one that is not is only reset",
+        ids() == std::vector<unsigned>{id(CommandId::ID_ZEFENCERESET)});
+}
+
 void TestRange() {
   const LaunchRange one = LaunchRange::Parse("3");
   const LaunchRange range = LaunchRange::Parse("3-6");
@@ -853,9 +1178,10 @@ void TestRange() {
   }
 }
 
-// The end of the range with a blocking call that does not return: the new stream would not hold
-// what the call waits for. A process writes one subcapture, so this is its only one.
-void TestRangeEndWithWaitingCall() {
+// A range whose launch is in a regular list ends once the list ran. Its blocking call does not
+// return: the new stream would not hold what the call waits for. A process writes one
+// subcapture, so this is its only one.
+void TestRangeEnd() {
   g_Fake = {};
   const std::filesystem::path path =
       std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureTest";
@@ -869,16 +1195,36 @@ void TestRangeEndWithWaitingCall() {
           return std::vector<std::pair<uint32_t, uint64_t>>{{1, 1}};
         },
         [](std::chrono::milliseconds) { return false; });
+    uint64_t key = 0;
+    const auto run = [&](auto& command) {
+      command.m_Return.Value = ZE_RESULT_SUCCESS;
+      command.m_Key = ++key;
+      layer.Pre(command);
+      layer.Post(command);
+    };
+    zeCommandListCreateCommand list;
+    list.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
+    run(list);
+    Check("the stream is written from its start", std::filesystem::exists(path / STREAM_FILE_NAME));
     zeCommandListAppendLaunchKernelCommand launch;
-    launch.m_Return.Value = ZE_RESULT_SUCCESS;
-    launch.m_Key = 1;
-    layer.Pre(launch);
-    Check("the stream is written from the launch",
-          std::filesystem::exists(path / STREAM_FILE_NAME));
-    zeEventHostSignalCommand signal;
-    signal.m_Key = 2;
+    launch.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    run(launch);
     try {
-      layer.Pre(signal);
+      zeCommandListCloseCommand close;
+      run(close);
+      zeEventHostSignalCommand signal;
+      run(signal);
+      zeCommandQueueExecuteCommandListsCommand execute;
+      const ze_command_list_handle_t handle = H<ze_command_list_handle_t>(0x112);
+      execute.m_phCommandLists = HandleArrayArgument<ze_command_list_handle_t>(&handle, 1);
+      execute.m_phCommandLists.Key = {REGULAR};
+      run(execute);
+    } catch (const std::exception& error) {
+      Check(std::string("the range lasts until the list ran: ") + error.what(), false);
+    }
+    try {
+      zeEventHostSignalCommand signal;
+      run(signal);
     } catch (const std::exception& error) {
       refusal = error.what();
     }
@@ -889,21 +1235,215 @@ void TestRangeEndWithWaitingCall() {
   std::filesystem::remove_all(path);
 }
 
+// A clone of a list the restore left empty holds nothing either. TestRangeEnd writes the one
+// subcapture of its process, so this test runs in another.
+void TestClonedEmptyList() {
+  g_Fake = {};
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureCloneTest";
+  const std::string bytes = "command";
+  std::string refusal;
+  {
+    SubcaptureLayer layer(
+        {2, 3}, {path, CompressionType::LZ4}, Driver(), Memory(),
+        [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
+        [] {
+          return std::vector<std::pair<uint32_t, uint64_t>>{{1, 1}};
+        },
+        [](std::chrono::milliseconds) { return true; });
+    uint64_t key = 0;
+    const auto run = [&](auto& command) {
+      command.m_Return.Value = ZE_RESULT_SUCCESS;
+      command.m_Key = ++key;
+      layer.Pre(command);
+      layer.Post(command);
+    };
+    zeCommandListCreateCommand list;
+    list.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
+    run(list);
+    zeMemAllocHostCommand alloc;
+    alloc.m_size = 4;
+    alloc.m_pptr.Value = FREED;
+    run(alloc);
+    zeCommandListAppendMemoryCopyCommand copy;
+    copy.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+    copy.m_dstptr.Value = FREED;
+    run(copy);
+    zeMemFreeCommand free;
+    free.m_ptr.Value = FREED;
+    run(free);
+    try {
+      zeCommandListAppendLaunchKernelCommand launch;
+      launch.m_hCommandList = Used<ze_command_list_handle_t>(0x111, IMMEDIATE);
+      run(launch);
+      run(launch);
+      zeCommandListCreateCloneExpCommand clone;
+      clone.m_hCommandList = Used<ze_command_list_handle_t>(0x112, REGULAR);
+      clone.m_phClonedCommandList = Created<ze_command_list_handle_t>(0x119, 19);
+      run(clone);
+      zeCommandQueueExecuteCommandListsCommand execute;
+      const ze_command_list_handle_t handle = H<ze_command_list_handle_t>(0x119);
+      execute.m_phCommandLists = HandleArrayArgument<ze_command_list_handle_t>(&handle, 1);
+      execute.m_phCommandLists.Key = {19};
+      run(execute);
+    } catch (const std::exception& error) {
+      refusal = error.what();
+    }
+  }
+  Check("a clone of a list left empty is not executed",
+        refusal.find("freed memory") != std::string::npos);
+  std::filesystem::remove_all(path);
+}
+
+// A launch appended to a clone, after its reset, keeps the range open until it ran. It runs
+// with any clone made of that list. This test writes a subcapture, so it runs in its own
+// process too.
+void TestClonedListLaunch() {
+  g_Fake = {};
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "gitsLevelZeroSubcaptureCloneLaunchTest";
+  const std::string bytes = "command";
+  bool ended = false;
+  {
+    SubcaptureLayer layer(
+        {1, 1}, {path, CompressionType::LZ4}, Driver(), Memory(),
+        [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
+        [] {
+          return std::vector<std::pair<uint32_t, uint64_t>>{{1, 1}};
+        },
+        [&](std::chrono::milliseconds) {
+          ended = true;
+          return true;
+        });
+    uint64_t key = 0;
+    const auto run = [&](auto& command) {
+      command.m_Return.Value = ZE_RESULT_SUCCESS;
+      command.m_Key = ++key;
+      layer.Pre(command);
+      layer.Post(command);
+    };
+    const auto clone = [&](uintptr_t source, GITSKey sourceKey, uintptr_t handle,
+                           GITSKey cloneKey) {
+      zeCommandListCreateCloneExpCommand command;
+      command.m_hCommandList = Used<ze_command_list_handle_t>(source, sourceKey);
+      command.m_phClonedCommandList = Created<ze_command_list_handle_t>(handle, cloneKey);
+      run(command);
+    };
+    zeCommandListCreateCommand list;
+    list.m_phCommandList = Created<ze_command_list_handle_t>(0x112, REGULAR);
+    run(list);
+    clone(0x112, REGULAR, 0x119, 19);
+    zeCommandListResetCommand reset;
+    reset.m_hCommandList = Used<ze_command_list_handle_t>(0x119, 19);
+    run(reset);
+    zeCommandListAppendLaunchKernelCommand launch;
+    launch.m_hCommandList = Used<ze_command_list_handle_t>(0x119, 19);
+    run(launch);
+    zeCommandListCloseCommand close;
+    close.m_hCommandList = Used<ze_command_list_handle_t>(0x119, 19);
+    run(close);
+    clone(0x119, 19, 0x11a, 20);
+    zeEventHostSignalCommand signal;
+    run(signal);
+    Check("a launch appended to a clone keeps the range open", !ended);
+    zeCommandQueueExecuteCommandListsCommand execute;
+    const ze_command_list_handle_t handle = H<ze_command_list_handle_t>(0x11a);
+    execute.m_phCommandLists = HandleArrayArgument<ze_command_list_handle_t>(&handle, 1);
+    execute.m_phCommandLists.Key = {20};
+    run(execute);
+    run(signal);
+    Check("until a list that holds it ran", ended);
+  }
+  std::filesystem::remove_all(path);
+}
+
+// A launch or lists appended to a list that captures into a graph do not run. A refused range
+// discards its stream, so each of them runs in its own process.
+void TestGraphCapture(bool lists) {
+  g_Fake = {};
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() /
+      (lists ? "gitsLevelZeroSubcaptureGraphListsTest" : "gitsLevelZeroSubcaptureGraphTest");
+  const std::string bytes = "command";
+  std::string refusal;
+  {
+    RestoreDriver driver = Driver();
+    driver.zeCommandListIsGraphCaptureEnabledExt = [](ze_command_list_handle_t list) {
+      return list == H<ze_command_list_handle_t>(0x111) ? ZE_RESULT_QUERY_TRUE
+                                                        : ZE_RESULT_QUERY_FALSE;
+    };
+    SubcaptureLayer layer(
+        {1, 1}, {path, CompressionType::LZ4}, driver, Memory(),
+        [&] { return std::pair<const char*, uint64_t>(bytes.data(), bytes.size()); },
+        [] {
+          return std::vector<std::pair<uint32_t, uint64_t>>{{1, 1}};
+        },
+        [](std::chrono::milliseconds) { return true; });
+    uint64_t key = 0;
+    const auto run = [&](auto& command) {
+      command.m_Return.Value = ZE_RESULT_SUCCESS;
+      command.m_Key = ++key;
+      layer.Pre(command);
+      layer.Post(command);
+    };
+    try {
+      if (lists) {
+        zeCommandListImmediateAppendCommandListsExpCommand append;
+        append.m_hCommandListImmediate = Used<ze_command_list_handle_t>(0x111, IMMEDIATE);
+        run(append);
+      } else {
+        zeCommandListAppendLaunchKernelCommand launch;
+        launch.m_hCommandList = Used<ze_command_list_handle_t>(0x111, IMMEDIATE);
+        run(launch);
+      }
+    } catch (const std::exception& error) {
+      refusal = error.what();
+    }
+  }
+  Check("a command that a graph captures is refused", refusal.find("graph") != std::string::npos);
+  Check("no stream is left of it", !std::filesystem::exists(path / STREAM_FILE_NAME));
+  std::filesystem::remove_all(path);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1) {
+    if (std::string_view(argv[1]).starts_with("graph")) {
+      TestGraphCapture(std::string_view(argv[1]) == "graphLists");
+    } else if (std::string_view(argv[1]) == "clone") {
+      TestClonedEmptyList();
+    } else {
+      TestClonedListLaunch();
+    }
+    return g_Failures == 0 ? 0 : 1;
+  }
   TestRestore();
   TestSlices();
   TestRefusals();
-  TestContextWithModules();
   TestReleased();
+  TestContextWithModules();
+  TestFreedRanges();
+  TestSmallerMemory();
+  TestSourceContext();
+  TestRegularLists();
+  TestFreedArgument();
   TestEventDevices();
   TestResidency();
   TestOtherCalls();
   TestBuildLogs();
   TestRangeNotReached();
+  TestFences();
   TestRange();
-  TestRangeEndWithWaitingCall();
+  TestRangeEnd();
+  const std::string clone = "\"" + std::string(argv[0]) + "\" clone";
+  Check("the test of a cloned empty list passes", std::system(clone.c_str()) == 0);
+  for (const char* graph : {"graph", "graphLists"}) {
+    const std::string command = "\"" + std::string(argv[0]) + "\" " + graph;
+    Check("the test of a capture into a graph passes", std::system(command.c_str()) == 0);
+  }
+  const std::string cloneLaunch = "\"" + std::string(argv[0]) + "\" cloneLaunch";
+  Check("the test of a launch of a cloned list passes", std::system(cloneLaunch.c_str()) == 0);
   std::cout << (g_Failures == 0 ? "All checks passed" : "Some checks failed") << std::endl;
   return g_Failures == 0 ? 0 : 1;
 }

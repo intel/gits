@@ -10,9 +10,8 @@ produces a new stream that holds the state the range starts with, the commands o
 the waits for their work, so that it replays the launches of the range as the full stream does.
 The trimming happens while `gitsPlayer.exe` replays the full stream, in one run.
 
-Support is limited to applications that launch their kernels on immediate command lists; see
-[What cannot be subcaptured yet](#what-cannot-be-subcaptured-yet). Where the player cannot
-write a stream that replays as the original one, it stops with an error instead.
+Where the player cannot write a stream that replays as the original one, it stops with an error
+instead; see [What cannot be subcaptured yet](#what-cannot-be-subcaptured-yet).
 
 ## Options
 
@@ -34,7 +33,7 @@ gitsPlayer.exe --Common.Player.Subcapture.Enabled --Common.Player.Subcapture.Lev
 ## What the new stream holds
 
 A range from launch 1 needs no state restore: the new stream holds the commands of the stream
-from its start to the last launch of the range.
+from its start to the end of the range.
 
 A later range starts with a state restore. The player waits for the work of every immediate
 command list and command queue, and writes:
@@ -44,23 +43,40 @@ command list and command queue, and writes:
 2. The contents of every allocation of device, host and shared memory, and of the memory the
    application passed to commands without allocating it through Level Zero. Device memory is
    filled through temporary host memory of the restore.
-3. The signals of the events that are signaled.
+3. The commands the regular command lists hold, appended again in the order of the stream,
+   each launch with the state its kernel had when it was appended.
+4. The signals of the events and fences that are signaled.
 
 The commands of the range follow, then a wait for every immediate command list and command
 queue. A range ends before the command that follows its last launch, so what the application
 reads back after that launch is not part of the new stream.
 
+### Regular command lists
+
+A launch on a regular command list is numbered when it is appended, but runs when the list is
+executed. A range that holds such a launch therefore lasts until each of those lists was
+executed, reset or destroyed, and the new stream holds all commands up to there, also launches
+after the range. A range with a launch of a list that none of these happens to lasts until the
+end of the stream. The range selects appends, so a single execution of a list that runs several
+times cannot be chosen by its number.
+
+The state restore appends the launches of the lists again, so they count as launches of the new
+stream: its launch numbers differ from those of the original stream. The keys of the commands
+stay the same, so entries of the `Dump` plugin can be compared by `Key`.
+
 ## What cannot be subcaptured yet
 
 The player stops with an error, and writes no stream, if:
 
-- a kernel launch of the range is appended to a regular command list, which may run after the
-  range ends;
-- the range starts after launch 1 and, at that point, the application holds a regular command
-  list with appended commands, an image, a fence, memory imported from a handle, a module with
-  global variables that kernels can write (constant ones are supported), a build log of a
-  module it destroyed or failed to build, or memory of which it exported a Windows
-  handle;
+- the range starts after launch 1 and, at that point, the application holds an image, memory
+  imported from a handle, a module with global variables that kernels can write (constant ones
+  are supported), a build log of a module it destroyed or failed to build, memory of which it
+  exported a Windows handle, or commands on a regular command list that gave the id of a
+  mutable command and was not reset;
+- the range executes a regular command list that was filled before it with commands that use a
+  kernel, event, source context of a copy or other object destroyed since, or memory freed
+  since and not allocated again at the same address with room for all the bytes the command
+  uses;
 - the range starts after launch 1 and follows `zeContextMakeMemoryResident` for memory the
   application did not allocate through Level Zero, or an eviction of only a part of memory made
   resident;

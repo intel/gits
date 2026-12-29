@@ -144,7 +144,7 @@ void SubcaptureLayer::Pre(Command& command) {
   if (m_Stage == Stage::Done) {
     return;
   }
-  if (m_EndPending) {
+  if (m_EndPending && !AwaitsExecution()) {
     End(m_EndThreadId);
     return;
   }
@@ -170,10 +170,14 @@ void SubcaptureLayer::Pre(Command& command) {
     Discard();
     throw;
   }
+  // A launch of the range starts it, so launches from here to the last one are of it.
+  m_RangeLaunch = launch != 0 && launch <= m_Range.Last;
   if (launch == m_Range.Last) {
     m_EndPending = true;
     m_EndThreadId = command.m_ThreadId;
   }
+  // A call that may block gets no Post here before it returns.
+  Executed(command);
 }
 
 void SubcaptureLayer::Post(Command& command) {
@@ -188,11 +192,8 @@ void SubcaptureLayer::Post(Command& command) {
   } else {
     m_Tracker.Track(command, nullptr, 0);
   }
-  if (m_Stage == Stage::InRange && m_Tracker.RegularLaunches() != regularLaunches) {
-    Discard();
-    throw std::runtime_error(
-        "Subcapture: the range holds a kernel launch appended to a regular command list, which "
-        "the Level Zero subcapture cannot write yet, as the list may run after the range ends.");
+  if (m_RangeLaunch && m_Tracker.RegularLaunches() != regularLaunches) {
+    m_Unexecuted.try_emplace(m_Tracker.LastRegularLaunchList(), m_Launches);
   }
 }
 
@@ -205,6 +206,75 @@ void SubcaptureLayer::CheckNotCaptured(const Command& command) const {
         "Subcapture: the range appends launches or command lists to a command list that "
         "captures into a graph, which the subcapture does not support.");
   }
+}
+
+void SubcaptureLayer::Executed(const Command& command) {
+  if (command.GetResult() != ZE_RESULT_SUCCESS) {
+    return;
+  }
+  const auto run = [&](const std::vector<GITSKey>& lists) {
+    for (const GITSKey list : lists) {
+      if (m_Empty.contains(list)) {
+        Discard();
+        throw std::runtime_error(
+            "Subcapture: the range executes a regular command list filled before it with commands "
+            "that use a destroyed object or freed memory, which the subcapture cannot append "
+            "again. A range that starts at launch 1 needs no restore.");
+      }
+      if (const auto found = m_Unexecuted.find(list); found != m_Unexecuted.end()) {
+        // The launches ran, so no list that holds them has to run.
+        const uint64_t launches = found->second;
+        std::erase_if(m_Unexecuted,
+                      [launches](const auto& entry) { return entry.second == launches; });
+      }
+    }
+  };
+  switch (command.GetId()) {
+  case CommandId::ID_ZECOMMANDLISTRESET: {
+    const GITSKey list = static_cast<const zeCommandListResetCommand&>(command).m_hCommandList.Key;
+    m_Empty.erase(list);
+    m_Unexecuted.erase(list);
+    return;
+  }
+  case CommandId::ID_ZECOMMANDLISTCREATECLONEEXP: {
+    // A clone holds what its source does.
+    const auto& clone = static_cast<const zeCommandListCreateCloneExpCommand&>(command);
+    if (clone.m_phClonedCommandList.Key.empty()) {
+      return;
+    }
+    const GITSKey source = clone.m_hCommandList.Key;
+    const GITSKey cloned = clone.m_phClonedCommandList.Key[0];
+    if (m_Empty.contains(source)) {
+      m_Empty.insert(cloned);
+    }
+    if (const auto found = m_Unexecuted.find(source); found != m_Unexecuted.end()) {
+      m_Unexecuted[cloned] = found->second;
+    }
+    return;
+  }
+  case CommandId::ID_ZECOMMANDQUEUEEXECUTECOMMANDLISTS:
+    run(static_cast<const zeCommandQueueExecuteCommandListsCommand&>(command).m_phCommandLists.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTIMMEDIATEAPPENDCOMMANDLISTSEXP:
+    run(static_cast<const zeCommandListImmediateAppendCommandListsExpCommand&>(command)
+            .m_phCommandLists.Key);
+    return;
+  case CommandId::ID_ZECOMMANDLISTIMMEDIATEAPPENDCOMMANDLISTSWITHPARAMETERS:
+    run(static_cast<const zeCommandListImmediateAppendCommandListsWithParametersCommand&>(command)
+            .m_phCommandLists.Key);
+    return;
+  default:
+    return;
+  }
+}
+
+bool SubcaptureLayer::AwaitsExecution() {
+  // A list that was reset or destroyed does not run what it held.
+  std::erase_if(m_Unexecuted, [&](const auto& entry) {
+    const auto found = m_Tracker.Objects().find(entry.first);
+    return found == m_Tracker.Objects().end() || found->second.Contents.empty();
+  });
+  return !m_Unexecuted.empty();
 }
 
 void SubcaptureLayer::Start(uint32_t threadId) {
@@ -227,8 +297,9 @@ void SubcaptureLayer::Start(uint32_t threadId) {
     SynchronizeReplay(m_Tracker, m_Driver, SYNCHRONIZE_TIMEOUT);
     LOG_INFO << "Subcapture: restoring the state launch " << m_Range.First << " starts with";
     session.Record(MarkerSerializer(stream::CommonCommandId::ID_INIT_START));
-    RestoreState(m_Tracker, m_Driver, m_Memory, threadId,
-                 [&session](const stream::CommandSerializer& command) { session.Record(command); });
+    m_Empty = RestoreState(
+        m_Tracker, m_Driver, m_Memory, threadId,
+        [&session](const stream::CommandSerializer& command) { session.Record(command); });
     session.Record(MarkerSerializer(stream::CommonCommandId::ID_INIT_END));
   } catch (...) {
     Discard();

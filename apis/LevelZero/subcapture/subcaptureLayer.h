@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,6 +77,10 @@ private:
   void Start(uint32_t threadId);
   // Throws for a launch or an execution of lists that a graph captures instead of running.
   void CheckNotCaptured(const Command& command) const;
+  // Follows the resets and executions of regular command lists in the range.
+  void Executed(const Command& command);
+  // Whether a regular list that launches of the range were appended to is still to be executed.
+  bool AwaitsExecution();
   void End(uint32_t threadId);
   // Closes and removes the stream being written.
   void Discard();
@@ -89,9 +95,18 @@ private:
   StateTracker m_Tracker;
   Stage m_Stage{Stage::Before};
   uint64_t m_Launches{};
-  // The last launch of the range was written; the range ends before the next command.
+  // The last launch of the range was written; the range ends once the regular lists that hold
+  // launches of it were executed.
   bool m_EndPending{};
   uint32_t m_EndThreadId{};
+  // The command of the last Pre is a launch of the range.
+  bool m_RangeLaunch{};
+  // The regular lists that hold launches of the range that did not run since, each with the
+  // number of the launch it got first. A clone has that of its source, as it holds the same
+  // launches.
+  std::map<GITSKey, uint64_t> m_Unexecuted;
+  // The regular lists the state restore left empty.
+  std::set<GITSKey> m_Empty;
   // The command of the last Pre, and its bytes.
   uint64_t m_Key{};
   std::pair<const char*, uint64_t> m_Data{};

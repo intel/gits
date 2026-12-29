@@ -69,6 +69,14 @@ public:
     m_Output(SerializerT(command));
   }
 
+  // The player runs a call that may block in a thread of its own, up to where the stream says
+  // it returned.
+  void Returned(uint64_t call) const {
+    BlockingCallReturnedCommand command(m_ThreadId, call);
+    command.m_Key = stream::SubcaptureSession::Get().CreateStateRestoreKey();
+    m_Output(BlockingCallReturnedCommandSerializer(command));
+  }
+
   void Update(uint64_t address, uint64_t offset, std::vector<uint8_t>&& data) const {
     MemoryUpdateCommand command(m_ThreadId);
     command.m_Key = stream::SubcaptureSession::Get().CreateStateRestoreKey();
@@ -112,6 +120,40 @@ public:
     for (auto& [key, staging] : m_Staging) {
       m_Driver.zeMemFree(staging.Context, staging.Replay);
     }
+    for (auto& [queue, list] : m_QueueLists) {
+      m_Driver.zeCommandListDestroy(list.Replay);
+    }
+  }
+
+  // An empty closed list a queue can execute, to signal a fence of it.
+  const List& GetClosed(GITSKey queue,
+                        const TrackedObject& object,
+                        ze_context_handle_t contextHandle) {
+    const auto found = m_QueueLists.find(queue);
+    if (found != m_QueueLists.end()) {
+      return found->second;
+    }
+    ze_command_list_desc_t desc{ZE_STRUCTURE_TYPE_COMMAND_LIST_DESC};
+    desc.commandQueueGroupOrdinal = object.Ordinal;
+    List list;
+    Check(m_Driver.zeCommandListCreate(contextHandle, object.Device.Handle, &desc, &list.Replay),
+          "zeCommandListCreate");
+    list.Key = stream::SubcaptureSession::Get().CreateStateRestoreObjectKey();
+    const List& added = m_QueueLists.emplace(queue, list).first->second;
+
+    ze_command_list_handle_t handle = list.Replay;
+    zeCommandListCreateCommand create(m_Writer.ThreadId(), contextHandle, object.Device.Handle,
+                                      &desc, &handle);
+    create.CaptureWritten(&handle);
+    create.m_hContext.Key = object.Context;
+    create.m_hDevice.Key = object.Device.Key;
+    create.m_phCommandList.Key = {list.Key};
+    m_Writer.Write<zeCommandListCreateCommandSerializer>(create);
+
+    zeCommandListCloseCommand close(m_Writer.ThreadId(), list.Replay);
+    close.m_hCommandList.Key = list.Key;
+    m_Writer.Write<zeCommandListCloseCommandSerializer>(close);
+    return added;
   }
 
   const List& Get(GITSKey context,
@@ -169,10 +211,16 @@ public:
 
   // Writes the destroys of the lists and the frees of the staging memory.
   void WriteReleases() {
-    for (const auto& [key, list] : m_Lists) {
+    const auto destroy = [&](const List& list) {
       zeCommandListDestroyCommand command(m_Writer.ThreadId(), list.Replay);
       command.m_hCommandList.Key = list.Key;
       m_Writer.Write<zeCommandListDestroyCommandSerializer>(command);
+    };
+    for (const auto& [key, list] : m_Lists) {
+      destroy(list);
+    }
+    for (const auto& [queue, list] : m_QueueLists) {
+      destroy(list);
     }
     for (const auto& [context, staging] : m_Staging) {
       zeMemFreeCommand command(m_Writer.ThreadId(), staging.Context,
@@ -186,6 +234,7 @@ private:
   const RestoreDriver& m_Driver;
   const Writer& m_Writer;
   std::map<std::pair<GITSKey, GITSKey>, List> m_Lists;
+  std::map<GITSKey, List> m_QueueLists;
   std::map<GITSKey, Staging> m_Staging;
 };
 
@@ -207,9 +256,9 @@ void WriteObjects(const StateTracker& tracker, const Writer& writer) {
     if (object.Type != ObjectType::BuildLog) {
       add(creations, object.Creation);
     }
+    // The state of a kernel is set with what the lists hold, and a list is closed after it.
     for (const auto& [slot, state] : object.State) {
-      // An argument that names an image or a sampler the application destroyed is not set.
-      if (state.Refers == 0 || tracker.Objects().contains(state.Refers)) {
+      if (object.Type != ObjectType::Kernel && slot.first != StateSlot::Closed) {
         add(states, state.Command);
       }
     }
@@ -228,6 +277,98 @@ void WriteObjects(const StateTracker& tracker, const Writer& writer) {
   }
   for (const auto& [order, command] : states) {
     writer.Record(*command);
+  }
+}
+
+// Appends to the regular lists what they hold, in the order of the stream, each append after
+// the state its kernels had then. Then sets the state the kernels have now and closes the lists.
+// Returns the lists left empty.
+std::set<GITSKey> WriteListContents(const StateTracker& tracker, const Writer& writer) {
+  std::set<GITSKey> empty;
+  std::map<uint64_t, const ListCommand*> appends;
+  for (const auto& [key, object] : tracker.Objects()) {
+    if (!std::ranges::all_of(object.Contents, [&](const ListCommand& command) {
+          return tracker.CanAppendAgain(command);
+        })) {
+      empty.insert(key);
+      continue;
+    }
+    for (const ListCommand& command : object.Contents) {
+      appends.emplace(command.Command->Order, &command);
+    }
+  }
+
+  std::set<uint64_t> written;
+  const auto setState = [&](const RecordedCommand& command) {
+    if (written.insert(command.Order).second) {
+      writer.Record(command);
+    }
+  };
+  for (const auto& [order, append] : appends) {
+    for (const RecordedPtr& state : append->KernelState) {
+      setState(*state);
+    }
+    writer.Record(*append->Command);
+  }
+
+  std::map<uint64_t, const RecordedCommand*> states;
+  for (const auto& [key, object] : tracker.Objects()) {
+    for (const auto& [slot, state] : object.State) {
+      // An argument that names an image or a sampler the application destroyed is not set.
+      if ((object.Type == ObjectType::Kernel &&
+           (state.Refers == 0 || tracker.Objects().contains(state.Refers))) ||
+          slot.first == StateSlot::Closed) {
+        states.emplace(state.Command->Order, state.Command.get());
+      }
+    }
+  }
+  for (const auto& [order, command] : states) {
+    setState(*command);
+  }
+  return empty;
+}
+
+// Signals the fences that are signaled, with an empty list their queue executes.
+void WriteSignaledFences(const StateTracker& tracker,
+                         const RestoreDriver& driver,
+                         const Writer& writer,
+                         RestoreLists& lists) {
+  for (const auto& [key, object] : tracker.Objects()) {
+    if (object.Type != ObjectType::Fence) {
+      continue;
+    }
+    const auto fence = static_cast<ze_fence_handle_t>(object.Handle);
+    // Its creation may signal it, which the application may have reset since.
+    zeFenceResetCommand reset(writer.ThreadId(), fence);
+    reset.m_hFence.Key = key;
+    writer.Write<zeFenceResetCommandSerializer>(reset);
+    const ze_result_t status = driver.zeFenceQueryStatus(fence);
+    if (status == ZE_RESULT_NOT_READY) {
+      continue;
+    }
+    Check(status, "zeFenceQueryStatus");
+    const auto queue = tracker.Objects().find(object.Parent);
+    const auto context = tracker.Contexts().find(object.Context);
+    if (queue == tracker.Objects().end() || context == tracker.Contexts().end()) {
+      throw std::runtime_error("Subcapture: the queue or context of a signaled fence is not "
+                               "known.");
+    }
+    const auto handle = static_cast<ze_command_queue_handle_t>(queue->second.Handle);
+    const RestoreLists::List& list = lists.GetClosed(object.Parent, queue->second, context->second);
+
+    ze_command_list_handle_t executed = list.Replay;
+    zeCommandQueueExecuteCommandListsCommand execute(writer.ThreadId(), handle, 1, &executed,
+                                                     fence);
+    execute.m_hCommandQueue.Key = object.Parent;
+    execute.m_phCommandLists.Key = {list.Key};
+    execute.m_hFence.Key = key;
+    writer.Write<zeCommandQueueExecuteCommandListsCommandSerializer>(execute);
+    writer.Returned(execute.m_Key);
+
+    zeCommandQueueSynchronizeCommand synchronize(writer.ThreadId(), handle, NO_TIMEOUT);
+    synchronize.m_hCommandQueue.Key = object.Parent;
+    writer.Write<zeCommandQueueSynchronizeCommandSerializer>(synchronize);
+    writer.Returned(synchronize.m_Key);
   }
 }
 
@@ -464,11 +605,10 @@ void CheckRestorable(const StateTracker& tracker, const RestoreDriver& driver) {
       fail("the build log of a module that was destroyed or failed to build is not "
            "destroyed");
     }
-    if (object.Type == ObjectType::Fence) {
-      fail("the creation of a fence that is not destroyed");
-    }
-    if (object.Type == ObjectType::CommandList && object.HasCommands) {
-      fail("commands were appended to a regular command list that is not reset or destroyed");
+    // The restore appends what a list holds anew, without the ids of its mutable commands. An
+    // id is given before its command is appended.
+    if (object.Mutable) {
+      fail("a regular command list gave the id of a mutable command and was not reset");
     }
     if (object.Type == ObjectType::Module) {
       const auto module = static_cast<ze_module_handle_t>(object.Handle);
@@ -505,42 +645,39 @@ void SynchronizeReplay(const StateTracker& tracker, const RestoreDriver& driver,
   }
 }
 
-void RestoreState(const StateTracker& tracker,
-                  const RestoreDriver& driver,
-                  const ReplayMemory& memory,
-                  uint32_t threadId,
-                  const RestoreOutput& output) {
+std::set<GITSKey> RestoreState(const StateTracker& tracker,
+                               const RestoreDriver& driver,
+                               const ReplayMemory& memory,
+                               uint32_t threadId,
+                               const RestoreOutput& output) {
   const Writer writer(threadId, output);
   WriteObjects(tracker, writer);
   RestoreLists lists(driver, writer);
   WriteContents(tracker, driver, memory, writer, lists);
+  std::set<GITSKey> empty = WriteListContents(tracker, writer);
   WriteSignaledEvents(tracker, driver, writer, lists);
+  WriteSignaledFences(tracker, driver, writer, lists);
   lists.WriteReleases();
+  return empty;
 }
 
 void WriteSynchronizes(const StateTracker& tracker,
                        uint32_t threadId,
                        const RestoreOutput& output) {
   const Writer writer(threadId, output);
-  const auto returned = [&](uint64_t call) {
-    // The player runs a wait on a list or queue that may block in a thread of its own.
-    BlockingCallReturnedCommand command(threadId, call);
-    command.m_Key = stream::SubcaptureSession::Get().CreateStateRestoreKey();
-    output(BlockingCallReturnedCommandSerializer(command));
-  };
   for (const auto& [key, object] : tracker.Objects()) {
     if (object.Type == ObjectType::CommandList && object.Immediate) {
       zeCommandListHostSynchronizeCommand command(
           threadId, static_cast<ze_command_list_handle_t>(object.Handle), NO_TIMEOUT);
       command.m_hCommandList.Key = key;
       writer.Write<zeCommandListHostSynchronizeCommandSerializer>(command);
-      returned(command.m_Key);
+      writer.Returned(command.m_Key);
     } else if (object.Type == ObjectType::Queue) {
       zeCommandQueueSynchronizeCommand command(
           threadId, static_cast<ze_command_queue_handle_t>(object.Handle), NO_TIMEOUT);
       command.m_hCommandQueue.Key = key;
       writer.Write<zeCommandQueueSynchronizeCommandSerializer>(command);
-      returned(command.m_Key);
+      writer.Returned(command.m_Key);
     }
   }
 }
