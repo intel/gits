@@ -34,6 +34,7 @@ struct PluginDriverFunctions {
   decltype(&::zeEventQueryStatus) zeEventQueryStatus{};
   decltype(&::zeCommandListAppendBarrier) zeCommandListAppendBarrier{};
   decltype(&::zeCommandListAppendMemoryCopy) zeCommandListAppendMemoryCopy{};
+  decltype(&::zeCommandListAppendImageCopyToMemory) zeCommandListAppendImageCopyToMemory{};
   // A driver without graphs answers ZE_RESULT_ERROR_UNSUPPORTED_FEATURE.
   ze_result_t(ZE_APICALL* zeCommandListIsGraphCaptureEnabledExt)(ze_command_list_handle_t){};
   // Provided by GITS rather than the driver, and only by the player, whose commands hold the

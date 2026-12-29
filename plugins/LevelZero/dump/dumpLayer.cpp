@@ -25,7 +25,8 @@ namespace gits::levelzero {
 
 namespace {
 
-const char* const SKIPPED_IMAGE = "Image";
+const char* const SKIPPED_UNKNOWN_IMAGE = "UnknownImage";
+const char* const SKIPPED_IMAGE_FORMAT = "ImageFormat";
 const char* const SKIPPED_MUTABLE_COMMAND_LIST = "MutableCommandList";
 const char* const SKIPPED_REPEATED = "RepeatedInSubmission";
 const char* const SKIPPED_GRAPH_CAPTURE = "GraphCapture";
@@ -687,7 +688,10 @@ void DumpLayer::Copied(const Command& command,
   entry.RawName = "R" + std::to_string(command.m_Key);
   if (read.Image) {
     entry.Tail += "O" + std::to_string(*read.Image);
-    entry.Skipped = SKIPPED_IMAGE;
+    DescribeImage(*read.Image, read.Region ? &*read.Region : nullptr, entry, *reads);
+    if (entry.Skipped == nullptr && entry.Copy == NO_COPY) {
+      return;
+    }
   } else {
     const size_t bytes = read.Rows.RowBytes * read.Rows.Rows * read.Rows.Slices;
     if (bytes == 0 || read.Source == 0) {
@@ -732,6 +736,93 @@ void DumpLayer::Copied(const Command& command,
   AppendReads(std::move(reads), known->second, waited);
 }
 
+void DumpLayer::DescribeImage(GITSKey key,
+                              const ze_image_region_t* region,
+                              Entry& entry,
+                              Reads& reads) {
+  const auto image = m_Images.find(key);
+  if (image == m_Images.end()) {
+    entry.Skipped = SKIPPED_UNKNOWN_IMAGE;
+    return;
+  }
+  const size_t bytes = ImageHostBytes(image->second.Desc, region, 0, 0);
+  if (bytes == UNKNOWN_IMAGE_BYTES) {
+    entry.Skipped = SKIPPED_IMAGE_FORMAT;
+    return;
+  }
+  if (bytes == 0) {
+    return;
+  }
+  entry.Type = "Image";
+  const ze_image_handle_t handle = image->second.Handle;
+  const auto copy = std::find_if(reads.Copies.begin(), reads.Copies.end(),
+                                 [handle](const Copy& c) { return c.Image == handle; });
+  entry.Copy = static_cast<size_t>(copy - reads.Copies.begin());
+  if (copy == reads.Copies.end()) {
+    Copy added;
+    added.Size = bytes;
+    added.Rows.RowBytes = bytes;
+    added.Image = handle;
+    if (region != nullptr) {
+      added.Region = *region;
+    }
+    reads.Copies.push_back(added);
+  }
+}
+
+void DumpLayer::ImageCreated(ze_result_t result,
+                             const StructArrayArgument<ze_image_desc_t>& desc,
+                             const HandleArrayArgument<ze_image_handle_t>& image) {
+  if (result != ZE_RESULT_SUCCESS || desc.Value.empty() || image.Value.empty() ||
+      image.Key.empty()) {
+    return;
+  }
+  const Structure<ze_image_desc_t>& recorded = desc.Value[0];
+  ze_image_desc_t kept{ZE_STRUCTURE_TYPE_IMAGE_DESC};
+  kept.type = recorded.m_type.Value;
+  kept.format = recorded.m_format.m_Value;
+  kept.width = recorded.m_width.Value;
+  kept.height = recorded.m_height.Value;
+  kept.depth = recorded.m_depth.Value;
+  kept.arraylevels = recorded.m_arraylevels.Value;
+  const std::lock_guard lock(m_Mutex);
+  m_Images[image.Key[0]] = {image.Value[0], kept};
+}
+
+void DumpLayer::Post(zeImageCreateCommand& command) {
+  ImageCreated(command.m_Return.Value, command.m_desc, command.m_phImage);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Post(zeImageViewCreateExtCommand& command) {
+  ImageCreated(command.m_Return.Value, command.m_desc, command.m_phImageView);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Post(zeImageViewCreateExpCommand& command) {
+  ImageCreated(command.m_Return.Value, command.m_desc, command.m_phImageView);
+  Post(static_cast<Command&>(command));
+}
+
+void DumpLayer::Pre(zeImageDestroyCommand& command) {
+  const ze_image_handle_t image = command.m_hImage.Value;
+  const std::lock_guard lock(m_Mutex);
+  WaitForReadsLocked(
+      [image](const Reads& reads) {
+        return std::any_of(reads.Copies.begin(), reads.Copies.end(),
+                           [image](const Copy& copy) { return copy.Image == image; });
+      },
+      command.GetName());
+}
+
+void DumpLayer::Post(zeImageDestroyCommand& command) {
+  if (command.m_Return.Value == ZE_RESULT_SUCCESS) {
+    const std::lock_guard lock(m_Mutex);
+    m_Images.erase(command.m_hImage.Key);
+  }
+  Post(static_cast<Command&>(command));
+}
+
 template <typename CommandT>
 void DumpLayer::CopiedBytes(const CommandT& command) {
   MemoryRead read;
@@ -741,6 +832,18 @@ void DumpLayer::CopiedBytes(const CommandT& command) {
     read.SourceContext = command.m_hContextSrc.Value;
   }
   read.Rows.RowBytes = static_cast<size_t>(command.m_size.Value);
+  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
+         command.m_hSignalEvent.Value, read);
+}
+
+template <typename CommandT>
+void DumpLayer::CopiedImage(const CommandT& command) {
+  MemoryRead read;
+  read.Destination = command.m_dstptr.Value;
+  read.Image = command.m_hSrcImage.Key;
+  if (!command.m_pSrcRegion.Value.empty()) {
+    read.Region = command.m_pSrcRegion.Value[0].m_Value;
+  }
   Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
          command.m_hSignalEvent.Value, read);
 }
@@ -805,11 +908,7 @@ void DumpLayer::Pre(zeCommandListAppendImageCopyToMemoryCommand& command) {
 }
 
 void DumpLayer::Post(zeCommandListAppendImageCopyToMemoryCommand& command) {
-  MemoryRead read;
-  read.Destination = command.m_dstptr.Value;
-  read.Image = command.m_hSrcImage.Key;
-  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
-         command.m_hSignalEvent.Value, read);
+  CopiedImage(command);
 }
 
 void DumpLayer::Pre(zeCommandListAppendImageCopyToMemoryExtCommand& command) {
@@ -817,11 +916,7 @@ void DumpLayer::Pre(zeCommandListAppendImageCopyToMemoryExtCommand& command) {
 }
 
 void DumpLayer::Post(zeCommandListAppendImageCopyToMemoryExtCommand& command) {
-  MemoryRead read;
-  read.Destination = command.m_dstptr.Value;
-  read.Image = command.m_hSrcImage.Key;
-  Copied(command, command.m_Return.Value, command.m_hCommandList.Value,
-         command.m_hSignalEvent.Value, read);
+  CopiedImage(command);
 }
 
 void DumpLayer::Describe(const Command& command, const Launch& launch, Reads& reads) {
@@ -838,8 +933,11 @@ void DumpLayer::Describe(const Command& command, const Launch& launch, Reads& re
       entry.RawName = "K" + std::to_string(command.m_Key) + "_A" + name;
       if (argument.IsImage) {
         entry.Tail += "O" + std::to_string(argument.Image);
-        entry.Skipped = SKIPPED_IMAGE;
-        reads.Entries.push_back(std::move(entry));
+        DescribeImage(argument.Image, nullptr, entry, reads);
+        // Nothing is read of an image of no bytes.
+        if (entry.Skipped != nullptr || entry.Copy != NO_COPY) {
+          reads.Entries.push_back(std::move(entry));
+        }
         continue;
       }
       const uint64_t replayed = ReplayAddress(argument.Value);
@@ -930,8 +1028,13 @@ bool DumpLayer::Enqueue(Reads& reads) {
   }
   for (Copy& copy : reads.Copies) {
     if (copy.Staging != nullptr) {
-      copy.Error = m_Driver.zeCommandListAppendMemoryCopy(reads.List, copy.Staging, copy.Source,
-                                                          copy.Size, nullptr, 0, nullptr);
+      copy.Error =
+          copy.Image != nullptr
+              ? m_Driver.zeCommandListAppendImageCopyToMemory(reads.List, copy.Staging, copy.Image,
+                                                              copy.Region ? &*copy.Region : nullptr,
+                                                              nullptr, 0, nullptr)
+              : m_Driver.zeCommandListAppendMemoryCopy(reads.List, copy.Staging, copy.Source,
+                                                       copy.Size, nullptr, 0, nullptr);
     }
   }
   // The commands after this one start after the copies ended.
@@ -1130,7 +1233,8 @@ void DumpLayer::CompleteLocked(Reads& reads) {
     size_t translated = 0;
     XXH3_64bits_reset(state.get());
     ForEachRow(copy, [&](uint8_t* row, size_t at) {
-      if (m_Driver.StreamAddresses != nullptr) {
+      // The texels of an image are no addresses.
+      if (m_Driver.StreamAddresses != nullptr && copy.Image == nullptr) {
         // Every word the row has bytes of is translated whole and once, as an address may go
         // on in the next row. The words between the rows are not, as they are not read.
         const uintptr_t source = reinterpret_cast<uintptr_t>(copy.Source);
@@ -1254,7 +1358,7 @@ void DumpLayer::WaitForAllocation(uint64_t recorded, const char* what) {
   WaitForReadsLocked(
       [address](const Reads& reads) {
         return std::any_of(reads.Copies.begin(), reads.Copies.end(), [address](const Copy& copy) {
-          return reinterpret_cast<uintptr_t>(copy.Base) == address;
+          return copy.Image == nullptr && reinterpret_cast<uintptr_t>(copy.Base) == address;
         });
       },
       what);

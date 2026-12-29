@@ -49,16 +49,17 @@ struct DumpConfig {
 // recording and the output of its replay can be compared. Two kinds of entries, one line of
 // YAML each:
 //
-//  - Kernel: after a launch of a kernel selected by `Kernels`, each argument that is an image
-//    or an address in unified shared memory (USM) allocated through Level Zero, whose whole
-//    allocation is read.
-//  - Read, with `Reads`: what a memory copy of the application from USM to memory the host can
-//    see got. The layer reads the source of the copy again after it, so it does not touch the
-//    destination, which the application may free without a call of Level Zero.
+//  - Kernel: after a launch of a kernel selected by `Kernels`, each argument that is an image,
+//    all of which is read, or an address in unified shared memory (USM) allocated through
+//    Level Zero, whose whole allocation is read.
+//  - Read, with `Reads`: what a copy of the application from USM or an image to memory the
+//    host can see got. The layer reads the source of the copy again after it, so it does not
+//    touch the destination, which the application may free without a call of Level Zero.
 //
-// An entry names the allocation by its address in the stream and the offset of the bytes in
-// it. The player gives the words of the bytes that are addresses of its memory the addresses
-// of the stream, unless LevelZero.Player.TranslateStoredAddresses is off.
+// An entry names an image by its key in the stream, and an allocation by its address in the
+// stream and the offset of the bytes in it. The player gives the words of the bytes of
+// allocations that are addresses of its memory the addresses of the stream, unless
+// LevelZero.Player.TranslateStoredAddresses is off.
 //
 // The reads are appended to the command list of the launch, between two barriers, into host
 // memory of the layer, and signal an event of the layer when done. Events of the layer signal
@@ -72,10 +73,10 @@ struct DumpConfig {
 // submitted again, so the reads of the execution before completed, and the layer writes
 // their entries and resets their events before the submission.
 //
-// A command that frees or writes memory the reads use waits for them, and so does one that
-// resets or destroys their command list, and a successful host wait for the event of a
-// launch or copy, after which the host may write the memory. A command of another command
-// list that waits for that event may run before the reads do.
+// A command that frees or writes memory, or destroys an image, the reads use waits for them, and
+// so does one that resets or destroys their command list, and a successful host wait for the
+// event of a launch or copy, after which the host may write the memory. A command of another
+// command list that waits for that event may run before the reads do.
 //
 // Launch N is the N-th zeCommandListAppendLaunchKernel,
 // zeCommandListAppendLaunchKernelWithParameters, zeCommandListAppendLaunchCooperativeKernel,
@@ -124,6 +125,12 @@ public:
   void Post(zeCommandListImmediateAppendCommandListsExpCommand& command) override;
   void Pre(zeCommandListImmediateAppendCommandListsWithParametersCommand& command) override;
   void Post(zeCommandListImmediateAppendCommandListsWithParametersCommand& command) override;
+
+  void Post(zeImageCreateCommand& command) override;
+  void Post(zeImageViewCreateExtCommand& command) override;
+  void Post(zeImageViewCreateExpCommand& command) override;
+  void Pre(zeImageDestroyCommand& command) override;
+  void Post(zeImageDestroyCommand& command) override;
 
   void Post(zeKernelCreateCommand& command) override;
   void Post(zeKernelDestroyCommand& command) override;
@@ -174,6 +181,11 @@ private:
   };
   using KernelArguments = std::map<uint32_t, KernelArgument>;
 
+  struct Image {
+    ze_image_handle_t Handle{};
+    ze_image_desc_t Desc{};
+  };
+
   struct CommandList {
     ze_context_handle_t Context{};
     bool Immediate{false};
@@ -211,7 +223,7 @@ private:
     size_t First{};
   };
 
-  // The host memory the bytes of an allocation are read into.
+  // The host memory the bytes of an allocation or an image are read into.
   struct Copy {
     // The start of the allocation, which a free or a write of the host names.
     const void* Base{};
@@ -219,6 +231,9 @@ private:
     const void* Source{};
     size_t Size{};
     Layout Rows;
+    // The image that is read instead, all of it or a region of it.
+    ze_image_handle_t Image{};
+    std::optional<ze_image_region_t> Region;
     void* Staging{};
     const char* Skipped{};
     ze_result_t Error{ZE_RESULT_SUCCESS};
@@ -280,8 +295,9 @@ private:
     // The first byte read, from Source, and the bytes read.
     size_t Offset{};
     Layout Rows;
-    // Set for a copy from an image, which has no source.
+    // Set for a copy from an image, which has no source, and the region of it.
     std::optional<GITSKey> Image;
+    std::optional<ze_image_region_t> Region;
   };
 
   // The reads of the launches and copies of a regular command list, which its clones run too.
@@ -344,9 +360,16 @@ private:
               ze_command_list_handle_t list,
               ze_event_handle_t signal,
               const MemoryRead& read);
-  // Copied for a copy of `m_size` bytes from `m_srcptr`.
+  // Copied for a copy of `m_size` bytes from `m_srcptr`, or of an image to memory.
   template <typename CommandT>
   void CopiedBytes(const CommandT& command);
+  template <typename CommandT>
+  void CopiedImage(const CommandT& command);
+  void ImageCreated(ze_result_t result,
+                    const StructArrayArgument<ze_image_desc_t>& desc,
+                    const HandleArrayArgument<ze_image_handle_t>& image);
+  // Adds to `entry` the copy of `region` of the image, or of all of it, or why it is not read.
+  void DescribeImage(GITSKey key, const ze_image_region_t* region, Entry& entry, Reads& reads);
   // Appends the reads of `reads` to its list, or writes why they are not.
   void AppendReads(std::shared_ptr<Reads> reads, const CommandList& list, bool waited);
   // Appends the reads of the copies of `reads` to its list. Returns whether any were.
@@ -405,6 +428,8 @@ private:
   std::ofstream m_File;
   uint64_t m_Launches{};
   std::map<ze_kernel_handle_t, KernelArguments> m_KernelArguments;
+  // The images and image views, by their keys.
+  std::map<GITSKey, Image> m_Images;
   std::map<ze_command_list_handle_t, CommandList> m_Lists;
   // The launches appended and not yet returned, by the keys of their commands.
   std::map<uint64_t, Launch> m_Appending;

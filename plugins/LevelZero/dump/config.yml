@@ -18,11 +18,12 @@ Config:
   Output: 'levelzero_dump.yml'
   # Launches of kernels after which the memory of their arguments is read: '-' none, '+' all,
   # or a range such as '1-7,14'. An argument that is an address in unified shared memory is read
-  # as its whole allocation. Launch N is the N-th launch, failed ones included; only those that
-  # succeeded are read, on a regular command list each time it is executed.
+  # as its whole allocation, and an image as all of it. Launch N is the N-th launch, failed ones
+  # included; only those that succeeded are read, on a regular command list each time it is
+  # executed.
   Kernels: '-'
-  # Record what the memory copies of the application from unified shared memory to memory the
-  # host can see got. The source of a copy is read again after it.
+  # Record what the copies of the application from unified shared memory or images to memory
+  # the host can see got. The source of a copy is read again after it.
   Reads: false
   RawData: false # Write the bytes to files next to the output as well.
   # The most bytes the reads may hold: those that did not complete yet, and those of regular

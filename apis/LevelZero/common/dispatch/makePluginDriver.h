@@ -40,6 +40,7 @@ inline PluginDriverFunctions MakePluginDriverFunctions() {
   GITS_PLUGIN_DRIVER_FUNCTION(zeEventQueryStatus);
   GITS_PLUGIN_DRIVER_FUNCTION(zeCommandListAppendBarrier);
   GITS_PLUGIN_DRIVER_FUNCTION(zeCommandListAppendMemoryCopy);
+  GITS_PLUGIN_DRIVER_FUNCTION(zeCommandListAppendImageCopyToMemory);
   GITS_PLUGIN_DRIVER_FUNCTION(zeCommandListIsGraphCaptureEnabledExt);
 #undef GITS_PLUGIN_DRIVER_FUNCTION
   return functions;

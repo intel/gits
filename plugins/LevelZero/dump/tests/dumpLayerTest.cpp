@@ -63,6 +63,9 @@ struct FakeDriver {
   std::map<ze_command_list_handle_t, std::vector<std::function<void()>>> Lists;
   std::set<ze_command_list_handle_t> Regular;
   std::set<ze_command_list_handle_t> Capturing;
+  // The texels of each image, 4 bytes each, in rows.
+  std::map<ze_image_handle_t, std::vector<uint8_t>> Images;
+  std::map<ze_image_handle_t, uint32_t> ImageWidths;
   std::map<void*, std::unique_ptr<std::vector<uint8_t>>> Staging;
   std::vector<std::unique_ptr<FakeEvent>> Events;
   unsigned Pools{};
@@ -223,6 +226,32 @@ ze_result_t ZE_APICALL AppendMemoryCopy(ze_command_list_handle_t list,
   return ZE_RESULT_SUCCESS;
 }
 
+ze_result_t ZE_APICALL AppendImageCopyToMemory(ze_command_list_handle_t list,
+                                               void* destination,
+                                               ze_image_handle_t image,
+                                               const ze_image_region_t* region,
+                                               ze_event_handle_t,
+                                               uint32_t,
+                                               ze_event_handle_t*) {
+  ++g_Driver.Copies;
+  const std::optional<ze_image_region_t> part =
+      region != nullptr ? std::optional(*region) : std::nullopt;
+  g_Driver.Lists[list].push_back([destination, image, part] {
+    const std::vector<uint8_t>& texels = g_Driver.Images[image];
+    if (!part) {
+      std::memcpy(destination, texels.data(), texels.size());
+      return;
+    }
+    const size_t pitch = size_t{g_Driver.ImageWidths[image]} * 4;
+    const size_t row = size_t{part->width} * 4;
+    for (uint32_t y = 0; y < part->height; ++y) {
+      std::memcpy(static_cast<uint8_t*>(destination) + y * row,
+                  texels.data() + (part->originY + y) * pitch + size_t{part->originX} * 4, row);
+    }
+  });
+  return ZE_RESULT_SUCCESS;
+}
+
 ze_result_t ZE_APICALL IsGraphCaptureEnabled(ze_command_list_handle_t list) {
   return g_Driver.Capturing.contains(list) ? ZE_RESULT_QUERY_TRUE : ZE_RESULT_QUERY_FALSE;
 }
@@ -243,6 +272,7 @@ PluginDriverFunctions Functions() {
   functions.zeEventQueryStatus = &EventQueryStatus;
   functions.zeCommandListAppendBarrier = &AppendBarrier;
   functions.zeCommandListAppendMemoryCopy = &AppendMemoryCopy;
+  functions.zeCommandListAppendImageCopyToMemory = &AppendImageCopyToMemory;
   functions.zeCommandListIsGraphCaptureEnabledExt = &IsGraphCaptureEnabled;
   return functions;
 }
@@ -322,6 +352,31 @@ struct Fixture {
                                                  nullptr);
     command.m_Key = ++Key;
     Hooks->Post(command);
+  }
+
+  // A 2D image of 4 bytes a texel, whose texels count up from `first`.
+  ze_image_handle_t CreateImage(GITSKey key,
+                                uint32_t width,
+                                uint32_t height,
+                                uint8_t first,
+                                ze_image_format_layout_t layout = ZE_IMAGE_FORMAT_LAYOUT_8_8_8_8) {
+    const auto handle = H<ze_image_handle_t>(0x600 + key);
+    std::vector<uint8_t>& texels = g_Driver.Images[handle];
+    texels.resize(size_t{width} * height * 4);
+    for (size_t i = 0; i < texels.size(); ++i) {
+      texels[i] = static_cast<uint8_t>(first + i);
+    }
+    g_Driver.ImageWidths[handle] = width;
+    ze_image_desc_t desc{ZE_STRUCTURE_TYPE_IMAGE_DESC};
+    desc.type = ZE_IMAGE_TYPE_2D;
+    desc.format.layout = layout;
+    desc.width = width;
+    desc.height = height;
+    zeImageCreateCommand command(1, CONTEXT, nullptr, &desc, nullptr);
+    command.m_phImage = HandleArrayArgument<ze_image_handle_t>(&handle, 1);
+    command.m_phImage.Key = {key};
+    Hooks->Post(command);
+    return handle;
   }
 
   // Executes the lists as the application does, and runs them on the device unless
@@ -505,7 +560,7 @@ void TestMultipleKernelsAndImages() {
                                  ", Offset: 0, Type: DeviceUSM, "
                                  "Size: 16, Hash: " +
                                  Hash(memory, 16)) &&
-            lines[1] == Line(7, 1, "1.1", "Object: O5, Skipped: Image"));
+            lines[1] == Line(7, 1, "1.1", "Object: O5, Skipped: UnknownImage"));
 }
 
 void TestWaits() {
@@ -955,7 +1010,7 @@ void TestSkippedCopies() {
   fixture.Hooks->Post(other);
   const std::vector<std::string> lines = fixture.Lines();
   Check("what is not read says why", lines.size() == 2 &&
-                                         EndsWith(lines[0], "Object: O5, Skipped: Image}") &&
+                                         EndsWith(lines[0], "Object: O5, Skipped: UnknownImage}") &&
                                          EndsWith(lines[1], "Offset: 0, Skipped: OtherContext}"));
   Check("nothing is appended for them", g_Driver.Lists[IMMEDIATE].empty());
 
@@ -963,6 +1018,68 @@ void TestSkippedCopies() {
   auto* memory = off.Allocate<uint32_t>(4, ZE_MEMORY_TYPE_DEVICE);
   off.CopyMemory(memory, plain, 16);
   Check("without Reads no copy is read", g_Driver.Copies == 0);
+}
+
+void TestImages() {
+  Fixture fixture("images.yml", "+", Functions(), 1 << 20, true);
+  const ze_image_handle_t image = fixture.CreateImage(5, 4, 3, 1);
+  fixture.CreateImage(6, 4, 3, 1, ZE_IMAGE_FORMAT_LAYOUT_NV12);
+  const auto setImage = [&](uint32_t index, GITSKey key) {
+    zeKernelSetArgumentValueCommand command(1, KERNEL, index, sizeof(uint64_t), nullptr);
+    command.m_pArgValue.Object = KernelArgumentObject::Image;
+    command.m_pArgValue.Key = key;
+    fixture.Hooks->Post(command);
+  };
+  setImage(0, 5);
+  setImage(1, 6);
+  setImage(2, 5);
+  // An image of no bytes has no entry.
+  fixture.CreateImage(7, 0, 3, 1);
+  setImage(3, 7);
+  fixture.Launch();
+  g_Driver.Execute();
+  fixture.Poll();
+  const std::string hash = Hash(g_Driver.Images[image].data(), 48);
+  std::vector<std::string> lines = fixture.Lines();
+  Check("an image argument is read once, whole",
+        lines.size() == 3 && g_Driver.Copies == 1 &&
+            EndsWith(lines[0], "Arg: 0, Object: O5, Type: Image, Size: 48, Hash: " + hash + "}") &&
+            EndsWith(lines[1], "Arg: 1, Object: O6, Skipped: ImageFormat}") &&
+            EndsWith(lines[2], "Arg: 2, Object: O5, Type: Image, Size: 48, Hash: " + hash + "}"));
+
+  uint8_t plain[48]{};
+  const ze_image_region_t region{1, 1, 0, 2, 2, 1};
+  zeCommandListAppendImageCopyToMemoryCommand copy(1, IMMEDIATE, plain, image, &region, nullptr, 0,
+                                                   nullptr);
+  copy.m_Key = ++fixture.Key;
+  copy.m_hSrcImage.Key = 5;
+  fixture.Hooks->Post(copy);
+  // The destroy of the image waits for the read of it.
+  zeImageDestroyCommand destroy(1, image);
+  destroy.m_hImage.Key = 5;
+  fixture.Hooks->Pre(destroy);
+  const std::vector<uint8_t>& texels = g_Driver.Images[image];
+  std::vector<uint8_t> rows(texels.begin() + 20, texels.begin() + 28);
+  rows.insert(rows.end(), texels.begin() + 36, texels.begin() + 44);
+  lines = fixture.Lines();
+  Check("a copy from an image reads its region",
+        lines.size() == 4 &&
+            EndsWith(lines[3], "Command: zeCommandListAppendImageCopyToMemory, Object: O5, "
+                               "Type: Image, Size: 16, Hash: " +
+                                   Hash(rows.data(), 16) + "}"));
+
+  // The image is read as before after a destroy of it that failed.
+  destroy.m_Return.Value = ZE_RESULT_ERROR_HANDLE_OBJECT_IN_USE;
+  fixture.Hooks->Post(destroy);
+  copy.m_Key = ++fixture.Key;
+  fixture.Hooks->Post(copy);
+  destroy.m_Return.Value = ZE_RESULT_SUCCESS;
+  fixture.Hooks->Pre(destroy);
+  fixture.Hooks->Post(destroy);
+  lines = fixture.Lines();
+  Check("an image that is not destroyed is kept",
+        lines.size() == 5 &&
+            EndsWith(lines[4], "Type: Image, Size: 16, Hash: " + Hash(rows.data(), 16) + "}"));
 }
 
 void TestStopDumping() {
@@ -1112,6 +1229,7 @@ int Run() {
   TestRegionCopy();
   TestReadsOfRegularList();
   TestSkippedCopies();
+  TestImages();
   TestAbandonedMemory();
   TestStopDumping();
   TestStopDumpingDuringLaunch();
