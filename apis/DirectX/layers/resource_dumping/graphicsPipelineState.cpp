@@ -17,6 +17,27 @@
 namespace gits {
 namespace DirectX {
 
+namespace {
+
+// A null handle binds nothing. A descriptor that isn't tracked is kept by its location only.
+std::optional<DescriptorHeapTracker::Descriptor> GetBoundDescriptor(
+    DescriptorHeapTracker& descriptorService, ObjectKey heapKey, unsigned heapIndex) {
+  if (!heapKey) {
+    return std::nullopt;
+  }
+  DescriptorHeapTracker::Descriptor* descriptor =
+      descriptorService.GetDescriptor(heapKey, heapIndex);
+  if (descriptor) {
+    return *descriptor;
+  }
+  DescriptorHeapTracker::Descriptor untracked{};
+  untracked.HeapKey = heapKey;
+  untracked.DescriptorIndex = heapIndex;
+  return untracked;
+}
+
+} // namespace
+
 GraphicsPipelineState::GraphicsPipelineState(DescriptorHeapTracker& descriptorService)
     : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {
   m_DumpOnlyUsedBindings =
@@ -36,11 +57,13 @@ void GraphicsPipelineState::Reset() {
   m_IndexBufferOffset = 0;
   m_IndexBufferSize = 0;
   m_VertexBuffers.fill(VertexBuffer{});
+  m_RenderTargets.fill(std::nullopt);
   m_DepthStencil.reset();
   m_PrimitiveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   m_BlendFactor.reset();
   m_StencilRef.reset();
   m_ScissorRects.clear();
+  m_Viewports.clear();
 }
 
 void GraphicsPipelineState::SetRootSignature(ObjectKey rootSignatureKey,
@@ -54,7 +77,11 @@ void GraphicsPipelineState::SetRootSignature(ObjectKey rootSignatureKey,
 }
 
 void GraphicsPipelineState::IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndexBufferCommand& c) {
+  // No view unbinds the index buffer
   if (!c.m_pView.Value) {
+    m_IndexBufferKey = ObjectKey{};
+    m_IndexBufferOffset = 0;
+    m_IndexBufferSize = 0;
     return;
   }
   m_IndexBufferKey = c.m_pView.BufferLocationKey;
@@ -64,11 +91,17 @@ void GraphicsPipelineState::IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndex
 
 void GraphicsPipelineState::IASetVertexBuffers(
     ID3D12GraphicsCommandListIASetVertexBuffersCommand& c) {
-  if (!c.m_pViews.Value) {
-    return;
-  }
   for (unsigned i = 0; i < c.m_NumViews.Value; ++i) {
-    VertexBuffer& vertexBuffer = m_VertexBuffers[c.m_StartSlot.Value + i];
+    const size_t slot = static_cast<size_t>(c.m_StartSlot.Value) + i;
+    if (slot >= m_VertexBuffers.size()) {
+      break;
+    }
+    VertexBuffer& vertexBuffer = m_VertexBuffers[slot];
+    // No views unbind the vertex buffers of the slots
+    if (!c.m_pViews.Value) {
+      vertexBuffer = VertexBuffer{};
+      continue;
+    }
     vertexBuffer.Key = c.m_pViews.BufferLocationKeys[i];
     vertexBuffer.Offset = c.m_pViews.BufferLocationOffsets[i];
     vertexBuffer.Size = c.m_pViews.Value[i].SizeInBytes;
@@ -103,25 +136,26 @@ void GraphicsPipelineState::OMSetBlendFactor(ID3D12GraphicsCommandListOMSetBlend
 
 void GraphicsPipelineState::OMSetRenderTargets(
     ID3D12GraphicsCommandListOMSetRenderTargetsCommand& c) {
+  ObjectKey heapKey{};
+  unsigned heapIndex{};
   for (unsigned i = 0; i < m_RenderTargets.size(); ++i) {
-    if (i < c.m_NumRenderTargetDescriptors.Value) {
-      if (c.m_RTsSingleHandleToDescriptorRange.Value) {
-        DescriptorHeapTracker::Descriptor* descriptor = m_DescriptorService.GetDescriptor(
-            c.m_pRenderTargetDescriptors.InterfaceKeys[0], c.m_pRenderTargetDescriptors.Indexes[0]);
-        m_RenderTargets[i] = *descriptor;
+    if (i < c.m_NumRenderTargetDescriptors.Value && c.m_pRenderTargetDescriptors.Value) {
+      // A single handle is the first one of a contiguous range of descriptors
+      if (i == 0 || !c.m_RTsSingleHandleToDescriptorRange.Value) {
+        heapKey = c.m_pRenderTargetDescriptors.InterfaceKeys[i];
+        heapIndex = c.m_pRenderTargetDescriptors.Indexes[i];
       } else {
-        DescriptorHeapTracker::Descriptor* descriptor = m_DescriptorService.GetDescriptor(
-            c.m_pRenderTargetDescriptors.InterfaceKeys[i], c.m_pRenderTargetDescriptors.Indexes[i]);
-        m_RenderTargets[i] = *descriptor;
+        ++heapIndex;
       }
+      m_RenderTargets[i] = GetBoundDescriptor(m_DescriptorService, heapKey, heapIndex);
     } else {
       m_RenderTargets[i].reset();
     }
   }
   if (c.m_pDepthStencilDescriptor.Value) {
-    DescriptorHeapTracker::Descriptor* descriptor = m_DescriptorService.GetDescriptor(
-        c.m_pDepthStencilDescriptor.InterfaceKeys[0], c.m_pDepthStencilDescriptor.Indexes[0]);
-    m_DepthStencil = *descriptor;
+    m_DepthStencil =
+        GetBoundDescriptor(m_DescriptorService, c.m_pDepthStencilDescriptor.InterfaceKeys[0],
+                           c.m_pDepthStencilDescriptor.Indexes[0]);
   } else {
     m_DepthStencil.reset();
   }
@@ -133,12 +167,20 @@ void GraphicsPipelineState::OMSetStencilRef(ID3D12GraphicsCommandListOMSetStenci
 
 void GraphicsPipelineState::RSSetScissorRects(
     ID3D12GraphicsCommandListRSSetScissorRectsCommand& c) {
+  m_ScissorRects.clear();
+  if (!c.m_pRects.Value) {
+    return;
+  }
   for (unsigned i = 0; i < c.m_NumRects.Value; ++i) {
     m_ScissorRects.push_back(c.m_pRects.Value[i]);
   }
 }
 
 void GraphicsPipelineState::RSSetViewports(ID3D12GraphicsCommandListRSSetViewportsCommand& c) {
+  m_Viewports.clear();
+  if (!c.m_pViewports.Value) {
+    return;
+  }
   for (unsigned i = 0; i < c.m_NumViewports.Value; ++i) {
     m_Viewports.push_back(c.m_pViewports.Value[i]);
   }
@@ -346,7 +388,7 @@ void GraphicsPipelineState::DumpStateDesc(std::ofstream& stream) {
     const D3D12_SO_DECLARATION_ENTRY& entry = desc.StreamOutput.pSODeclaration[i];
     stream << "\t\tEntry[" << i << "]\n";
     stream << "\t\t\tStream " << entry.Stream << "\n";
-    stream << "\t\t\tSemanticName " << entry.SemanticName << "\n";
+    stream << "\t\t\tSemanticName " << (entry.SemanticName ? entry.SemanticName : "") << "\n";
     stream << "\t\t\tSemanticIndex " << entry.SemanticIndex << "\n";
     stream << "\t\t\tStartComponent " << static_cast<unsigned>(entry.StartComponent) << "\n";
     stream << "\t\t\tComponentCount " << static_cast<unsigned>(entry.ComponentCount) << "\n";
