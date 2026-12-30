@@ -62,6 +62,7 @@ public:
   // Has to be called before the state object tracker forgets the interface
   void DestroyInterface(ObjectKey key);
 
+  void CreateCommandList(ID3D12DeviceCreateCommandListCommand& c);
   void Reset(ID3D12GraphicsCommandListResetCommand& c);
   void ClearState(ID3D12GraphicsCommandListClearStateCommand& c);
   void SetPipelineState(ID3D12GraphicsCommandListSetPipelineStateCommand& c);

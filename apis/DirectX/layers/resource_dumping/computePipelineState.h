@@ -30,16 +30,26 @@ public:
   void Reset();
   void SetStateDesc(const D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument* stateDesc) {
     m_StateDesc = stateDesc;
+    m_IntelStateDesc = nullptr;
+    m_StateStreamDesc = nullptr;
+    m_ShaderBindingsValid = false;
+  }
+  // Pipeline state created with Intel extensions
+  void SetStateDesc(const PointerArgument<INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC>* stateDesc) {
+    m_IntelStateDesc = stateDesc;
+    m_StateDesc = nullptr;
     m_StateStreamDesc = nullptr;
     m_ShaderBindingsValid = false;
   }
   void SetStateDesc(const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* stateDesc) {
     m_StateStreamDesc = stateDesc;
     m_StateDesc = nullptr;
+    m_IntelStateDesc = nullptr;
     m_ShaderBindingsValid = false;
   }
   void ClearStateDesc() {
     m_StateDesc = nullptr;
+    m_IntelStateDesc = nullptr;
     m_StateStreamDesc = nullptr;
     m_ShaderBindings.Reset();
     m_ShaderBindingsValid = false;
@@ -103,6 +113,7 @@ public:
 private:
   void DumpState(std::ofstream& stream);
   void DumpStateDesc(std::ofstream& stream);
+  void DumpIntelStateDesc(std::ofstream& stream);
   void DumpRootSignature(std::ofstream& stream);
   void DumpDispatchRaysState(std::ofstream& stream);
   const PipelineShaderBindings* GetShaderBindings();
@@ -121,6 +132,7 @@ private:
   bool m_ShaderBindingsFailed{};
   DescriptorHeapTracker& m_DescriptorService;
   const D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument* m_StateDesc{};
+  const PointerArgument<INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC>* m_IntelStateDesc{};
   const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* m_StateStreamDesc{};
   ObjectKey m_RootSignatureKey{};
   D3D12_ROOT_SIGNATURE_DESC2* m_RootSignatureDesc{};

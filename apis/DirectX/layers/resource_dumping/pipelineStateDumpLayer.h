@@ -44,6 +44,7 @@ public:
   void Pre(ID3D12DeviceFactoryCreateDeviceCommand& c) override;
   void Post(ID3D12DeviceCreateGraphicsPipelineStateCommand& c) override;
   void Post(ID3D12DeviceCreateComputePipelineStateCommand& c) override;
+  void Post(INTC_D3D12_CreateComputePipelineStateCommand& c) override;
   void Post(ID3D12Device2CreatePipelineStateCommand& c) override;
   void Post(ID3D12PipelineLibraryLoadGraphicsPipelineCommand& c) override;
   void Post(ID3D12PipelineLibraryLoadComputePipelineCommand& c) override;
@@ -89,6 +90,7 @@ public:
   void Post(ID3D12DeviceCreateSamplerCommand& c) override;
   void Post(ID3D12DeviceCopyDescriptorsSimpleCommand& c) override;
   void Post(ID3D12DeviceCopyDescriptorsCommand& c) override;
+  void Post(ID3D12DeviceCreateCommandListCommand& c) override;
   void Post(ID3D12GraphicsCommandListResetCommand& c) override;
   void Post(ID3D12GraphicsCommandListClearStateCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) override;
@@ -180,6 +182,8 @@ private:
 
   void DumpReadyStates();
   void SetInitialPipelineState(ObjectKey commandListKey, ObjectKey pipelineStateKey);
+  // Returns false if the pipeline state is not tracked
+  bool SetPipelineStateDesc(ObjectKey commandListKey, ObjectKey pipelineStateKey);
   template <typename Command, typename State>
   void AddBuffer(Command& c, State initialState, ObjectKey heapKey = {});
   std::shared_ptr<ExecuteIndirectArguments> StageExecuteIndirectArguments(
@@ -215,6 +219,10 @@ private:
       m_GraphicsPipelineStateDescs;
   std::unordered_map<ObjectKey, std::unique_ptr<D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument>>
       m_ComputePipelineStateDescs;
+  // Compute pipeline states created with Intel extensions
+  std::unordered_map<ObjectKey,
+                     std::unique_ptr<PointerArgument<INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC>>>
+      m_IntelComputePipelineStateDescs;
   std::unordered_map<ObjectKey, std::unique_ptr<D3D12_PIPELINE_STATE_STREAM_DESC_Argument>>
       m_PipelineStateDescs;
   std::unordered_map<ObjectKey, D3D12_ROOT_SIGNATURE_DESC2*> m_RootSignatures;

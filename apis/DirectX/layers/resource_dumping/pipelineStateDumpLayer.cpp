@@ -157,6 +157,15 @@ void PipelineStateDumpLayer::Post(ID3D12DeviceCreateComputePipelineStateCommand&
       std::make_unique<D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument>(c.m_pDesc));
 }
 
+void PipelineStateDumpLayer::Post(INTC_D3D12_CreateComputePipelineStateCommand& c) {
+  if (c.m_Result.Value != S_OK || !c.m_pDesc.Value) {
+    return;
+  }
+  m_IntelComputePipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<PointerArgument<INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC>>(c.m_pDesc));
+}
+
 void PipelineStateDumpLayer::Post(ID3D12Device2CreatePipelineStateCommand& c) {
   m_PipelineStateDescs.emplace(
       c.m_ppPipelineState.Key,
@@ -568,6 +577,15 @@ void PipelineStateDumpLayer::Post(ID3D12DeviceCopyDescriptorsCommand& c) {
   m_DescriptorService.CopyDescriptors(c);
 }
 
+// A command list is created open, with its initial pipeline state set.
+void PipelineStateDumpLayer::Post(ID3D12DeviceCreateCommandListCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_InstrumentationService.CreateCommandList(c);
+  SetInitialPipelineState(c.m_ppCommandList.Key, c.m_pInitialState.Key);
+}
+
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
   if (c.m_Result.Value != S_OK) {
     return;
@@ -581,26 +599,33 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListResetCommand& c) {
 void PipelineStateDumpLayer::SetInitialPipelineState(ObjectKey commandListKey,
                                                      ObjectKey pipelineStateKey) {
   if (pipelineStateKey) {
-    auto it = m_GraphicsPipelineStateDescs.find(pipelineStateKey);
-    if (it != m_GraphicsPipelineStateDescs.end()) {
-      GraphicsPipelineState* graphicsState = GetGraphicsState(commandListKey);
-      graphicsState->SetStateDesc(it->second.get());
-    } else {
-      auto it = m_ComputePipelineStateDescs.find(pipelineStateKey);
-      if (it != m_ComputePipelineStateDescs.end()) {
-        ComputePipelineState* computeState = GetComputeState(commandListKey);
-        computeState->SetStateDesc(it->second.get());
-      } else {
-        auto it = m_PipelineStateDescs.find(pipelineStateKey);
-        if (it != m_PipelineStateDescs.end()) {
-          ComputePipelineState* computeState = GetComputeState(commandListKey);
-          computeState->SetStateDesc(it->second.get());
-          GraphicsPipelineState* graphicsState = GetGraphicsState(commandListKey);
-          graphicsState->SetStateDesc(it->second.get());
-        }
-      }
-    }
+    SetPipelineStateDesc(commandListKey, pipelineStateKey);
   }
+}
+
+bool PipelineStateDumpLayer::SetPipelineStateDesc(ObjectKey commandListKey,
+                                                  ObjectKey pipelineStateKey) {
+  if (auto it = m_GraphicsPipelineStateDescs.find(pipelineStateKey);
+      it != m_GraphicsPipelineStateDescs.end()) {
+    GetGraphicsState(commandListKey)->SetStateDesc(it->second.get());
+    return true;
+  }
+  if (auto it = m_ComputePipelineStateDescs.find(pipelineStateKey);
+      it != m_ComputePipelineStateDescs.end()) {
+    GetComputeState(commandListKey)->SetStateDesc(it->second.get());
+    return true;
+  }
+  if (auto it = m_IntelComputePipelineStateDescs.find(pipelineStateKey);
+      it != m_IntelComputePipelineStateDescs.end()) {
+    GetComputeState(commandListKey)->SetStateDesc(it->second.get());
+    return true;
+  }
+  if (auto it = m_PipelineStateDescs.find(pipelineStateKey); it != m_PipelineStateDescs.end()) {
+    GetComputeState(commandListKey)->SetStateDesc(it->second.get());
+    GetGraphicsState(commandListKey)->SetStateDesc(it->second.get());
+    return true;
+  }
+  return false;
 }
 
 // The pipeline state, root signatures and bindings set so far are lost. Instrumented commands
@@ -615,29 +640,11 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListClearStateCommand& c)
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) {
   m_InstrumentationService.SetPipelineState(c);
 
-  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
-  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
-  if (c.m_pPipelineState.Key) {
-    auto it = m_GraphicsPipelineStateDescs.find(c.m_pPipelineState.Key);
-    if (it != m_GraphicsPipelineStateDescs.end()) {
-      graphicsState->SetStateDesc(it->second.get());
-    } else {
-      auto it = m_ComputePipelineStateDescs.find(c.m_pPipelineState.Key);
-      if (it != m_ComputePipelineStateDescs.end()) {
-        computeState->SetStateDesc(it->second.get());
-      } else {
-        auto it = m_PipelineStateDescs.find(c.m_pPipelineState.Key);
-        if (it != m_PipelineStateDescs.end()) {
-          computeState->SetStateDesc(it->second.get());
-          graphicsState->SetStateDesc(it->second.get());
-        } else {
-          // Untracked pipeline state: drop the previous descriptors and reflection so the dump
-          // falls back to all bindings.
-          graphicsState->ClearStateDesc();
-          computeState->ClearStateDesc();
-        }
-      }
-    }
+  if (c.m_pPipelineState.Key && !SetPipelineStateDesc(c.m_Object.Key, c.m_pPipelineState.Key)) {
+    // Untracked pipeline state: drop the previous descriptors and reflection so the dump
+    // falls back to all bindings.
+    GetGraphicsState(c.m_Object.Key)->ClearStateDesc();
+    GetComputeState(c.m_Object.Key)->ClearStateDesc();
   }
 }
 

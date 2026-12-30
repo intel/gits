@@ -8,6 +8,7 @@
 
 #include "computePipelineState.h"
 #include "arguments.h"
+#include "intelExtensions.h"
 #include "pipelineStateStreamDescDump.h"
 #include "stateObjectDump.h"
 #include "shaderDump.h"
@@ -15,12 +16,47 @@
 #include "configurationLib.h"
 #include "log.h"
 
+#include <cstring>
 #include <fstream>
+#include <string>
 
 namespace gits {
 namespace DirectX {
 
 namespace {
+
+// Tells if a shader is a DXBC or a DXIL one. Shaders of pipeline states created with Intel
+// extensions can be of other types, which can be neither reflected nor disassembled.
+bool IsShaderContainer(const D3D12_SHADER_BYTECODE& bytecode) {
+  static const char fourCC[] = {'D', 'X', 'B', 'C'};
+  return bytecode.pShaderBytecode && bytecode.BytecodeLength >= sizeof(fourCC) &&
+         std::memcmp(bytecode.pShaderBytecode, fourCC, sizeof(fourCC)) == 0;
+}
+
+std::string ShaderInputTypeToStr(INTC_D3D12_SHADER_INPUT_TYPE type) {
+  switch (type) {
+  case INTC_D3D12_SHADER_INPUT_TYPE::NONE:
+    return "NONE";
+  case INTC_D3D12_SHADER_INPUT_TYPE::CM:
+    return "CM";
+  case INTC_D3D12_SHADER_INPUT_TYPE::CM_SPIRV:
+    return "CM_SPIRV";
+  case INTC_D3D12_SHADER_INPUT_TYPE::OpenCL:
+    return "OpenCL";
+  case INTC_D3D12_SHADER_INPUT_TYPE::SPIRV:
+    return "SPIRV";
+  case INTC_D3D12_SHADER_INPUT_TYPE::HLSL:
+    return "HLSL";
+  case INTC_D3D12_SHADER_INPUT_TYPE::CL_BIN:
+    return "CL_BIN";
+  case INTC_D3D12_SHADER_INPUT_TYPE::ESIMD_SPIRV:
+    return "ESIMD_SPIRV";
+  case INTC_D3D12_SHADER_INPUT_TYPE::ZEBIN_ELF:
+    return "ZEBIN_ELF";
+  default:
+    return std::to_string(static_cast<int>(type));
+  }
+}
 
 bool IsDumpFileOpen(const std::ofstream& stream, const std::wstring& dumpName) {
   if (stream.is_open()) {
@@ -40,6 +76,7 @@ ComputePipelineState::ComputePipelineState(DescriptorHeapTracker& descriptorServ
 
 void ComputePipelineState::Reset() {
   m_StateDesc = nullptr;
+  m_IntelStateDesc = nullptr;
   m_StateStreamDesc = nullptr;
   m_ShaderBindings.Reset();
   m_ShaderBindingsValid = false;
@@ -112,6 +149,14 @@ const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
     m_ShaderBindingsFailed = false;
     if (m_StateDesc && m_StateDesc->Value) {
       m_ShaderBindings.SetComputePipeline(*m_StateDesc->Value);
+    } else if (m_IntelStateDesc && m_IntelStateDesc->Value) {
+      // The shader is in the description of the extension instead of the D3D12 one
+      const D3D12_SHADER_BYTECODE& shader = m_IntelStateDesc->Value->CS;
+      m_ShaderBindingsFailed = !IsShaderContainer(shader);
+      if (!m_ShaderBindingsFailed) {
+        m_ShaderBindings.Reset();
+        m_ShaderBindings.SetComputeShader(shader);
+      }
     } else if (m_StateStreamDesc && m_StateStreamDesc->Value) {
       m_ShaderBindingsFailed = !m_ShaderBindings.SetPipelineStream(*m_StateStreamDesc->Value);
     } else {
@@ -194,6 +239,8 @@ void ComputePipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
   if (m_StateDesc) {
     DumpStateDesc(stream);
+  } else if (m_IntelStateDesc) {
+    DumpIntelStateDesc(stream);
   } else if (m_StateStreamDesc) {
     DumpPipelineStateStreamDesc(*m_StateStreamDesc, stream);
   }
@@ -244,6 +291,37 @@ void ComputePipelineState::DumpStateDesc(std::ofstream& stream) {
   stream << "\tCachedPSO.CachedBlobSizeInBytes " << desc.CachedPSO.CachedBlobSizeInBytes << "\n";
 
   stream << "\tFlags " << toStr(desc.Flags) << "\n";
+}
+
+void ComputePipelineState::DumpIntelStateDesc(std::ofstream& stream) {
+  if (!m_IntelStateDesc || !m_IntelStateDesc->Value || !m_IntelStateDesc->Value->pD3D12Desc) {
+    return;
+  }
+  const INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC& desc = *m_IntelStateDesc->Value;
+  const D3D12_COMPUTE_PIPELINE_STATE_DESC& d3d12Desc = *desc.pD3D12Desc;
+
+  stream << "INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC\n";
+  stream << "\tRootSignature O" << m_IntelStateDesc->RootSignatureKey << "\n";
+
+  // The shader is in the description of the extension instead of the D3D12 one
+  if (IsShaderContainer(desc.CS)) {
+    DumpShader(stream, "CS", desc.CS);
+  } else {
+    stream << "\tCS BytecodeLength " << desc.CS.BytecodeLength << "\n";
+  }
+  stream << "\tShaderInputType " << ShaderInputTypeToStr(desc.ShaderInputType) << "\n";
+  if (desc.CompileOptions) {
+    stream << "\tCompileOptions " << static_cast<const char*>(desc.CompileOptions) << "\n";
+  }
+  if (desc.InternalOptions) {
+    stream << "\tInternalOptions " << static_cast<const char*>(desc.InternalOptions) << "\n";
+  }
+
+  stream << "\tNodeMask 0x" << std::hex << d3d12Desc.NodeMask << std::dec << "\n";
+  stream << "\tCachedPSO.CachedBlobSizeInBytes " << d3d12Desc.CachedPSO.CachedBlobSizeInBytes
+         << "\n";
+
+  stream << "\tFlags " << toStr(d3d12Desc.Flags) << "\n";
 }
 
 } // namespace DirectX

@@ -82,6 +82,13 @@ void PipelineStateInstrumentationService::DestroyInterface(ObjectKey key) {
   m_StreamCommandSignatures.erase(key);
 }
 
+void PipelineStateInstrumentationService::CreateCommandList(
+    ID3D12DeviceCreateCommandListCommand& c) {
+  if (m_Instrumentation) {
+    SetInitialPipelineState(c.m_ppCommandList.Key, c.m_pInitialState.Key, c.m_pInitialState.Value);
+  }
+}
+
 void PipelineStateInstrumentationService::Reset(ID3D12GraphicsCommandListResetCommand& c) {
   if (!m_Instrumentation) {
     return;
