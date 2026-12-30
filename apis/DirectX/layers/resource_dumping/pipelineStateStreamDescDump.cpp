@@ -82,13 +82,13 @@ void DumpPipelineStateStreamDesc(const D3D12_PIPELINE_STATE_STREAM_DESC_Argument
         const D3D12_SO_DECLARATION_ENTRY& entry = desc.pSODeclaration[i];
         stream << "\t\tEntry[" << i << "]\n";
         stream << "\t\t\tStream " << entry.Stream << "\n";
-        stream << "\t\t\tSemanticName " << entry.SemanticName << "\n";
+        stream << "\t\t\tSemanticName " << (entry.SemanticName ? entry.SemanticName : "") << "\n";
         stream << "\t\t\tSemanticIndex " << entry.SemanticIndex << "\n";
         stream << "\t\t\tStartComponent " << static_cast<unsigned>(entry.StartComponent) << "\n";
         stream << "\t\t\tComponentCount " << static_cast<unsigned>(entry.ComponentCount) << "\n";
         stream << "\t\t\tOutputSlot " << static_cast<unsigned>(entry.OutputSlot) << "\n";
       }
-      stream << "\tBufferStrides " << desc.NumStrides;
+      stream << "\t\tBufferStrides " << desc.NumStrides;
       for (unsigned i = 0; i < desc.NumStrides; ++i) {
         stream << " " << desc.pBufferStrides[i];
       }

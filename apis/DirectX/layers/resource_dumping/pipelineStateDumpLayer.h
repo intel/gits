@@ -148,7 +148,8 @@ private:
   GraphicsPipelineState* GetGraphicsState(ObjectKey commandListKey) {
     auto& states = m_GraphicsPipelineStates[commandListKey];
     if (states.empty()) {
-      states.emplace_back(std::make_unique<GraphicsPipelineState>(m_DescriptorService));
+      states.emplace_back(
+          std::make_unique<GraphicsPipelineState>(m_DescriptorService, m_DumpOnlyUsedBindings));
     }
     return states.back().get();
   }

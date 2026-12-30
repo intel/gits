@@ -20,13 +20,17 @@
 #include <filesystem>
 #include <fstream>
 #include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace gits {
 namespace DirectX {
 
 class GraphicsPipelineState {
 public:
-  GraphicsPipelineState(DescriptorHeapTracker& descriptorService);
+  GraphicsPipelineState(DescriptorHeapTracker& descriptorService, bool dumpOnlyUsedBindings);
   void Reset();
   void SetStateDesc(const D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument* stateDesc) {
     m_StateDesc = stateDesc;

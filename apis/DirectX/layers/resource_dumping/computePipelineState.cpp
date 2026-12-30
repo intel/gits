@@ -13,17 +13,30 @@
 #include "shaderDump.h"
 #include "to_string/toStr.h"
 #include "configurationLib.h"
+#include "log.h"
 
 #include <fstream>
 
 namespace gits {
 namespace DirectX {
 
+namespace {
+
+bool IsDumpFileOpen(const std::ofstream& stream, const std::wstring& dumpName) {
+  if (stream.is_open()) {
+    return true;
+  }
+  LOG_ERROR << "PipelineStateDump: cannot create " << std::filesystem::path(dumpName).string();
+  return false;
+}
+
+} // namespace
+
 ComputePipelineState::ComputePipelineState(DescriptorHeapTracker& descriptorService,
                                            bool dumpOnlyUsedBindings)
-    : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {
-  m_DumpOnlyUsedBindings = dumpOnlyUsedBindings;
-}
+    : m_BindingState(descriptorService),
+      m_DumpOnlyUsedBindings(dumpOnlyUsedBindings),
+      m_DescriptorService(descriptorService) {}
 
 void ComputePipelineState::Reset() {
   m_StateDesc = nullptr;
@@ -136,6 +149,9 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
   if (m_Dispatch.has_value()) {
     std::wstring dumpName = dumpDir + L"/dispatch_" + keyToWStr(m_Dispatch->Key) + L".txt";
     std::ofstream stream(dumpName);
+    if (!IsDumpFileOpen(stream, dumpName)) {
+      return;
+    }
     stream << m_Dispatch->Key << " Dispatch(" << m_Dispatch->ThreadGroupCountX << ", "
            << m_Dispatch->ThreadGroupCountY << ", " << m_Dispatch->ThreadGroupCountZ << ")\n";
     DumpState(stream);
@@ -143,6 +159,9 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
     std::wstring dumpName =
         dumpDir + L"/execute_indirect_" + keyToWStr(m_ExecuteIndirect->Key) + L".txt";
     std::ofstream stream(dumpName);
+    if (!IsDumpFileOpen(stream, dumpName)) {
+      return;
+    }
     DumpExecuteIndirect(stream, *m_ExecuteIndirect);
     if (m_DispatchRays.has_value()) {
       DumpDispatchRaysState(stream);
@@ -152,6 +171,9 @@ void ComputePipelineState::DumpState(const std::wstring& dumpDir) {
   } else if (m_DispatchRays.has_value()) {
     std::wstring dumpName = dumpDir + L"/dispatch_rays_" + keyToWStr(m_DispatchRays->Key) + L".txt";
     std::ofstream stream(dumpName);
+    if (!IsDumpFileOpen(stream, dumpName)) {
+      return;
+    }
     DumpDispatchRays(stream, *m_DispatchRays);
     DumpDispatchRaysState(stream);
   }

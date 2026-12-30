@@ -12,7 +12,7 @@
 #include "shaderDump.h"
 #include "to_string/toStr.h"
 #include "to_string/enumToStrAuto.h"
-#include "configurationLib.h"
+#include "log.h"
 
 namespace gits {
 namespace DirectX {
@@ -36,13 +36,21 @@ std::optional<DescriptorHeapTracker::Descriptor> GetBoundDescriptor(
   return untracked;
 }
 
+bool IsDumpFileOpen(const std::ofstream& stream, const std::wstring& dumpName) {
+  if (stream.is_open()) {
+    return true;
+  }
+  LOG_ERROR << "PipelineStateDump: cannot create " << std::filesystem::path(dumpName).string();
+  return false;
+}
+
 } // namespace
 
-GraphicsPipelineState::GraphicsPipelineState(DescriptorHeapTracker& descriptorService)
-    : m_DescriptorService(descriptorService), m_BindingState(descriptorService) {
-  m_DumpOnlyUsedBindings =
-      Configurator::Get().directx.features.pipelineStateDump.dumpOnlyUsedBindings;
-}
+GraphicsPipelineState::GraphicsPipelineState(DescriptorHeapTracker& descriptorService,
+                                             bool dumpOnlyUsedBindings)
+    : m_BindingState(descriptorService),
+      m_DumpOnlyUsedBindings(dumpOnlyUsedBindings),
+      m_DescriptorService(descriptorService) {}
 
 void GraphicsPipelineState::Reset() {
   m_StateDesc = nullptr;
@@ -120,6 +128,7 @@ void GraphicsPipelineState::ResetIndirectArguments(
     } else if (argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW) {
       m_IndexBufferKey = ObjectKey{};
       m_IndexBufferOffset = 0;
+      m_IndexBufferSize = 0;
     }
   }
   m_BindingState.ResetIndirectArguments(commandSignature);
@@ -262,6 +271,9 @@ void GraphicsPipelineState::DumpState(const std::wstring& dumpDir) {
   if (m_DrawInstanced.has_value()) {
     std::wstring dumpName = dumpDir + L"/draw_" + keyToWStr(m_DrawInstanced->Key) + L".txt";
     std::ofstream stream(dumpName);
+    if (!IsDumpFileOpen(stream, dumpName)) {
+      return;
+    }
     stream << m_DrawInstanced->Key << " DrawInstanced(" << m_DrawInstanced->VertexCountPerInstance
            << ", " << m_DrawInstanced->InstanceCount << ", " << m_DrawInstanced->StartVertexLocation
            << ", " << m_DrawInstanced->StartInstanceLocation << ")\n";
@@ -269,6 +281,9 @@ void GraphicsPipelineState::DumpState(const std::wstring& dumpDir) {
   } else if (m_DrawIndexedInstanced.has_value()) {
     std::wstring dumpName = dumpDir + L"/draw_" + keyToWStr(m_DrawIndexedInstanced->Key) + L".txt";
     std::ofstream stream(dumpName);
+    if (!IsDumpFileOpen(stream, dumpName)) {
+      return;
+    }
     stream << m_DrawIndexedInstanced->Key << " DrawIndexedInstanced("
            << m_DrawIndexedInstanced->IndexCountPerInstance << ", "
            << m_DrawIndexedInstanced->InstanceCount << ", "
@@ -280,6 +295,9 @@ void GraphicsPipelineState::DumpState(const std::wstring& dumpDir) {
     std::wstring dumpName =
         dumpDir + L"/execute_indirect_" + keyToWStr(m_ExecuteIndirect->Key) + L".txt";
     std::ofstream stream(dumpName);
+    if (!IsDumpFileOpen(stream, dumpName)) {
+      return;
+    }
     DumpExecuteIndirect(stream, *m_ExecuteIndirect);
     DumpState(stream);
   }
@@ -394,7 +412,7 @@ void GraphicsPipelineState::DumpStateDesc(std::ofstream& stream) {
     stream << "\t\t\tComponentCount " << static_cast<unsigned>(entry.ComponentCount) << "\n";
     stream << "\t\t\tOutputSlot " << static_cast<unsigned>(entry.OutputSlot) << "\n";
   }
-  stream << "\tBufferStrides " << desc.StreamOutput.NumStrides;
+  stream << "\t\tBufferStrides " << desc.StreamOutput.NumStrides;
   for (unsigned i = 0; i < desc.StreamOutput.NumStrides; ++i) {
     stream << " " << desc.StreamOutput.pBufferStrides[i];
   }
