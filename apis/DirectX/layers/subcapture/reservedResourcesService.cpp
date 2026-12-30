@@ -18,6 +18,7 @@
 
 #include <d3dx12.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <set>
 #include <string>
 
@@ -34,6 +35,20 @@ unsigned GetPackedStartTile(const ReservedResourcesService::TiledResource& resou
                   std::to_string(resource.ResourceKey) + ", subresource " +
                   std::to_string(subresource));
   return it->second;
+}
+
+UINT64 AlignToTextureDataPlacement(UINT64 size) {
+  const UINT64 alignment = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+  return (size + alignment - 1) / alignment * alignment;
+}
+
+// The last tile of a buffer is partial when the buffer width is not a multiple of the tile size.
+UINT64 GetBufferRegionSize(const D3D12_RESOURCE_DESC& desc,
+                           const ReservedResourcesService::TileRegion& region) {
+  const UINT64 tileSize = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+  const UINT64 offset = region.Coord.X * tileSize;
+  GITS_ASSERT(offset < desc.Width);
+  return std::min(region.Size.NumTiles * tileSize, desc.Width - offset);
 }
 
 } // namespace
@@ -167,8 +182,10 @@ void ReservedResourcesService::AddUpdateTileMappings(
 }
 
 void ReservedResourcesService::InitTiledResource(TiledResource& tiledResource) {
-  HRESULT hr = tiledResource.Resource->GetDevice(IID_PPV_ARGS(&m_Device));
-  GITS_ASSERT(hr == S_OK);
+  if (!m_Device) {
+    HRESULT hr = tiledResource.Resource->GetDevice(IID_PPV_ARGS(&m_Device));
+    GITS_ASSERT(hr == S_OK);
+  }
 
   unsigned planes = 1;
   D3D12_FEATURE_DATA_FORMAT_INFO formatInfo = {tiledResource.Desc.Format, 0};
@@ -529,7 +546,7 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
     TileRegionsBySubresource tileRegions;
     UpdateTileMappings(*tiledResource, m_CommandQueueKey, &tileRegions);
 
-    std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> subresourceSizes;
+    std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> subresourceSizes;
     GetSubresourceSizes(m_Device, tiledResource->Desc, subresourceSizes);
 
     // copy resources contents into readback resource
@@ -549,7 +566,7 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
     for (unsigned subresourceIndex = 0; subresourceIndex < tiledResource->Subresources.size();
          ++subresourceIndex) {
       if (subresourceFullyMappedFlags.at(subresourceIndex)) {
-        totalSize += subresourceSizes[subresourceIndex].first;
+        totalSize += AlignToTextureDataPlacement(subresourceSizes[subresourceIndex].first);
       } else if (tileRegions.count(subresourceIndex)) {
         for (TileRegion& region : tileRegions.at(subresourceIndex)) {
           totalSize += region.Size.NumTiles * tileSize;
@@ -561,6 +578,10 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
     }
 
     GITS_ASSERT(totalSize <= m_UploadResourceSize);
+    // The content is recorded as a single command and command sizes are 32-bit.
+    GITS_ASSERT(totalSize <= UINT32_MAX - tileSize, "Subcapture - content of reserved resource O" +
+                                                        std::to_string(tiledResource->ResourceKey) +
+                                                        " is too large to restore");
 
     D3D12_HEAP_PROPERTIES heapPropertiesReadback{};
     heapPropertiesReadback.Type = D3D12_HEAP_TYPE_READBACK;
@@ -610,14 +631,14 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
           src.SubresourceIndex = subresourceIndex;
           m_CommandList->CopyTextureRegion(&dest, 0, 0, 0, &src, nullptr);
         }
-        offsetReadback += subresourceSizes.at(subresourceIndex).first;
+        offsetReadback += AlignToTextureDataPlacement(subresourceSizes.at(subresourceIndex).first);
       } else if (tileRegions.count(subresourceIndex)) {
         for (TileRegion& region : tileRegions.at(subresourceIndex)) {
           GITS_ASSERT(!region.Packed);
           if (tiledResource->Desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
             m_CommandList->CopyBufferRegion(readbackResource.Get(), offsetReadback,
                                             tiledResource->Resource, region.Coord.X * tileSize,
-                                            region.Size.NumTiles * tileSize);
+                                            GetBufferRegionSize(tiledResource->Desc, region));
           } else {
             m_CommandList->CopyTiles(tiledResource->Resource, &region.Coord, &region.Size,
                                      readbackResource.Get(), offsetReadback,
@@ -630,7 +651,8 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
 
     CopySourceBarrier(tiledResource->Resource, tiledResource->ResourceKey, true);
 
-    m_CommandList->Close();
+    hr = m_CommandList->Close();
+    GITS_ASSERT(hr == S_OK);
 
     // increase residency count or make resident
 
@@ -640,7 +662,8 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
       residencyObjects.push_back(static_cast<ID3D12Pageable*>(heapState->Object));
     }
     if (!residencyObjects.empty()) {
-      m_Device->MakeResident(residencyObjects.size(), residencyObjects.data());
+      hr = m_Device->MakeResident(residencyObjects.size(), residencyObjects.data());
+      GITS_ASSERT(hr == S_OK);
     }
 
     ID3D12CommandList* commandLists[] = {m_CommandList};
@@ -667,6 +690,7 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
 
     void* mappedData{};
     hr = readbackResource->Map(0, nullptr, &mappedData);
+    GITS_ASSERT(hr == S_OK);
 
     ID3D12ResourceMapCommand mapCommand;
     mapCommand.Key = m_StateService.GetUniqueCommandKey();
@@ -732,7 +756,7 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
           m_StateService.GetRecorder().Record(
               ID3D12GraphicsCommandListCopyTextureRegionSerializer(copyTextureRegion));
         }
-        offsetUpload += subresourceSizes.at(subresourceIndex).first;
+        offsetUpload += AlignToTextureDataPlacement(subresourceSizes.at(subresourceIndex).first);
       } else if (tileRegions.count(subresourceIndex)) {
         for (TileRegion& region : tileRegions.at(subresourceIndex)) {
           GITS_ASSERT(!region.Packed);
@@ -744,7 +768,7 @@ void ReservedResourcesService::RestoreContent(const std::vector<ObjectKey>& reso
             copyBufferRegion.m_DstOffset.Value = region.Coord.X * tileSize;
             copyBufferRegion.m_pSrcBuffer.Key = m_UploadResourceKey;
             copyBufferRegion.m_SrcOffset.Value = offsetUpload;
-            copyBufferRegion.m_NumBytes.Value = region.Size.NumTiles * tileSize;
+            copyBufferRegion.m_NumBytes.Value = GetBufferRegionSize(tiledResource->Desc, region);
             m_StateService.GetRecorder().Record(
                 ID3D12GraphicsCommandListCopyBufferRegionSerializer(copyBufferRegion));
           } else {
@@ -862,7 +886,7 @@ void ReservedResourcesService::InitRestore() {
       }
     }
 
-    std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> subresourceSizes;
+    std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>> subresourceSizes;
     GetSubresourceSizes(m_Device, tiledResource.second->Desc, subresourceSizes);
 
     const size_t tileSize = 64 * 1024;
@@ -870,7 +894,7 @@ void ReservedResourcesService::InitRestore() {
     for (unsigned subresourceIndex = 0;
          subresourceIndex < tiledResource.second->Subresources.size(); ++subresourceIndex) {
       if (subresourceFullyMappedFlags.at(subresourceIndex)) {
-        uploadSize += subresourceSizes[subresourceIndex].first;
+        uploadSize += AlignToTextureDataPlacement(subresourceSizes[subresourceIndex].first);
       } else if (numTilesBySubresourceIndex.count(subresourceIndex)) {
         uploadSize += numTilesBySubresourceIndex[subresourceIndex] * tileSize;
       }
@@ -1023,7 +1047,7 @@ void ReservedResourcesService::CleanupRestore() {
 void ReservedResourcesService::GetSubresourceSizes(
     ID3D12Device* device,
     D3D12_RESOURCE_DESC& desc,
-    std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes) {
+    std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes) {
 
   unsigned planes = 1;
   D3D12_FEATURE_DATA_FORMAT_INFO formatInfo = {desc.Format, 0};

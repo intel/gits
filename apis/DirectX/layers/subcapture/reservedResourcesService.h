@@ -70,7 +70,7 @@ private:
   void GetSubresourceSizes(
       ID3D12Device* device,
       D3D12_RESOURCE_DESC& desc,
-      std::vector<std::pair<unsigned, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes);
+      std::vector<std::pair<UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT>>& sizes);
   void InitTiledResource(TiledResource& tiledResource);
   void CopySourceBarrier(ID3D12Resource* resource, ObjectKey resourceKey, bool restoreState);
   void MarkSubresourceNotFullyMapped(const TiledResource& tiledResource,
