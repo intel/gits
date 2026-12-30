@@ -53,6 +53,7 @@ GraphicsPipelineState::GraphicsPipelineState(DescriptorHeapTracker& descriptorSe
       m_DescriptorService(descriptorService) {}
 
 void GraphicsPipelineState::Reset() {
+  m_PipelineStateKey = ObjectKey{};
   m_StateDesc = nullptr;
   m_StateStreamDesc = nullptr;
   m_ShaderBindings.Reset();
@@ -563,10 +564,15 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   }
 
   stream << "\n";
+  if (m_PipelineStateKey) {
+    stream << "PipelineState O" << m_PipelineStateKey << "\n";
+  }
   if (m_StateDesc) {
     DumpStateDesc(stream);
   } else if (m_StateStreamDesc) {
     DumpPipelineStateStreamDesc(*m_StateStreamDesc, stream);
+  } else if (m_PipelineStateKey) {
+    stream << "\tDescription not available\n";
   }
 }
 

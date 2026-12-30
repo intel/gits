@@ -32,19 +32,25 @@ class GraphicsPipelineState {
 public:
   GraphicsPipelineState(DescriptorHeapTracker& descriptorService, bool dumpOnlyUsedBindings);
   void Reset();
-  void SetStateDesc(const D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument* stateDesc) {
+  void SetStateDesc(ObjectKey pipelineStateKey,
+                    const D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument* stateDesc) {
+    m_PipelineStateKey = pipelineStateKey;
     m_StateDesc = stateDesc;
     m_StateStreamDesc = nullptr;
     m_ShaderBindingsValid = false;
     ResetPipelineDynamicState();
   }
-  void SetStateDesc(const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* stateDesc) {
+  void SetStateDesc(ObjectKey pipelineStateKey,
+                    const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* stateDesc) {
+    m_PipelineStateKey = pipelineStateKey;
     m_StateStreamDesc = stateDesc;
     m_StateDesc = nullptr;
     m_ShaderBindingsValid = false;
     ResetPipelineDynamicState();
   }
-  void ClearStateDesc() {
+  // Sets a pipeline state whose description is not known
+  void ClearStateDesc(ObjectKey pipelineStateKey) {
+    m_PipelineStateKey = pipelineStateKey;
     m_StateDesc = nullptr;
     m_StateStreamDesc = nullptr;
     m_ShaderBindings.Reset();
@@ -128,6 +134,7 @@ private:
   bool m_ShaderBindingsValid{};
   bool m_ShaderBindingsFailed{};
   DescriptorHeapTracker& m_DescriptorService;
+  ObjectKey m_PipelineStateKey{};
   const D3D12_GRAPHICS_PIPELINE_STATE_DESC_Argument* m_StateDesc{};
   const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* m_StateStreamDesc{};
   ObjectKey m_RootSignatureKey{};

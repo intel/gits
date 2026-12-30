@@ -182,8 +182,9 @@ private:
 
   void DumpReadyStates();
   void SetInitialPipelineState(ObjectKey commandListKey, ObjectKey pipelineStateKey);
-  // Returns false if the pipeline state is not tracked
-  bool SetPipelineStateDesc(ObjectKey commandListKey, ObjectKey pipelineStateKey);
+  // Sets the pipeline state to the states of the command list, along with its description if
+  // the pipeline state is tracked
+  void SetPipelineStateDesc(ObjectKey commandListKey, ObjectKey pipelineStateKey);
   template <typename Command, typename State>
   void AddBuffer(Command& c, State initialState, ObjectKey heapKey = {});
   std::shared_ptr<ExecuteIndirectArguments> StageExecuteIndirectArguments(

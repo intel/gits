@@ -603,29 +603,32 @@ void PipelineStateDumpLayer::SetInitialPipelineState(ObjectKey commandListKey,
   }
 }
 
-bool PipelineStateDumpLayer::SetPipelineStateDesc(ObjectKey commandListKey,
+void PipelineStateDumpLayer::SetPipelineStateDesc(ObjectKey commandListKey,
                                                   ObjectKey pipelineStateKey) {
   if (auto it = m_GraphicsPipelineStateDescs.find(pipelineStateKey);
       it != m_GraphicsPipelineStateDescs.end()) {
-    GetGraphicsState(commandListKey)->SetStateDesc(it->second.get());
-    return true;
+    GetGraphicsState(commandListKey)->SetStateDesc(pipelineStateKey, it->second.get());
+    return;
   }
   if (auto it = m_ComputePipelineStateDescs.find(pipelineStateKey);
       it != m_ComputePipelineStateDescs.end()) {
-    GetComputeState(commandListKey)->SetStateDesc(it->second.get());
-    return true;
+    GetComputeState(commandListKey)->SetStateDesc(pipelineStateKey, it->second.get());
+    return;
   }
   if (auto it = m_IntelComputePipelineStateDescs.find(pipelineStateKey);
       it != m_IntelComputePipelineStateDescs.end()) {
-    GetComputeState(commandListKey)->SetStateDesc(it->second.get());
-    return true;
+    GetComputeState(commandListKey)->SetStateDesc(pipelineStateKey, it->second.get());
+    return;
   }
   if (auto it = m_PipelineStateDescs.find(pipelineStateKey); it != m_PipelineStateDescs.end()) {
-    GetComputeState(commandListKey)->SetStateDesc(it->second.get());
-    GetGraphicsState(commandListKey)->SetStateDesc(it->second.get());
-    return true;
+    GetComputeState(commandListKey)->SetStateDesc(pipelineStateKey, it->second.get());
+    GetGraphicsState(commandListKey)->SetStateDesc(pipelineStateKey, it->second.get());
+    return;
   }
-  return false;
+  // Untracked pipeline state: drop the previous descriptors and reflection so the dump
+  // falls back to all bindings.
+  GetGraphicsState(commandListKey)->ClearStateDesc(pipelineStateKey);
+  GetComputeState(commandListKey)->ClearStateDesc(pipelineStateKey);
 }
 
 // The pipeline state, root signatures and bindings set so far are lost. Instrumented commands
@@ -640,11 +643,8 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListClearStateCommand& c)
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateCommand& c) {
   m_InstrumentationService.SetPipelineState(c);
 
-  if (c.m_pPipelineState.Key && !SetPipelineStateDesc(c.m_Object.Key, c.m_pPipelineState.Key)) {
-    // Untracked pipeline state: drop the previous descriptors and reflection so the dump
-    // falls back to all bindings.
-    GetGraphicsState(c.m_Object.Key)->ClearStateDesc();
-    GetComputeState(c.m_Object.Key)->ClearStateDesc();
+  if (c.m_pPipelineState.Key) {
+    SetPipelineStateDesc(c.m_Object.Key, c.m_pPipelineState.Key);
   }
 }
 

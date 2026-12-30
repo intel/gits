@@ -315,12 +315,12 @@ void DispatchOutputsAnalyzer::Reset(ID3D12GraphicsCommandListResetCommand& c) {
     auto it = m_ComputePipelineStateDescs.find(c.m_pInitialState.Key);
     if (it != m_ComputePipelineStateDescs.end()) {
       ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
-      computeState->SetStateDesc(it->second.get());
+      computeState->SetStateDesc(c.m_pInitialState.Key, it->second.get());
     } else {
       auto it = m_PipelineStateDescs.find(c.m_pInitialState.Key);
       if (it != m_PipelineStateDescs.end()) {
         ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
-        computeState->SetStateDesc(it->second.get());
+        computeState->SetStateDesc(c.m_pInitialState.Key, it->second.get());
       }
     }
   }
@@ -334,15 +334,15 @@ void DispatchOutputsAnalyzer::SetPipelineState(
   if (c.m_pPipelineState.Key) {
     auto it = m_ComputePipelineStateDescs.find(c.m_pPipelineState.Key);
     if (it != m_ComputePipelineStateDescs.end()) {
-      computeState->SetStateDesc(it->second.get());
+      computeState->SetStateDesc(c.m_pPipelineState.Key, it->second.get());
     } else {
       auto it = m_PipelineStateDescs.find(c.m_pPipelineState.Key);
       if (it != m_PipelineStateDescs.end()) {
-        computeState->SetStateDesc(it->second.get());
+        computeState->SetStateDesc(c.m_pPipelineState.Key, it->second.get());
       } else {
         // Untracked pipeline state (e.g. loaded from a pipeline library): drop the previous
         // descriptors and reflection so the dump falls back to all bindings.
-        computeState->ClearStateDesc();
+        computeState->ClearStateDesc(c.m_pPipelineState.Key);
       }
     }
   }

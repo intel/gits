@@ -75,6 +75,7 @@ ComputePipelineState::ComputePipelineState(DescriptorHeapTracker& descriptorServ
       m_DescriptorService(descriptorService) {}
 
 void ComputePipelineState::Reset() {
+  m_PipelineStateKey = ObjectKey{};
   m_StateDesc = nullptr;
   m_IntelStateDesc = nullptr;
   m_StateStreamDesc = nullptr;
@@ -237,12 +238,17 @@ void ComputePipelineState::DumpState(std::ofstream& stream) {
   DumpRootSignature(stream);
 
   stream << "\n";
+  if (m_PipelineStateKey) {
+    stream << "PipelineState O" << m_PipelineStateKey << "\n";
+  }
   if (m_StateDesc) {
     DumpStateDesc(stream);
   } else if (m_IntelStateDesc) {
     DumpIntelStateDesc(stream);
   } else if (m_StateStreamDesc) {
     DumpPipelineStateStreamDesc(*m_StateStreamDesc, stream);
+  } else if (m_PipelineStateKey) {
+    stream << "\tDescription not available\n";
   }
 }
 
