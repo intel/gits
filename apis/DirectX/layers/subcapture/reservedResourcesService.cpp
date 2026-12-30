@@ -449,6 +449,26 @@ void ReservedResourcesService::UpdateTileMappings(TiledResource& tiledResource,
     }
   }
 
+  // Mappings recorded earlier remain for tiles that are unmapped now, so unmap all the tiles
+  // first. Null region coordinates and sizes select all the tiles of the resource.
+  if (m_ResourcesWithRecordedTileMappings.contains(tiledResource.ResourceKey)) {
+    D3D12_TILE_RANGE_FLAGS rangeFlags = D3D12_TILE_RANGE_FLAG_NULL;
+    ID3D12CommandQueueUpdateTileMappingsCommand unmapCommand;
+    unmapCommand.Key = m_StateService.GetUniqueCommandKey();
+    unmapCommand.m_Object.Key = commandQueueKey;
+    unmapCommand.m_pResource.Key = tiledResource.ResourceKey;
+    unmapCommand.m_NumResourceRegions.Value = 1;
+    unmapCommand.m_NumRanges.Value = 1;
+    unmapCommand.m_pRangeFlags.Value = &rangeFlags;
+    unmapCommand.m_pRangeFlags.Size = 1;
+    unmapCommand.m_Flags.Value = D3D12_TILE_MAPPING_FLAG_NONE;
+    m_StateService.GetRecorder().Record(
+        ID3D12CommandQueueUpdateTileMappingsSerializer(unmapCommand));
+  }
+  if (!heapKeys.empty()) {
+    m_ResourcesWithRecordedTileMappings.insert(tiledResource.ResourceKey);
+  }
+
   for (ObjectKey heapKey : heapKeys) {
     m_StateService.RestoreState(heapKey);
 

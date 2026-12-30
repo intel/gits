@@ -64,6 +64,7 @@ public:
 private:
   std::unordered_map<ObjectKey, std::unique_ptr<TiledResource>> m_Resources;
   std::unordered_map<ObjectKey, std::unordered_set<ObjectKey>> m_ResourcesByHeapKey;
+  std::unordered_set<ObjectKey> m_ResourcesWithRecordedTileMappings;
 
 private:
   void InitRestore();
