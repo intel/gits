@@ -56,6 +56,8 @@ public:
   void Post(ID3D12DeviceCreateRootSignatureCommand& c) override;
   void Post(ID3D12DeviceCreateComputePipelineStateCommand& c) override;
   void Post(ID3D12Device2CreatePipelineStateCommand& c) override;
+  void Post(ID3D12PipelineLibraryLoadComputePipelineCommand& c) override;
+  void Post(ID3D12PipelineLibrary1LoadPipelineCommand& c) override;
 
   void Post(StateRestoreBeginCommand& c) override;
   void Post(StateRestoreEndCommand& c) override;

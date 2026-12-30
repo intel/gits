@@ -94,6 +94,26 @@ void DispatchOutputsAnalyzer::CreatePipelineState(ID3D12Device2CreatePipelineSta
       std::make_unique<D3D12_PIPELINE_STATE_STREAM_DESC_Argument>(c.m_pDesc));
 }
 
+// A pipeline state loaded again from a pipeline library keeps its key and the desc stored first.
+void DispatchOutputsAnalyzer::LoadComputePipeline(
+    ID3D12PipelineLibraryLoadComputePipelineCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_ComputePipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument>(c.m_pDesc));
+}
+
+void DispatchOutputsAnalyzer::LoadPipeline(ID3D12PipelineLibrary1LoadPipelineCommand& c) {
+  if (c.m_Result.Value != S_OK) {
+    return;
+  }
+  m_PipelineStateDescs.emplace(
+      c.m_ppPipelineState.Key,
+      std::make_unique<D3D12_PIPELINE_STATE_STREAM_DESC_Argument>(c.m_pDesc));
+}
+
 void DispatchOutputsAnalyzer::CreateRootSignature(ID3D12DeviceCreateRootSignatureCommand& c) {
   Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> deserializer;
   HRESULT hr = D3D12CreateVersionedRootSignatureDeserializer(
@@ -313,40 +333,40 @@ void DispatchOutputsAnalyzer::Reset(ID3D12GraphicsCommandListResetCommand& c) {
   }
   m_ComputePipelineStates.erase(c.m_Object.Key);
   if (c.m_pInitialState.Key) {
-    auto it = m_ComputePipelineStateDescs.find(c.m_pInitialState.Key);
-    if (it != m_ComputePipelineStateDescs.end()) {
-      ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
-      computeState->SetStateDesc(c.m_pInitialState.Key, it->second.get());
-    } else {
-      auto it = m_PipelineStateDescs.find(c.m_pInitialState.Key);
-      if (it != m_PipelineStateDescs.end()) {
-        ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
-        computeState->SetStateDesc(c.m_pInitialState.Key, it->second.get());
-      }
-    }
+    SetPipelineStateDesc(c.m_Object.Key, c.m_pInitialState.Key);
   }
 }
 
-void DispatchOutputsAnalyzer::ClearState(ID3D12GraphicsCommandListClearStateCommand& c) {}
+// The pipeline state, the root signature and the bindings set so far are lost.
+void DispatchOutputsAnalyzer::ClearState(ID3D12GraphicsCommandListClearStateCommand& c) {
+  GetComputeState(c.m_Object.Key)->Reset();
+  if (c.m_pPipelineState.Key) {
+    SetPipelineStateDesc(c.m_Object.Key, c.m_pPipelineState.Key);
+  }
+}
 
 void DispatchOutputsAnalyzer::SetPipelineState(
     ID3D12GraphicsCommandListSetPipelineStateCommand& c) {
-  ComputePipelineState* computeState = GetComputeState(c.m_Object.Key);
   if (c.m_pPipelineState.Key) {
-    auto it = m_ComputePipelineStateDescs.find(c.m_pPipelineState.Key);
-    if (it != m_ComputePipelineStateDescs.end()) {
-      computeState->SetStateDesc(c.m_pPipelineState.Key, it->second.get());
-    } else {
-      auto it = m_PipelineStateDescs.find(c.m_pPipelineState.Key);
-      if (it != m_PipelineStateDescs.end()) {
-        computeState->SetStateDesc(c.m_pPipelineState.Key, it->second.get());
-      } else {
-        // Untracked pipeline state (e.g. loaded from a pipeline library): drop the previous
-        // descriptors and reflection so the dump falls back to all bindings.
-        computeState->ClearStateDesc(c.m_pPipelineState.Key);
-      }
-    }
+    SetPipelineStateDesc(c.m_Object.Key, c.m_pPipelineState.Key);
   }
+}
+
+void DispatchOutputsAnalyzer::SetPipelineStateDesc(ObjectKey commandListKey,
+                                                   ObjectKey pipelineStateKey) {
+  ComputePipelineState* computeState = GetComputeState(commandListKey);
+  if (auto it = m_ComputePipelineStateDescs.find(pipelineStateKey);
+      it != m_ComputePipelineStateDescs.end()) {
+    computeState->SetStateDesc(pipelineStateKey, it->second.get());
+    return;
+  }
+  if (auto it = m_PipelineStateDescs.find(pipelineStateKey); it != m_PipelineStateDescs.end()) {
+    computeState->SetStateDesc(pipelineStateKey, it->second.get());
+    return;
+  }
+  // Untracked pipeline state (e.g. a graphics one): drop the previous descriptors and
+  // reflection so the analysis falls back to all bindings.
+  computeState->ClearStateDesc(pipelineStateKey);
 }
 
 void DispatchOutputsAnalyzer::Dispatch(ID3D12GraphicsCommandListDispatchCommand& c) {

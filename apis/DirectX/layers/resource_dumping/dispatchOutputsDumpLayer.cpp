@@ -315,6 +315,18 @@ void DispatchOutputsDumpLayer::Post(ID3D12Device2CreatePipelineStateCommand& c) 
   }
 }
 
+void DispatchOutputsDumpLayer::Post(ID3D12PipelineLibraryLoadComputePipelineCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.LoadComputePipeline(c);
+  }
+}
+
+void DispatchOutputsDumpLayer::Post(ID3D12PipelineLibrary1LoadPipelineCommand& c) {
+  if (m_InAnalysis) {
+    m_DispatchOutputsAnalyzer.LoadPipeline(c);
+  }
+}
+
 void DispatchOutputsDumpLayer::Post(StateRestoreBeginCommand& c) {
   m_CurrentFrame = 0;
 }

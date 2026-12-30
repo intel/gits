@@ -38,6 +38,8 @@ public:
   void DestroyInterface(ObjectKey interfaceKey);
   void CreateComputePipelineState(ID3D12DeviceCreateComputePipelineStateCommand& c);
   void CreatePipelineState(ID3D12Device2CreatePipelineStateCommand& c);
+  void LoadComputePipeline(ID3D12PipelineLibraryLoadComputePipelineCommand& c);
+  void LoadPipeline(ID3D12PipelineLibrary1LoadPipelineCommand& c);
   void CreateRootSignature(ID3D12DeviceCreateRootSignatureCommand& c);
   void CreateDescriptorHeap(ID3D12DeviceCreateDescriptorHeapCommand& c);
   void CreateRenderTargetView(ID3D12DeviceCreateRenderTargetViewCommand& c);
@@ -72,6 +74,9 @@ private:
     }
     return states.back().get();
   }
+  // Sets the pipeline state to the compute state of the command list, along with its description
+  // if the pipeline state is tracked
+  void SetPipelineStateDesc(ObjectKey commandListKey, ObjectKey pipelineStateKey);
 
 private:
   std::filesystem::path m_AnalysisFilePath;
