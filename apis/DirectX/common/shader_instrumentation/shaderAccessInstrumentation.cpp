@@ -7,6 +7,7 @@
 // ===================== end_copyright_notice ==============================
 
 #include "shaderAccessInstrumentation.h"
+#include "dxbcShaderConversion.h"
 #include "log.h"
 
 #include <wrl/client.h>
@@ -54,11 +55,20 @@ struct DxcInstances {
   Microsoft::WRL::ComPtr<IDxcCompiler3> Compiler;
 };
 
+// A DXBC shader converted to a DXIL container, which is not signed
+struct ConvertedShader {
+  // Empty if the conversion failed
+  Microsoft::WRL::ComPtr<IDxcBlob> Container;
+  std::string Error;
+};
+
 std::mutex g_Mutex;
 DxcInstances g_Dxc;
 bool g_DxcInitialized{};
 bool g_DxcAvailable{};
 std::unordered_map<std::string, std::shared_ptr<const InstrumentedShader>> g_Cache;
+// By bytecode, as a shader is instrumented once per configuration of the instrumentation pass
+std::unordered_map<std::string, ConvertedShader> g_ConvertedShaders;
 
 HRESULT CreateDxcInstance(REFCLSID clsid, REFIID iid, void** instance) {
   // dxcompiler.dll is delay loaded, guard against missing dll
@@ -106,6 +116,13 @@ std::string GetErrors(IDxcOperationResult* result) {
     return {};
   }
   return ToSingleLine(errors.Get());
+}
+
+std::string GetBytecodeKey(const D3D12_SHADER_BYTECODE& bytecode) {
+  std::string_view data(static_cast<const char*>(bytecode.pShaderBytecode),
+                        bytecode.BytecodeLength);
+  return std::to_string(std::hash<std::string_view>{}(data)) + "_" +
+         std::to_string(bytecode.BytecodeLength);
 }
 
 bool HasContainerPart(const D3D12_SHADER_BYTECODE& bytecode, const char* fourCC) {
@@ -197,12 +214,31 @@ bool CanInstrumentLibrary(DxcInstances& dxc,
   return true;
 }
 
+const ConvertedShader& GetConvertedShader(DxcInstances& dxc,
+                                          const D3D12_SHADER_BYTECODE& bytecode) {
+  const std::string key = GetBytecodeKey(bytecode);
+  auto it = g_ConvertedShaders.find(key);
+  if (it == g_ConvertedShaders.end()) {
+    it = g_ConvertedShaders.emplace(key, ConvertedShader{}).first;
+    DxbcShaderConversionTools tools{};
+    tools.Utils = dxc.Utils.Get();
+    tools.Compiler = dxc.Compiler.Get();
+    tools.Assembler = dxc.Assembler.Get();
+    tools.Validator = dxc.Validator.Get();
+    ConvertDxbcShaderToDxil(tools, bytecode, it->second.Container, it->second.Error);
+  }
+  return it->second;
+}
+
+// passConfig - configuration of the instrumentation pass, empty to only convert a DXBC shader
+// to DXIL
 std::shared_ptr<const InstrumentedShader> Instrument(const D3D12_SHADER_BYTECODE& bytecode,
                                                      const std::string& passConfig,
                                                      bool library) {
   auto shader = std::make_shared<InstrumentedShader>();
-  if (!IsDxilShader(bytecode)) {
-    shader->Error = "not a DXIL shader";
+  const bool dxbc = IsDxbcShader(bytecode);
+  if (passConfig.empty() ? !dxbc : (!dxbc && !IsDxilShader(bytecode))) {
+    shader->Error = passConfig.empty() ? "not a DXBC shader" : "not a DXIL or DXBC shader";
     return shader;
   }
   DxcInstances* dxc = GetDxc();
@@ -214,31 +250,52 @@ std::shared_ptr<const InstrumentedShader> Instrument(const D3D12_SHADER_BYTECODE
     return shader;
   }
 
-  Microsoft::WRL::ComPtr<IDxcBlobEncoding> source;
-  if (FAILED(dxc->Utils->CreateBlob(bytecode.pShaderBytecode,
-                                    static_cast<UINT32>(bytecode.BytecodeLength), DXC_CP_ACP,
-                                    &source))) {
-    shader->Error = "creation of the shader blob failed";
-    return shader;
-  }
-  // A library has no root signature part
-  Microsoft::WRL::ComPtr<IDxcBlob> input = source;
-  if (!library && HasContainerPart(bytecode, "RTS0") &&
-      !RemoveEmbeddedRootSignature(input, shader->Error)) {
-    return shader;
+  Microsoft::WRL::ComPtr<IDxcBlob> input;
+  if (dxbc) {
+    const ConvertedShader& converted = GetConvertedShader(*dxc, bytecode);
+    if (!converted.Container) {
+      shader->Error = converted.Error;
+      return shader;
+    }
+    input = converted.Container;
+  } else {
+    Microsoft::WRL::ComPtr<IDxcBlobEncoding> source;
+    if (FAILED(dxc->Utils->CreateBlob(bytecode.pShaderBytecode,
+                                      static_cast<UINT32>(bytecode.BytecodeLength), DXC_CP_ACP,
+                                      &source))) {
+      shader->Error = "creation of the shader blob failed";
+      return shader;
+    }
+    input = source;
+    // A library has no root signature part
+    if (!library && HasContainerPart(bytecode, "RTS0") &&
+        !RemoveEmbeddedRootSignature(input, shader->Error)) {
+      return shader;
+    }
   }
 
+  std::vector<LPCWSTR> options{L"-opt-mod-passes"};
   // The pass does not update the shader flags for the buffer it adds, they are collected again
-  // by finalizing the module.
+  // by finalizing the module. The converter does not set the flags DXIL has for what a shader
+  // uses either.
   const std::wstring pass = L"-hlsl-dxil-pix-shader-access-instrumentation,config=" +
                             std::wstring(passConfig.begin(), passConfig.end());
-  LPCWSTR options[] = {L"-opt-mod-passes", pass.c_str(), L"-hlsl-dxilfinalize", L"-hlsl-dxilemit"};
+  if (!passConfig.empty()) {
+    options.push_back(pass.c_str());
+  }
+  options.push_back(L"-hlsl-dxilfinalize");
+  options.push_back(L"-hlsl-dxilemit");
+  const std::string name = passConfig.empty() ? "shader converted from DXBC"
+                           : dxbc             ? "instrumented shader converted from DXBC"
+                                              : "instrumented shader";
   Microsoft::WRL::ComPtr<IDxcBlob> module;
   Microsoft::WRL::ComPtr<IDxcBlobEncoding> passOutput;
   HRESULT hr = dxc->Optimizer->RunOptimizer(
-      input.Get(), options, static_cast<UINT32>(std::size(options)), &module, &passOutput);
+      input.Get(), options.data(), static_cast<UINT32>(options.size()), &module, &passOutput);
   if (FAILED(hr) || !module) {
-    shader->Error = "instrumentation pass failed " + ToSingleLine(passOutput.Get());
+    shader->Error = (passConfig.empty() ? "cleanup of the " + name + " failed "
+                                        : "instrumentation pass failed ") +
+                    ToSingleLine(passOutput.Get());
     return shader;
   }
 
@@ -247,13 +304,12 @@ std::shared_ptr<const InstrumentedShader> Instrument(const D3D12_SHADER_BYTECODE
   hr = dxc->Assembler->AssembleToContainer(module.Get(), &assembleResult);
   if (FAILED(hr) || !assembleResult || FAILED(assembleResult->GetStatus(&status)) ||
       FAILED(status)) {
-    shader->Error =
-        "assembling of the instrumented shader failed " + GetErrors(assembleResult.Get());
+    shader->Error = "assembling of the " + name + " failed " + GetErrors(assembleResult.Get());
     return shader;
   }
   Microsoft::WRL::ComPtr<IDxcBlob> container;
   if (FAILED(assembleResult->GetResult(&container)) || !container) {
-    shader->Error = "assembling of the instrumented shader failed";
+    shader->Error = "assembling of the " + name + " failed";
     return shader;
   }
 
@@ -263,8 +319,7 @@ std::shared_ptr<const InstrumentedShader> Instrument(const D3D12_SHADER_BYTECODE
   hr = dxc->Validator->Validate(container.Get(), DxcValidatorFlags_InPlaceEdit, &validateResult);
   if (FAILED(hr) || !validateResult || FAILED(validateResult->GetStatus(&status)) ||
       FAILED(status)) {
-    shader->Error =
-        "validation of the instrumented shader failed " + GetErrors(validateResult.Get());
+    shader->Error = "validation of the " + name + " failed " + GetErrors(validateResult.Get());
     return shader;
   }
 
@@ -579,6 +634,11 @@ bool IsDxilShader(const D3D12_SHADER_BYTECODE& bytecode) {
   return HasContainerPart(bytecode, "DXIL");
 }
 
+bool IsDxbcShader(const D3D12_SHADER_BYTECODE& bytecode) {
+  return !IsDxilShader(bytecode) &&
+         (HasContainerPart(bytecode, "SHEX") || HasContainerPart(bytecode, "SHDR"));
+}
+
 namespace {
 
 std::shared_ptr<const InstrumentedShader> GetInstrumentedShader(
@@ -586,11 +646,7 @@ std::shared_ptr<const InstrumentedShader> GetInstrumentedShader(
   if (!bytecode.pShaderBytecode || !bytecode.BytecodeLength) {
     return nullptr;
   }
-  std::string_view data(static_cast<const char*>(bytecode.pShaderBytecode),
-                        bytecode.BytecodeLength);
-  std::string key = (library ? "library_" : "") +
-                    std::to_string(std::hash<std::string_view>{}(data)) + "_" +
-                    std::to_string(bytecode.BytecodeLength) + "_" + passConfig;
+  std::string key = (library ? "library_" : "") + GetBytecodeKey(bytecode) + "_" + passConfig;
 
   std::lock_guard<std::mutex> lock(g_Mutex);
   auto it = g_Cache.find(key);
@@ -612,6 +668,11 @@ std::shared_ptr<const InstrumentedShader> InstrumentShaderAccesses(
 std::shared_ptr<const InstrumentedShader> InstrumentLibraryShaderAccesses(
     const D3D12_SHADER_BYTECODE& bytecode, const std::string& passConfig) {
   return GetInstrumentedShader(bytecode, passConfig, true);
+}
+
+std::shared_ptr<const InstrumentedShader> ConvertShaderToDxil(
+    const D3D12_SHADER_BYTECODE& bytecode) {
+  return GetInstrumentedShader(bytecode, {}, false);
 }
 
 bool CompileInstrumentationShader(const std::string& source,
@@ -651,9 +712,11 @@ bool CompileInstrumentationShader(const std::string& source,
 void ReleaseShaderAccessInstrumentation() {
   std::lock_guard<std::mutex> lock(g_Mutex);
   g_Cache.clear();
+  g_ConvertedShaders.clear();
   g_Dxc = DxcInstances{};
   g_DxcInitialized = false;
   g_DxcAvailable = false;
+  ReleaseDxbcShaderConverter();
 }
 
 } // namespace DirectX

@@ -364,8 +364,8 @@ void PipelineStateInstrumentation::BuildLayout(const Pipeline& pipeline,
     }
     ShaderAccesses::Stage& info = accesses.Stages[stage];
     info.Present = true;
-    if (!IsDxilShader(bytecode)) {
-      info.Error = "not a DXIL shader";
+    if (!IsDxilShader(bytecode) && !IsDxbcShader(bytecode)) {
+      info.Error = "not a DXIL or DXBC shader";
       continue;
     }
     info.Instrumented = true;
@@ -896,6 +896,21 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::Begin(
       }
     }
     return command;
+  }
+  // A pipeline state can't have both DXBC and DXIL shaders, so the DXBC shaders that are not
+  // instrumented are converted to DXIL as well
+  for (unsigned stage = 0; stage < stageShaders.size(); ++stage) {
+    if (shaders[stage] || !IsDxbcShader(stageShaders[stage])) {
+      continue;
+    }
+    auto shader = ConvertShaderToDxil(stageShaders[stage]);
+    if (!shader || shader->Bytecode.empty()) {
+      accesses.Error = "pipeline state with instrumented shaders can't be created - " +
+                       accesses.GetStageNames(1u << stage) + ": " +
+                       (shader ? shader->Error : "shader is not available");
+      return command;
+    }
+    shaders[stage] = shader;
   }
   if (!FitsMemoryBudget(accesses)) {
     return command;

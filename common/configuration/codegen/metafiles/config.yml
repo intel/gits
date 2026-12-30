@@ -1037,7 +1037,9 @@ Configuration:
                 Description:
                   Run the dumped draws, dispatches, dispatch rays and execute indirect calls with instrumented
                   shaders to find out which descriptors of unbounded ranges, dynamically indexed arrays and
-                  directly indexed descriptor heaps they access. Needs DXIL shaders and Windows Developer Mode.
+                  directly indexed descriptor heaps they access. DXBC shaders are converted to DXIL for
+                  that, a pipeline state with a shader that can't be converted is dumped without the
+                  accessed descriptors. Needs Windows Developer Mode.
                   A state object is created again with instrumented shaders for the dispatch rays that use it,
                   which takes as long as its creation. What the shaders record is kept in memory until the
                   commands are dumped, up to a half of the available memory. Commands beyond that are dumped

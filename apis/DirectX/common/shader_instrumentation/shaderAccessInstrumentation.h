@@ -159,13 +159,14 @@ private:
 };
 
 struct InstrumentedShader {
-  // Empty if the instrumentation failed
+  // Empty if the instrumentation or the conversion to DXIL failed
   std::vector<uint8_t> Bytecode;
   std::string Error;
 };
 
-// Only DXIL shaders can be instrumented
+// Shaders are instrumented as DXIL, a DXBC shader is converted to DXIL for that
 bool IsDxilShader(const D3D12_SHADER_BYTECODE& bytecode);
+bool IsDxbcShader(const D3D12_SHADER_BYTECODE& bytecode);
 
 // Makes the shader record its accesses according to the configuration of the instrumentation
 // pass. Results are cached by bytecode hash and configuration.
@@ -176,6 +177,12 @@ std::shared_ptr<const InstrumentedShader> InstrumentShaderAccesses(
 // shader and accesses resources is not instrumented, as the instrumentation pass crashes on it.
 std::shared_ptr<const InstrumentedShader> InstrumentLibraryShaderAccesses(
     const D3D12_SHADER_BYTECODE& bytecode, const std::string& passConfig);
+
+// Converts a DXBC shader to DXIL without instrumenting it, for a pipeline state with
+// instrumented shaders - a pipeline state can't have both DXBC and DXIL shaders. Results are
+// cached by bytecode hash.
+std::shared_ptr<const InstrumentedShader> ConvertShaderToDxil(
+    const D3D12_SHADER_BYTECODE& bytecode);
 
 // Compiles a compute shader the instrumentation itself runs, with the entry point main.
 // Returns false with the error set if the compilation fails.
