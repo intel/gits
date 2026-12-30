@@ -78,6 +78,7 @@ void DispatchOutputsAnalyzer::ReadAnalysisFile() {
 
 void DispatchOutputsAnalyzer::DestroyInterface(ObjectKey interfaceKey) {
   m_DescriptorService.DestroyObject(interfaceKey);
+  m_ComputePipelineStates.erase(interfaceKey);
 }
 
 void DispatchOutputsAnalyzer::CreateComputePipelineState(

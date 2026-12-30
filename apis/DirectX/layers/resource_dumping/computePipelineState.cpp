@@ -70,9 +70,7 @@ bool IsDumpFileOpen(const std::ofstream& stream, const std::wstring& dumpName) {
 
 ComputePipelineState::ComputePipelineState(DescriptorHeapTracker& descriptorService,
                                            bool dumpOnlyUsedBindings)
-    : m_BindingState(descriptorService),
-      m_DumpOnlyUsedBindings(dumpOnlyUsedBindings),
-      m_DescriptorService(descriptorService) {}
+    : m_BindingState(descriptorService), m_DumpOnlyUsedBindings(dumpOnlyUsedBindings) {}
 
 void ComputePipelineState::Reset() {
   m_PipelineStateKey = ObjectKey{};
@@ -90,6 +88,10 @@ void ComputePipelineState::Reset() {
   m_StateObjectBindings.Reset();
   m_StateObjectBindingsValid = false;
   m_StateObjectBindingsAvailable = false;
+  m_Dispatch.reset();
+  m_ExecuteIndirect.reset();
+  m_DispatchRays.reset();
+  m_ShaderAccesses.reset();
 }
 
 void ComputePipelineState::SetRootSignature(ObjectKey rootSignatureKey,
@@ -149,7 +151,7 @@ const PipelineShaderBindings* ComputePipelineState::GetShaderBindings() {
   if (!m_ShaderBindingsValid) {
     m_ShaderBindingsFailed = false;
     if (m_StateDesc && m_StateDesc->Value) {
-      m_ShaderBindings.SetComputePipeline(*m_StateDesc->Value);
+      m_ShaderBindingsFailed = !m_ShaderBindings.SetComputePipeline(*m_StateDesc->Value);
     } else if (m_IntelStateDesc && m_IntelStateDesc->Value) {
       // The shader is in the description of the extension instead of the D3D12 one
       const D3D12_SHADER_BYTECODE& shader = m_IntelStateDesc->Value->CS;

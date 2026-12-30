@@ -20,6 +20,10 @@
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace gits {
 namespace DirectX {
@@ -113,9 +117,9 @@ public:
   void SetComputeRootDescriptorTable(
       ID3D12GraphicsCommandListSetComputeRootDescriptorTableCommand& c);
 
-  CommandKey GetDispatchKey() {
+  CommandKey GetDispatchKey() const {
     return m_Dispatch.has_value() ? m_Dispatch->Key : 0;
-  };
+  }
   std::vector<UavView> GetUAVs();
 
 private:
@@ -138,7 +142,6 @@ private:
   bool m_DumpOnlyUsedBindings{};
   bool m_ShaderBindingsValid{};
   bool m_ShaderBindingsFailed{};
-  DescriptorHeapTracker& m_DescriptorService;
   ObjectKey m_PipelineStateKey{};
   const D3D12_COMPUTE_PIPELINE_STATE_DESC_Argument* m_StateDesc{};
   const PointerArgument<INTC_D3D12_COMPUTE_PIPELINE_STATE_DESC>* m_IntelStateDesc{};

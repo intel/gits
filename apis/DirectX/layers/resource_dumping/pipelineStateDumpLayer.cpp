@@ -129,6 +129,9 @@ void PipelineStateDumpLayer::Post(IUnknownReleaseCommand& c) {
     m_InstrumentationService.DestroyInterface(c.m_Object.Key);
     m_StateObjectTracker.DestroyInterface(c.m_Object.Key);
     m_BufferKeys.erase(c.m_Object.Key);
+    // States of an executed command list waiting to be dumped are copies
+    m_ComputePipelineStates.erase(c.m_Object.Key);
+    m_GraphicsPipelineStates.erase(c.m_Object.Key);
   }
 }
 

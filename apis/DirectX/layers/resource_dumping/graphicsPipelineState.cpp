@@ -84,6 +84,10 @@ void GraphicsPipelineState::Reset() {
   m_ShadingRateImageKey = ObjectKey{};
   m_SamplePositions.reset();
   m_ViewInstanceMask.reset();
+  m_DrawInstanced.reset();
+  m_DrawIndexedInstanced.reset();
+  m_ExecuteIndirect.reset();
+  m_ShaderAccesses.reset();
 }
 
 void GraphicsPipelineState::SetRootSignature(ObjectKey rootSignatureKey,

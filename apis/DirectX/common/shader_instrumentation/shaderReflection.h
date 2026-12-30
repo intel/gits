@@ -50,9 +50,11 @@ public:
   void Reset();
   void SetShader(D3D12_SHADER_VISIBILITY stage, const D3D12_SHADER_BYTECODE& bytecode);
   void SetGraphicsPipeline(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc);
-  void SetComputePipeline(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc);
+  // returns false if the pipeline has no compute shader - all bindings are then treated as used
+  bool SetComputePipeline(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc);
   void SetComputeShader(const D3D12_SHADER_BYTECODE& bytecode);
-  // returns false if parsing failed - all bindings are then treated as used
+  // returns false if parsing failed or the stream has no shader - all bindings are then treated
+  // as used
   bool SetPipelineStream(const D3D12_PIPELINE_STATE_STREAM_DESC& desc);
   // DXIL libraries of a raytracing state object - bindings of all their functions are used
   void SetLibraries(const std::vector<D3D12_SHADER_BYTECODE>& libraries);

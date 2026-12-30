@@ -319,9 +319,14 @@ void PipelineShaderBindings::SetComputeShader(const D3D12_SHADER_BYTECODE& bytec
   m_Compute = ReflectShaderBindings(bytecode);
 }
 
-void PipelineShaderBindings::SetComputePipeline(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc) {
+bool PipelineShaderBindings::SetComputePipeline(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc) {
   Reset();
   SetComputeShader(desc.CS);
+  if (!m_Compute) {
+    m_Unfiltered = true;
+    return false;
+  }
+  return true;
 }
 
 void PipelineShaderBindings::SetShader(D3D12_SHADER_VISIBILITY stage,
@@ -348,6 +353,12 @@ bool PipelineShaderBindings::SetPipelineStream(const D3D12_PIPELINE_STATE_STREAM
     LOG_ERROR << "ShaderReflection: Failed to parse pipeline state stream - all bindings "
                  "treated as used";
     Reset();
+    m_Unfiltered = true;
+    return false;
+  }
+  // Without any shader there is nothing to filter the bindings by
+  if (!m_Compute && std::none_of(m_Stages.begin(), m_Stages.end(),
+                                 [](const auto& stage) { return stage != nullptr; })) {
     m_Unfiltered = true;
     return false;
   }
