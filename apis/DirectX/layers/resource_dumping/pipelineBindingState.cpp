@@ -12,6 +12,7 @@
 #include "log.h"
 
 #include <algorithm>
+#include <iomanip>
 #include <unordered_set>
 
 namespace gits {
@@ -40,6 +41,29 @@ bool GetRootParameterIndex(const D3D12_INDIRECT_ARGUMENT_DESC& argument, unsigne
   default:
     return false;
   }
+}
+
+// Tells which constants of a root parameter are set by the arguments of ExecuteIndirect
+std::vector<bool> GetIndirectConstants(const D3D12_COMMAND_SIGNATURE_DESC& commandSignature,
+                                       unsigned parameterIndex,
+                                       unsigned num32BitValues) {
+  std::vector<bool> indirectConstants(num32BitValues);
+  auto set = [&indirectConstants](size_t offset, size_t size) {
+    for (size_t i = offset; i < offset + size && i < indirectConstants.size(); ++i) {
+      indirectConstants[i] = true;
+    }
+  };
+  for (unsigned i = 0; i < commandSignature.NumArgumentDescs; ++i) {
+    const D3D12_INDIRECT_ARGUMENT_DESC& argument = commandSignature.pArgumentDescs[i];
+    if (argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT &&
+        argument.Constant.RootParameterIndex == parameterIndex) {
+      set(argument.Constant.DestOffsetIn32BitValues, argument.Constant.Num32BitValuesToSet);
+    } else if (argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT &&
+               argument.IncrementingConstant.RootParameterIndex == parameterIndex) {
+      set(argument.IncrementingConstant.DestOffsetIn32BitValues, 1);
+    }
+  }
+  return indirectConstants;
 }
 
 } // namespace
@@ -348,6 +372,19 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
         // Set for each command of ExecuteIndirect, the values are dumped with the commands
         stream << " set by ExecuteIndirect arguments";
         if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
+          // Constants the arguments don't set keep the values set on the command list
+          const unsigned num32BitValues = rootParameter.Constants.Num32BitValues;
+          const std::vector<bool> indirectConstants =
+              GetIndirectConstants(*commandSignature, parameterIndex, num32BitValues);
+          if (std::find(indirectConstants.begin(), indirectConstants.end(), false) !=
+              indirectConstants.end()) {
+            const Binding* binding =
+                it != m_Bindings.end() &&
+                        it->second.Type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS
+                    ? &it->second
+                    : nullptr;
+            DumpConstants(stream, num32BitValues, binding, indirectConstants);
+          }
           dumpAccess(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, rootParameter.Constants.RegisterSpace,
                      rootParameter.Constants.ShaderRegister);
         } else {
@@ -392,8 +429,9 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
         dumpAccess(type, rootParameter.Descriptor.RegisterSpace,
                    rootParameter.Descriptor.ShaderRegister);
         stream << "\n";
-      } else if (D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
+      } else if (rootParameter.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
         GITS_ASSERT(binding.Type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS);
+        DumpConstants(stream, rootParameter.Constants.Num32BitValues, &binding, {});
         dumpAccess(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, rootParameter.Constants.RegisterSpace,
                    rootParameter.Constants.ShaderRegister);
         stream << "\n";
@@ -406,6 +444,27 @@ void PipelineBindingState::DumpState(std::ofstream& stream,
     DumpHeapAccesses(stream, *accesses, false);
     DumpHeapAccesses(stream, *accesses, true);
   }
+}
+
+void PipelineBindingState::DumpConstants(std::ofstream& stream,
+                                         unsigned num32BitValues,
+                                         const Binding* binding,
+                                         const std::vector<bool>& indirectConstants) {
+  stream << " values [";
+  for (unsigned i = 0; i < num32BitValues; ++i) {
+    if (i) {
+      stream << ", ";
+    }
+    if (i < indirectConstants.size() && indirectConstants[i]) {
+      stream << "indirect";
+    } else if (binding && i < binding->ConstantsSet.size() && binding->ConstantsSet[i]) {
+      stream << "0x" << std::hex << std::setw(8) << std::setfill('0') << binding->Constants[i]
+             << std::dec << std::setfill(' ');
+    } else {
+      stream << "unset";
+    }
+  }
+  stream << "]";
 }
 
 void PipelineBindingState::DumpHeapAccesses(std::ofstream& stream,

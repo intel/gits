@@ -34,9 +34,16 @@ void DumpCaptureGpuAddress(std::ofstream& stream,
 
 namespace {
 
-void DumpConstant(std::ofstream& stream, UINT value) {
-  stream << " 0x" << std::hex << std::setw(8) << std::setfill('0') << value << std::dec
-         << std::setfill(' ');
+void DumpConstants(std::ofstream& stream, const std::vector<UINT>& values) {
+  stream << " values [";
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i) {
+      stream << ", ";
+    }
+    stream << "0x" << std::hex << std::setw(8) << std::setfill('0') << values[i] << std::dec
+           << std::setfill(' ');
+  }
+  stream << "]";
 }
 
 void DumpShaderTableRange(std::ofstream& stream,
@@ -231,10 +238,8 @@ bool DumpCommandArguments(std::ofstream& stream,
       }
       stream << "\tBinding[" << argument.Constant.RootParameterIndex << "] "
              << toStr(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) << " destOffset "
-             << argument.Constant.DestOffsetIn32BitValues << " values";
-      for (UINT value : values) {
-        DumpConstant(stream, value);
-      }
+             << argument.Constant.DestOffsetIn32BitValues;
+      DumpConstants(stream, values);
       stream << "\n";
       break;
     }
@@ -242,8 +247,8 @@ bool DumpCommandArguments(std::ofstream& stream,
       // Takes no space in the argument buffer, the constant is set to the index of the command.
       stream << "\tBinding[" << argument.IncrementingConstant.RootParameterIndex << "] "
              << toStr(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) << " destOffset "
-             << argument.IncrementingConstant.DestOffsetIn32BitValues << " values";
-      DumpConstant(stream, commandIndex);
+             << argument.IncrementingConstant.DestOffsetIn32BitValues;
+      DumpConstants(stream, {commandIndex});
       stream << "\n";
       break;
     }

@@ -121,11 +121,14 @@ void DumpLocalRootArguments(std::ofstream& stream,
       }
       if (used) {
         stream << "\t\tBinding[" << parameterIndex << "] " << toStr(parameter.ParameterType)
-               << " values";
-        for (UINT value : values) {
-          stream << " ";
-          DumpHex(stream, value, 8);
+               << " values [";
+        for (size_t i = 0; i < values.size(); ++i) {
+          if (i) {
+            stream << ", ";
+          }
+          DumpHex(stream, values[i], 8);
         }
+        stream << "]";
         DumpLocalRootArgumentAccess(stream, context, D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
                                     parameter.Constants.RegisterSpace,
                                     parameter.Constants.ShaderRegister);

@@ -132,6 +132,14 @@ private:
     std::vector<bool> ConstantsSet;
   };
   void SetConstantValues(Binding& binding, const unsigned* data, unsigned offset, unsigned size);
+  // Dumps the constants of a root parameter, the ones never set as unset
+  // binding - null if no constant of the root parameter is set on the command list
+  // indirectConstants - constants set by the arguments of ExecuteIndirect, whose values are
+  // dumped with its commands
+  static void DumpConstants(std::ofstream& stream,
+                            unsigned num32BitValues,
+                            const Binding* binding,
+                            const std::vector<bool>& indirectConstants);
 
   std::unordered_map<unsigned, Binding> m_Bindings;
 };
