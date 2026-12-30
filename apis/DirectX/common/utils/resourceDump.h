@@ -78,6 +78,8 @@ protected:
     Microsoft::WRL::ComPtr<ID3D12Resource> ResolvedResource{};
     D3D12_RESOURCE_DESC Desc{};
     DXGI_FORMAT SubresourceFormat{};
+    unsigned Width{};
+    unsigned Height{};
     unsigned RowPitch{};
   };
 
@@ -117,9 +119,7 @@ protected:
 private:
   void DumpStagedResources(ThreadInfo* threadInfo);
   void SignalFence(ID3D12CommandQueue* commandQueue, ThreadInfo& threadInfo);
-  HRESULT RescaleTexture(const ::DirectX::Image& srcImage,
-                         ::DirectX::ScratchImage& destScratchImage);
-  DXGI_FORMAT GetDumpableFormat(DXGI_FORMAT format);
+  DXGI_FORMAT GetDumpableFormat(DXGI_FORMAT format, DXGI_FORMAT viewFormat);
 };
 
 } // namespace DirectX

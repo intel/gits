@@ -15,7 +15,12 @@
 
 #include <fstream>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
+#include <vector>
 #include <wincodec.h>
 
 namespace gits {
@@ -23,13 +28,440 @@ namespace DirectX {
 
 namespace {
 
-DXGI_FORMAT GetResolveFormat(const D3D12_RESOURCE_DESC& desc,
-                             unsigned subresource,
-                             DXGI_FORMAT subresourceFormat) {
+unsigned GetPlaneSlice(const D3D12_RESOURCE_DESC& desc, unsigned subresource) {
   unsigned arraySize =
       desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1 : desc.DepthOrArraySize;
   unsigned planeSize = std::max<unsigned>(desc.MipLevels, 1) * std::max<unsigned>(arraySize, 1);
-  unsigned planeSlice = subresource / planeSize;
+  return subresource / planeSize;
+}
+
+// Layout of a depth stencil subresource copied to a buffer. Depth is copied as one value per
+// pixel in the size of its depth format (24 bit depth in the lower bits of 32 bit), stencil
+// as one byte per pixel.
+enum class DepthStencilData {
+  None,
+  DepthFloat32,
+  DepthUnorm24,
+  DepthUnorm16,
+  Stencil
+};
+
+DepthStencilData GetDepthStencilData(const D3D12_RESOURCE_DESC& desc, unsigned subresource) {
+  const bool depthPlane = GetPlaneSlice(desc, subresource) == 0;
+  const bool depthStencil = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
+
+  switch (desc.Format) {
+  case DXGI_FORMAT_R32G8X24_TYPELESS:
+  case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+  case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+  case DXGI_FORMAT_X32_TYPELESS_G8X24_UINT:
+    return depthPlane ? DepthStencilData::DepthFloat32 : DepthStencilData::Stencil;
+  case DXGI_FORMAT_R24G8_TYPELESS:
+  case DXGI_FORMAT_D24_UNORM_S8_UINT:
+  case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+  case DXGI_FORMAT_X24_TYPELESS_G8_UINT:
+    return depthPlane ? DepthStencilData::DepthUnorm24 : DepthStencilData::Stencil;
+  case DXGI_FORMAT_D32_FLOAT:
+    return DepthStencilData::DepthFloat32;
+  case DXGI_FORMAT_D16_UNORM:
+    return DepthStencilData::DepthUnorm16;
+  case DXGI_FORMAT_R32_TYPELESS:
+    return depthStencil ? DepthStencilData::DepthFloat32 : DepthStencilData::None;
+  case DXGI_FORMAT_R16_TYPELESS:
+    return depthStencil ? DepthStencilData::DepthUnorm16 : DepthStencilData::None;
+  default:
+    return DepthStencilData::None;
+  }
+}
+
+size_t GetPixelSize(DepthStencilData data) {
+  switch (data) {
+  case DepthStencilData::DepthFloat32:
+  case DepthStencilData::DepthUnorm24:
+    return 4;
+  case DepthStencilData::DepthUnorm16:
+    return 2;
+  default:
+    return 1;
+  }
+}
+
+double ReadDepth(const uint8_t* pixel, DepthStencilData data) {
+  switch (data) {
+  case DepthStencilData::DepthFloat32: {
+    float value{};
+    std::memcpy(&value, pixel, sizeof(value));
+    return value;
+  }
+  case DepthStencilData::DepthUnorm24: {
+    uint32_t value{};
+    std::memcpy(&value, pixel, sizeof(value));
+    return (value & 0xFFFFFF) / 16777215.0;
+  }
+  case DepthStencilData::DepthUnorm16: {
+    uint16_t value{};
+    std::memcpy(&value, pixel, sizeof(value));
+    return value / 65535.0;
+  }
+  default:
+    return 0.0;
+  }
+}
+
+using Color = std::array<uint8_t, 3>;
+
+uint8_t StretchToByte(double value, double minValue, double maxValue) {
+  // Also not met by NaN
+  if (!(maxValue > minValue && value > minValue)) {
+    return 0;
+  }
+  const double stretched = std::min((value - minValue) / (maxValue - minValue), 1.0);
+  return static_cast<uint8_t>(stretched * std::numeric_limits<uint8_t>::max() + 0.5);
+}
+
+void ApplyRescaleRange(const std::optional<std::pair<float, float>>& rescaleRange,
+                       double& minValue,
+                       double& maxValue) {
+  if (rescaleRange.has_value() && maxValue > minValue) {
+    const double range = maxValue - minValue;
+    maxValue = minValue + rescaleRange->second * range;
+    minValue += rescaleRange->first * range;
+  }
+}
+
+// Assigns a distinct color to each value of stencil or of a palette index, the same in every
+// dump. The bits of a value are distributed over the most significant bits of the channels, so
+// that value 0 is black and low values, which are the most common, differ the most.
+std::array<Color, 256> CreatePalette() {
+  std::array<Color, 256> palette{};
+  for (unsigned value = 0; value < palette.size(); ++value) {
+    unsigned shift = 7;
+    for (unsigned bits = value; bits; bits >>= 3, --shift) {
+      for (unsigned channel = 0; channel < 3; ++channel) {
+        palette[value][channel] |= static_cast<uint8_t>(((bits >> channel) & 1) << shift);
+      }
+    }
+  }
+  return palette;
+}
+
+const std::array<Color, 256>& GetPalette() {
+  static const std::array<Color, 256> palette = CreatePalette();
+  return palette;
+}
+
+template <typename GetColor>
+void WritePixels(const ::DirectX::Image& srcImage,
+                 size_t pixelSize,
+                 const ::DirectX::Image& destImage,
+                 GetColor&& getColor) {
+  for (size_t y = 0; y < srcImage.height; ++y) {
+    const uint8_t* src = srcImage.pixels + y * srcImage.rowPitch;
+    uint8_t* dest = destImage.pixels + y * destImage.rowPitch;
+    for (size_t x = 0; x < srcImage.width; ++x, src += pixelSize, dest += 4) {
+      const Color color = getColor(src);
+      dest[0] = color[0];
+      dest[1] = color[1];
+      dest[2] = color[2];
+      dest[3] = std::numeric_limits<uint8_t>::max();
+    }
+  }
+}
+
+// Depth is stretched from the range of the values in the image to grayscale, as depth values
+// tend to occupy a small part of the range of the format. Stencil is shown in palette colors,
+// as its values are identifiers or bit masks rather than magnitudes.
+HRESULT ConvertDepthStencil(const ::DirectX::Image& srcImage,
+                            DepthStencilData data,
+                            const std::optional<std::pair<float, float>>& rescaleRange,
+                            ::DirectX::ScratchImage& destScratchImage) {
+  HRESULT hr = destScratchImage.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, srcImage.width,
+                                             srcImage.height, 1, 1);
+  if (hr != S_OK) {
+    return hr;
+  }
+  const ::DirectX::Image* destImage = destScratchImage.GetImage(0, 0, 0);
+  const size_t pixelSize = GetPixelSize(data);
+
+  if (data == DepthStencilData::Stencil) {
+    WritePixels(srcImage, pixelSize, *destImage,
+                [](const uint8_t* pixel) { return GetPalette()[*pixel]; });
+    return S_OK;
+  }
+
+  double minDepth = std::numeric_limits<double>::max();
+  double maxDepth = std::numeric_limits<double>::lowest();
+  for (size_t y = 0; y < srcImage.height; ++y) {
+    const uint8_t* src = srcImage.pixels + y * srcImage.rowPitch;
+    for (size_t x = 0; x < srcImage.width; ++x, src += pixelSize) {
+      const double depth = ReadDepth(src, data);
+      if (std::isfinite(depth)) {
+        minDepth = std::min(minDepth, depth);
+        maxDepth = std::max(maxDepth, depth);
+      }
+    }
+  }
+  ApplyRescaleRange(rescaleRange, minDepth, maxDepth);
+
+  WritePixels(srcImage, pixelSize, *destImage, [&](const uint8_t* pixel) {
+    const uint8_t gray = StretchToByte(ReadDepth(pixel, data), minDepth, maxDepth);
+    return Color{gray, gray, gray};
+  });
+
+  return S_OK;
+}
+
+// The palette of a palettized texture is not a part of it, so its indices are shown in palette
+// colors, as stencil is.
+HRESULT ConvertPaletteIndices(const ::DirectX::Image& srcImage,
+                              ::DirectX::ScratchImage& destScratchImage) {
+  // The index is in the lower bits and alpha in the upper ones, except for IA44
+  size_t pixelSize = 1;
+  unsigned indexShift = 0;
+  uint8_t indexMask = 0xFF;
+  switch (srcImage.format) {
+  case DXGI_FORMAT_AI44:
+    indexMask = 0x0F;
+    break;
+  case DXGI_FORMAT_IA44:
+    indexShift = 4;
+    indexMask = 0x0F;
+    break;
+  case DXGI_FORMAT_A8P8:
+    pixelSize = 2;
+    break;
+  default:
+    break;
+  }
+
+  HRESULT hr = destScratchImage.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, srcImage.width,
+                                             srcImage.height, 1, 1);
+  if (hr != S_OK) {
+    return hr;
+  }
+  WritePixels(srcImage, pixelSize, *destScratchImage.GetImage(0, 0, 0), [&](const uint8_t* pixel) {
+    return GetPalette()[(*pixel >> indexShift) & indexMask];
+  });
+
+  return S_OK;
+}
+
+enum class ColorChannels {
+  Red,
+  Alpha,
+  RedGreen,
+  Color
+};
+
+ColorChannels GetColorChannels(DXGI_FORMAT format) {
+  switch (format) {
+  case DXGI_FORMAT_R32_FLOAT:
+  case DXGI_FORMAT_R32_UINT:
+  case DXGI_FORMAT_R32_SINT:
+  case DXGI_FORMAT_R16_FLOAT:
+  case DXGI_FORMAT_R16_UNORM:
+  case DXGI_FORMAT_R16_UINT:
+  case DXGI_FORMAT_R16_SNORM:
+  case DXGI_FORMAT_R16_SINT:
+  case DXGI_FORMAT_R8_UNORM:
+  case DXGI_FORMAT_R8_UINT:
+  case DXGI_FORMAT_R8_SNORM:
+  case DXGI_FORMAT_R8_SINT:
+  case DXGI_FORMAT_R1_UNORM:
+  case DXGI_FORMAT_BC4_UNORM:
+  case DXGI_FORMAT_BC4_SNORM:
+    return ColorChannels::Red;
+  case DXGI_FORMAT_A8_UNORM:
+    return ColorChannels::Alpha;
+  case DXGI_FORMAT_R32G32_FLOAT:
+  case DXGI_FORMAT_R32G32_UINT:
+  case DXGI_FORMAT_R32G32_SINT:
+  case DXGI_FORMAT_R16G16_FLOAT:
+  case DXGI_FORMAT_R16G16_UNORM:
+  case DXGI_FORMAT_R16G16_UINT:
+  case DXGI_FORMAT_R16G16_SNORM:
+  case DXGI_FORMAT_R16G16_SINT:
+  case DXGI_FORMAT_R8G8_UNORM:
+  case DXGI_FORMAT_R8G8_UINT:
+  case DXGI_FORMAT_R8G8_SNORM:
+  case DXGI_FORMAT_R8G8_SINT:
+  case DXGI_FORMAT_BC5_UNORM:
+  case DXGI_FORMAT_BC5_SNORM:
+    return ColorChannels::RedGreen;
+  default:
+    return ColorChannels::Color;
+  }
+}
+
+struct ColorMapping {
+  ColorChannels Channels{};
+  // Values mapped to black and white, unless they are taken from the image
+  double MinValue{};
+  double MaxValue{};
+  // Takes the mapped values from the range of the values in the image
+  bool Stretch{};
+  // Channels are stretched from a common range, which keeps the hue
+  bool CommonRange{};
+  // Leaves the brightest pixels out of the range, as they would make the rest of the image dark
+  bool ClipHighlights{};
+};
+
+// Normalized values are mapped from the range of their format, so their images can be compared
+// directly. Float and integer values have no such range, so they are stretched from the range
+// of the values in the image. No mapping is returned for the formats written as they are.
+std::optional<ColorMapping> GetColorMapping(DXGI_FORMAT format, bool rescale) {
+  if (::DirectX::IsPlanar(format) || ::DirectX::IsPalettized(format) ||
+      ::DirectX::IsTypeless(format)) {
+    return std::nullopt;
+  }
+
+  ColorMapping mapping{};
+  mapping.Channels = GetColorChannels(format);
+  const bool color = mapping.Channels == ColorChannels::Color;
+
+  switch (::DirectX::FormatDataType(format)) {
+  case ::DirectX::FORMAT_TYPE_UNORM:
+    if (rescale) {
+      if (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+          (color && ::DirectX::IsCompressed(format))) {
+        return std::nullopt;
+      }
+    } else if (color || mapping.Channels == ColorChannels::RedGreen) {
+      return std::nullopt;
+    }
+    mapping.MaxValue = 1.0;
+    mapping.Stretch = rescale;
+    mapping.CommonRange = color;
+    break;
+  case ::DirectX::FORMAT_TYPE_SNORM:
+    mapping.MinValue = -1.0;
+    mapping.MaxValue = 1.0;
+    mapping.Stretch = rescale;
+    mapping.CommonRange = color;
+    break;
+  case ::DirectX::FORMAT_TYPE_FLOAT:
+    mapping.Stretch = true;
+    mapping.CommonRange = color;
+    mapping.ClipHighlights = color && !rescale;
+    break;
+  case ::DirectX::FORMAT_TYPE_UINT:
+  case ::DirectX::FORMAT_TYPE_SINT:
+    mapping.Stretch = true;
+    break;
+  default:
+    return std::nullopt;
+  }
+  return mapping;
+}
+
+HRESULT ConvertColor(const ::DirectX::Image& srcImage,
+                     const ColorMapping& mapping,
+                     const std::optional<std::pair<float, float>>& rescaleRange,
+                     ::DirectX::ScratchImage& destScratchImage) {
+  const ::DirectX::Image* image = &srcImage;
+  ::DirectX::ScratchImage decompressedImage;
+  if (::DirectX::IsCompressed(srcImage.format)) {
+    HRESULT hr = ::DirectX::Decompress(srcImage, DXGI_FORMAT_R32G32B32A32_FLOAT, decompressedImage);
+    if (hr != S_OK) {
+      return hr;
+    }
+    image = decompressedImage.GetImage(0, 0, 0);
+  }
+
+  const unsigned firstChannel = mapping.Channels == ColorChannels::Alpha ? 3 : 0;
+  unsigned channelCount = 1;
+  if (mapping.Channels == ColorChannels::RedGreen) {
+    channelCount = 2;
+  } else if (mapping.Channels == ColorChannels::Color) {
+    channelCount = 3;
+  }
+
+  std::array<double, 3> minValues{};
+  std::array<double, 3> maxValues{};
+  minValues.fill(mapping.MinValue);
+  maxValues.fill(mapping.MaxValue);
+
+  if (mapping.Stretch) {
+    minValues.fill(std::numeric_limits<double>::max());
+    maxValues.fill(std::numeric_limits<double>::lowest());
+    std::vector<float> pixelMaxValues;
+    if (mapping.ClipHighlights) {
+      pixelMaxValues.reserve(image->width * image->height);
+    }
+
+    HRESULT hr = ::DirectX::EvaluateImage(
+        *image, [&](const ::DirectX::XMVECTOR* pixels, size_t width, size_t) {
+          for (size_t x = 0; x < width; ++x) {
+            bool finite = false;
+            float pixelMaxValue = std::numeric_limits<float>::lowest();
+            for (unsigned i = 0; i < channelCount; ++i) {
+              const float value = ::DirectX::XMVectorGetByIndex(pixels[x], firstChannel + i);
+              if (std::isfinite(value)) {
+                minValues[i] = std::min<double>(minValues[i], value);
+                maxValues[i] = std::max<double>(maxValues[i], value);
+                pixelMaxValue = std::max(pixelMaxValue, value);
+                finite = true;
+              }
+            }
+            if (mapping.ClipHighlights && finite) {
+              pixelMaxValues.push_back(pixelMaxValue);
+            }
+          }
+        });
+    if (hr != S_OK) {
+      return hr;
+    }
+
+    if (mapping.CommonRange) {
+      minValues.fill(*std::min_element(minValues.begin(), minValues.end()));
+      maxValues.fill(*std::max_element(maxValues.begin(), maxValues.end()));
+    }
+    if (!pixelMaxValues.empty()) {
+      const double notClippedPixels = 0.995;
+      auto clipValue = pixelMaxValues.begin() +
+                       static_cast<size_t>((pixelMaxValues.size() - 1) * notClippedPixels);
+      std::nth_element(pixelMaxValues.begin(), clipValue, pixelMaxValues.end());
+      // Not when most of the image has a single value, as nothing would be left to show
+      if (*clipValue > minValues[0]) {
+        maxValues.fill(*clipValue);
+      }
+    }
+    for (unsigned i = 0; i < channelCount; ++i) {
+      ApplyRescaleRange(rescaleRange, minValues[i], maxValues[i]);
+    }
+  }
+
+  HRESULT hr =
+      destScratchImage.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, image->width, image->height, 1, 1);
+  if (hr != S_OK) {
+    return hr;
+  }
+  const ::DirectX::Image* destImage = destScratchImage.GetImage(0, 0, 0);
+
+  return ::DirectX::EvaluateImage(
+      *image, [&](const ::DirectX::XMVECTOR* pixels, size_t width, size_t y) {
+        uint8_t* dest = destImage->pixels + y * destImage->rowPitch;
+        for (size_t x = 0; x < width; ++x, dest += 4) {
+          Color color{};
+          for (unsigned i = 0; i < channelCount; ++i) {
+            const float value = ::DirectX::XMVectorGetByIndex(pixels[x], firstChannel + i);
+            color[i] = StretchToByte(value, minValues[i], maxValues[i]);
+          }
+          if (channelCount == 1) {
+            color[1] = color[2] = color[0];
+          }
+          dest[0] = color[0];
+          dest[1] = color[1];
+          dest[2] = color[2];
+          dest[3] = std::numeric_limits<uint8_t>::max();
+        }
+      });
+}
+
+DXGI_FORMAT GetResolveFormat(const D3D12_RESOURCE_DESC& desc,
+                             unsigned subresource,
+                             DXGI_FORMAT subresourceFormat) {
+  unsigned planeSlice = GetPlaneSlice(desc, subresource);
 
   switch (desc.Format) {
   case DXGI_FORMAT_R32G8X24_TYPELESS:
@@ -115,6 +547,19 @@ void ResourceDump::StageResource(ID3D12GraphicsCommandList* commandList,
   GITS_ASSERT(hr == S_OK);
 
   dumpInfo.Desc = resource->GetDesc();
+  if (dumpInfo.Desc.Format == DXGI_FORMAT_420_OPAQUE) {
+    // The layout of the format is not defined, so its data can't be copied
+    static bool logged = false;
+    if (!logged) {
+      LOG_WARNING << "ResourceDump - textures in 420_OPAQUE format can't be dumped.";
+      logged = true;
+    }
+    if (!dependent) {
+      m_StagedResources[commandList].push_back(&dumpInfo);
+    }
+    return;
+  }
+
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
   if (dumpInfo.Desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) {
     D3D12_RESOURCE_DESC desc = dumpInfo.Desc;
@@ -127,8 +572,11 @@ void ResourceDump::StageResource(ID3D12GraphicsCommandList* commandList,
     GetCopyableFootprintsSafe(device.Get(), &desc, dumpInfo.Subresource, 1, 0, &footprint, nullptr,
                               nullptr, &size);
     dumpInfo.Size = size;
+    dumpInfo.Width = footprint.Footprint.Width;
+    dumpInfo.Height = footprint.Footprint.Height;
     dumpInfo.RowPitch = footprint.Footprint.RowPitch;
-    dumpInfo.SubresourceFormat = GetDumpableFormat(footprint.Footprint.Format);
+    dumpInfo.SubresourceFormat =
+        GetDumpableFormat(footprint.Footprint.Format, dumpInfo.SubresourceFormat);
   } else if (!dumpInfo.Size || dumpInfo.Offset + dumpInfo.Size > dumpInfo.Desc.Width) {
     if (dumpInfo.Size) {
       static bool logged = false;
@@ -360,6 +808,10 @@ void ResourceDump::DumpStagedResources(ThreadInfo* threadInfo) {
 }
 
 void ResourceDump::DumpStagedResource(DumpInfo& dumpInfo) {
+  if (!dumpInfo.StagingBuffer) {
+    return;
+  }
+
   void* data{};
   HRESULT hr = dumpInfo.StagingBuffer->Map(0, nullptr, &data);
   if (hr != S_OK) {
@@ -425,6 +877,13 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
                        ? dumpInfo.Desc.DepthOrArraySize
                        : 1;
 
+  // The copied subresource has the size of the plane for planar formats, which can be smaller
+  // than the texture, but is padded to whole blocks for block compressed formats
+  size_t width = std::min<size_t>(dumpInfo.Width,
+                                  std::max<size_t>(dumpInfo.Desc.Width >> dumpInfo.MipLevel, 1));
+  size_t height = std::min<size_t>(dumpInfo.Height,
+                                   std::max<size_t>(dumpInfo.Desc.Height >> dumpInfo.MipLevel, 1));
+
   if (m_Format == ImageFormat::DDS) {
 
     // For DDS, we can write the image directly without conversion
@@ -435,8 +894,6 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
         dumpNameW += L"_slice_" + std::to_wstring(slice);
       }
       uint8_t* pixels = reinterpret_cast<uint8_t*>(data) + slice * slicePitch;
-      size_t width = std::max(dumpInfo.Desc.Width >> dumpInfo.MipLevel, 1ull);
-      size_t height = std::max(dumpInfo.Desc.Height >> dumpInfo.MipLevel, 1u);
       WriteImage(dumpNameW, ImageFormat::DDS, pixels, format, width, height, dumpInfo.RowPitch);
     }
     return;
@@ -446,6 +903,9 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
 
   DXGI_FORMAT destFormat =
       ::DirectX::IsSRGB(format) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+  DepthStencilData depthStencilData = GetDepthStencilData(dumpInfo.Desc, dumpInfo.Subresource);
+  std::optional<ColorMapping> colorMapping =
+      GetColorMapping(format, m_TextureRescaleRange.has_value());
 
   for (unsigned slice = 0; slice < depth; ++slice) {
 
@@ -456,8 +916,8 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
     std::string dumpNameA(dumpNameW.begin(), dumpNameW.end());
 
     ::DirectX::Image image{};
-    image.width = dumpInfo.Desc.Width / pow(2, dumpInfo.MipLevel);
-    image.height = dumpInfo.Desc.Height / pow(2, dumpInfo.MipLevel);
+    image.width = width;
+    image.height = height;
     image.format = format;
     image.rowPitch = dumpInfo.RowPitch;
     image.slicePitch = dumpInfo.Size / depth;
@@ -466,7 +926,35 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
     static thread_local bool initialized = false;
     const ::DirectX::Image* imageConverted{};
     ::DirectX::ScratchImage scratchImage;
-    if (::DirectX::IsCompressed(image.format)) {
+    if (depthStencilData != DepthStencilData::None) {
+      HRESULT hr =
+          ConvertDepthStencil(image, depthStencilData, m_TextureRescaleRange, scratchImage);
+      if (hr != S_OK) {
+        LOG_ERROR << "Dumping " + dumpNameA + " format "
+                  << FormatToString(dumpInfo.SubresourceFormat)
+                  << " failed in depth stencil conversion 0x" << std::hex << hr << std::dec;
+        return;
+      }
+      imageConverted = scratchImage.GetImage(0, 0, 0);
+    } else if (::DirectX::IsPalettized(image.format)) {
+      HRESULT hr = ConvertPaletteIndices(image, scratchImage);
+      if (hr != S_OK) {
+        LOG_ERROR << "Dumping " + dumpNameA + " format "
+                  << FormatToString(dumpInfo.SubresourceFormat)
+                  << " failed in palette index conversion 0x" << std::hex << hr << std::dec;
+        return;
+      }
+      imageConverted = scratchImage.GetImage(0, 0, 0);
+    } else if (colorMapping.has_value()) {
+      HRESULT hr = ConvertColor(image, *colorMapping, m_TextureRescaleRange, scratchImage);
+      if (hr != S_OK) {
+        LOG_ERROR << "Dumping " + dumpNameA + " format "
+                  << FormatToString(dumpInfo.SubresourceFormat) << " failed in color conversion 0x"
+                  << std::hex << hr << std::dec;
+        return;
+      }
+      imageConverted = scratchImage.GetImage(0, 0, 0);
+    } else if (::DirectX::IsCompressed(image.format)) {
       HRESULT hr = ::DirectX::Decompress(image, destFormat, scratchImage);
       if (hr != S_OK) {
         LOG_ERROR << "Dumping " + dumpNameA + " format "
@@ -478,24 +966,20 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
     } else if (image.format != DXGI_FORMAT_R8G8B8A8_UNORM &&
                image.format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
       HRESULT hr{};
-      if (m_TextureRescaleRange.has_value()) {
-        hr = RescaleTexture(image, scratchImage);
-      } else {
-        auto convert = [&]() {
-          auto filter = ::DirectX::TEX_FILTER_DEFAULT;
-          if (Configurator::Get().directx.player.portability.useStbImage) {
-            // If stb_image is used, force non-WIC path since the goal is portability
-            filter = ::DirectX::TEX_FILTER_FORCE_NON_WIC;
-          }
-          hr = ::DirectX::Convert(image, destFormat, filter, ::DirectX::TEX_THRESHOLD_DEFAULT,
-                                  scratchImage);
-        };
-        convert();
-        if (!initialized && hr != S_OK) {
-          CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-          convert();
-          initialized = true;
+      auto convert = [&]() {
+        auto filter = ::DirectX::TEX_FILTER_DEFAULT;
+        if (Configurator::Get().directx.player.portability.useStbImage) {
+          // If stb_image is used, force non-WIC path since the goal is portability
+          filter = ::DirectX::TEX_FILTER_FORCE_NON_WIC;
         }
+        hr = ::DirectX::Convert(image, destFormat, filter, ::DirectX::TEX_THRESHOLD_DEFAULT,
+                                scratchImage);
+      };
+      convert();
+      if (!initialized && hr != S_OK) {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        convert();
+        initialized = true;
       }
       if (hr != S_OK) {
         LOG_ERROR << "Dumping " + dumpNameA + " format "
@@ -519,78 +1003,13 @@ void ResourceDump::DumpTexture(DumpInfo& dumpInfo, void* data) {
   }
 }
 
-HRESULT ResourceDump::RescaleTexture(const ::DirectX::Image& srcImage,
-                                     ::DirectX::ScratchImage& destScratchImage) {
-  HRESULT hr = destScratchImage.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, srcImage.width,
-                                             srcImage.height, 1, 1);
-  if (hr != S_OK) {
-    return hr;
-  }
-  ::DirectX::ScratchImage floatScratchImage;
-  hr = floatScratchImage.Initialize2D(DXGI_FORMAT_R32G32B32A32_FLOAT, srcImage.width,
-                                      srcImage.height, 1, 1);
-  if (hr != S_OK) {
-    return hr;
+DXGI_FORMAT ResourceDump::GetDumpableFormat(DXGI_FORMAT format, DXGI_FORMAT viewFormat) {
+  // The format a typeless resource is viewed with tells how its data is to be interpreted
+  if (viewFormat != DXGI_FORMAT_UNKNOWN && !::DirectX::IsTypeless(viewFormat) &&
+      !::DirectX::IsDepthStencil(viewFormat) && ::DirectX::MakeTypeless(viewFormat) == format) {
+    return viewFormat;
   }
 
-  hr = ::DirectX::Convert(srcImage, DXGI_FORMAT_R32G32B32A32_FLOAT, ::DirectX::TEX_FILTER_DEFAULT,
-                          0, floatScratchImage);
-  if (hr != S_OK) {
-    return hr;
-  }
-
-  const ::DirectX::Image* floatImage = floatScratchImage.GetImage(0, 0, 0);
-
-  float minValue = std::numeric_limits<float>::max();
-  float maxValue = std::numeric_limits<float>::min();
-  for (unsigned y = 0; y < floatImage->height; ++y) {
-    for (unsigned x = 0; x < floatImage->width; ++x) {
-      for (unsigned i = 0; i < 4; ++i) {
-        if (i == 3) {
-          continue;
-        }
-        float val = *reinterpret_cast<float*>(
-            &floatImage
-                 ->pixels[y * floatImage->rowPitch + x * 4 * sizeof(float) + i * sizeof(float)]);
-        if (minValue > val) {
-          minValue = val;
-        }
-        if (maxValue < val) {
-          maxValue = val;
-        }
-      }
-    }
-  }
-
-  minValue += m_TextureRescaleRange->first * (maxValue - minValue);
-  maxValue -= (1 - m_TextureRescaleRange->second) * (maxValue - minValue);
-
-  const ::DirectX::Image* destImage = destScratchImage.GetImage(0, 0, 0);
-
-  for (unsigned y = 0; y < floatImage->height; ++y) {
-    for (unsigned x = 0; x < floatImage->width; ++x) {
-      for (unsigned i = 0; i < 4; ++i) {
-        if (i == 3) {
-          continue;
-        }
-        float src = *reinterpret_cast<float*>(
-            &floatImage->pixels[y * floatImage->rowPitch + x * 4 * sizeof(float) + i * 4]);
-
-        uint8_t& dest = destImage->pixels[y * destImage->rowPitch + x * 4 + i];
-        if (src < minValue) {
-          src = minValue;
-        } else if (src > maxValue) {
-          src = maxValue;
-        }
-        dest = (src - minValue) / (maxValue - minValue) * std::numeric_limits<uint8_t>::max();
-      }
-    }
-  }
-
-  return S_OK;
-}
-
-DXGI_FORMAT ResourceDump::GetDumpableFormat(DXGI_FORMAT format) {
   switch (format) {
   case DXGI_FORMAT_R32G32B32A32_TYPELESS:
     return DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -624,6 +1043,8 @@ DXGI_FORMAT ResourceDump::GetDumpableFormat(DXGI_FORMAT format) {
     return DXGI_FORMAT_BC4_UNORM;
   case DXGI_FORMAT_BC5_TYPELESS:
     return DXGI_FORMAT_BC5_UNORM;
+  case DXGI_FORMAT_BC6H_TYPELESS:
+    return DXGI_FORMAT_BC6H_UF16;
   case DXGI_FORMAT_BC7_TYPELESS:
     return DXGI_FORMAT_BC7_UNORM;
   case DXGI_FORMAT_B8G8R8A8_TYPELESS:
