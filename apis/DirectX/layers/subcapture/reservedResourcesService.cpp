@@ -19,6 +19,7 @@
 #include <d3dx12.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <string>
 
@@ -78,18 +79,28 @@ void ReservedResourcesService::AddUpdateTileMappings(
   }
 
   unsigned heapRangeIndex = 0;
-  unsigned heapOffset = heapKey && c.m_pHeapRangeStartOffsets.Value
-                            ? c.m_pHeapRangeStartOffsets.Value[heapRangeIndex]
-                            : 0;
+  unsigned heapOffset = 0;
   D3D12_TILE_RANGE_FLAGS heapRangeFlag = D3D12_TILE_RANGE_FLAG_NONE;
-  if (c.m_pRangeFlags.Value) {
-    heapRangeFlag = c.m_pRangeFlags.Value[heapRangeIndex];
-  }
-  unsigned heapRangeSize = tiledResource->Tiles.size();
-  if (c.m_pRangeTileCounts.Value) {
-    heapRangeSize = c.m_pRangeTileCounts.Value[heapRangeIndex];
-  }
+  unsigned heapRangeSize = 0;
   unsigned tileIndexInHeapRange = 0;
+
+  auto selectHeapRange = [&](unsigned index) {
+    heapRangeIndex = index;
+    tileIndexInHeapRange = 0;
+    const bool hasRange = index < c.m_NumRanges.Value;
+    heapOffset =
+        hasRange && c.m_pHeapRangeStartOffsets.Value ? c.m_pHeapRangeStartOffsets.Value[index] : 0;
+    heapRangeFlag = hasRange && c.m_pRangeFlags.Value ? c.m_pRangeFlags.Value[index]
+                                                      : D3D12_TILE_RANGE_FLAG_NONE;
+    if (hasRange && c.m_pRangeTileCounts.Value) {
+      heapRangeSize = c.m_pRangeTileCounts.Value[index];
+    } else {
+      // Without tile counts a single range covers all the tiles of the regions and each of
+      // multiple ranges covers one tile.
+      heapRangeSize = c.m_NumRanges.Value > 1 ? 1 : std::numeric_limits<unsigned>::max();
+    }
+  };
+  selectHeapRange(0);
 
   for (unsigned region = 0; region < c.m_NumResourceRegions.Value; ++region) {
     D3D12_TILED_RESOURCE_COORDINATE coord{};
@@ -108,45 +119,25 @@ void ReservedResourcesService::AddUpdateTileMappings(
     D3D12_SUBRESOURCE_TILING& subresource = tiledResource->Subresources[coord.Subresource];
 
     auto updateTile = [&](Tile& tile) {
-      if (!heapKey) {
-        tile.HeapKey = ObjectKey{};
-        tile.HeapOffset = 0;
-        return;
+      while (tileIndexInHeapRange == heapRangeSize) {
+        GITS_ASSERT(heapRangeIndex + 1 < c.m_NumRanges.Value);
+        selectHeapRange(heapRangeIndex + 1);
       }
 
-      if (tileIndexInHeapRange == heapRangeSize) {
-        tileIndexInHeapRange = 0;
-        ++heapRangeIndex;
-        GITS_ASSERT(heapRangeIndex < c.m_NumRanges.Value);
-        heapOffset =
-            c.m_pHeapRangeStartOffsets.Value ? c.m_pHeapRangeStartOffsets.Value[heapRangeIndex] : 0;
-        heapRangeFlag = D3D12_TILE_RANGE_FLAG_NONE;
-        if (c.m_pRangeFlags.Value) {
-          heapRangeFlag = c.m_pRangeFlags.Value[heapRangeIndex];
-        }
-        heapRangeSize = tiledResource->Tiles.size();
-        if (c.m_pRangeTileCounts.Value) {
-          heapRangeSize = c.m_pRangeTileCounts.Value[heapRangeIndex];
-        }
-      }
-
-      if (heapRangeFlag == D3D12_TILE_RANGE_FLAG_NONE ||
-          heapRangeFlag == D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) {
-        tile.HeapKey = heapKey;
-        tile.HeapOffset = heapOffset;
-      } else if (heapRangeFlag == D3D12_TILE_RANGE_FLAG_NULL) {
-        tile.HeapKey = ObjectKey{};
-        tile.HeapOffset = 0;
-      } else if (heapRangeFlag == D3D12_TILE_RANGE_FLAG_SKIP) {
-        static bool logged = false;
-        if (!logged) {
-          LOG_ERROR << "D3D12_TILE_RANGE_FLAG_SKIP is not handled in subcapture!";
-          logged = true;
+      // Tiles of a skipped range keep their mappings.
+      if (heapRangeFlag != D3D12_TILE_RANGE_FLAG_SKIP) {
+        if (!heapKey || heapRangeFlag == D3D12_TILE_RANGE_FLAG_NULL) {
+          tile.HeapKey = ObjectKey{};
+          tile.HeapOffset = 0;
+        } else if (heapRangeFlag == D3D12_TILE_RANGE_FLAG_NONE ||
+                   heapRangeFlag == D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) {
+          tile.HeapKey = heapKey;
+          tile.HeapOffset = heapOffset;
         }
       }
 
       ++tileIndexInHeapRange;
-      if (!(heapRangeFlag == D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE)) {
+      if (heapRangeFlag != D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) {
         ++heapOffset;
       }
     };
