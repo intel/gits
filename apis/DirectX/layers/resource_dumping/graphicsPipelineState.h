@@ -36,11 +36,13 @@ public:
     m_StateDesc = stateDesc;
     m_StateStreamDesc = nullptr;
     m_ShaderBindingsValid = false;
+    ResetPipelineDynamicState();
   }
   void SetStateDesc(const D3D12_PIPELINE_STATE_STREAM_DESC_Argument* stateDesc) {
     m_StateStreamDesc = stateDesc;
     m_StateDesc = nullptr;
     m_ShaderBindingsValid = false;
+    ResetPipelineDynamicState();
   }
   void ClearStateDesc() {
     m_StateDesc = nullptr;
@@ -48,6 +50,7 @@ public:
     m_ShaderBindings.Reset();
     m_ShaderBindingsValid = false;
     m_ShaderBindingsFailed = false;
+    ResetPipelineDynamicState();
   }
   void DrawInstanced(ID3D12GraphicsCommandListDrawInstancedCommand& c);
   void DrawIndexedInstanced(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c);
@@ -80,6 +83,18 @@ public:
   void RSSetScissorRects(ID3D12GraphicsCommandListRSSetScissorRectsCommand& c);
   void RSSetViewports(ID3D12GraphicsCommandListRSSetViewportsCommand& c);
   void SOSetTargets(ID3D12GraphicsCommandListSOSetTargetsCommand& c);
+  // Binds the render targets and the depth stencil, which are unbound once the render pass ends
+  void BeginRenderPass(ID3D12GraphicsCommandList4BeginRenderPassCommand& c);
+  void EndRenderPass();
+  void OMSetDepthBounds(ID3D12GraphicsCommandList1OMSetDepthBoundsCommand& c);
+  void OMSetFrontAndBackStencilRef(ID3D12GraphicsCommandList8OMSetFrontAndBackStencilRefCommand& c);
+  void RSSetDepthBias(ID3D12GraphicsCommandList9RSSetDepthBiasCommand& c);
+  void IASetIndexBufferStripCutValue(
+      ID3D12GraphicsCommandList9IASetIndexBufferStripCutValueCommand& c);
+  void RSSetShadingRate(ID3D12GraphicsCommandList5RSSetShadingRateCommand& c);
+  void RSSetShadingRateImage(ID3D12GraphicsCommandList5RSSetShadingRateImageCommand& c);
+  void SetSamplePositions(ID3D12GraphicsCommandList1SetSamplePositionsCommand& c);
+  void SetViewInstanceMask(ID3D12GraphicsCommandList1SetViewInstanceMaskCommand& c);
   void SetGraphicsRoot32BitConstant(
       ID3D12GraphicsCommandListSetGraphicsRoot32BitConstantCommand& c);
   void SetGraphicsRoot32BitConstants(
@@ -99,6 +114,12 @@ private:
   void DumpRenderTargetView(std::ofstream& stream, const D3D12_RENDER_TARGET_VIEW_DESC& desc);
   void DumpDepthStencilView(std::ofstream& stream, const D3D12_DEPTH_STENCIL_VIEW_DESC& desc);
   const PipelineShaderBindings* GetShaderBindings();
+  // Setting a pipeline state sets the depth bias and the index buffer strip cut value back to
+  // the ones of the pipeline state
+  void ResetPipelineDynamicState() {
+    m_DepthBias.reset();
+    m_IndexBufferStripCutValue.reset();
+  }
 
 private:
   PipelineBindingState m_BindingState;
@@ -114,6 +135,9 @@ private:
   ObjectKey m_IndexBufferKey{};
   unsigned m_IndexBufferOffset{};
   unsigned m_IndexBufferSize{};
+  DXGI_FORMAT m_IndexBufferFormat{};
+  // Set if the index buffer strip cut value of the pipeline state is overridden
+  std::optional<D3D12_INDEX_BUFFER_STRIP_CUT_VALUE> m_IndexBufferStripCutValue{};
 
   struct VertexBuffer {
     ObjectKey Key{};
@@ -122,13 +146,65 @@ private:
     unsigned Stride{};
   };
   std::array<VertexBuffer, D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> m_VertexBuffers{};
+
+  struct StreamOutputBuffer {
+    ObjectKey Key{};
+    unsigned Offset{};
+    UINT64 Size{};
+    ObjectKey FilledSizeKey{};
+    unsigned FilledSizeOffset{};
+  };
+  std::array<StreamOutputBuffer, D3D12_SO_BUFFER_SLOT_COUNT> m_StreamOutputBuffers{};
+
   std::array<std::optional<DescriptorHeapTracker::Descriptor>, 8> m_RenderTargets{};
   std::optional<DescriptorHeapTracker::Descriptor> m_DepthStencil{};
+
+  struct RenderPassAccess {
+    D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE Beginning{};
+    D3D12_RENDER_PASS_ENDING_ACCESS_TYPE Ending{};
+  };
+  struct RenderPass {
+    D3D12_RENDER_PASS_FLAGS Flags{};
+    std::array<RenderPassAccess, D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT> RenderTargets{};
+    RenderPassAccess Depth{};
+    RenderPassAccess Stencil{};
+  };
+  // Set while in a render pass
+  std::optional<RenderPass> m_RenderPass{};
+
   D3D12_PRIMITIVE_TOPOLOGY m_PrimitiveTopology{};
   std::optional<std::array<FLOAT, 4>> m_BlendFactor{};
   std::optional<UINT> m_StencilRef{};
+  // Set if the back stencil reference value is set apart from the front one
+  std::optional<UINT> m_BackStencilRef{};
   std::vector<D3D12_RECT> m_ScissorRects{};
   std::vector<D3D12_VIEWPORT> m_Viewports{};
+
+  struct DepthBounds {
+    FLOAT Min{};
+    FLOAT Max{};
+  };
+  std::optional<DepthBounds> m_DepthBounds{};
+  struct DepthBiasState {
+    FLOAT Bias{};
+    FLOAT Clamp{};
+    FLOAT SlopeScaled{};
+  };
+  // Set if the depth bias of the pipeline state is overridden
+  std::optional<DepthBiasState> m_DepthBias{};
+  struct ShadingRate {
+    D3D12_SHADING_RATE Base{};
+    std::array<D3D12_SHADING_RATE_COMBINER, D3D12_RS_SET_SHADING_RATE_COMBINER_COUNT> Combiners{};
+  };
+  std::optional<ShadingRate> m_ShadingRate{};
+  ObjectKey m_ShadingRateImageKey{};
+  struct SamplePositions {
+    UINT NumSamplesPerPixel{};
+    UINT NumPixels{};
+    std::vector<D3D12_SAMPLE_POSITION> Positions;
+  };
+  std::optional<SamplePositions> m_SamplePositions{};
+  std::optional<UINT> m_ViewInstanceMask{};
 
   struct DrawInstancedCommand {
     CommandKey Key{};

@@ -123,6 +123,16 @@ public:
   void Post(ID3D12GraphicsCommandListRSSetScissorRectsCommand& c) override;
   void Post(ID3D12GraphicsCommandListRSSetViewportsCommand& c) override;
   void Post(ID3D12GraphicsCommandListSOSetTargetsCommand& c) override;
+  void Post(ID3D12GraphicsCommandList4BeginRenderPassCommand& c) override;
+  void Post(ID3D12GraphicsCommandList4EndRenderPassCommand& c) override;
+  void Post(ID3D12GraphicsCommandList1OMSetDepthBoundsCommand& c) override;
+  void Post(ID3D12GraphicsCommandList8OMSetFrontAndBackStencilRefCommand& c) override;
+  void Post(ID3D12GraphicsCommandList9RSSetDepthBiasCommand& c) override;
+  void Post(ID3D12GraphicsCommandList9IASetIndexBufferStripCutValueCommand& c) override;
+  void Post(ID3D12GraphicsCommandList5RSSetShadingRateCommand& c) override;
+  void Post(ID3D12GraphicsCommandList5RSSetShadingRateImageCommand& c) override;
+  void Post(ID3D12GraphicsCommandList1SetSamplePositionsCommand& c) override;
+  void Post(ID3D12GraphicsCommandList1SetViewInstanceMaskCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetGraphicsRootSignatureCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetGraphicsRoot32BitConstantCommand& c) override;
   void Post(ID3D12GraphicsCommandListSetGraphicsRoot32BitConstantsCommand& c) override;

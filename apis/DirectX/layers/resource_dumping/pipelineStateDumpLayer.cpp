@@ -1160,6 +1160,57 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSOSetTargetsCommand& 
   graphicsState->SOSetTargets(c);
 }
 
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList4BeginRenderPassCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->BeginRenderPass(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList4EndRenderPassCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->EndRenderPass();
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList1OMSetDepthBoundsCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->OMSetDepthBounds(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList8OMSetFrontAndBackStencilRefCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->OMSetFrontAndBackStencilRef(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList9RSSetDepthBiasCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->RSSetDepthBias(c);
+}
+
+void PipelineStateDumpLayer::Post(
+    ID3D12GraphicsCommandList9IASetIndexBufferStripCutValueCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->IASetIndexBufferStripCutValue(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList5RSSetShadingRateCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->RSSetShadingRate(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList5RSSetShadingRateImageCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->RSSetShadingRateImage(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList1SetSamplePositionsCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->SetSamplePositions(c);
+}
+
+void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandList1SetViewInstanceMaskCommand& c) {
+  GraphicsPipelineState* graphicsState = GetGraphicsState(c.m_Object.Key);
+  graphicsState->SetViewInstanceMask(c);
+}
+
 void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetGraphicsRootSignatureCommand& c) {
   m_InstrumentationService.SetGraphicsRootSignature(c);
 

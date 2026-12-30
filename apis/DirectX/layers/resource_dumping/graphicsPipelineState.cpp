@@ -64,14 +64,25 @@ void GraphicsPipelineState::Reset() {
   m_IndexBufferKey = ObjectKey{};
   m_IndexBufferOffset = 0;
   m_IndexBufferSize = 0;
+  m_IndexBufferFormat = DXGI_FORMAT_UNKNOWN;
+  m_IndexBufferStripCutValue.reset();
   m_VertexBuffers.fill(VertexBuffer{});
+  m_StreamOutputBuffers.fill(StreamOutputBuffer{});
   m_RenderTargets.fill(std::nullopt);
   m_DepthStencil.reset();
+  m_RenderPass.reset();
   m_PrimitiveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   m_BlendFactor.reset();
   m_StencilRef.reset();
+  m_BackStencilRef.reset();
   m_ScissorRects.clear();
   m_Viewports.clear();
+  m_DepthBounds.reset();
+  m_DepthBias.reset();
+  m_ShadingRate.reset();
+  m_ShadingRateImageKey = ObjectKey{};
+  m_SamplePositions.reset();
+  m_ViewInstanceMask.reset();
 }
 
 void GraphicsPipelineState::SetRootSignature(ObjectKey rootSignatureKey,
@@ -90,11 +101,13 @@ void GraphicsPipelineState::IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndex
     m_IndexBufferKey = ObjectKey{};
     m_IndexBufferOffset = 0;
     m_IndexBufferSize = 0;
+    m_IndexBufferFormat = DXGI_FORMAT_UNKNOWN;
     return;
   }
   m_IndexBufferKey = c.m_pView.BufferLocationKey;
   m_IndexBufferOffset = c.m_pView.BufferLocationOffset;
   m_IndexBufferSize = c.m_pView.Value->SizeInBytes;
+  m_IndexBufferFormat = c.m_pView.Value->Format;
 }
 
 void GraphicsPipelineState::IASetVertexBuffers(
@@ -129,6 +142,7 @@ void GraphicsPipelineState::ResetIndirectArguments(
       m_IndexBufferKey = ObjectKey{};
       m_IndexBufferOffset = 0;
       m_IndexBufferSize = 0;
+      m_IndexBufferFormat = DXGI_FORMAT_UNKNOWN;
     }
   }
   m_BindingState.ResetIndirectArguments(commandSignature);
@@ -172,6 +186,7 @@ void GraphicsPipelineState::OMSetRenderTargets(
 
 void GraphicsPipelineState::OMSetStencilRef(ID3D12GraphicsCommandListOMSetStencilRefCommand& c) {
   m_StencilRef = c.m_StencilRef.Value;
+  m_BackStencilRef.reset();
 }
 
 void GraphicsPipelineState::RSSetScissorRects(
@@ -195,7 +210,120 @@ void GraphicsPipelineState::RSSetViewports(ID3D12GraphicsCommandListRSSetViewpor
   }
 }
 
-void GraphicsPipelineState::SOSetTargets(ID3D12GraphicsCommandListSOSetTargetsCommand& c) {}
+void GraphicsPipelineState::SOSetTargets(ID3D12GraphicsCommandListSOSetTargetsCommand& c) {
+  for (unsigned i = 0; i < c.m_NumViews.Value; ++i) {
+    const size_t slot = static_cast<size_t>(c.m_StartSlot.Value) + i;
+    if (slot >= m_StreamOutputBuffers.size()) {
+      break;
+    }
+    StreamOutputBuffer& buffer = m_StreamOutputBuffers[slot];
+    // No views unbind the stream output buffers of the slots
+    if (!c.m_pViews.Value) {
+      buffer = StreamOutputBuffer{};
+      continue;
+    }
+    buffer.Key = c.m_pViews.BufferLocationKeys[i];
+    buffer.Offset = c.m_pViews.BufferLocationOffsets[i];
+    buffer.Size = c.m_pViews.Value[i].SizeInBytes;
+    buffer.FilledSizeKey = c.m_pViews.BufferFilledSizeLocationKeys[i];
+    buffer.FilledSizeOffset = c.m_pViews.BufferFilledSizeLocationOffsets[i];
+  }
+}
+
+void GraphicsPipelineState::BeginRenderPass(ID3D12GraphicsCommandList4BeginRenderPassCommand& c) {
+  RenderPass renderPass{};
+  renderPass.Flags = c.m_Flags.Value;
+  for (unsigned i = 0; i < m_RenderTargets.size(); ++i) {
+    if (i < c.m_NumRenderTargets.Value && c.m_pRenderTargets.Value) {
+      const D3D12_RENDER_PASS_RENDER_TARGET_DESC& renderTarget = c.m_pRenderTargets.Value[i];
+      m_RenderTargets[i] =
+          GetBoundDescriptor(m_DescriptorService, c.m_pRenderTargets.DescriptorKeys[i],
+                             c.m_pRenderTargets.DescriptorIndexes[i]);
+      renderPass.RenderTargets[i].Beginning = renderTarget.BeginningAccess.Type;
+      renderPass.RenderTargets[i].Ending = renderTarget.EndingAccess.Type;
+    } else {
+      m_RenderTargets[i].reset();
+    }
+  }
+  if (c.m_pDepthStencil.Value) {
+    const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC& depthStencil = *c.m_pDepthStencil.Value;
+    m_DepthStencil = GetBoundDescriptor(m_DescriptorService, c.m_pDepthStencil.DescriptorKey,
+                                        c.m_pDepthStencil.DescriptorIndex);
+    renderPass.Depth.Beginning = depthStencil.DepthBeginningAccess.Type;
+    renderPass.Depth.Ending = depthStencil.DepthEndingAccess.Type;
+    renderPass.Stencil.Beginning = depthStencil.StencilBeginningAccess.Type;
+    renderPass.Stencil.Ending = depthStencil.StencilEndingAccess.Type;
+  } else {
+    m_DepthStencil.reset();
+  }
+  m_RenderPass = renderPass;
+}
+
+void GraphicsPipelineState::EndRenderPass() {
+  m_RenderPass.reset();
+  m_RenderTargets.fill(std::nullopt);
+  m_DepthStencil.reset();
+}
+
+void GraphicsPipelineState::OMSetDepthBounds(ID3D12GraphicsCommandList1OMSetDepthBoundsCommand& c) {
+  m_DepthBounds = DepthBounds{c.m_Min.Value, c.m_Max.Value};
+}
+
+void GraphicsPipelineState::OMSetFrontAndBackStencilRef(
+    ID3D12GraphicsCommandList8OMSetFrontAndBackStencilRefCommand& c) {
+  m_StencilRef = c.m_FrontStencilRef.Value;
+  m_BackStencilRef = c.m_BackStencilRef.Value;
+}
+
+void GraphicsPipelineState::RSSetDepthBias(ID3D12GraphicsCommandList9RSSetDepthBiasCommand& c) {
+  DepthBiasState depthBias{};
+  depthBias.Bias = c.m_DepthBias.Value;
+  depthBias.Clamp = c.m_DepthBiasClamp.Value;
+  depthBias.SlopeScaled = c.m_SlopeScaledDepthBias.Value;
+  m_DepthBias = depthBias;
+}
+
+void GraphicsPipelineState::IASetIndexBufferStripCutValue(
+    ID3D12GraphicsCommandList9IASetIndexBufferStripCutValueCommand& c) {
+  m_IndexBufferStripCutValue = c.m_IBStripCutValue.Value;
+}
+
+void GraphicsPipelineState::RSSetShadingRate(ID3D12GraphicsCommandList5RSSetShadingRateCommand& c) {
+  ShadingRate shadingRate{};
+  shadingRate.Base = c.m_baseShadingRate.Value;
+  // No combiners are the same as passthrough ones
+  if (c.m_combiners.Value) {
+    for (size_t i = 0; i < shadingRate.Combiners.size() && i < c.m_combiners.Size; ++i) {
+      shadingRate.Combiners[i] = c.m_combiners.Value[i];
+    }
+  }
+  m_ShadingRate = shadingRate;
+}
+
+void GraphicsPipelineState::RSSetShadingRateImage(
+    ID3D12GraphicsCommandList5RSSetShadingRateImageCommand& c) {
+  m_ShadingRateImageKey = c.m_shadingRateImage.Key;
+}
+
+void GraphicsPipelineState::SetSamplePositions(
+    ID3D12GraphicsCommandList1SetSamplePositionsCommand& c) {
+  // No sample positions set the default ones back
+  if (!c.m_pSamplePositions.Value || !c.m_pSamplePositions.Size) {
+    m_SamplePositions.reset();
+    return;
+  }
+  SamplePositions samplePositions{};
+  samplePositions.NumSamplesPerPixel = c.m_NumSamplesPerPixel.Value;
+  samplePositions.NumPixels = c.m_NumPixels.Value;
+  samplePositions.Positions.assign(c.m_pSamplePositions.Value,
+                                   c.m_pSamplePositions.Value + c.m_pSamplePositions.Size);
+  m_SamplePositions = std::move(samplePositions);
+}
+
+void GraphicsPipelineState::SetViewInstanceMask(
+    ID3D12GraphicsCommandList1SetViewInstanceMaskCommand& c) {
+  m_ViewInstanceMask = c.m_Mask.Value;
+}
 
 const PipelineShaderBindings* GraphicsPipelineState::GetShaderBindings() {
   if (!m_DumpOnlyUsedBindings) {
@@ -307,7 +435,7 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
   if (m_IndexBufferKey) {
     stream << "IndexBuffer O" << m_IndexBufferKey << " offset " << m_IndexBufferOffset << " size "
-           << m_IndexBufferSize << "\n";
+           << m_IndexBufferSize << " format " << toStr(m_IndexBufferFormat) << "\n";
   }
   for (unsigned i = 0; i < m_VertexBuffers.size(); ++i) {
     if (m_VertexBuffers[i].Key) {
@@ -316,8 +444,19 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
              << m_VertexBuffers[i].Stride << "\n";
     }
   }
+  for (unsigned i = 0; i < m_StreamOutputBuffers.size(); ++i) {
+    const StreamOutputBuffer& buffer = m_StreamOutputBuffers[i];
+    if (buffer.Key) {
+      stream << "StreamOutputBuffer[" << i << "] O" << buffer.Key << " offset " << buffer.Offset
+             << " size " << buffer.Size << " filled size O" << buffer.FilledSizeKey << " offset "
+             << buffer.FilledSizeOffset << "\n";
+    }
+  }
 
   stream << "\n";
+  if (m_RenderPass.has_value()) {
+    stream << "RenderPass " << toStr(m_RenderPass->Flags) << "\n";
+  }
   if (m_DepthStencil.has_value()) {
     stream << "DepthStencil O" << m_DepthStencil->ResourceKey << " descriptor O"
            << m_DepthStencil->HeapKey << " " << m_DepthStencil->DescriptorIndex << "\n";
@@ -325,6 +464,12 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
       stream << "\t";
       DumpDepthStencilView(stream, m_DepthStencil->DepthStencilViewDesc);
       stream << "\n";
+    }
+    if (m_RenderPass.has_value()) {
+      stream << "\tDepthAccess " << toStr(m_RenderPass->Depth.Beginning) << " "
+             << toStr(m_RenderPass->Depth.Ending) << "\n";
+      stream << "\tStencilAccess " << toStr(m_RenderPass->Stencil.Beginning) << " "
+             << toStr(m_RenderPass->Stencil.Ending) << "\n";
     }
   }
   for (unsigned i = 0; i < m_RenderTargets.size(); ++i) {
@@ -335,6 +480,10 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
         stream << "\t";
         DumpRenderTargetView(stream, m_RenderTargets[i]->RenderTargetViewDesc);
         stream << "\n";
+      }
+      if (m_RenderPass.has_value()) {
+        stream << "\tAccess " << toStr(m_RenderPass->RenderTargets[i].Beginning) << " "
+               << toStr(m_RenderPass->RenderTargets[i].Ending) << "\n";
       }
     }
   }
@@ -352,7 +501,11 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
   stream << "\n";
   stream << "PrimitiveTopology " << toStr(m_PrimitiveTopology) << "\n";
   if (m_StencilRef.has_value()) {
-    stream << "StencilRef " << m_StencilRef.value() << "\n";
+    stream << "StencilRef " << m_StencilRef.value();
+    if (m_BackStencilRef.has_value()) {
+      stream << " back " << m_BackStencilRef.value();
+    }
+    stream << "\n";
   }
   if (m_BlendFactor.has_value()) {
     stream << "BlendFactor";
@@ -360,6 +513,37 @@ void GraphicsPipelineState::DumpState(std::ofstream& stream) {
       stream << " " << value;
     }
     stream << "\n";
+  }
+  if (m_DepthBounds.has_value()) {
+    stream << "DepthBounds " << m_DepthBounds->Min << " " << m_DepthBounds->Max << "\n";
+  }
+  if (m_DepthBias.has_value()) {
+    stream << "DepthBias " << m_DepthBias->Bias << " clamp " << m_DepthBias->Clamp
+           << " slope scaled " << m_DepthBias->SlopeScaled << "\n";
+  }
+  if (m_IndexBufferStripCutValue.has_value()) {
+    stream << "IBStripCutValue " << toStr(m_IndexBufferStripCutValue.value()) << "\n";
+  }
+  if (m_ShadingRate.has_value()) {
+    stream << "ShadingRate " << toStr(m_ShadingRate->Base) << " combiners";
+    for (D3D12_SHADING_RATE_COMBINER combiner : m_ShadingRate->Combiners) {
+      stream << " " << toStr(combiner);
+    }
+    stream << "\n";
+  }
+  if (m_ShadingRateImageKey) {
+    stream << "ShadingRateImage O" << m_ShadingRateImageKey << "\n";
+  }
+  if (m_SamplePositions.has_value()) {
+    stream << "SamplePositions samples per pixel " << m_SamplePositions->NumSamplesPerPixel
+           << " pixels " << m_SamplePositions->NumPixels;
+    for (D3D12_SAMPLE_POSITION position : m_SamplePositions->Positions) {
+      stream << " {" << static_cast<int>(position.X) << ", " << static_cast<int>(position.Y) << "}";
+    }
+    stream << "\n";
+  }
+  if (m_ViewInstanceMask.has_value()) {
+    stream << "ViewInstanceMask 0x" << std::hex << m_ViewInstanceMask.value() << std::dec << "\n";
   }
   if (!m_ScissorRects.empty()) {
     stream << "ScissorRects";
@@ -576,7 +760,7 @@ void GraphicsPipelineState::DumpDepthStencilView(std::ofstream& stream,
     stream << desc.Texture2DMSArray.FirstArraySlice << ", " << desc.Texture2DMSArray.ArraySize;
     break;
   }
-  stream << "}";
+  stream << "} " << toStr(desc.Flags);
 }
 
 } // namespace DirectX
