@@ -19,13 +19,14 @@
 namespace gits {
 namespace DirectX {
 
-// Reads back the buffer instrumented shaders record their accesses into. The readback is tied
-// to the executions of the command lists, which are tracked outside of the instrumentation.
+// Reads back the packed content of the buffer instrumented shaders record their accesses into.
+// The readback is tied to the executions of the command lists, which are tracked outside of the
+// instrumentation.
 class ShaderAccessesReadback {
 public:
   virtual ~ShaderAccessesReadback() = default;
 
-  // Stages the copy of the accesses recorded by a command, which are at the start of the buffer.
+  // Stages the copy of the packed accesses of a command, which are at the start of the buffer.
   // Once the copy is executed, its content has to be passed to ShaderAccesses::SetData. The
   // buffer and the objects the command uses have to be kept alive until then.
   virtual void StageShaderAccesses(ID3D12GraphicsCommandList* commandList,

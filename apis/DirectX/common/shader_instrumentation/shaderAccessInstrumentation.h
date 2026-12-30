@@ -35,6 +35,18 @@ constexpr unsigned ShaderAccessBufferRegisterSpace = 0xFFFFFFFE;
 constexpr unsigned ShaderAccessSlotSize = 3 * sizeof(uint32_t);
 constexpr unsigned ShaderAccessRecordSize = 2 * sizeof(uint32_t);
 
+// A value of a record tells how the shader uses the descriptor
+constexpr unsigned ShaderAccessRecordUseShift = 24;
+constexpr uint32_t ShaderAccessRecordUseMask = 0x7;
+
+// The buffer instrumented shaders record into has a value for everything a command can access,
+// which is far more than it accesses. So it is packed on the GPU and only the packed content is
+// read back. Bits kept of a value, which are all the accesses are decoded from: one telling if
+// the value is set and, for a value of a record, the use of the descriptor above it. The packed
+// values of the slots are followed by the ones of the records, both padded to 32 bits.
+constexpr unsigned ShaderAccessPackedSlotValueBits = 1;
+constexpr unsigned ShaderAccessPackedRecordValueBits = 4;
+
 struct ShaderAccess {
   bool Read{};
   bool Write{};
@@ -53,8 +65,8 @@ struct ShaderAccess {
 };
 
 // Descriptors accessed by the shaders of a draw, a dispatch or a DispatchRays. Instrumented
-// shaders record the accesses into a buffer, which is read back from the GPU. The shaders of a
-// state object are a single stage, D3D12_SHADER_VISIBILITY_ALL.
+// shaders record the accesses into a buffer, whose packed content is read back from the GPU. The
+// shaders of a state object are a single stage, D3D12_SHADER_VISIBILITY_ALL.
 class ShaderAccesses {
 public:
   // Registers of a type and a register space the accesses of a stage are recorded for
@@ -98,7 +110,9 @@ public:
   bool IsAvailable() const {
     return Error.empty() && Ready;
   }
-  // Takes the content of the buffer once it is read back and makes the accesses available
+  // Size of the packed content of the buffer, which is what is read back
+  unsigned GetPackedSize() const;
+  // Takes the packed content of the buffer once it is read back and makes the accesses available
   void SetData(std::vector<uint32_t> data);
   // Present stages a root parameter of the visibility is visible to
   unsigned GetStages(D3D12_SHADER_VISIBILITY visibility) const;
@@ -136,7 +150,10 @@ public:
   bool Compute{};
   // The accesses are of the shaders of a state object
   bool Raytracing{};
+  // Size of the buffer instrumented shaders record into
   unsigned BufferSize{};
+  // Size of the slots the buffer starts with, the records of the descriptor heaps follow them
+  unsigned SlotsSize{};
   // Descriptor heaps set for the command
   ObjectKey ResourceHeapKey{};
   ObjectKey SamplerHeapKey{};
@@ -151,7 +168,7 @@ public:
 private:
   friend class PipelineStateInstrumentation;
 
-  // Content of the buffer. Filled by the readback thread, valid only when Ready is set.
+  // Packed content of the buffer. Filled by the readback thread, valid only when Ready is set.
   std::atomic<bool> Ready{};
   std::vector<uint32_t> Data;
   // Keeps the content counted in the memory budget of the instrumentation until it is released

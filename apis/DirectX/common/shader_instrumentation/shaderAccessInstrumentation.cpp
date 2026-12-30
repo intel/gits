@@ -35,6 +35,11 @@ constexpr unsigned ValuesPerSlot = 3;
 constexpr unsigned ValuesPerRecord = 2;
 constexpr unsigned ValueSize = sizeof(uint32_t);
 
+// Values packed into a 32-bit value of the packed content of the buffer
+constexpr unsigned PackedSlotValues = 32 / ShaderAccessPackedSlotValueBits;
+constexpr unsigned PackedRecordValues = 32 / ShaderAccessPackedRecordValueBits;
+static_assert(((ShaderAccessRecordUseMask << 1) | 1) < (1u << ShaderAccessPackedRecordValueBits));
+
 // A value of a record tells how the shader uses the descriptor
 enum class RecordUse : uint32_t {
   None,
@@ -44,8 +49,6 @@ enum class RecordUse : uint32_t {
   ConstantBuffer,
   ShaderResource
 };
-constexpr unsigned RecordUseShift = 24;
-constexpr uint32_t RecordUseMask = 0x7;
 
 struct DxcInstances {
   Microsoft::WRL::ComPtr<IDxcUtils> Utils;
@@ -341,26 +344,55 @@ char GetRegisterTypeCode(D3D12_DESCRIPTOR_RANGE_TYPE type) {
   }
 }
 
-ShaderAccess ReadSlot(const std::vector<uint32_t>& data, unsigned slot, unsigned stage) {
+// Number of the 32-bit values the values are packed into
+unsigned GetPackedCount(unsigned values, unsigned packedValues) {
+  return (values + packedValues - 1) / packedValues;
+}
+
+// Packed content of the buffer written by the instrumentation pass
+struct PackedValues {
+  const std::vector<uint32_t>& Data;
+  // Number of the values of the slots, which the values of the records follow
+  size_t SlotValues{};
+
+  // Returns what is kept of a value of the buffer: 0 if it is not set, otherwise the lowest bit
+  // set and, for a value of a record, the use of the descriptor above it
+  uint32_t Get(size_t index) const {
+    size_t packedIndex = index / PackedSlotValues;
+    unsigned shift = static_cast<unsigned>(index % PackedSlotValues);
+    unsigned bits = ShaderAccessPackedSlotValueBits;
+    if (index >= SlotValues) {
+      const size_t recordValue = index - SlotValues;
+      packedIndex = GetPackedCount(static_cast<unsigned>(SlotValues), PackedSlotValues) +
+                    recordValue / PackedRecordValues;
+      shift = static_cast<unsigned>(recordValue % PackedRecordValues);
+      bits = ShaderAccessPackedRecordValueBits;
+    }
+    if (packedIndex >= Data.size()) {
+      return 0;
+    }
+    return (Data[packedIndex] >> (shift * bits)) & ((1u << bits) - 1);
+  }
+};
+
+ShaderAccess ReadSlot(const PackedValues& values, unsigned slot, unsigned stage) {
   ShaderAccess access{};
   const size_t index = static_cast<size_t>(slot) * ValuesPerSlot;
-  if (index + ValuesPerSlot > data.size()) {
-    return access;
-  }
-  access.Read = data[index] != 0;
-  access.Write = data[index + 1] != 0;
-  access.Counter = data[index + 2] != 0;
+  access.Read = values.Get(index) != 0;
+  access.Write = values.Get(index + 1) != 0;
+  access.Counter = values.Get(index + 2) != 0;
   if (access) {
     access.Stages = 1u << stage;
   }
   return access;
 }
 
+// value - what is kept of a value of a record
 void DecodeRecordValue(uint32_t value, bool write, ShaderAccess& access) {
   if (!value) {
     return;
   }
-  const RecordUse use = static_cast<RecordUse>((value >> RecordUseShift) & RecordUseMask);
+  const RecordUse use = static_cast<RecordUse>(value >> 1);
   switch (use) {
   case RecordUse::Sampler:
     access.UsedAs |= 1u << D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
@@ -388,17 +420,14 @@ void DecodeRecordValue(uint32_t value, bool write, ShaderAccess& access) {
   }
 }
 
-ShaderAccess ReadRecord(const std::vector<uint32_t>& data,
+ShaderAccess ReadRecord(const PackedValues& values,
                         unsigned heapOffset,
                         unsigned record,
                         unsigned stage) {
   ShaderAccess access{};
   const size_t index = heapOffset / ValueSize + static_cast<size_t>(record) * ValuesPerRecord;
-  if (index + ValuesPerRecord > data.size()) {
-    return access;
-  }
-  DecodeRecordValue(data[index], true, access);
-  DecodeRecordValue(data[index + 1], false, access);
+  DecodeRecordValue(values.Get(index), true, access);
+  DecodeRecordValue(values.Get(index + 1), false, access);
   if (access) {
     access.Stages = 1u << stage;
   }
@@ -406,12 +435,9 @@ ShaderAccess ReadRecord(const std::vector<uint32_t>& data,
 }
 
 // The record of the accesses out of a heap holds no use of a descriptor
-bool IsRecordSet(const std::vector<uint32_t>& data, unsigned heapOffset, unsigned record) {
+bool IsRecordSet(const PackedValues& values, unsigned heapOffset, unsigned record) {
   const size_t index = heapOffset / ValueSize + static_cast<size_t>(record) * ValuesPerRecord;
-  if (index + ValuesPerRecord > data.size()) {
-    return false;
-  }
-  return data[index] != 0 || data[index + 1] != 0;
+  return values.Get(index) != 0 || values.Get(index + 1) != 0;
 }
 
 const ShaderAccesses::RegisterRange* FindRange(const ShaderAccesses::Stage& stage,
@@ -449,6 +475,14 @@ std::string ShaderAccesses::GetPassConfig(unsigned stage) const {
       ";" +
       std::to_string(info.SamplerHeapOffset + info.SamplerHeapRecords * ShaderAccessRecordSize);
   return config;
+}
+
+unsigned ShaderAccesses::GetPackedSize() const {
+  const unsigned slotValues = SlotsSize / ValueSize;
+  const unsigned recordValues = (BufferSize - SlotsSize) / ValueSize;
+  return (GetPackedCount(slotValues, PackedSlotValues) +
+          GetPackedCount(recordValues, PackedRecordValues)) *
+         ValueSize;
 }
 
 void ShaderAccesses::SetData(std::vector<uint32_t> data) {
@@ -497,6 +531,7 @@ ShaderAccess ShaderAccesses::GetAccess(D3D12_SHADER_VISIBILITY visibility,
                                        unsigned space,
                                        unsigned shaderRegister) const {
   ShaderAccess access{};
+  const PackedValues values{Data, SlotsSize / ValueSize};
   const unsigned stages = GetStages(visibility) & GetTrackedStages();
   for (unsigned stage = 0; stage < Stages.size(); ++stage) {
     if (!(stages & (1u << stage))) {
@@ -504,7 +539,7 @@ ShaderAccess ShaderAccesses::GetAccess(D3D12_SHADER_VISIBILITY visibility,
     }
     const RegisterRange* range = FindRange(Stages[stage], type, space);
     if (range && shaderRegister < range->NumRegisters) {
-      access.Merge(ReadSlot(Data, range->StartSlot + shaderRegister, stage));
+      access.Merge(ReadSlot(values, range->StartSlot + shaderRegister, stage));
     }
   }
   return access;
@@ -515,6 +550,7 @@ std::map<unsigned, ShaderAccess> ShaderAccesses::GetAccesses(D3D12_SHADER_VISIBI
                                                              unsigned space,
                                                              unsigned firstRegister) const {
   std::map<unsigned, ShaderAccess> accesses;
+  const PackedValues values{Data, SlotsSize / ValueSize};
   const unsigned stages = GetStages(visibility) & GetTrackedStages();
   for (unsigned stage = 0; stage < Stages.size(); ++stage) {
     if (!(stages & (1u << stage))) {
@@ -526,7 +562,7 @@ std::map<unsigned, ShaderAccess> ShaderAccesses::GetAccesses(D3D12_SHADER_VISIBI
     }
     for (unsigned shaderRegister = firstRegister; shaderRegister < range->NumRegisters;
          ++shaderRegister) {
-      ShaderAccess access = ReadSlot(Data, range->StartSlot + shaderRegister, stage);
+      ShaderAccess access = ReadSlot(values, range->StartSlot + shaderRegister, stage);
       if (access) {
         accesses[shaderRegister].Merge(access);
       }
@@ -537,6 +573,7 @@ std::map<unsigned, ShaderAccess> ShaderAccesses::GetAccesses(D3D12_SHADER_VISIBI
 
 std::map<unsigned, ShaderAccess> ShaderAccesses::GetHeapAccesses(bool sampler) const {
   std::map<unsigned, ShaderAccess> accesses;
+  const PackedValues values{Data, SlotsSize / ValueSize};
   for (unsigned stage = 0; stage < Stages.size(); ++stage) {
     const Stage& info = Stages[stage];
     if (!info.Present || !info.Instrumented) {
@@ -545,7 +582,7 @@ std::map<unsigned, ShaderAccess> ShaderAccesses::GetHeapAccesses(bool sampler) c
     const unsigned offset = sampler ? info.SamplerHeapOffset : info.ResourceHeapOffset;
     const unsigned records = sampler ? info.SamplerHeapRecords : info.ResourceHeapRecords;
     for (unsigned record = 1; record < records; ++record) {
-      ShaderAccess access = ReadRecord(Data, offset, record, stage);
+      ShaderAccess access = ReadRecord(values, offset, record, stage);
       if (access) {
         accesses[record - 1].Merge(access);
       }
@@ -567,6 +604,7 @@ unsigned ShaderAccesses::GetHeapIndexingStages(bool sampler) const {
 
 unsigned ShaderAccesses::GetOutOfHeapStages(bool sampler) const {
   unsigned stages{};
+  const PackedValues values{Data, SlotsSize / ValueSize};
   for (unsigned stage = 0; stage < Stages.size(); ++stage) {
     const Stage& info = Stages[stage];
     if (!info.Present || !info.Instrumented) {
@@ -574,7 +612,7 @@ unsigned ShaderAccesses::GetOutOfHeapStages(bool sampler) const {
     }
     const unsigned offset = sampler ? info.SamplerHeapOffset : info.ResourceHeapOffset;
     const unsigned records = sampler ? info.SamplerHeapRecords : info.ResourceHeapRecords;
-    if (records && IsRecordSet(Data, offset, 0)) {
+    if (records && IsRecordSet(values, offset, 0)) {
       stages |= 1u << stage;
     }
   }
@@ -582,7 +620,7 @@ unsigned ShaderAccesses::GetOutOfHeapStages(bool sampler) const {
 }
 
 bool ShaderAccesses::HasOutOfRangeRegisterAccess() const {
-  return static_cast<bool>(ReadSlot(Data, 0, 0));
+  return static_cast<bool>(ReadSlot(PackedValues{Data, SlotsSize / ValueSize}, 0, 0));
 }
 
 std::string ShaderAccesses::GetStageNames(unsigned stages) const {

@@ -171,9 +171,10 @@ void PipelineStateInstrumentationService::SetComputeRootSignature(
 
 void PipelineStateInstrumentationService::BeginDraw(ID3D12GraphicsCommandList* commandList,
                                                     ObjectKey commandListKey,
-                                                    const GraphicsPipelineState& state) {
+                                                    const GraphicsPipelineState& state,
+                                                    const ComputePipelineState& computeState) {
   if (m_Instrumentation && commandList) {
-    BeginCommand(commandList, commandListKey, state, false);
+    BeginCommand(commandList, commandListKey, state, &computeState.GetBindingState());
   }
 }
 
@@ -181,7 +182,7 @@ void PipelineStateInstrumentationService::BeginDispatch(ID3D12GraphicsCommandLis
                                                         ObjectKey commandListKey,
                                                         const ComputePipelineState& state) {
   if (m_Instrumentation && commandList) {
-    BeginCommand(commandList, commandListKey, state, true);
+    BeginCommand(commandList, commandListKey, state, nullptr);
   }
 }
 
@@ -190,9 +191,10 @@ std::shared_ptr<ShaderAccesses> PipelineStateInstrumentationService::BeginComman
     ID3D12GraphicsCommandList* commandList,
     ObjectKey commandListKey,
     const State& state,
-    bool compute,
+    const PipelineBindingState* computeBindings,
     const ExecuteIndirectCommandSignature* commandSignature) {
   const CommandListObjects& objects = m_CommandListObjects[commandListKey];
+  const bool compute = !computeBindings;
 
   PipelineStateInstrumentation::Pipeline pipeline{};
   pipeline.Compute = compute;
@@ -219,6 +221,10 @@ std::shared_ptr<ShaderAccesses> PipelineStateInstrumentationService::BeginComman
   pipeline.RootSignature = compute ? objects.ComputeRootSignature : objects.GraphicsRootSignature;
   pipeline.RootSignatureDesc = state.GetRootSignatureDesc();
   pipeline.Bindings = &state.GetBindingState();
+  if (!compute) {
+    pipeline.ComputeRootSignature = objects.ComputeRootSignature;
+    pipeline.ComputeBindings = computeBindings;
+  }
   pipeline.ResourceHeapKey = objects.ResourceHeapKey;
   pipeline.SamplerHeapKey = objects.SamplerHeapKey;
   if (commandSignature) {
@@ -258,13 +264,15 @@ void PipelineStateInstrumentationService::DeferExecuteIndirect(
     ObjectKey commandListKey,
     CommandKey key,
     const ExecuteIndirectCommandSignature& commandSignature,
-    GraphicsPipelineState& state) {
+    GraphicsPipelineState& state,
+    const ComputePipelineState& computeState) {
   if (!m_Instrumentation || !commandList) {
     return;
   }
   PendingCommand pending{};
   pending.Key = key;
   pending.GraphicsState = &state;
+  pending.ComputeBindings = &computeState.GetBindingState();
   pending.CommandSignature = &commandSignature;
   m_PendingCommands[commandListKey] = pending;
 }
@@ -342,14 +350,15 @@ void PipelineStateInstrumentationService::BeginPending(ID3D12GraphicsCommandList
     return;
   }
   if (pending.GraphicsState) {
-    pending.GraphicsState->SetShaderAccesses(BeginCommand(
-        commandList, commandListKey, *pending.GraphicsState, false, pending.CommandSignature));
+    pending.GraphicsState->SetShaderAccesses(
+        BeginCommand(commandList, commandListKey, *pending.GraphicsState, pending.ComputeBindings,
+                     pending.CommandSignature));
     return;
   }
   ComputePipelineState* state = pending.ComputeState;
   if (!pending.StreamDesc) {
     state->SetShaderAccesses(
-        BeginCommand(commandList, commandListKey, *state, true, pending.CommandSignature));
+        BeginCommand(commandList, commandListKey, *state, nullptr, pending.CommandSignature));
     return;
   }
   if (!desc) {

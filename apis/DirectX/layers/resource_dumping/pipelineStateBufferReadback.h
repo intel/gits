@@ -41,7 +41,7 @@ public:
                                                        UINT64 offset,
                                                        UINT64 size,
                                                        BarrierState bufferState);
-  // Reads back the accesses instrumented shaders recorded, which are at the start of the
+  // Reads back the packed accesses instrumented shaders recorded, which are at the start of the
   // buffer. The buffer and the objects the instrumented command uses are kept alive until it is
   // read back.
   void StageShaderAccesses(ID3D12GraphicsCommandList* commandList,

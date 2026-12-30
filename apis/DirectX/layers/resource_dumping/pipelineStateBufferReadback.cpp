@@ -108,7 +108,7 @@ void PipelineStateBufferReadback::StageShaderAccesses(
     std::shared_ptr<ShaderAccesses> accesses,
     std::vector<Microsoft::WRL::ComPtr<IUnknown>> keepAlive) {
   ShaderAccessesDumpInfo* dumpInfo = new ShaderAccessesDumpInfo();
-  dumpInfo->Size = accesses->BufferSize;
+  dumpInfo->Size = accesses->GetPackedSize();
   dumpInfo->Buffer = buffer;
   dumpInfo->KeepAlive = std::move(keepAlive);
   dumpInfo->Accesses = std::move(accesses);

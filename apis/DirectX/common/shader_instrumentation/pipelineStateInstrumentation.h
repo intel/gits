@@ -10,6 +10,7 @@
 
 #include "rootArguments.h"
 #include "shaderAccessInstrumentation.h"
+#include "shaderAccessPacking.h"
 #include "shaderAccessesReadback.h"
 #include "stateObjectInstrumentation.h"
 #include "stateObjectTracker.h"
@@ -33,9 +34,9 @@ namespace DirectX {
 // the root signature of the command are replaced only for the command, with ones created for the
 // instrumented shaders. So is the command signature of ExecuteIndirect if it sets root
 // arguments, as it is tied to the root signature.
-// The commands of a command list record into one buffer, which is read back and cleared after
-// each of them. What they record is kept in memory until the commands are dumped, so commands
-// are instrumented only as long as it fits a memory budget.
+// The commands of a command list record into one buffer, which is packed, read back and cleared
+// after each of them. Its packed content is kept in memory until the commands are dumped, so
+// commands are instrumented only as long as it fits a memory budget.
 class PipelineStateInstrumentation {
 public:
   // Pipeline state or state object, root signature and bindings a command is recorded with
@@ -54,6 +55,10 @@ public:
     ID3D12RootSignature* RootSignature{};
     const D3D12_ROOT_SIGNATURE_DESC2* RootSignatureDesc{};
     const RootArguments* Bindings{};
+    // Compute root signature and root arguments of the command list, set for a graphics
+    // command. They are set back after it, as what it records is packed by a compute shader.
+    ID3D12RootSignature* ComputeRootSignature{};
+    const RootArguments* ComputeBindings{};
     // Descriptor heaps set on the command list
     ObjectKey ResourceHeapKey{};
     ObjectKey SamplerHeapKey{};
@@ -69,6 +74,8 @@ public:
     Pipeline State;
     // Set if the pipeline of the command list is replaced
     Microsoft::WRL::ComPtr<ID3D12Resource> Buffer;
+    // The buffer what the command records is packed into
+    Microsoft::WRL::ComPtr<ID3D12Resource> PackedBuffer;
     // Set if ExecuteIndirect has to be called with this command signature instead of the one of
     // the stream
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> CommandSignature;
@@ -113,7 +120,8 @@ public:
                             const D3D12_DISPATCH_RAYS_DESC& desc,
                             const D3D12_DISPATCH_RAYS_DESC& streamDesc,
                             const std::vector<std::wstring>& exportNames);
-  // Sets the pipeline of the command list back and stages the readback of the recorded accesses
+  // Packs the recorded accesses, sets the pipeline of the command list back and stages the
+  // readback of the packed accesses
   // bindings - root arguments to set back if the command changes them, the ones it is recorded
   // with otherwise
   void End(ID3D12GraphicsCommandList* commandList,
@@ -142,10 +150,15 @@ private:
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> Object;
     std::string Error;
   };
-  // The buffer the commands of a command list record into, one after another
   struct CommandListBuffer {
     Microsoft::WRL::ComPtr<ID3D12Resource> Object;
     UINT64 Size{};
+  };
+  // The buffer the commands of a command list record into, one after another, and the buffer
+  // what a command records is packed into
+  struct CommandListBuffers {
+    CommandListBuffer Accesses;
+    CommandListBuffer PackedAccesses;
   };
 
   bool GetStageShaders(const Pipeline& pipeline, StageShaders& shaders, std::string& error) const;
@@ -175,13 +188,22 @@ private:
                            ID3D12RootSignature* rootSignature,
                            Microsoft::WRL::ComPtr<ID3D12CommandSignature>& commandSignature,
                            std::string& error);
-  // Tells if what the command records fits the memory budget, sets the error if it does not
+  // Tells if the packed accesses of the command fit the memory budget, sets the error if they
+  // do not
   bool FitsMemoryBudget(ShaderAccesses& accesses);
-  // Returns the buffer of the command list for the command to record into, an empty pointer
-  // with the error set if it can't be created
-  Microsoft::WRL::ComPtr<ID3D12Resource> AcquireBuffer(ID3D12Device* device,
-                                                       ObjectKey commandListKey,
-                                                       ShaderAccesses& accesses);
+  // Gets the buffers of the command list for the command: the one to record into and the one
+  // what it records is packed into. Returns false with the error set if they can't be created.
+  bool AcquireBuffers(ID3D12Device* device,
+                      ObjectKey commandListKey,
+                      ShaderAccesses& accesses,
+                      Microsoft::WRL::ComPtr<ID3D12Resource>& buffer,
+                      Microsoft::WRL::ComPtr<ID3D12Resource>& packedBuffer);
+  // Makes the buffer hold the size, by creating it again if it is smaller. Returns false with
+  // the error set if it can't be created.
+  bool GrowBuffer(ID3D12Device* device,
+                  CommandListBuffer& buffer,
+                  UINT64 size,
+                  std::string& error) const;
   // Zeroes what a command recorded into the buffer
   void ClearBuffer(ID3D12GraphicsCommandList* commandList,
                    ID3D12Resource* buffer,
@@ -209,12 +231,13 @@ private:
   // shaders, by the keys of the command signature and the root signature they are created from
   std::map<std::pair<ObjectKey, ObjectKey>, CommandSignature> m_CommandSignatures;
   StateObjectInstrumentation m_StateObjects;
+  ShaderAccessPacking m_Packing;
   // By command list, for the commands recorded since it is reset
-  std::unordered_map<ObjectKey, CommandListBuffer> m_CommandListBuffers;
+  std::unordered_map<ObjectKey, CommandListBuffers> m_CommandListBuffers;
   // Never written, the buffers are cleared by copying from it
   Microsoft::WRL::ComPtr<ID3D12Resource> m_ZeroBuffer;
-  // Size of what the commands not read back yet record. Shared with their accesses, which are
-  // released by the readback thread and may outlive the instrumentation.
+  // Size of the packed accesses of the commands not dumped yet. Shared with their accesses,
+  // which are released by the readback thread and may outlive the instrumentation.
   std::shared_ptr<std::atomic<UINT64>> m_PendingSize;
   // Limit of the pending size, set with the first command
   UINT64 m_MemoryBudget{};

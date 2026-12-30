@@ -34,7 +34,7 @@ constexpr UINT64 ZeroBufferSize = 8ull * 1024 * 1024;
 constexpr unsigned MaxRootSignatureCost = 64;
 constexpr unsigned RootDescriptorCost = 2;
 
-// Counts what a command records in the pending size for as long as it is kept
+// Counts the packed accesses of a command in the pending size for as long as they are kept
 class BufferReservation {
 public:
   BufferReservation(std::shared_ptr<std::atomic<UINT64>> pendingSize, UINT64 size)
@@ -533,6 +533,7 @@ void PipelineStateInstrumentation::AssignHeapRecords(const Pipeline& pipeline,
     return;
   }
   accesses.BufferSize = static_cast<unsigned>(size);
+  accesses.SlotsSize = static_cast<unsigned>(slots * ShaderAccessSlotSize);
 }
 
 const PipelineStateInstrumentation::RootSignature& PipelineStateInstrumentation::GetRootSignature(
@@ -759,7 +760,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> PipelineStateInstrumentation::CreateBuffe
 bool PipelineStateInstrumentation::FitsMemoryBudget(ShaderAccesses& accesses) {
   constexpr UINT64 megabyte = 1024 * 1024;
   if (!m_MemoryBudget) {
-    // What the commands record is read back into system memory
+    // The packed accesses of the commands are read back into system memory
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
     if (GlobalMemoryStatusEx(&status)) {
@@ -771,8 +772,8 @@ bool PipelineStateInstrumentation::FitsMemoryBudget(ShaderAccesses& accesses) {
       m_MemoryBudget = UINT64_MAX;
     }
   }
-  if (accesses.BufferSize <= m_MemoryBudget &&
-      m_PendingSize->load() <= m_MemoryBudget - accesses.BufferSize) {
+  const UINT64 size = accesses.GetPackedSize();
+  if (size <= m_MemoryBudget && m_PendingSize->load() <= m_MemoryBudget - size) {
     return true;
   }
   accesses.Error = "accesses recorded for the commands not dumped yet would exceed the memory "
@@ -781,33 +782,51 @@ bool PipelineStateInstrumentation::FitsMemoryBudget(ShaderAccesses& accesses) {
   return false;
 }
 
-Microsoft::WRL::ComPtr<ID3D12Resource> PipelineStateInstrumentation::AcquireBuffer(
-    ID3D12Device* device, ObjectKey commandListKey, ShaderAccesses& accesses) {
+bool PipelineStateInstrumentation::GrowBuffer(ID3D12Device* device,
+                                              CommandListBuffer& buffer,
+                                              UINT64 size,
+                                              std::string& error) const {
+  if (buffer.Object && buffer.Size >= size) {
+    return true;
+  }
+  // Doubled, so that commands recording a bit more one after another do not get a buffer each
+  const UINT64 grownSize = std::min(MaxBufferSize, std::max<UINT64>(size, 2 * buffer.Size));
+  Microsoft::WRL::ComPtr<ID3D12Resource> object =
+      CreateBuffer(device, grownSize, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS, error);
+  if (!object) {
+    return false;
+  }
+  // The commands recorded so far keep the buffer they use
+  buffer.Object = object;
+  buffer.Size = grownSize;
+  return true;
+}
+
+bool PipelineStateInstrumentation::AcquireBuffers(
+    ID3D12Device* device,
+    ObjectKey commandListKey,
+    ShaderAccesses& accesses,
+    Microsoft::WRL::ComPtr<ID3D12Resource>& buffer,
+    Microsoft::WRL::ComPtr<ID3D12Resource>& packedBuffer) {
   if (!m_ZeroBuffer) {
     // A buffer in the common state is promoted to a copy source by the copy itself
     m_ZeroBuffer = CreateBuffer(device, ZeroBufferSize, D3D12_RESOURCE_FLAG_NONE,
                                 D3D12_RESOURCE_STATE_COMMON, accesses.Error);
     if (!m_ZeroBuffer) {
-      return {};
+      return false;
     }
   }
-  CommandListBuffer& buffer = m_CommandListBuffers[commandListKey];
-  if (!buffer.Object || buffer.Size < accesses.BufferSize) {
-    // Doubled, so that commands recording a bit more one after another do not get a buffer each
-    const UINT64 size =
-        std::min(MaxBufferSize, std::max<UINT64>(accesses.BufferSize, 2 * buffer.Size));
-    Microsoft::WRL::ComPtr<ID3D12Resource> object =
-        CreateBuffer(device, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS, accesses.Error);
-    if (!object) {
-      return {};
-    }
-    // The commands recorded so far keep the buffer they record into
-    buffer.Object = object;
-    buffer.Size = size;
+  CommandListBuffers& buffers = m_CommandListBuffers[commandListKey];
+  if (!GrowBuffer(device, buffers.Accesses, accesses.BufferSize, accesses.Error) ||
+      !GrowBuffer(device, buffers.PackedAccesses, accesses.GetPackedSize(), accesses.Error)) {
+    return false;
   }
-  accesses.Reservation = std::make_shared<BufferReservation>(m_PendingSize, accesses.BufferSize);
-  return buffer.Object;
+  accesses.Reservation =
+      std::make_shared<BufferReservation>(m_PendingSize, accesses.GetPackedSize());
+  buffer = buffers.Accesses.Object;
+  packedBuffer = buffers.PackedAccesses.Object;
+  return true;
 }
 
 void PipelineStateInstrumentation::ClearBuffer(ID3D12GraphicsCommandList* commandList,
@@ -912,7 +931,7 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::Begin(
     }
     shaders[stage] = shader;
   }
-  if (!FitsMemoryBudget(accesses)) {
+  if (!FitsMemoryBudget(accesses) || !m_Packing.Initialize(device.Get(), accesses.Error)) {
     return command;
   }
 
@@ -934,9 +953,9 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::Begin(
     return command;
   }
 
-  Microsoft::WRL::ComPtr<ID3D12Resource> buffer =
-      AcquireBuffer(device.Get(), commandListKey, accesses);
-  if (!buffer) {
+  Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+  Microsoft::WRL::ComPtr<ID3D12Resource> packedBuffer;
+  if (!AcquireBuffers(device.Get(), commandListKey, accesses, buffer, packedBuffer)) {
     return command;
   }
 
@@ -954,6 +973,7 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::Begin(
                                                     buffer->GetGPUVirtualAddress());
   }
   command.Buffer = buffer;
+  command.PackedBuffer = packedBuffer;
   command.CommandSignature = commandSignature;
   return command;
 }
@@ -1031,7 +1051,7 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::BeginDispatc
     accesses.Ready = true;
     return command;
   }
-  if (!FitsMemoryBudget(accesses)) {
+  if (!FitsMemoryBudget(accesses) || !m_Packing.Initialize(device.Get(), accesses.Error)) {
     return command;
   }
 
@@ -1084,9 +1104,9 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::BeginDispatc
                            accesses.Error)) {
     return command;
   }
-  Microsoft::WRL::ComPtr<ID3D12Resource> buffer =
-      AcquireBuffer(device.Get(), commandListKey, accesses);
-  if (!buffer) {
+  Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+  Microsoft::WRL::ComPtr<ID3D12Resource> packedBuffer;
+  if (!AcquireBuffers(device.Get(), commandListKey, accesses, buffer, packedBuffer)) {
     return command;
   }
   if (!m_StateObjects.PatchShaderTables(commandList, device.Get(), pipeline.StateObject,
@@ -1105,6 +1125,7 @@ PipelineStateInstrumentation::Command PipelineStateInstrumentation::BeginDispatc
                                                  buffer->GetGPUVirtualAddress());
   command.KeepAlive.push_back(stateObject.Object);
   command.Buffer = buffer;
+  command.PackedBuffer = packedBuffer;
   command.CommandSignature = commandSignature;
   return command;
 }
@@ -1117,6 +1138,9 @@ void PipelineStateInstrumentation::End(ID3D12GraphicsCommandList* commandList,
     return;
   }
   const Pipeline& pipeline = command.State;
+  // Replaces the pipeline state and the compute root signature, so done before they are set back
+  m_Packing.Pack(commandList, command.Buffer.Get(), command.PackedBuffer.Get(), *command.Accesses);
+
   if (pipeline.StateObject) {
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> commandList4;
     if (SUCCEEDED(commandList->QueryInterface(IID_PPV_ARGS(&commandList4)))) {
@@ -1131,13 +1155,22 @@ void PipelineStateInstrumentation::End(ID3D12GraphicsCommandList* commandList,
     commandList->SetGraphicsRootSignature(pipeline.RootSignature);
   }
   (bindings ? bindings : pipeline.Bindings)->Apply(commandList, pipeline.Compute);
+  if (!pipeline.Compute && pipeline.ComputeRootSignature) {
+    commandList->SetComputeRootSignature(pipeline.ComputeRootSignature);
+    if (pipeline.ComputeBindings) {
+      pipeline.ComputeBindings->Apply(commandList, true);
+    }
+  }
 
-  readback.StageShaderAccesses(commandList, command.Buffer.Get(),
+  // The staged copy keeps only the packed buffer alive
+  command.KeepAlive.push_back(command.Buffer);
+  readback.StageShaderAccesses(commandList, command.PackedBuffer.Get(),
                                BarrierState(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
                                command.Accesses, std::move(command.KeepAlive));
   // The commands recorded next into the command list record into the same buffer
   ClearBuffer(commandList, command.Buffer.Get(), command.Accesses->BufferSize);
   command.Buffer.Reset();
+  command.PackedBuffer.Reset();
 }
 
 } // namespace DirectX

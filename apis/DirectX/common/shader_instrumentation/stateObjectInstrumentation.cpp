@@ -119,6 +119,8 @@ const StateObjectInstrumentation::StateObject& StateObjectInstrumentation::GetSt
   if (it != m_StateObjects.end()) {
     return it->second;
   }
+  // In the order of creation, a state object after the ones it depends on
+  std::vector<const StateObjectTracker::StateObject*> created;
   stateObject.Visit(
       [&](const StateObjectTracker::StateObject& node) {
         auto [entry, inserted] = m_StateObjects.try_emplace(CacheKey(node.Key, passConfig));
@@ -133,13 +135,20 @@ const StateObjectInstrumentation::StateObject& StateObjectInstrumentation::GetSt
         }
         return true;
       },
-      [&](const StateObjectTracker::StateObject& node) {
-        StateObject& result = m_StateObjects.at(CacheKey(node.Key, passConfig));
-        Create(device, node, passConfig, rootSignatures, result);
-        if (!result.Error.empty()) {
-          result.Object.Reset();
-        }
-      });
+      [&](const StateObjectTracker::StateObject& node) { created.push_back(&node); });
+  if (!created.empty()) {
+    // Takes as long as the creation of the state objects themselves
+    LOG_INFO << "ShaderInstrumentation: creating state object O" << stateObject.Key
+             << " with instrumented shaders, " << created.size()
+             << " state objects including the ones it depends on";
+  }
+  for (const StateObjectTracker::StateObject* node : created) {
+    StateObject& result = m_StateObjects.at(CacheKey(node->Key, passConfig));
+    Create(device, *node, passConfig, rootSignatures, result);
+    if (!result.Error.empty()) {
+      result.Object.Reset();
+    }
+  }
   return m_StateObjects.at(cacheKey);
 }
 
@@ -284,9 +293,6 @@ void StateObjectInstrumentation::Create(ID3D12Device* device,
       break;
     }
   }
-
-  // Takes as long as the creation of the state object itself
-  LOG_INFO << "ShaderInstrumentation: creating " << name << " with instrumented shaders";
 
   D3D12_STATE_OBJECT_DESC instrumentedDesc{};
   instrumentedDesc.Type = desc->Type;

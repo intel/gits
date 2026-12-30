@@ -16,6 +16,8 @@ set(SHADER_INSTRUMENTATION_FILES
   ${SRC_DIR}/stateObjectInstrumentation.cpp
   ${SRC_DIR}/shaderAccessInstrumentation.h
   ${SRC_DIR}/shaderAccessInstrumentation.cpp
+  ${SRC_DIR}/shaderAccessPacking.h
+  ${SRC_DIR}/shaderAccessPacking.cpp
   ${SRC_DIR}/dxbcShaderConversion.h
   ${SRC_DIR}/dxbcShaderConversion.cpp
   ${SRC_DIR}/shaderAccessesReadback.h

@@ -71,9 +71,12 @@ public:
   void SetComputeRootSignature(ID3D12GraphicsCommandListSetComputeRootSignatureCommand& c);
 
   // Makes the draw or the dispatch recorded next run with instrumented shaders
+  // computeState - compute state of the command list, set back after a graphics command as its
+  // accesses are packed by a compute shader
   void BeginDraw(ID3D12GraphicsCommandList* commandList,
                  ObjectKey commandListKey,
-                 const GraphicsPipelineState& state);
+                 const GraphicsPipelineState& state,
+                 const ComputePipelineState& computeState);
   void BeginDispatch(ID3D12GraphicsCommandList* commandList,
                      ObjectKey commandListKey,
                      const ComputePipelineState& state);
@@ -83,6 +86,7 @@ public:
   // their own pipeline to do. The shaders are instrumented by BeginDispatchRays or
   // BeginExecuteIndirect, which set the accesses to the dumped state.
   // streamDesc - DispatchRays arguments of the command as they are in the stream
+  // computeState - compute state of the command list, as for a draw
   void DeferDispatchRays(ID3D12GraphicsCommandList* commandList,
                          ObjectKey commandListKey,
                          CommandKey key,
@@ -92,7 +96,8 @@ public:
                             ObjectKey commandListKey,
                             CommandKey key,
                             const ExecuteIndirectCommandSignature& commandSignature,
-                            GraphicsPipelineState& state);
+                            GraphicsPipelineState& state,
+                            const ComputePipelineState& computeState);
   void DeferExecuteIndirect(ID3D12GraphicsCommandList* commandList,
                             ObjectKey commandListKey,
                             CommandKey key,
@@ -145,6 +150,8 @@ private:
     // The state dumped for the command, one of them is set
     GraphicsPipelineState* GraphicsState{};
     ComputePipelineState* ComputeState{};
+    // Compute root arguments of the command list, set along with the graphics state
+    const PipelineBindingState* ComputeBindings{};
     // Set for ExecuteIndirect
     const ExecuteIndirectCommandSignature* CommandSignature{};
     // DispatchRays arguments of the command as they are in the stream, set if it dispatches rays
@@ -155,13 +162,14 @@ private:
                                ObjectKey pipelineStateKey,
                                ID3D12PipelineState* pipelineState);
   // Returns the accesses of the command, which hold the reason if it is not instrumented
+  // computeBindings - compute root arguments of the command list, set for a graphics command
   // commandSignature - set for ExecuteIndirect
   template <typename State>
   std::shared_ptr<ShaderAccesses> BeginCommand(
       ID3D12GraphicsCommandList* commandList,
       ObjectKey commandListKey,
       const State& state,
-      bool compute,
+      const PipelineBindingState* computeBindings,
       const ExecuteIndirectCommandSignature* commandSignature = nullptr);
   // desc - DispatchRays arguments of the pending command as they are replayed, if it dispatches
   // rays

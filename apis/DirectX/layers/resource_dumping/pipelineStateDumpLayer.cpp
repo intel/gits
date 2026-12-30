@@ -645,7 +645,8 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListSetPipelineStateComma
 void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListDrawInstancedCommand& c) {
   if (!c.Skip && m_CommandKeys.Contains(c.Key)) {
     m_InstrumentationService.BeginDraw(c.m_Object.Value, c.m_Object.Key,
-                                       *GetGraphicsState(c.m_Object.Key));
+                                       *GetGraphicsState(c.m_Object.Key),
+                                       *GetComputeState(c.m_Object.Key));
   }
 }
 
@@ -663,7 +664,8 @@ void PipelineStateDumpLayer::Post(ID3D12GraphicsCommandListDrawInstancedCommand&
 void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListDrawIndexedInstancedCommand& c) {
   if (!c.Skip && m_CommandKeys.Contains(c.Key)) {
     m_InstrumentationService.BeginDraw(c.m_Object.Value, c.m_Object.Key,
-                                       *GetGraphicsState(c.m_Object.Key));
+                                       *GetGraphicsState(c.m_Object.Key),
+                                       *GetComputeState(c.m_Object.Key));
   }
 }
 
@@ -918,7 +920,8 @@ void PipelineStateDumpLayer::Pre(ID3D12GraphicsCommandListExecuteIndirectCommand
     m_GraphicsPipelineStates[c.m_Object.Key].emplace_back(new GraphicsPipelineState(*state));
     state->ExecuteIndirect(executeIndirect);
     m_InstrumentationService.DeferExecuteIndirect(c.m_Object.Value, c.m_Object.Key, c.Key,
-                                                  commandSignature, *state);
+                                                  commandSignature, *state,
+                                                  *GetComputeState(c.m_Object.Key));
   } else if (raytracing) {
     ComputePipelineState* state = GetComputeState(c.m_Object.Key);
     m_ComputePipelineStates[c.m_Object.Key].emplace_back(new ComputePipelineState(*state));
