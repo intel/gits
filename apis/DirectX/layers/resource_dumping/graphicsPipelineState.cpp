@@ -34,6 +34,7 @@ void GraphicsPipelineState::Reset() {
   m_BindingState.Reset();
   m_IndexBufferKey = ObjectKey{};
   m_IndexBufferOffset = 0;
+  m_IndexBufferSize = 0;
   m_VertexBuffers.fill(VertexBuffer{});
   m_DepthStencil.reset();
   m_PrimitiveTopology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
@@ -53,6 +54,9 @@ void GraphicsPipelineState::SetRootSignature(ObjectKey rootSignatureKey,
 }
 
 void GraphicsPipelineState::IASetIndexBuffer(ID3D12GraphicsCommandListIASetIndexBufferCommand& c) {
+  if (!c.m_pView.Value) {
+    return;
+  }
   m_IndexBufferKey = c.m_pView.BufferLocationKey;
   m_IndexBufferOffset = c.m_pView.BufferLocationOffset;
   m_IndexBufferSize = c.m_pView.Value->SizeInBytes;
